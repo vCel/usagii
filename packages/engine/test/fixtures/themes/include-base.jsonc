@@ -1,0 +1,20 @@
+{
+  // Base theme included by include-child.jsonc
+  "name": "Base Dark",
+  "uiTheme": "vs-dark",
+  "colors": {
+    "editor.background": "#101010",
+    "editor.foreground": "#d0d0d0",
+    "sideBar.background": "#141414"
+  },
+  "tokenColors": [
+    {
+      "name": "Base Comment",
+      "scope": "comment",
+      "settings": {
+        "foreground": "#6a9955",
+        "fontStyle": "italic"
+      }
+    }
+  ]
+}

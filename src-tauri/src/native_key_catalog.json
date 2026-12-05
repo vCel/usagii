@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "localeFallback": "en",
+  "catalogs": [
+    {
+      "locale": "en",
+      "fields": [
+        { "key": "title", "placeholder": "OpenRouter key" },
+        { "key": "message", "placeholder": "Paste your direct key" },
+        { "key": "submit", "placeholder": "Submit" },
+        { "key": "cancel", "placeholder": "Cancel" }
+      ],
+      "safeFailure": "Could not install the key. No details were recorded."
+    },
+    {
+      "locale": "zh-Hans",
+      "fields": [
+        { "key": "title", "placeholder": "OpenRouter 密钥" },
+        { "key": "message", "placeholder": "粘贴你的直接密钥" },
+        { "key": "submit", "placeholder": "提交" },
+        { "key": "cancel", "placeholder": "取消" }
+      ],
+      "safeFailure": "无法安装密钥。未记录任何细节。"
+    },
+    {
+      "locale": "zh-Hant",
+      "fields": [
+        { "key": "title", "placeholder": "OpenRouter 金鑰" },
+        { "key": "message", "placeholder": "貼上你的直接金鑰" },
+        { "key": "submit", "placeholder": "提交" },
+        { "key": "cancel", "placeholder": "取消" }
+      ],
+      "safeFailure": "無法安裝金鑰。未記錄任何細節。"
+    },
+    {
+      "locale": "ja",
+      "fields": [
+        { "key": "title", "placeholder": "OpenRouter キー" },
+        { "key": "message", "placeholder": "直接キーを貼り付け" },
+        { "key": "submit", "placeholder": "送信" },
+        { "key": "cancel", "placeholder": "キャンセル" }
+      ],
+      "safeFailure": "キーをインストールできませんでした。詳細は記録されていません。"
+    }
+  ]
+}

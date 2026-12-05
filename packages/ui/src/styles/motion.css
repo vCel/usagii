@@ -1,0 +1,79 @@
+[data-animating="true"] {
+  will-change: transform, opacity;
+}
+
+.ura-pressable {
+  transition:
+    background-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    border-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    color var(--ura-motion-fast) var(--ura-ease-expo-out);
+}
+
+/* Stationary icon buttons: zero hover zoom/drift; strip inline baseline shift on inner SVG. */
+.ura-icon-pressable {
+  transition:
+    background-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    border-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    color var(--ura-motion-fast) var(--ura-ease-expo-out);
+}
+
+.ura-icon-pressable svg {
+  display: block;
+}
+
+.ura-chevron {
+  transition: transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy);
+}
+
+.ura-chevron[data-open="true"],
+[data-open="true"] > .ura-chevron:not([data-open]) {
+  transform: rotate(var(--ura-chevron-open-angle, 180deg));
+}
+
+/* Keep any glass background on a static, absolutely positioned layer outside
+   the animated grid so the blur does not resize with the content. */
+.ura-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--ura-spring-expand-duration) var(--ura-spring-expand);
+}
+
+.ura-accordion[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.ura-accordion[data-open="false"] {
+  margin-block: 0 !important;
+  border-block-width: 0 !important;
+  padding-block: 0 !important;
+}
+
+.ura-accordion > * {
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+:is([data-instant-motion="true"], [data-reduced-motion="true"]),
+:is([data-instant-motion="true"], [data-reduced-motion="true"]) *,
+:is([data-instant-motion="true"], [data-reduced-motion="true"])::before,
+:is([data-instant-motion="true"], [data-reduced-motion="true"])::after,
+:is([data-instant-motion="true"], [data-reduced-motion="true"]) *::before,
+:is([data-instant-motion="true"], [data-reduced-motion="true"]) *::after {
+  animation-duration: 0ms !important;
+  animation-delay: 0ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0ms !important;
+    transition-delay: 0ms !important;
+  }
+}

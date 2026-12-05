@@ -1,0 +1,20 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Main shell window only. The preview window label must never appear in any capability.",
+  "windows": [],
+  "webviews": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-background-color",
+    "core:window:allow-start-dragging",
+    "global-shortcut:allow-register",
+    "dialog:allow-open"
+  ]
+}

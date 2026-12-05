@@ -1,0 +1,135 @@
+{
+  "name": "Specificity Fixture Theme",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#1E1E1E",
+    "editor.foreground": "#D4D4D4"
+  },
+  "tokenColors": [
+    {
+      "name": "Global default",
+      "settings": {
+        "foreground": "#D4D4D4"
+      }
+    },
+    {
+      "name": "Entity depth 1",
+      "scope": "entity",
+      "settings": {
+        "foreground": "#111111",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "name": "Entity depth 2",
+      "scope": "entity.name",
+      "settings": {
+        "foreground": "#222222",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "name": "Entity depth 3 foreground only",
+      "scope": "entity.name.function",
+      "settings": {
+        "foreground": "#333333"
+      }
+    },
+    {
+      "name": "Ancestor beats bare target",
+      "scope": "meta.function entity.name.function",
+      "settings": {
+        "foreground": "#444444"
+      }
+    },
+    {
+      "name": "Single outer ancestor",
+      "scope": "source.ts entity.name.class",
+      "settings": {
+        "foreground": "#555555"
+      }
+    },
+    {
+      "name": "Outer plus inner ancestor",
+      "scope": "source.ts meta.class entity.name.class",
+      "settings": {
+        "foreground": "#666666"
+      }
+    },
+    {
+      "name": "Deeper outer ancestor, shallower parent",
+      "scope": "source.ts.tsx meta entity.name.type",
+      "settings": {
+        "foreground": "#777777"
+      }
+    },
+    {
+      "name": "Shallower outer ancestor, deeper parent",
+      "scope": "source meta.interface entity.name.type",
+      "settings": {
+        "foreground": "#888888"
+      }
+    },
+    {
+      "name": "Comma-separated selector",
+      "scope": "comment.line, comment.block",
+      "settings": {
+        "foreground": "#6A9955",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "name": "Array selector with embedded commas",
+      "scope": ["keyword.control", "storage.type, storage.modifier"],
+      "settings": {
+        "foreground": "#569CD6",
+        "fontStyle": "bold underline"
+      }
+    },
+    {
+      "name": "String base fallback",
+      "scope": "string",
+      "settings": {
+        "foreground": "#B5CEA8"
+      }
+    },
+    {
+      "name": "String quoted excluding regexp",
+      "scope": "string.quoted - string.regexp",
+      "settings": {
+        "foreground": "#CE9178"
+      }
+    },
+    {
+      "name": "Earlier equal-specificity rule",
+      "scope": "variable.other.constant",
+      "settings": {
+        "foreground": "#AA0000",
+        "fontStyle": "bold italic"
+      }
+    },
+    {
+      "name": "Later equal-specificity rule wins",
+      "scope": "variable.other.constant",
+      "settings": {
+        "foreground": "#00AA00",
+        "fontStyle": "strikethrough"
+      }
+    },
+    {
+      "name": "Heading styled",
+      "scope": "markup.heading",
+      "settings": {
+        "foreground": "#C586C0",
+        "fontStyle": "bold underline"
+      }
+    },
+    {
+      "name": "Heading plain resets fontStyle",
+      "scope": "markup.heading.plain",
+      "settings": {
+        "fontStyle": ""
+      }
+    }
+  ]
+}

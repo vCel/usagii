@@ -1,0 +1,55 @@
+/*
+ * Approved token snapshot, extracted from the local-only (gitignored) design mock
+ * docs/design/mocks/tokens.html (its <style> block). Only the values that
+ * packages/ui/test/contrast.test.ts compares against tokens.css are kept here,
+ * so the parity tests run on a fresh clone. When the approved mock
+ * changes, update this snapshot to match it.
+ */
+
+:root {
+  --ura-space-1: 4px;
+  --ura-space-2: 8px;
+  --ura-space-3: 12px;
+  --ura-space-4: 16px;
+  --ura-space-6: 24px;
+  --ura-space-8: 32px;
+}
+
+[data-mode="light"] {
+  --ura-elevation-floating: 0 1px 4px #1f1b1814;
+  --ura-element-opaque-rest: #dfd8d0;
+  --ura-element-opaque-hover: #d9d2ca;
+  --ura-element-opaque-selected: #d5cec6;
+}
+
+[data-mode="dark"] {
+  --ura-elevation-floating: 0 1px 4px #00000026;
+  --ura-element-opaque-rest: #332d28;
+  --ura-element-opaque-hover: #3a3530;
+  --ura-element-opaque-selected: #413c37;
+}
+
+[data-mode="hc"] {
+  --ura-elevation-floating: none;
+  --ura-element-opaque-rest: #292929;
+  --ura-element-opaque-hover: #3d3d3d;
+  --ura-element-opaque-selected: #444444;
+}
+
+/* Type scale specimens (font-size only). */
+
+.type-meta {
+  font-size: 12px;
+}
+
+.type-ui-display {
+  font-size: var(--ura-heading-size);
+}
+
+.type-ui-body {
+  font-size: 14px;
+}
+
+.type-code {
+  font-size: 13px;
+}

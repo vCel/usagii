@@ -1,0 +1,135 @@
+import { z } from 'zod';
+import { UiCapabilityTierSchema } from './generative-ui';
+
+/**
+ * @primitive Composer model / effort / permission control contracts (`model-controls.ts`)
+ * @invariants
+ * - Pure shared Zod module (only `zod` + `generative-ui`): zero engine/UI imports and no credential fields.
+ * - `modelIdSchema` is 1..200 printable ASCII chars without spaces; `CLI_SAFE_MODEL_ID_RE` additionally rejects flag injection and shell metacharacters so `buildHarnessTurnArgs` fails closed to the harness default on an unsafe model id.
+ * - `harnessCliArgsSchema` is strict: 1..4 nonblank tokens per list (≤128 chars), `model` must contain the `{model}` placeholder, and unmapped effort levels append nothing.
+ * - `openRouterModelSlug` maps two legacy short ids and otherwise returns the id only for a native `provider/model` slug, `undefined` for anything else.
+ * @consumers `packages/shared/src/protocol.ts` (enum re-exports), `packages/shared/src/turn-protocol.ts` (`thread.send` fields), `packages/shared/src/subagents.ts`, `packages/shared/src/acp-manifest.ts`, `packages/engine/src/turns/durable-chat.ts`, `packages/engine/src/adapters/openrouter/adapter.ts`, `packages/ui/src/lib/model-catalog.ts`, `<Composer />`, `packages/engine/test/turn-controls.test.ts`
+ *
+ * Per-turn composer controls (spec: composer-model-effort-permissions R9/Q1-Q3).
+ * Shared by the durable wire contract and the ACP harness manifests.
+ */
+
+/** Reasoning effort levels, in slider order. `default` = route/harness default. */
+export const REASONING_EFFORTS = ['default', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const reasoningEffortSchema = z.enum(REASONING_EFFORTS);
+export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;
+
+/** Permission levels: full = allow, ask = ask on writes, read_only = deny writes (Q3). */
+export const PERMISSION_LEVELS = ['full', 'ask', 'read_only'] as const;
+export const permissionLevelSchema = z.enum(PERMISSION_LEVELS);
+export type PermissionLevel = z.infer<typeof permissionLevelSchema>;
+
+/** Sandbox policies for turn & subagent execution. */
+export const SANDBOX_POLICIES = ['read-only', 'workspace', 'full-access'] as const;
+export const sandboxPolicySchema = z.enum(SANDBOX_POLICIES);
+export type SandboxPolicy = z.infer<typeof sandboxPolicySchema>;
+
+/** Approval policies for tool execution. */
+export const APPROVAL_MODES = ['on-request', 'auto'] as const;
+export const approvalModeSchema = z.enum(APPROVAL_MODES);
+export type ApprovalMode = z.infer<typeof approvalModeSchema>;
+
+/** Mid-stream send handling modes when a turn is already active. */
+export const SEND_QUEUE_MODES = ['steer', 'queue'] as const;
+export const sendQueueModeSchema = z.enum(SEND_QUEUE_MODES);
+export type SendQueueMode = z.infer<typeof sendQueueModeSchema>;
+
+/** Model ids are 1..200 printable ASCII chars without spaces (e.g. `openai/gpt-5:free`). */
+export const MODEL_ID_MAX = 200;
+export const modelIdSchema = z
+  .string()
+  .regex(/^[\x21-\x7e]+$/)
+  .max(MODEL_ID_MAX);
+
+const OPENROUTER_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:@/-]*$/;
+
+/** Older provider registry seeds use short IDs; discovered routes use native slugs. */
+export function openRouterModelSlug(modelId: string): string | undefined {
+  if (modelId === 'gpt-4.1-mini') return 'openai/gpt-4.1-mini';
+  if (modelId === 'claude-sonnet-4-5') return 'anthropic/claude-sonnet-4.5';
+  return OPENROUTER_SLUG_RE.test(modelId) ? modelId : undefined;
+}
+
+/** One entry of a built-in harness model catalog (Q1). */
+export const harnessModelSchema = z.strictObject({
+  modelId: modelIdSchema,
+  displayName: z.string().min(1).max(64),
+  provider: z.string().min(1).max(64),
+  /** Human context size label, e.g. `200K`, `1M`. */
+  contextWindow: z.string().min(1).max(16).optional(),
+  tag: z.string().min(1).max(32).optional(),
+  default: z.boolean().optional(),
+  uiTier: UiCapabilityTierSchema.optional(),
+});
+export type HarnessModel = z.infer<typeof harnessModelSchema>;
+
+/** Placeholder replaced by the chosen model id inside `HarnessCliArgs.model`. */
+export const MODEL_ARG_PLACEHOLDER = '{model}';
+
+const cliArgList = z.array(z.string().min(1).max(128)).min(1).max(4);
+
+/**
+ * Declarative per-harness CLI args for the composer controls (Q2). Every key is
+ * optional; a harness without a key ignores that control and the UI disables it.
+ * - `model`: arg tokens appended when a model is chosen; `{model}` is replaced.
+ * - `effort`: arg tokens per non-default level; unmapped levels append nothing.
+ * - `readOnly`: optional native arg tokens appended for `read_only` turns.
+ */
+export const harnessCliArgsSchema = z.strictObject({
+  model: cliArgList
+    .refine((tokens) => tokens.some((t) => t.includes(MODEL_ARG_PLACEHOLDER)), {
+      message: 'model args must contain the {model} placeholder',
+    })
+    .optional(),
+  effort: z
+    .strictObject({
+      low: cliArgList.optional(),
+      medium: cliArgList.optional(),
+      high: cliArgList.optional(),
+      xhigh: cliArgList.optional(),
+      max: cliArgList.optional(),
+    })
+    .optional(),
+  readOnly: cliArgList.optional(),
+});
+export type HarnessCliArgs = z.infer<typeof harnessCliArgsSchema>;
+
+/**
+ * Model ids substituted into a CLI arg must start alphanumeric (no flag
+ * injection) and contain no shell metacharacters (`.cmd` shims may run via cmd).
+ */
+export const CLI_SAFE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
+
+/**
+ * Builds the extra CLI args for one turn from a manifest's declarative
+ * templates. Absent templates or values contribute nothing; a model id that is
+ * not CLI-safe is ignored (fail closed to the harness default model).
+ */
+export function buildHarnessTurnArgs(
+  cliArgs: HarnessCliArgs | undefined,
+  input: {
+    readonly modelId?: string | null;
+    readonly effort?: ReasoningEffort | null;
+    readonly readOnly?: boolean;
+  },
+): string[] {
+  if (!cliArgs) return [];
+  const out: string[] = [];
+  if (input.modelId && cliArgs.model && CLI_SAFE_MODEL_ID_RE.test(input.modelId)) {
+    const id = input.modelId;
+    out.push(...cliArgs.model.map((t) => t.split(MODEL_ARG_PLACEHOLDER).join(id)));
+  }
+  if (input.effort && input.effort !== 'default') {
+    const tokens = cliArgs.effort?.[input.effort];
+    if (tokens) out.push(...tokens);
+  }
+  if (input.readOnly && cliArgs.readOnly) {
+    out.push(...cliArgs.readOnly);
+  }
+  return out;
+}

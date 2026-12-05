@@ -1,0 +1,349 @@
+{
+  "protocolVersion": 1,
+  "commands": {
+    "preview_broker_status": {
+      "method": "getStatus",
+      "params": [],
+      "request": null,
+      "response": {
+        "targetId": "preview",
+        "kind": "isolated_webview2",
+        "url": "https://example.test/",
+        "isolationVerdict": "blocked",
+        "certificationKind": "isolated_webview2_brokered",
+        "isWebView2Certification": false,
+        "isRealDeviceCertification": false,
+        "attachedBy": null,
+        "navigationGeneration": 0,
+        "blockedReasonCode": "isolation_blocked",
+        "pipeName": "usagii-preview-contract",
+        "attachNonce": "nonce-contract-0"
+      }
+    },
+    "preview_open": {
+      "method": "openPreview",
+      "params": ["https://example.test/", { "x": 0, "y": 40, "width": 800, "height": 600 }],
+      "request": {
+        "url": "https://example.test/",
+        "bounds": { "x": 0, "y": 40, "width": 800, "height": 600 }
+      },
+      "response": {
+        "targetId": "preview",
+        "kind": "isolated_webview2",
+        "url": "https://example.test/",
+        "isolationVerdict": "proven",
+        "certificationKind": "isolated_webview2_brokered",
+        "isWebView2Certification": false,
+        "isRealDeviceCertification": false,
+        "attachedBy": null,
+        "navigationGeneration": 1,
+        "pipeName": "usagii-preview-contract",
+        "attachNonce": "nonce-contract-1"
+      }
+    },
+    "preview_navigate": {
+      "method": "navigate",
+      "params": ["https://example.test/docs"],
+      "request": { "url": "https://example.test/docs" },
+      "response": {
+        "targetId": "preview",
+        "kind": "isolated_webview2",
+        "url": "https://example.test/docs",
+        "isolationVerdict": "proven",
+        "certificationKind": "isolated_webview2_brokered",
+        "isWebView2Certification": false,
+        "isRealDeviceCertification": false,
+        "attachedBy": null,
+        "navigationGeneration": 2,
+        "pipeName": "usagii-preview-contract",
+        "attachNonce": "nonce-contract-1"
+      }
+    },
+    "preview_set_bounds": {
+      "method": "setBounds",
+      "params": [{ "x": 0, "y": 40, "width": 800, "height": 600 }],
+      "request": { "bounds": { "x": 0, "y": 40, "width": 800, "height": 600 } },
+      "response": null
+    },
+    "preview_set_visibility": {
+      "method": "setVisibility",
+      "params": [true],
+      "request": { "visible": true },
+      "response": null
+    },
+    "preview_focus": {
+      "method": "focusPreview",
+      "params": [],
+      "request": { "target": "preview" },
+      "response": null
+    },
+    "tab_list": {
+      "method": "listTabs",
+      "params": [],
+      "request": null,
+      "response": {
+        "tabs": [
+          {
+            "tabId": "preview-0",
+            "label": "preview-0",
+            "url": "https://example.test/",
+            "title": "",
+            "faviconUrl": null,
+            "loading": false,
+            "generation": 0,
+            "canGoBack": false,
+            "canGoForward": false
+          },
+          {
+            "tabId": "preview-1",
+            "label": "preview-1",
+            "url": "https://example.test/docs",
+            "title": "",
+            "faviconUrl": null,
+            "loading": false,
+            "generation": 0,
+            "canGoBack": false,
+            "canGoForward": false
+          }
+        ],
+        "activeTabId": "preview-1"
+      }
+    },
+    "tab_open": {
+      "method": "openTab",
+      "params": [],
+      "request": null,
+      "response": {
+        "tabId": "preview-0",
+        "label": "preview-0",
+        "url": "https://duckduckgo.com/",
+        "title": "",
+        "faviconUrl": null,
+        "loading": false,
+        "generation": 0,
+        "canGoBack": false,
+        "canGoForward": false
+      }
+    },
+    "tab_close": {
+      "method": "closeTab",
+      "params": ["preview-1"],
+      "request": { "tabId": "preview-1" },
+      "response": null
+    },
+    "tab_switch": {
+      "method": "switchTab",
+      "params": ["preview-1"],
+      "request": { "tabId": "preview-1" },
+      "response": null
+    },
+    "tab_navigate": {
+      "method": "navigateTab",
+      "params": ["preview-1", "https://example.test/next"],
+      "request": { "tabId": "preview-1", "url": "https://example.test/next" },
+      "response": null
+    },
+    "tab_set_bounds": {
+      "method": "setTabBounds",
+      "params": ["preview-1", { "x": 0, "y": 40, "width": 800, "height": 600 }],
+      "request": {
+        "tabId": "preview-1",
+        "bounds": { "x": 0, "y": 40, "width": 800, "height": 600 }
+      },
+      "response": null
+    },
+    "tab_set_visibility": {
+      "method": "setTabVisibility",
+      "params": ["preview-1", false],
+      "request": { "tabId": "preview-1", "visible": false },
+      "response": null
+    },
+    "tab_back": {
+      "method": "back",
+      "params": ["preview-1"],
+      "request": { "tabId": "preview-1" },
+      "response": null
+    },
+    "tab_forward": {
+      "method": "forward",
+      "params": ["preview-1"],
+      "request": { "tabId": "preview-1" },
+      "response": null
+    },
+    "tab_reload": {
+      "method": "reload",
+      "params": ["preview-1"],
+      "request": { "tabId": "preview-1" },
+      "response": null
+    },
+    "tab_stop": {
+      "method": "stop",
+      "params": ["preview-1"],
+      "request": { "tabId": "preview-1" },
+      "response": null
+    },
+    "tab_hard_reload": {
+      "method": "hardReload",
+      "params": ["preview-1"],
+      "request": { "tabId": "preview-1" },
+      "response": null
+    },
+    "tab_open_devtools": {
+      "method": "openDevtools",
+      "params": ["preview-1"],
+      "request": { "tabId": "preview-1" },
+      "response": null
+    },
+    "tab_set_zoom": {
+      "method": "setZoom",
+      "params": ["preview-1", 1.25],
+      "request": { "tabId": "preview-1", "factor": 1.25 },
+      "response": null
+    },
+    "tab_clear_data": {
+      "method": "clearData",
+      "params": [],
+      "request": null,
+      "response": null
+    },
+    "tab_find": {
+      "method": "find",
+      "params": ["preview-1", "Example", { "matchCase": true, "backwards": false }],
+      "request": {
+        "tabId": "preview-1",
+        "text": "Example",
+        "opts": { "matchCase": true, "backwards": false }
+      },
+      "response": "ok"
+    },
+    "tab_set_color_scheme": {
+      "method": "setTheme",
+      "params": ["dark"],
+      "request": { "scheme": "dark" },
+      "response": null
+    },
+    "tab_set_device_metrics": {
+      "method": "setDeviceMetrics",
+      "params": [
+        "preview-1",
+        {
+          "width": 390,
+          "height": 844,
+          "scale": 0.75,
+          "deviceScaleFactor": 3,
+          "mobile": true,
+          "touch": true,
+          "landscape": false
+        }
+      ],
+      "request": {
+        "tabId": "preview-1",
+        "metrics": {
+          "width": 390,
+          "height": 844,
+          "scale": 0.75,
+          "deviceScaleFactor": 3,
+          "mobile": true,
+          "touch": true,
+          "landscape": false
+        }
+      },
+      "response": null
+    },
+    "open_external": {
+      "method": "openExternal",
+      "params": ["https://example.test/"],
+      "request": { "url": "https://example.test/" },
+      "response": null
+    },
+    "tab_capture_preview": {
+      "method": "captureTabPreview",
+      "params": ["preview-1"],
+      "request": { "tabId": "preview-1" },
+      "response": "data:image/jpeg;base64,AA=="
+    },
+    "tab_runtime_capabilities": {
+      "method": "getTabCapabilities",
+      "params": ["preview-1"],
+      "request": { "tabId": "preview-1" },
+      "response": { "favicon": "supported", "theme": "supported", "find": "supported" }
+    }
+  },
+  "events": {
+    "preview-tab-event": {
+      "method": "subscribeTabEvents",
+      "samples": [
+        { "tabId": "preview-1", "navigationGeneration": 3, "kind": "started" },
+        {
+          "tabId": "preview-1",
+          "navigationGeneration": 3,
+          "kind": "committed",
+          "url": "https://example.test/docs"
+        },
+        { "tabId": "preview-1", "navigationGeneration": 3, "kind": "completed" },
+        {
+          "tabId": "preview-1",
+          "navigationGeneration": 4,
+          "kind": "failed",
+          "errorCode": "invalid_url"
+        },
+        {
+          "tabId": "preview-1",
+          "navigationGeneration": 3,
+          "kind": "url_changed",
+          "url": "https://example.test/docs#intro"
+        },
+        {
+          "tabId": "preview-1",
+          "navigationGeneration": 3,
+          "kind": "title_changed",
+          "title": "Docs"
+        },
+        {
+          "tabId": "preview-1",
+          "navigationGeneration": 3,
+          "kind": "favicon_changed",
+          "faviconUrl": "https://example.test/favicon.ico"
+        },
+        {
+          "tabId": "preview-1",
+          "navigationGeneration": 3,
+          "kind": "history_changed",
+          "canGoBack": true,
+          "canGoForward": false
+        },
+        {
+          "tabId": "preview-0",
+          "navigationGeneration": 0,
+          "kind": "tab_opened",
+          "tab": {
+            "tabId": "preview-0",
+            "label": "preview-0",
+            "url": "https://example.test/popup",
+            "title": "",
+            "faviconUrl": null,
+            "loading": false,
+            "generation": 0,
+            "canGoBack": false,
+            "canGoForward": false
+          },
+          "openerTabId": "preview-1"
+        },
+        { "tabId": "preview-0", "navigationGeneration": 0, "kind": "tab_closed" }
+      ]
+    },
+    "preview-key-relay": {
+      "method": "subscribeKeyRelay",
+      "samples": [
+        {
+          "key": "t",
+          "ctrlKey": true,
+          "shiftKey": false,
+          "altKey": false,
+          "metaKey": false,
+          "isComposing": false
+        }
+      ]
+    }
+  }
+}

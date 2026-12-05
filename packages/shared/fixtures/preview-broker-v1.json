@@ -1,0 +1,122 @@
+{
+  "protocolVersion": 1,
+  "messageTypes": [
+    "broker.attach",
+    "broker.attach.ack",
+    "broker.detach",
+    "broker.cdp.call",
+    "broker.cdp.result",
+    "broker.cdp.event",
+    "broker.error"
+  ],
+  "cases": [
+    {
+      "name": "broker-attach-ok",
+      "raw": "{\"v\":1,\"id\":\"b1\",\"type\":\"broker.attach\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\",\"attachNonce\":\"nonce-12345678\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "broker-attach-ack-ok",
+      "raw": "{\"v\":1,\"id\":\"b1\",\"type\":\"broker.attach.ack\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\",\"isolationVerdict\":\"proven\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "broker-detach-ok",
+      "raw": "{\"v\":1,\"id\":\"b2\",\"type\":\"broker.detach\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "broker-cdp-call-ok",
+      "raw": "{\"v\":1,\"id\":\"b3\",\"type\":\"broker.cdp.call\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\",\"method\":\"Page.navigate\",\"paramsJson\":\"{\\\"url\\\":\\\"http://127.0.0.1:4173/\\\"}\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "broker-cdp-result-ok",
+      "raw": "{\"v\":1,\"id\":\"b3\",\"type\":\"broker.cdp.result\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\",\"resultJson\":\"{\\\"frameId\\\":\\\"main\\\"}\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "broker-cdp-event-ok",
+      "raw": "{\"v\":1,\"id\":\"ev1\",\"type\":\"broker.cdp.event\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\",\"method\":\"Page.loadEventFired\",\"paramsJson\":\"{\\\"timestamp\\\":123.4}\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "broker-error-ok",
+      "raw": "{\"v\":1,\"id\":\"b4\",\"type\":\"broker.error\",\"payload\":{\"code\":\"automation_blocked\",\"message\":\"isolated preview automation is blocked\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "broker-version-0",
+      "raw": "{\"v\":0,\"id\":\"b5\",\"type\":\"broker.attach\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\",\"attachNonce\":\"nonce-12345678\"}}",
+      "expect": "unsupported_version",
+      "expectEnvelope": "unsupported_version"
+    },
+    {
+      "name": "broker-version-2",
+      "raw": "{\"v\":2,\"id\":\"b6\",\"type\":\"broker.attach\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\",\"attachNonce\":\"nonce-12345678\"}}",
+      "expect": "unsupported_version",
+      "expectEnvelope": "unsupported_version"
+    },
+    {
+      "name": "broker-not-json",
+      "raw": "not json",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "broker-top-level-array",
+      "raw": "[]",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "broker-empty-id",
+      "raw": "{\"v\":1,\"id\":\"\",\"type\":\"broker.detach\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "broker-unknown-type",
+      "raw": "{\"v\":1,\"id\":\"b7\",\"type\":\"broker.shell.exec\",\"payload\":{}}",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "broker-extra-envelope-key",
+      "raw": "{\"v\":1,\"id\":\"b8\",\"type\":\"broker.detach\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\"},\"token\":\"SECRET_TOKEN\"}",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "broker-nested-apikey",
+      "raw": "{\"v\":1,\"id\":\"b9\",\"type\":\"broker.attach\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\",\"attachNonce\":\"nonce-12345678\",\"apiKey\":\"SECRET_KEY\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "broker-nested-cookie",
+      "raw": "{\"v\":1,\"id\":\"b10\",\"type\":\"broker.cdp.call\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\",\"method\":\"Page.navigate\",\"paramsJson\":\"{}\",\"cookie\":\"SECRET_COOKIE\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "broker-blocked-verdict-ack-rejected",
+      "raw": "{\"v\":1,\"id\":\"b11\",\"type\":\"broker.attach.ack\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\",\"isolationVerdict\":\"blocked\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "broker-empty-cdp-method-rejected",
+      "raw": "{\"v\":1,\"id\":\"b12\",\"type\":\"broker.cdp.call\",\"payload\":{\"targetId\":\"preview-1\",\"sessionHandle\":\"sess-1\",\"method\":\"\",\"paramsJson\":\"{}\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+[test]
+preload = ["./test/setup-dom.ts"]
+coverageThreshold = 0.7
+coverageSkipTestFiles = true

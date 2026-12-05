@@ -1,0 +1,6 @@
+[test]
+preload = ["./packages/ui/test/setup-dom.ts"]
+coverageThreshold = 0.7
+coverageSkipTestFiles = true
+# thin node:fs / process.env shims; replaced process-wide by fake-adapter.test.ts mock.module for the M1 R7 auth-boundary test; all callers take injected seams
+coveragePathIgnorePatterns = ["packages/engine/src/adapters/fs-access.ts", "packages/engine/src/adapters/env-access.ts"]

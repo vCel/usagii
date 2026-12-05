@@ -1,0 +1,826 @@
+import { z } from 'zod';
+import { harnessCliArgsSchema, harnessModelSchema } from './model-controls';
+
+const HARNESS_ID_RE = /^[a-z0-9][a-z0-9._-]{0,47}$/;
+const CUSTOM_HARNESS_ID_RE = /^custom:[a-z0-9][a-z0-9._-]{0,47}$/;
+const ENV_NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const SECRET_ENV_NAME_RE = /(?:key|token|secret|pass|auth|cookie|cred|bearer|session|priv)/i;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export const harnessBlockerCodeSchema = z.enum([
+  'binary_not_found',
+  'version_unsupported',
+  'uncertified_build',
+  'auth_required',
+  'route_undocumented',
+  'custom_invalid',
+]);
+export type HarnessBlockerCode = z.infer<typeof harnessBlockerCodeSchema>;
+
+export const harnessCapabilitiesSchema = z.strictObject({
+  observableTurnEnd: z.boolean(),
+  toolIntents: z.boolean(),
+  enforceableReadOnly: z.boolean(),
+  modelSelection: z.boolean(),
+  systemPrefixControl: z.boolean(),
+  sessionLoad: z.boolean(),
+  images: z.boolean(),
+  usage: z.boolean(),
+  nativeApprovals: z.boolean(),
+  /**
+   * Whether the harness loads session `mcpServers` (ACP `session/new` / `session/load` /
+   * `session/resume`) and exposes their tools to the model. Absent = `true` (every ACP harness
+   * accepts session MCP servers); set `false` only for a harness known to ignore them, so GenUI
+   * `guided-tools` turns degrade to `frontier-spec` instead of advertising unreachable tools.
+   */
+  mcpTools: z.boolean().optional(),
+  /**
+   * The harness's default MCP tool-call timeout in ms, when known to be short (ACP `mcpServers`
+   * cannot set a per-server timeout). Absent = long/unknown (Claude Code resets on progress,
+   * OpenCode 12 h, Gemini 10 min). Below {@link MIN_BLOCKING_MCP_TOOL_TIMEOUT_MS} the blocking
+   * GenUI MCP tools (`ask_user_choice`, `request_user_form`) are not offered; `render_diagram`
+   * still is. Native questions on those harnesses still arrive as form elicitations.
+   */
+  mcpToolTimeoutMs: z.int().positive().max(86_400_000).optional(),
+});
+export type HarnessCapabilities = z.infer<typeof harnessCapabilitiesSchema>;
+
+/**
+ * @primitive harnessSupportsMcpTools
+ * @invariants Pure: `capabilities.mcpTools !== false` (absent defaults to `true` for ACP harnesses).
+ * @consumers `DurableChatService` GenUI tier routing, `packages/engine/test/genui-harness-bridge.test.ts`
+ */
+export function harnessSupportsMcpTools(manifest: {
+  readonly capabilities: Pick<HarnessCapabilities, 'mcpTools'>;
+}): boolean {
+  return manifest.capabilities.mcpTools !== false;
+}
+
+/** Minimum harness MCP tool timeout (10 min) for offering blocking GenUI MCP tools. */
+export const MIN_BLOCKING_MCP_TOOL_TIMEOUT_MS = 600_000;
+
+/**
+ * @primitive harnessAllowsBlockingMcpTools
+ * @invariants Pure: `harnessSupportsMcpTools(manifest)` and `mcpToolTimeoutMs` absent or
+ * `>= MIN_BLOCKING_MCP_TOOL_TIMEOUT_MS`. False => `ask_user_choice` / `request_user_form` are not
+ * offered over MCP (guided-tools degrades to `frontier-spec`); `render_diagram` may still be.
+ * @consumers `DurableChatService` GenUI tier routing, `packages/engine/test/genui-harness-bridge.test.ts`
+ */
+export function harnessAllowsBlockingMcpTools(manifest: {
+  readonly capabilities: Pick<HarnessCapabilities, 'mcpTools' | 'mcpToolTimeoutMs'>;
+}): boolean {
+  const timeout = manifest.capabilities.mcpToolTimeoutMs;
+  return (
+    harnessSupportsMcpTools(manifest) &&
+    (timeout === undefined || timeout >= MIN_BLOCKING_MCP_TOOL_TIMEOUT_MS)
+  );
+}
+
+export const harnessCertificationSchema = z
+  .strictObject({
+    state: z.enum(['available', 'unavailable']),
+    blocker: harnessBlockerCodeSchema.nullable(),
+    verifiedVersion: z.string().min(1).max(64).nullable(),
+    capabilityTestDate: z.string().regex(DATE_RE).nullable(),
+  })
+  .refine(
+    (c) =>
+      c.state === 'available'
+        ? c.blocker === null && c.verifiedVersion !== null && c.capabilityTestDate !== null
+        : c.blocker !== null,
+    {
+      message: 'available harnesses require verifiedVersion, capabilityTestDate, and null blocker',
+    },
+  );
+export type HarnessCertification = z.infer<typeof harnessCertificationSchema>;
+
+export const envAllowlistEntrySchema = z
+  .string()
+  .regex(ENV_NAME_RE)
+  .refine((name) => !SECRET_ENV_NAME_RE.test(name), {
+    message: 'env allowlist must never forward secret or credential variables',
+  });
+
+/** Wire style an endpoint speaks; a harness declares which styles it accepts (D2/D3). */
+export const providerApiStyleSchema = z.enum(['openai', 'anthropic']);
+export type ProviderApiStyle = z.infer<typeof providerApiStyleSchema>;
+
+/**
+ * Declarative recipe for pointing a harness CLI at a user endpoint (D3). Applied only to the
+ * launched process for a turn whose model belongs to the endpoint (D4); it is never merged into
+ * `envAllowlist`, so the secret-name guard on forwarded environment stays intact. Only mappings
+ * verified against the installed CLI or its official docs may be declared.
+ */
+const endpointStyles = z.array(providerApiStyleSchema).min(1).max(2);
+export const customEndpointSchema = z.union([
+  z.strictObject({
+    styles: endpointStyles,
+    env: z.strictObject({
+      baseUrl: z.string().regex(ENV_NAME_RE).optional(),
+      apiKey: z.string().regex(ENV_NAME_RE),
+      model: z.string().regex(ENV_NAME_RE).optional(),
+      clear: z.array(z.string().regex(ENV_NAME_RE)).max(8).optional(),
+    }),
+    /** Extra CLI args; `{baseUrl}` is replaced with the endpoint URL. */
+    args: z
+      .strictObject({
+        baseUrl: z.array(z.string().min(1).max(128)).min(1).max(8).optional(),
+      })
+      .optional(),
+  }),
+  z.strictObject({
+    styles: endpointStyles,
+    configContent: z.strictObject({ kind: z.literal('opencode') }),
+  }),
+]);
+export type CustomEndpointMapping = z.infer<typeof customEndpointSchema>;
+
+export const harnessManifestSchema = z.strictObject({
+  manifestVersion: z.literal(1),
+  harnessId: z.union([z.string().regex(HARNESS_ID_RE), z.string().regex(CUSTOM_HARNESS_ID_RE)]),
+  displayName: z.string().min(1).max(64),
+  vendorDocsUrl: z.string().url(),
+  productIdentity: z.string().min(1).max(128),
+  minimumVersion: z.string().min(1).max(32).nullable(),
+  executableCandidates: z.strictObject({
+    win32: z.array(z.string().min(1).max(256)).min(1).max(8),
+    wsl: z.array(z.string().min(1).max(256)).min(1).max(8),
+  }),
+  acpArgs: z.array(z.string().min(1).max(128)).min(1).max(16),
+  envAllowlist: z.array(envAllowlistEntrySchema).max(16),
+  authOwner: z.literal('officialBinary'),
+  capabilities: harnessCapabilitiesSchema,
+  certification: harnessCertificationSchema,
+  /** Declarative per-turn model/effort/read-only CLI args (Q2). Absent = ignored. */
+  cliArgs: harnessCliArgsSchema.optional(),
+  /** Built-in model catalog shown on this harness's picker tab (Q1). */
+  models: z.array(harnessModelSchema).max(64).optional(),
+  /** How to route this harness through a user endpoint (D3). Absent = not offered. */
+  customEndpoint: customEndpointSchema.optional(),
+  /**
+   * One-shot headless prompt args (e.g. Antigravity `agy -p {prompt}`), used only as a read-only
+   * subagent fallback when the ACP route fails to start. Must contain `{prompt}` exactly once as its
+   * own token. Absent = no headless fallback.
+   */
+  headlessPromptArgs: z
+    .array(z.string().min(1).max(128))
+    .min(1)
+    .max(8)
+    .refine((tokens) => tokens.filter((t) => t === '{prompt}').length === 1, {
+      message: 'headlessPromptArgs must contain the {prompt} token exactly once',
+    })
+    .optional(),
+});
+export type HarnessManifest = z.infer<typeof harnessManifestSchema>;
+
+// User-entered custom harness args may carry absolute script paths; Windows command line caps at 32767.
+const CUSTOM_HARNESS_ARG_MAX = 4096;
+
+export const customAcpHarnessSchema = z.strictObject({
+  harnessId: z.string().regex(CUSTOM_HARNESS_ID_RE),
+  displayName: z.string().min(1).max(64),
+  command: z
+    .string()
+    .min(1)
+    .max(256)
+    .refine((c) => !c.includes('\0') && !/[;&|`$<>]/.test(c), {
+      message: 'custom binary path cannot contain shell metacharacters',
+    }),
+  args: z.array(z.string().min(1).max(CUSTOM_HARNESS_ARG_MAX)).min(1).max(16),
+  envAllowlist: z.array(envAllowlistEntrySchema).max(16),
+});
+export type CustomAcpHarness = z.infer<typeof customAcpHarnessSchema>;
+
+export const approvalDecisionSchema = z.enum(['reject_once', 'allow_once', 'allow_tool_in_thread']);
+export type ApprovalDecision = z.infer<typeof approvalDecisionSchema>;
+
+export const usageProvenanceSchema = z.enum(['reported', 'estimated', 'unavailable']);
+export type UsageProvenance = z.infer<typeof usageProvenanceSchema>;
+
+export const ACP_CERTIFIABLE_HARNESS_IDS: ReadonlySet<string> = new Set([
+  'gemini-cli',
+  'opencode',
+  // Google Antigravity (`agy --acp`): first-class OfficialBinaryRoute; the probe certifies it from
+  // the installed binary's version. Its login stays with the vendor CLI (no OAuth file reads).
+  'antigravity',
+]);
+
+export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'gemini-cli',
+    displayName: 'Gemini CLI',
+    vendorDocsUrl: 'https://github.com/google-gemini/gemini-cli',
+    productIdentity: 'Google Gemini CLI Official Binary (ACP stdio)',
+    minimumVersion: '0.68.0',
+    executableCandidates: {
+      win32: ['gemini.cmd', 'gemini.exe', 'gemini'],
+      wsl: ['gemini'],
+    },
+    acpArgs: ['--acp', '--approval-mode', 'default'],
+    envAllowlist: ['NO_BROWSER'],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: true,
+      toolIntents: true,
+      enforceableReadOnly: false,
+      modelSelection: false,
+      systemPrefixControl: false,
+      sessionLoad: true,
+      images: false,
+      usage: true,
+      nativeApprovals: true,
+      // Gemini CLI default MCP tool timeout 10 min.
+      mcpToolTimeoutMs: 600000,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'uncertified_build',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+    cliArgs: { model: ['--model', '{model}'] },
+    models: [
+      {
+        modelId: 'gemini-2.5-pro',
+        displayName: 'Gemini 2.5 Pro',
+        provider: 'Google',
+        contextWindow: '1M',
+        default: true,
+      },
+      {
+        modelId: 'gemini-2.5-flash',
+        displayName: 'Gemini 2.5 Flash',
+        provider: 'Google',
+        contextWindow: '1M',
+        tag: 'fast',
+      },
+    ],
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'opencode',
+    displayName: 'OpenCode',
+    vendorDocsUrl: 'https://opencode.ai/docs',
+    productIdentity: 'OpenCode Official CLI (ACP stdio)',
+    minimumVersion: '2.0.0',
+    executableCandidates: {
+      win32: ['opencode.exe', 'opencode'],
+      wsl: ['opencode'],
+    },
+    acpArgs: ['acp'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: true,
+      toolIntents: true,
+      enforceableReadOnly: true,
+      modelSelection: false,
+      systemPrefixControl: false,
+      sessionLoad: true,
+      images: false,
+      usage: true,
+      nativeApprovals: true,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'uncertified_build',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+    // OpenCode 2.3.2 ACP verified with https://opencode.ai/docs/providers/.
+    customEndpoint: {
+      styles: ['openai', 'anthropic'],
+      configContent: { kind: 'opencode' },
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'claude-code',
+    displayName: 'Claude Code',
+    vendorDocsUrl: 'https://docs.anthropic.com/en/docs/claude-code',
+    productIdentity: 'Anthropic Claude Code Official CLI',
+    minimumVersion: '1.0.0',
+    executableCandidates: {
+      win32: ['claude.cmd', 'claude.exe', 'claude'],
+      wsl: ['claude'],
+    },
+    acpArgs: ['-p', '--output-format', 'stream-json'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: true,
+      toolIntents: true,
+      enforceableReadOnly: true,
+      modelSelection: true,
+      systemPrefixControl: false,
+      sessionLoad: true,
+      images: false,
+      usage: true,
+      nativeApprovals: true,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+    cliArgs: {
+      model: ['--model', '{model}'],
+      readOnly: ['--permission-mode', 'plan'],
+    },
+    // Verified: Claude Code 2.1.323 + https://code.claude.com/docs/en/env-vars (2026-11-24).
+    customEndpoint: {
+      styles: ['anthropic'],
+      env: {
+        baseUrl: 'ANTHROPIC_BASE_URL',
+        apiKey: 'ANTHROPIC_AUTH_TOKEN',
+        model: 'ANTHROPIC_MODEL',
+        clear: ['ANTHROPIC_API_KEY'],
+      },
+    },
+    models: [
+      {
+        modelId: 'opus',
+        displayName: 'Claude Opus',
+        provider: 'Anthropic',
+        contextWindow: '200K',
+      },
+      {
+        modelId: 'sonnet',
+        displayName: 'Claude Sonnet',
+        provider: 'Anthropic',
+        contextWindow: '200K',
+        default: true,
+      },
+      {
+        modelId: 'haiku',
+        displayName: 'Claude Haiku',
+        provider: 'Anthropic',
+        contextWindow: '200K',
+        tag: 'fast',
+      },
+    ],
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'codex',
+    displayName: 'OpenAI Codex',
+    vendorDocsUrl: 'https://developers.openai.com/codex/cli',
+    productIdentity: 'OpenAI Codex Official CLI',
+    minimumVersion: '0.1.0',
+    executableCandidates: {
+      win32: ['codex.cmd', 'codex.exe', 'codex'],
+      wsl: ['codex'],
+    },
+    acpArgs: ['exec', '--json'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: true,
+      toolIntents: true,
+      enforceableReadOnly: true,
+      modelSelection: true,
+      systemPrefixControl: false,
+      sessionLoad: true,
+      images: false,
+      usage: true,
+      nativeApprovals: true,
+      // Codex default MCP tool timeout is 60 s: no blocking GenUI MCP tools (native questions arrive as form elicitations).
+      mcpToolTimeoutMs: 60000,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+    cliArgs: {
+      model: ['--model', '{model}'],
+      effort: {
+        low: ['-c', 'model_reasoning_effort=low'],
+        medium: ['-c', 'model_reasoning_effort=medium'],
+        high: ['-c', 'model_reasoning_effort=high'],
+      },
+      readOnly: ['--sandbox', 'read-only'],
+    },
+    // Documented (not CLI-verified; codex is not installed here): the built-in `openai` provider
+    // reads OPENAI_API_KEY and its base URL is overridden by the `openai_base_url` config key,
+    // settable per run with `-c`. The model goes through the existing `--model` cliArg.
+    customEndpoint: {
+      styles: ['openai'],
+      env: { apiKey: 'OPENAI_API_KEY' },
+      args: { baseUrl: ['-c', 'openai_base_url="{baseUrl}"'] },
+    },
+    models: [
+      {
+        modelId: 'gpt-5-codex',
+        displayName: 'GPT-5 Codex',
+        provider: 'OpenAI',
+        contextWindow: '400K',
+        default: true,
+      },
+      {
+        modelId: 'gpt-5',
+        displayName: 'GPT-5',
+        provider: 'OpenAI',
+        contextWindow: '400K',
+      },
+    ],
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'pi',
+    displayName: 'Pi Coding Agent',
+    vendorDocsUrl: 'https://github.com/mariozechner/pi-coding-agent',
+    productIdentity: 'Pi Coding Agent Official CLI (RPC)',
+    minimumVersion: '0.1.0',
+    executableCandidates: {
+      win32: ['pi.cmd', 'pi.exe', 'pi'],
+      wsl: ['pi'],
+    },
+    acpArgs: ['--mode', 'rpc'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: true,
+      toolIntents: true,
+      enforceableReadOnly: false,
+      modelSelection: true,
+      systemPrefixControl: false,
+      sessionLoad: true,
+      images: false,
+      usage: true,
+      nativeApprovals: true,
+      // pi-acp accepts session mcpServers but ignores them: no GenUI MCP tools.
+      mcpTools: false,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'oh-my-pi',
+    displayName: 'oh-my-pi',
+    vendorDocsUrl: 'https://github.com/can1357/oh-my-pi',
+    productIdentity: 'oh-my-pi Official Build',
+    minimumVersion: '0.1.0',
+    executableCandidates: {
+      win32: ['omp.cmd', 'omp.exe', 'omp'],
+      wsl: ['omp'],
+    },
+    acpArgs: ['--mode', 'rpc'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: true,
+      toolIntents: true,
+      enforceableReadOnly: false,
+      modelSelection: true,
+      systemPrefixControl: false,
+      sessionLoad: false,
+      images: false,
+      usage: true,
+      nativeApprovals: false,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'hermes',
+    displayName: 'Nous Hermes Agent',
+    vendorDocsUrl: 'https://hermes-agent.nousresearch.com',
+    productIdentity: 'Nous Hermes Agent Official CLI',
+    minimumVersion: '0.1.0',
+    executableCandidates: {
+      win32: ['hermes.exe', 'hermes'],
+      wsl: ['hermes'],
+    },
+    acpArgs: ['chat'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: true,
+      toolIntents: true,
+      enforceableReadOnly: false,
+      modelSelection: true,
+      systemPrefixControl: false,
+      sessionLoad: false,
+      images: false,
+      usage: false,
+      nativeApprovals: false,
+      // Hermes MCP tool timeout 300 s: no blocking GenUI MCP tools.
+      mcpToolTimeoutMs: 300000,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'antigravity',
+    displayName: 'Google Antigravity',
+    vendorDocsUrl: 'https://antigravity.google',
+    productIdentity: 'Google Antigravity Official Binary',
+    minimumVersion: '1.0.0',
+    executableCandidates: {
+      win32: ['agy.cmd', 'agy.exe', 'antigravity'],
+      wsl: ['agy', 'antigravity'],
+    },
+    acpArgs: ['--acp'],
+    headlessPromptArgs: ['-p', '{prompt}'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: true,
+      toolIntents: true,
+      enforceableReadOnly: true,
+      modelSelection: false,
+      systemPrefixControl: false,
+      sessionLoad: true,
+      images: false,
+      usage: true,
+      nativeApprovals: true,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'uncertified_build',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'command-code',
+    displayName: 'CommandCode',
+    vendorDocsUrl: 'https://commandcode.ai/docs',
+    productIdentity: 'CommandCode Official CLI',
+    minimumVersion: '0.1.0',
+    executableCandidates: {
+      win32: ['command-code.cmd', 'command-code.exe', 'command-code'],
+      wsl: ['command-code'],
+    },
+    acpArgs: ['--json'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: false,
+      toolIntents: false,
+      enforceableReadOnly: false,
+      modelSelection: false,
+      systemPrefixControl: false,
+      sessionLoad: false,
+      images: false,
+      usage: false,
+      nativeApprovals: false,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'cursor-agent',
+    displayName: 'Cursor Agent',
+    vendorDocsUrl: 'https://docs.cursor.com/cli',
+    productIdentity: 'Cursor Agent Official CLI',
+    minimumVersion: '0.1.0',
+    executableCandidates: {
+      win32: ['cursor-agent.cmd', 'cursor-agent.exe', 'agent.exe'],
+      wsl: ['cursor-agent', 'agent'],
+    },
+    acpArgs: ['--print', '--output-format', 'stream-json'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: true,
+      toolIntents: true,
+      enforceableReadOnly: false,
+      modelSelection: true,
+      systemPrefixControl: false,
+      sessionLoad: true,
+      images: false,
+      usage: false,
+      nativeApprovals: true,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'copilot-cli',
+    displayName: 'GitHub Copilot CLI',
+    vendorDocsUrl: 'https://docs.github.com/en/copilot/how-tos/copilot-cli',
+    productIdentity: 'GitHub Copilot Official CLI',
+    minimumVersion: '0.1.0',
+    executableCandidates: {
+      win32: ['copilot.exe', 'copilot.cmd', 'copilot'],
+      wsl: ['copilot'],
+    },
+    acpArgs: ['--acp'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: false,
+      toolIntents: false,
+      enforceableReadOnly: false,
+      modelSelection: false,
+      systemPrefixControl: false,
+      sessionLoad: false,
+      images: false,
+      usage: false,
+      nativeApprovals: false,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'grok-build',
+    displayName: 'xAI Grok Build',
+    vendorDocsUrl: 'https://docs.x.ai',
+    productIdentity: 'xAI Grok Official CLI',
+    minimumVersion: '0.1.0',
+    executableCandidates: {
+      win32: ['grok.exe', 'grok'],
+      wsl: ['grok'],
+    },
+    acpArgs: ['build'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: false,
+      toolIntents: false,
+      enforceableReadOnly: false,
+      modelSelection: false,
+      systemPrefixControl: false,
+      sessionLoad: false,
+      images: false,
+      usage: false,
+      nativeApprovals: false,
+      // Grok Build MCP tool timeout 60 s: no blocking GenUI MCP tools.
+      mcpToolTimeoutMs: 60000,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'kimi-code',
+    displayName: 'Kimi Code',
+    vendorDocsUrl: 'https://kimi.moonshot.cn/docs',
+    productIdentity: 'Kimi Code Official CLI',
+    minimumVersion: '0.1.0',
+    executableCandidates: {
+      win32: ['kimi.exe', 'kimi'],
+      wsl: ['kimi'],
+    },
+    acpArgs: ['--acp'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: false,
+      toolIntents: false,
+      enforceableReadOnly: false,
+      modelSelection: false,
+      systemPrefixControl: false,
+      sessionLoad: false,
+      images: false,
+      usage: false,
+      nativeApprovals: false,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'qwen-code',
+    displayName: 'Qwen Code',
+    vendorDocsUrl: 'https://github.com/QwenLM/qwen-code',
+    productIdentity: 'Qwen Code Official CLI',
+    minimumVersion: '0.1.0',
+    executableCandidates: {
+      win32: ['qwen.cmd', 'qwen.exe', 'qwen'],
+      wsl: ['qwen'],
+    },
+    acpArgs: ['--acp'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: false,
+      toolIntents: false,
+      enforceableReadOnly: false,
+      modelSelection: false,
+      systemPrefixControl: false,
+      sessionLoad: false,
+      images: false,
+      usage: false,
+      nativeApprovals: false,
+      // Qwen Code MCP tool timeout 10 min (unverified; Gemini CLI lineage).
+      mcpToolTimeoutMs: 600000,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'goose',
+    displayName: 'Goose',
+    vendorDocsUrl: 'https://block.github.io/goose',
+    productIdentity: 'Block Goose Official CLI',
+    minimumVersion: '1.0.0',
+    executableCandidates: {
+      win32: ['goose.exe', 'goose'],
+      wsl: ['goose'],
+    },
+    acpArgs: ['session', '--with-builtin', 'developer'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: true,
+      toolIntents: true,
+      enforceableReadOnly: false,
+      modelSelection: true,
+      systemPrefixControl: false,
+      sessionLoad: true,
+      images: false,
+      usage: false,
+      nativeApprovals: true,
+      // Goose default MCP tool timeout is 300 s: no blocking GenUI MCP tools (elicitations still work).
+      mcpToolTimeoutMs: 300000,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+  harnessManifestSchema.parse({
+    manifestVersion: 1,
+    harnessId: 'aider',
+    displayName: 'Aider',
+    vendorDocsUrl: 'https://aider.chat/docs',
+    productIdentity: 'Aider Official CLI',
+    minimumVersion: '0.80.0',
+    executableCandidates: {
+      win32: ['aider.exe', 'aider'],
+      wsl: ['aider'],
+    },
+    acpArgs: ['--yes-always', '--no-auto-commits'],
+    envAllowlist: [],
+    authOwner: 'officialBinary',
+    capabilities: {
+      observableTurnEnd: true,
+      toolIntents: false,
+      enforceableReadOnly: false,
+      modelSelection: true,
+      systemPrefixControl: false,
+      sessionLoad: false,
+      images: false,
+      usage: true,
+      nativeApprovals: false,
+    },
+    certification: {
+      state: 'unavailable',
+      blocker: 'route_undocumented',
+      verifiedVersion: null,
+      capabilityTestDate: null,
+    },
+  }),
+];

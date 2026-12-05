@@ -1,0 +1,6 @@
+{
+  // Intentionally malformed JSONC fixture
+  "name": "Malformed Theme",
+  "colors": {
+    "editor.background" "#1e1e1e"
+  }

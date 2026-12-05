@@ -1,0 +1,94 @@
+import { createSignal, createUniqueId, type JSX, Show } from 'solid-js';
+import { ChevronRight } from '../icon';
+
+/** Props for {@link CollapsibleCard}. */
+export interface CollapsibleCardProps {
+  readonly id?: string;
+  readonly title: JSX.Element;
+  readonly subtitle?: JSX.Element;
+  readonly icon?: JSX.Element;
+  readonly statusBadge?: JSX.Element;
+  readonly actions?: JSX.Element;
+  readonly open?: boolean;
+  readonly defaultOpen?: boolean;
+  readonly onOpenChange?: (open: boolean) => void;
+  readonly children: JSX.Element;
+}
+
+/**
+ * @primitive CollapsibleCard
+ * @invariants
+ * - Uses the shared CSS grid accordion; the body stays mounted and is inert while closed.
+ * - The header trigger exposes `aria-expanded` and `aria-controls`, with optional status and action slots.
+ * @consumers `<InlineBlockHost />`, Reasoning Pill, Subagent Card, Inline Diff Card, Approval Gate, JIT Tool Install
+ */
+export function CollapsibleCard(props: CollapsibleCardProps): JSX.Element {
+  const bodyId = createUniqueId();
+  const headingId = createUniqueId();
+  const [uncontrolledOpen, setUncontrolledOpen] = createSignal(props.defaultOpen ?? true);
+  const isControlled = (): boolean => props.open !== undefined;
+  const isOpen = (): boolean => (isControlled() ? Boolean(props.open) : uncontrolledOpen());
+
+  const toggle = (): void => {
+    const next = !isOpen();
+    if (!isControlled()) {
+      setUncontrolledOpen(next);
+    }
+    props.onOpenChange?.(next);
+  };
+
+  return (
+    <section
+      id={props.id}
+      aria-labelledby={headingId}
+      data-collapsible-card="true"
+      data-open={isOpen() ? 'true' : 'false'}
+      class="rounded-field border border-solid border-border-subtle bg-bg-elevated overflow-hidden font-ui"
+    >
+      <div class="flex items-center justify-between gap-2 px-3 py-2">
+        <button
+          type="button"
+          aria-expanded={isOpen() ? 'true' : 'false'}
+          aria-controls={bodyId}
+          onClick={toggle}
+          class="flex-1 min-w-0 flex items-center gap-2 border-0 bg-transparent text-left text-fg-primary cursor-pointer rounded-control focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring"
+        >
+          <ChevronRight
+            class="w-4 h-4 stroke-icon shrink-0 text-fg-muted ura-chevron"
+            style={{ '--ura-chevron-open-angle': '90deg' }}
+            data-open={isOpen() ? 'true' : 'false'}
+            aria-hidden="true"
+          />
+          <Show when={props.icon}>{(icon) => <span class="shrink-0">{icon()}</span>}</Show>
+          <span class="min-w-0 flex-1 flex items-center gap-2">
+            <span id={headingId} class="text-caption font-heading text-fg-primary truncate">
+              {props.title}
+            </span>
+            <Show when={props.subtitle}>
+              {(subtitle) => (
+                <span class="text-caption font-code text-fg-muted truncate">{subtitle()}</span>
+              )}
+            </Show>
+          </span>
+        </button>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <Show when={props.statusBadge}>{(badge) => badge()}</Show>
+          <Show when={props.actions}>{(actions) => actions()}</Show>
+        </div>
+      </div>
+
+      <div
+        id={bodyId}
+        class="ura-accordion"
+        data-open={isOpen() ? 'true' : 'false'}
+        aria-hidden={isOpen() ? undefined : 'true'}
+        inert={!isOpen()}
+      >
+        <div>
+          <div class="px-3 pb-3 pt-1 ura-divider-t">{props.children}</div>
+        </div>
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,797 @@
+import type { Database } from 'bun:sqlite';
+import type { PermissionLevel, ReasoningEffort } from '@usagii/shared';
+import { DbError } from './errors';
+import { isCanonicalCursor, SqliteEventJournal } from './event-journal';
+import { detectAutoPin, estimateEventTokens, hasEventMetadataColumns } from './event-metadata';
+
+/**
+ * Durable turn store (S2.15). All state changes are appended as strict,
+ * canonical lifecycle events into the existing append-only event_log with one
+ * command receipt per checked command, and mirrored into the v4 projections
+ * inside the same transaction. The Phase 1 batch validator is untouched.
+ */
+
+export interface Page<T> {
+  rows: readonly T[];
+  nextAfterSeq: string | null;
+}
+export interface CommentRow {
+  seq: string;
+  eventId: string;
+  threadId: string;
+  turnId: string | null;
+  actorId: string;
+  presetId: 'builder' | 'reviewer';
+  presetVersion: 1;
+  kind: string;
+  payload: Record<string, unknown>;
+}
+export interface Receipt {
+  firstSeq: string;
+  lastSeq: string;
+  revision: number;
+}
+
+export interface TurnStorePort {
+  createThread(input: {
+    principalId: string;
+    title: string;
+    commandId: string;
+  }): Promise<{ threadId: string; receipt: Receipt }>;
+  openThread(input: {
+    principalId: string;
+    threadId: string;
+    afterSeq: string | null;
+    limit: number;
+  }): Promise<Page<CommentRow>>;
+  startTurn(input: {
+    principalId: string;
+    threadId: string;
+    commandId: string;
+    prompt: string;
+    presetId: 'builder' | 'reviewer';
+    route: 'fake' | 'openrouter' | 'acp';
+    harnessId?: string | null;
+    retryOf?: string | null;
+    modelId?: string | null;
+    activeSkillPaths?: readonly string[];
+    providerId?: string | null;
+    effort?: ReasoningEffort | null;
+    permission?: PermissionLevel | null;
+  }): Promise<{ turnId: string; receipt: Receipt }>;
+  appendText(input: {
+    principalId: string;
+    threadId: string;
+    turnId: string;
+    commandId: string;
+    startByte: number;
+    text: string;
+  }): Promise<Receipt>;
+  toggleChecklist(input: {
+    principalId: string;
+    threadId: string;
+    turnId: string;
+    commandId: string;
+    itemId: string;
+    expectedRevision: number;
+    checked: boolean;
+  }): Promise<
+    { stale: false; receipt: Receipt } | { stale: true; currentRevision: number; checked: boolean }
+  >;
+  finishTurn(input: {
+    principalId: string;
+    threadId: string;
+    turnId: string;
+    commandId: string;
+    status: 'completed' | 'stopped';
+    needsReview: boolean;
+    reason: 'completed' | 'requested' | 'interrupted' | 'adapter_failed';
+    usage: { inputCount: number; outputCount: number } | null;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+  }): Promise<Receipt>;
+  rebuild(principalId: string): Promise<void>;
+  recoverOpenTurns(principalId: string): Promise<number>;
+}
+
+export interface TurnStoreInjection {
+  failAfterWrite?: boolean;
+}
+
+const INTERNAL_PREFIX = 'internal:';
+
+function notFound(): DbError {
+  return new DbError('not_found', 'resource not found');
+}
+function conflict(): DbError {
+  return new DbError('journal_conflict', 'journal conflict');
+}
+function invalid(): DbError {
+  return new DbError('invalid_event', 'invalid event');
+}
+function failed(): DbError {
+  return new DbError('worker_failed', 'turn store operation failed');
+}
+
+async function digest(parts: readonly unknown[]): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(parts));
+  const out = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(out), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function uuid(input: string): string {
+  // Deterministic lowercase UUID v4 from a stable input (no randomness on replay).
+  const hex = digestValue(input);
+  const variant = '89ab'[Number.parseInt(hex[18] ?? '8', 16) % 4] ?? '8';
+  return (
+    `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-` +
+    `${variant}${hex.slice(19, 22)}-${hex.slice(22, 34)}`
+  );
+}
+
+function utf8Length(s: string): number {
+  return new TextEncoder().encode(s).length;
+}
+
+export function createTurnStore(
+  db: Database,
+  now: () => number,
+  inject: TurnStoreInjection = {},
+): TurnStorePort {
+  const journal = new SqliteEventJournal(db, now);
+
+  const getReceipt = db.query<
+    { requestDigest: string; firstSeq: string; lastSeq: string },
+    [string, string]
+  >(
+    `SELECT request_digest AS requestDigest, CAST(first_seq AS TEXT) AS firstSeq,
+            CAST(last_seq AS TEXT) AS lastSeq
+       FROM command_receipt WHERE principal_id = ?1 AND cmd_id = ?2`,
+  );
+
+  function revisionFor(principal: string, commandId: string): number {
+    const row = db
+      .query<{ revision: number }, [string, string]>(
+        `SELECT c.revision AS revision FROM command_receipt r
+           JOIN event_log e ON e.seq = r.first_seq
+           JOIN checklist_item c ON c.thread_id = e.thread_id AND c.turn_id = e.turn_id
+          WHERE r.principal_id = ?1 AND r.cmd_id = ?2 LIMIT 1`,
+      )
+      .get(principal, commandId);
+    return row?.revision ?? 1;
+  }
+
+  function storedReceipt(principal: string, commandId: string): Receipt | undefined {
+    const row = getReceipt.get(principal, commandId);
+    if (!row) return undefined;
+    return {
+      firstSeq: row.firstSeq,
+      lastSeq: row.lastSeq,
+      revision: revisionFor(principal, commandId),
+    };
+  }
+
+  function storedDigest(principal: string, commandId: string): string | undefined {
+    return getReceipt.get(principal, commandId)?.requestDigest;
+  }
+
+  interface BroadRow {
+    seq: string;
+    eventId: string;
+    threadId: string;
+    turnId: string | null;
+    kind: string;
+    payload: Record<string, unknown>;
+  }
+
+  function allEvents(threadId: string): BroadRow[] {
+    return journal.readPage(threadId, null, 128) as unknown as BroadRow[];
+  }
+
+  function currentByteEnd(threadId: string, turnId: string): number {
+    let end = 0;
+    for (const row of allEvents(threadId)) {
+      if (row.turnId !== turnId || row.kind !== 'text.range') continue;
+      const p = row.payload as { startByte?: unknown; text?: unknown };
+      if (typeof p.startByte === 'number' && typeof p.text === 'string') {
+        end = Math.max(end, p.startByte + utf8Length(p.text));
+      }
+    }
+    return end;
+  }
+
+  function itemRevision(threadId: string, turnId: string, itemId: string): number {
+    let revision = 0;
+    for (const row of allEvents(threadId)) {
+      if (row.turnId !== turnId || row.kind !== 'checklist.changed') continue;
+      const p = row.payload as { itemId?: unknown; resultingRevision?: unknown };
+      if (p.itemId === itemId && typeof p.resultingRevision === 'number') {
+        revision = p.resultingRevision;
+      }
+    }
+    return revision;
+  }
+
+  function itemChecked(threadId: string, turnId: string, itemId: string): boolean {
+    let checked = false;
+    for (const row of allEvents(threadId)) {
+      if (row.turnId !== turnId || row.kind !== 'checklist.changed') continue;
+      const p = row.payload as { itemId?: unknown; checked?: unknown };
+      if (p.itemId === itemId) checked = p.checked === true;
+    }
+    return checked;
+  }
+
+  function openTurns(threadId: string): string[] {
+    const started: string[] = [];
+    const ended = new Set<string>();
+    for (const row of allEvents(threadId)) {
+      if (row.turnId === null) continue;
+      if (row.kind === 'turn.started') started.push(row.turnId);
+      if (row.kind === 'turn.ended') ended.add(row.turnId);
+    }
+    return started.filter((t) => !ended.has(t));
+  }
+
+  function assertOwner(principal: string, threadId: string): void {
+    if (principal.includes(':') || principal.length > 64 || principal.length === 0) {
+      throw invalid();
+    }
+    const row = db
+      .query<{ owner_id: string }, [string]>('SELECT owner_id FROM thread WHERE thread_id = ?1')
+      .get(threadId);
+    if (row && row.owner_id !== principal) throw notFound();
+  }
+
+  function applyProjection(
+    principal: string,
+    threadId: string,
+    title: string | undefined,
+    turnId: string | null,
+    kind: string,
+    payload: Record<string, unknown>,
+  ): void {
+    if (kind === 'thread.created') {
+      db.run(
+        `INSERT OR IGNORE INTO thread (thread_id, owner_id, title, revision, updated_at, project)
+         VALUES (?1, ?2, ?3, 1, ?4, 'default')`,
+        [threadId, principal, title ?? '', now()],
+      );
+    } else if (kind === 'turn.started') {
+      const exists = db
+        .query<{ n: number }, [string]>('SELECT count(*) AS n FROM turn WHERE turn_id = ?1')
+        .get(turnId ?? '');
+      if (exists && exists.n > 0) return;
+      const ordinalRow = db
+        .query<{ n: number }, [string]>(
+          'SELECT COALESCE(MAX(ordinal), 0) + 1 AS n FROM turn WHERE thread_id = ?1',
+        )
+        .get(threadId);
+      const ordinal = ordinalRow?.n ?? 1;
+      db.run(
+        `INSERT OR IGNORE INTO turn
+           (turn_id, thread_id, ordinal, status, needs_review, committed_byte_end)
+         VALUES (?1, ?2, ?3, 'open', 0, 0)`,
+        [turnId, threadId, ordinal],
+      );
+      db.run('UPDATE thread SET revision = revision + 1, updated_at = ?2 WHERE thread_id = ?1', [
+        threadId,
+        now(),
+      ]);
+    } else if (kind === 'text.range') {
+      if (turnId !== null) {
+        const end = (payload.startByte as number) + utf8Length(payload.text as string);
+        db.run(
+          'UPDATE turn SET committed_byte_end = MAX(committed_byte_end, ?2) WHERE turn_id = ?1',
+          [turnId, end],
+        );
+      }
+    } else if (kind === 'checklist.changed') {
+      if (turnId !== null) {
+        const itemId = payload.itemId as string;
+        db.run(
+          `INSERT INTO checklist_item (thread_id, turn_id, item_id, checked, revision)
+           VALUES (?1, ?2, ?3, ?4, ?5)
+           ON CONFLICT(thread_id, turn_id, item_id) DO UPDATE SET
+             checked = excluded.checked, revision = excluded.revision`,
+          [threadId, turnId, itemId, payload.checked ? 1 : 0, Number(payload.resultingRevision)],
+        );
+      }
+    } else if (kind === 'turn.ended') {
+      if (turnId !== null) {
+        db.run(
+          `UPDATE turn SET status = ?2, needs_review = ?3
+            WHERE turn_id = ?1 AND status = 'open'`,
+          [turnId, String(payload.status), payload.needsReview ? 1 : 0],
+        );
+      }
+    }
+  }
+
+  interface Entry {
+    kind: string;
+    turnId: string | null;
+    payload: Record<string, unknown>;
+  }
+
+  async function append(
+    principal: string,
+    commandId: string,
+    threadId: string,
+    preset: { id: 'builder' | 'reviewer'; version: 1 },
+    entries: readonly Entry[],
+    title?: string,
+    failAfterWrite = false,
+  ): Promise<Receipt> {
+    if (commandId.startsWith(INTERNAL_PREFIX) || commandId.length === 0 || commandId.length > 64) {
+      throw invalid();
+    }
+    const digestValue = await digest(['m2-durable-v1', principal, commandId, threadId, entries]);
+    const existingDigest = storedDigest(principal, commandId);
+    if (existingDigest !== undefined) {
+      if (existingDigest !== digestValue) throw conflict();
+      return storedReceipt(principal, commandId) as Receipt;
+    }
+    const createdAt = now();
+    if (!Number.isSafeInteger(createdAt)) throw failed();
+
+    const result = db
+      .transaction((): Receipt => {
+        let firstSeq: string | undefined;
+        let lastSeq: string | undefined;
+        let revision = 1;
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (!entry) throw invalid();
+          const eventId = `e-${digestValue.slice(0, 16)}-${i}`;
+          const idempotencyKey = `k-${digestValue.slice(0, 16)}-${i}`;
+          const payloadJson = JSON.stringify(entry.payload);
+          const hasMeta = hasEventMetadataColumns(db);
+          let inserted: { seq: string } | null;
+          if (hasMeta) {
+            const tokenInfo = estimateEventTokens(entry.payload);
+            const pinTag = detectAutoPin({
+              kind: entry.kind,
+              presetId: preset.id,
+              payload: entry.payload,
+            });
+            inserted = db
+              .query<
+                { seq: string },
+                [
+                  string,
+                  string,
+                  string | null,
+                  string,
+                  string,
+                  string,
+                  string,
+                  number,
+                  string,
+                  number,
+                  number,
+                  number,
+                  number,
+                  string | null,
+                ]
+              >(
+                `INSERT INTO event_log (
+                 event_id, thread_id, turn_id, thread_rev, kind, payload_v, payload_json,
+                 actor_id, preset_id, preset_version, idempotency_key, created_at,
+                 token_count, is_estimated, is_pinned, pin_kind
+               )
+               SELECT ?1, ?2, ?3, (SELECT COALESCE(MAX(thread_rev), 0) + 1 FROM event_log WHERE thread_id = ?2),
+                 ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14
+               RETURNING CAST(seq AS TEXT) AS seq`,
+              )
+              .get(
+                eventId,
+                threadId,
+                entry.turnId,
+                entry.kind,
+                payloadJson,
+                principal,
+                preset.id,
+                preset.version,
+                idempotencyKey,
+                createdAt,
+                tokenInfo.tokenCount,
+                tokenInfo.isEstimated ? 1 : 0,
+                pinTag.isPinned,
+                pinTag.pinKind,
+              );
+          } else {
+            inserted = db
+              .query<
+                { seq: string },
+                [
+                  string,
+                  string,
+                  string | null,
+                  string,
+                  string,
+                  string,
+                  string,
+                  number,
+                  string,
+                  number,
+                ]
+              >(
+                `INSERT INTO event_log (
+                 event_id, thread_id, turn_id, thread_rev, kind, payload_v, payload_json,
+                 actor_id, preset_id, preset_version, idempotency_key, created_at
+               )
+               SELECT ?1, ?2, ?3, (SELECT COALESCE(MAX(thread_rev), 0) + 1 FROM event_log WHERE thread_id = ?2),
+                 ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10
+               RETURNING CAST(seq AS TEXT) AS seq`,
+              )
+              .get(
+                eventId,
+                threadId,
+                entry.turnId,
+                entry.kind,
+                payloadJson,
+                principal,
+                preset.id,
+                preset.version,
+                idempotencyKey,
+                createdAt,
+              );
+          }
+          if (!inserted) throw failed();
+          firstSeq ??= inserted.seq;
+          lastSeq = inserted.seq;
+          if (entry.kind === 'checklist.changed')
+            revision = entry.payload.resultingRevision as number;
+          applyProjection(principal, threadId, title, entry.turnId, entry.kind, entry.payload);
+        }
+        if (firstSeq === undefined || lastSeq === undefined) throw failed();
+        if (failAfterWrite) throw failed();
+        db.run(
+          `INSERT INTO command_receipt (principal_id, cmd_id, request_digest, first_seq, last_seq)
+         VALUES (?1, ?2, ?3, CAST(?4 AS INTEGER), CAST(?5 AS INTEGER))`,
+          [principal, commandId, digestValue, firstSeq, lastSeq],
+        );
+        return { firstSeq, lastSeq, revision };
+      })
+      .immediate();
+    return result;
+  }
+
+  return {
+    async createThread({ principalId, title, commandId }) {
+      if (
+        typeof title !== 'string' ||
+        utf8Length(title) < 1 ||
+        utf8Length(title) > 256 ||
+        !title.trim()
+      ) {
+        throw invalid();
+      }
+      const threadId = uuid(`thread:${principalId}:${commandId}`);
+      const receipt = await append(
+        principalId,
+        commandId,
+        threadId,
+        { id: 'builder', version: 1 },
+        [{ kind: 'thread.created', turnId: null, payload: { title } }],
+        title,
+      );
+      return { threadId, receipt };
+    },
+
+    async openThread({ principalId, threadId, afterSeq, limit }) {
+      assertOwner(principalId, threadId);
+      if (afterSeq !== null && !isCanonicalCursor(afterSeq)) throw invalid();
+      if (!Number.isInteger(limit) || limit < 1 || limit > 128) throw invalid();
+      const rows = journal.readPage(threadId, afterSeq, limit) as unknown as CommentRow[];
+      return {
+        rows,
+        nextAfterSeq: rows.length === limit ? (rows[rows.length - 1]?.seq ?? null) : null,
+      };
+    },
+
+    async startTurn({
+      principalId,
+      threadId,
+      commandId,
+      prompt,
+      presetId,
+      route,
+      harnessId,
+      retryOf,
+      modelId,
+      activeSkillPaths,
+      providerId,
+      effort,
+      permission,
+    }) {
+      assertOwner(principalId, threadId);
+      if (
+        typeof prompt !== 'string' ||
+        utf8Length(prompt) < 1 ||
+        utf8Length(prompt) > 16_384 ||
+        !prompt.trim()
+      ) {
+        throw invalid();
+      }
+      if (commandId.startsWith(INTERNAL_PREFIX)) throw invalid();
+      if (storedReceipt(principalId, commandId)) {
+        const r = storedReceipt(principalId, commandId);
+        if (r) return { turnId: uuid(`turn:${principalId}:${commandId}`), receipt: r };
+      }
+      const turnId = uuid(`turn:${principalId}:${commandId}`);
+      const entries: Entry[] = [];
+      for (const open of openTurns(threadId)) {
+        entries.push({
+          kind: 'turn.ended',
+          turnId: open,
+          payload: {
+            status: 'stopped',
+            needsReview: true,
+            reason: 'interrupted',
+            usage: null,
+          },
+        });
+      }
+      entries.push({
+        kind: 'turn.started',
+        turnId,
+        payload: {
+          prompt,
+          retryOf: retryOf ?? null,
+          agent: {
+            instructions:
+              presetId === 'builder'
+                ? 'Answer as Builder. Provide practical implementation guidance in chat only.'
+                : 'Answer as Reviewer. Review for defects and risks in chat only.',
+            instructionsSha256: await digest([presetId]),
+            mode: presetId === 'builder' ? 'build' : 'review',
+            route,
+            model:
+              modelId ??
+              (route === 'openrouter'
+                ? 'openai/gpt-4.1-mini'
+                : route === 'acp'
+                  ? (harnessId ?? 'acp')
+                  : 'fake-v1'),
+            ...(modelId ? { modelId } : {}),
+            ...(activeSkillPaths?.length ? { activeSkillPaths } : {}),
+            ...(providerId ? { providerId } : {}),
+            ...(effort ? { effort } : {}),
+            ...(permission ? { permission } : {}),
+            ...(harnessId ? { harnessId } : {}),
+            permissions: route === 'acp' ? 'acp-broker' : 'chat-only',
+            maxSteps: 1,
+            tools: [],
+            delegation: [],
+          },
+        },
+      });
+      const receipt = await append(
+        principalId,
+        commandId,
+        threadId,
+        { id: presetId, version: 1 },
+        entries,
+      );
+      return { turnId, receipt };
+    },
+
+    async appendText({ principalId, threadId, turnId, commandId, startByte, text }) {
+      assertOwner(principalId, threadId);
+      if (
+        !Number.isSafeInteger(startByte) ||
+        startByte < 0 ||
+        typeof text !== 'string' ||
+        utf8Length(text) < 1
+      ) {
+        throw invalid();
+      }
+      if (storedReceipt(principalId, commandId)) {
+        const r = storedReceipt(principalId, commandId);
+        if (r) return r;
+      }
+      const end = currentByteEnd(threadId, turnId);
+      if (startByte !== end) throw conflict();
+      return append(principalId, commandId, threadId, { id: 'builder', version: 1 }, [
+        { kind: 'text.range', turnId, payload: { startByte, text } },
+      ]);
+    },
+
+    async toggleChecklist({
+      principalId,
+      threadId,
+      turnId,
+      commandId,
+      itemId,
+      expectedRevision,
+      checked,
+    }) {
+      assertOwner(principalId, threadId);
+      if (
+        !Number.isSafeInteger(expectedRevision) ||
+        expectedRevision < 0 ||
+        typeof checked !== 'boolean'
+      ) {
+        throw invalid();
+      }
+      const existing = storedReceipt(principalId, commandId);
+      if (existing) {
+        const expectedDigest = await digest([
+          'm2-durable-v1',
+          principalId,
+          commandId,
+          threadId,
+          [
+            {
+              kind: 'checklist.changed',
+              turnId,
+              payload: {
+                itemId,
+                expectedRevision,
+                resultingRevision: expectedRevision + 1,
+                checked,
+              },
+            },
+          ],
+        ]);
+        if (storedDigest(principalId, commandId) !== expectedDigest) throw conflict();
+        return { stale: false as const, receipt: existing };
+      }
+      const current = itemRevision(threadId, turnId, itemId);
+      if (current !== expectedRevision) {
+        return {
+          stale: true as const,
+          currentRevision: current,
+          checked: itemChecked(threadId, turnId, itemId),
+        };
+      }
+      const receipt = await append(
+        principalId,
+        commandId,
+        threadId,
+        { id: 'builder', version: 1 },
+        [
+          {
+            kind: 'checklist.changed',
+            turnId,
+            payload: { itemId, expectedRevision, resultingRevision: expectedRevision + 1, checked },
+          },
+        ],
+      );
+      return { stale: false as const, receipt };
+    },
+
+    async finishTurn({
+      principalId,
+      threadId,
+      turnId,
+      commandId,
+      status,
+      needsReview,
+      reason,
+      usage,
+      errorCode,
+      errorMessage,
+    }) {
+      assertOwner(principalId, threadId);
+      const receipt = await append(
+        principalId,
+        commandId,
+        threadId,
+        { id: 'builder', version: 1 },
+        [
+          {
+            kind: 'turn.ended',
+            turnId,
+            payload: {
+              status,
+              needsReview,
+              reason,
+              usage,
+              ...(errorCode ? { errorCode } : {}),
+              ...(errorMessage ? { errorMessage } : {}),
+            },
+          },
+        ],
+        undefined,
+        inject.failAfterWrite,
+      );
+      return receipt;
+    },
+
+    async rebuild(principalId) {
+      if (typeof principalId !== 'string' || principalId.length === 0) throw invalid();
+      // Rebuild is derived from the append-only journal; projections are already
+      // maintained transactionally, so a rebuild re-applies them idempotently.
+      const threads = db
+        .query<{ thread_id: string }, [string]>(
+          'SELECT DISTINCT thread_id FROM event_log WHERE actor_id = ?1',
+        )
+        .all(principalId);
+      for (const { thread_id } of threads) {
+        for (const row of allEvents(thread_id)) {
+          applyProjection(
+            principalId,
+            thread_id,
+            undefined,
+            row.turnId,
+            row.kind,
+            row.payload as Record<string, unknown>,
+          );
+        }
+      }
+    },
+
+    async recoverOpenTurns(principalId) {
+      const threads = db
+        .query<{ thread_id: string }, [string]>(
+          'SELECT DISTINCT thread_id FROM event_log WHERE actor_id = ?1',
+        )
+        .all(principalId);
+      let closed = 0;
+      for (const { thread_id } of threads) {
+        for (const open of openTurns(thread_id)) {
+          const commandId = `${INTERNAL_PREFIX}recover:${open}`;
+          if (storedReceipt(principalId, commandId)) continue;
+          const eventId = `e-recover-${digestValue(open).slice(0, 16)}`;
+          const idempotencyKey = `k-recover-${digestValue(open).slice(0, 16)}`;
+          const createdAt = now();
+          const result = db
+            .transaction(() => {
+              const inserted = db
+                .query<{ seq: string }, [string, string, string, string, string, string, number]>(
+                  `INSERT INTO event_log (
+                   event_id, thread_id, turn_id, thread_rev, kind, payload_v, payload_json,
+                   actor_id, preset_id, preset_version, idempotency_key, created_at
+                 )
+                 SELECT ?1, ?2, ?3, (SELECT COALESCE(MAX(thread_rev), 0) + 1 FROM event_log WHERE thread_id = ?2),
+                   'turn.ended', 1, ?4, ?5, 'builder', 1, ?6, ?7
+                 RETURNING CAST(seq AS TEXT) AS seq`,
+                )
+                .get(
+                  eventId,
+                  thread_id,
+                  open,
+                  JSON.stringify({
+                    status: 'stopped',
+                    needsReview: true,
+                    reason: 'interrupted',
+                    usage: null,
+                  }),
+                  principalId,
+                  idempotencyKey,
+                  createdAt,
+                );
+              if (!inserted) throw failed();
+              db.run(
+                `INSERT INTO command_receipt (principal_id, cmd_id, request_digest, first_seq, last_seq)
+               VALUES (?1, ?2, ?3, CAST(?4 AS INTEGER), CAST(?5 AS INTEGER))`,
+                [principalId, commandId, digestValue(commandId), inserted.seq, inserted.seq],
+              );
+              applyProjection(principalId, thread_id, undefined, open, 'turn.ended', {
+                status: 'stopped',
+                needsReview: true,
+                reason: 'interrupted',
+                usage: null,
+              });
+              return inserted.seq;
+            })
+            .immediate();
+          if (result) closed++;
+        }
+      }
+      return closed;
+    },
+  };
+}
+
+function digestValue(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0').repeat(8).slice(0, 64);
+}

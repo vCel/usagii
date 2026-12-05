@@ -1,0 +1,85 @@
+import { describe, expect, test } from 'bun:test';
+import { render } from '@solidjs/testing-library';
+import { UnstyledButton } from '../src/primitives/controls/UnstyledButton';
+import { UnstyledInput } from '../src/primitives/controls/UnstyledInput';
+
+describe('UnstyledButton', () => {
+  test('defaults to type=button, applies a recipe and forwards aria and clicks', () => {
+    let clicks = 0;
+    const view = render(() => (
+      <UnstyledButton
+        variant="strip-tab-close"
+        aria-label="Close tab"
+        onClick={() => {
+          clicks += 1;
+        }}
+      >
+        x
+      </UnstyledButton>
+    ));
+    const button = view.getByRole('button', { name: 'Close tab' });
+    expect(button.getAttribute('type')).toBe('button');
+    expect(button.className).toContain('ura-tab-close');
+    button.click();
+    expect(clicks).toBe(1);
+  });
+
+  test('classList state is applied alongside the recipe', () => {
+    const view = render(() => (
+      <UnstyledButton
+        variant="cascade-menu-item"
+        aria-label="Clear"
+        classList={{ 'ura-danger-item': true, 'bg-transparent': false }}
+      >
+        c
+      </UnstyledButton>
+    ));
+    const button = view.getByRole('button', { name: 'Clear' });
+    expect(button.className).toContain('ura-danger-item');
+    expect(button.className).toContain('ura-cascade-row');
+    expect(button.className).not.toContain('bg-transparent');
+  });
+
+  test('forwards ref to the rendered button so anchored popovers can measure it', () => {
+    let el: HTMLButtonElement | undefined;
+    const view = render(() => (
+      <UnstyledButton
+        aria-label="Anchor"
+        ref={(node) => {
+          el = node;
+        }}
+      >
+        a
+      </UnstyledButton>
+    ));
+    expect(el).toBe(view.getByRole('button', { name: 'Anchor' }) as HTMLButtonElement);
+  });
+
+  test('keeps font-size and focus classes next to a colour class', () => {
+    const view = render(() => (
+      <UnstyledButton variant="strip-tab" aria-label="Tab">
+        t
+      </UnstyledButton>
+    ));
+    const classes = view.getByRole('button', { name: 'Tab' }).className.split(' ');
+    expect(classes).toContain('text-caption');
+    expect(classes).toContain('text-fg-secondary');
+    expect(classes).toContain('focus-visible:outline-focus-width');
+  });
+
+  test('without a variant it adds no classes', () => {
+    const view = render(() => <UnstyledButton aria-label="Plain">p</UnstyledButton>);
+    expect(view.getByRole('button', { name: 'Plain' }).className).toBe('');
+  });
+});
+
+describe('UnstyledInput', () => {
+  test('applies the device-size recipe and forwards attributes', () => {
+    const view = render(() => (
+      <UnstyledInput variant="bare-numeric" aria-label="Width" type="number" value="390" />
+    ));
+    const input = view.getByRole('spinbutton', { name: 'Width' }) as HTMLInputElement;
+    expect(input.className).toContain('ura-emulation-dimension');
+    expect(input.value).toBe('390');
+  });
+});

@@ -1,0 +1,582 @@
+import { type ChildProcess, spawn } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, isAbsolute, relative, resolve, win32 } from 'node:path';
+import { collapsePassingCheckOutput } from '../tools/output-collapser';
+import type { SessionReadHashTracker } from '../tools/read-hashes';
+import { classifyPath } from '../wsl/paths';
+import {
+  attachProcessTreeGuard,
+  buildSafeChildEnv,
+  buildWorktreeSpawnSpec,
+  killAndReapProcess,
+  type ProcessTreeGuard,
+} from './transport/process-tree';
+
+export type WorktreeBrokerErrorCode =
+  | 'path_denied'
+  | 'size_limit'
+  | 'approval_denied'
+  | 'terminal_limit'
+  | 'terminal_failed'
+  | 'terminal_not_found'
+  | 'invalid_argument';
+
+/** Fixed-code worktree error; NEVER embeds raw file paths or peer stderr (R9). */
+export class WorktreeBrokerError extends Error {
+  readonly code: WorktreeBrokerErrorCode;
+
+  constructor(code: WorktreeBrokerErrorCode, message = `Worktree operation blocked: ${code}`) {
+    super(message);
+    this.name = 'WorktreeBrokerError';
+    this.code = code;
+  }
+}
+
+export interface WorktreeFsPort {
+  readonly realpathSync: (path: string) => string;
+  readonly existsSync: (path: string) => boolean;
+  readonly statSync: (path: string) => { size: number };
+  readonly readFileSync: (path: string, encoding: 'utf8') => string;
+  readonly writeFileSync: (path: string, data: string, encoding: 'utf8') => void;
+  readonly mkdirSync: (path: string, opts: { recursive: boolean }) => void;
+}
+
+const DEFAULT_FS: WorktreeFsPort = {
+  realpathSync: (p) => realpathSync(p),
+  existsSync,
+  statSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+};
+
+function containsControlOrAds(candidate: string): boolean {
+  if (candidate.includes('\0') || candidate.trim().length === 0) {
+    return true;
+  }
+  // Reject NTFS alternate data streams (`foo.txt:stream`) while allowing drive letter `C:\`.
+  const normalized = candidate.replaceAll('/', '\\');
+  const firstColon = normalized.indexOf(':');
+  if (firstColon === -1) {
+    return false;
+  }
+  const hasDrivePrefix = /^[A-Za-z]:\\/.test(normalized);
+  if (!hasDrivePrefix) {
+    return true;
+  }
+  return normalized.indexOf(':', firstColon + 1) !== -1;
+}
+
+function isContained(rootReal: string, targetReal: string, isWinStyle: boolean): boolean {
+  const rel = isWinStyle ? win32.relative(rootReal, targetReal) : relative(rootReal, targetReal);
+  if (rel === '') {
+    return true;
+  }
+  if (isWinStyle ? win32.isAbsolute(rel) : isAbsolute(rel)) {
+    return false;
+  }
+  return rel !== '..' && !rel.startsWith('..\\') && !rel.startsWith('../');
+}
+
+function realpathThroughExistingAncestor(target: string, fsPort: WorktreeFsPort): string {
+  const missing: string[] = [];
+  let cursor = target;
+  while (!fsPort.existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      throw new WorktreeBrokerError('path_denied');
+    }
+    missing.unshift(cursor.slice(parent.length).replace(/^[\\/]+/, ''));
+    cursor = parent;
+  }
+  const resolvedBase = fsPort.realpathSync(cursor);
+  return missing.length === 0 ? resolvedBase : resolve(resolvedBase, ...missing);
+}
+
+/**
+ * Resolves and canonicalizes a candidate path strictly inside `worktreeRoot`.
+ * Refuses UNC/device paths, NTFS alternate data streams, Windows<->WSL mixing,
+ * lexical traversal outside root, and symlink/reparse-point targets escaping root.
+ */
+export function resolveContainedPath(
+  worktreeRoot: string,
+  candidatePath: string,
+  options: { readonly forWrite?: boolean; readonly fs?: WorktreeFsPort } = {},
+): string {
+  if (containsControlOrAds(candidatePath)) {
+    throw new WorktreeBrokerError('path_denied');
+  }
+  const fsPort = options.fs ?? DEFAULT_FS;
+
+  let rootClass: ReturnType<typeof classifyPath>;
+  try {
+    rootClass = classifyPath(worktreeRoot);
+  } catch {
+    throw new WorktreeBrokerError('path_denied');
+  }
+  if (rootClass.kind === 'unc') {
+    throw new WorktreeBrokerError('path_denied');
+  }
+
+  const normalizedCandidate = candidatePath.trim();
+  const isWinRoot = rootClass.kind === 'windows' || rootClass.kind === 'wsl';
+
+  if (normalizedCandidate.startsWith('\\\\') || /^\/\/[^/]/.test(normalizedCandidate)) {
+    // Reject UNC / device paths; WSL candidates must strictly share the exact same WSL root.
+    if (rootClass.kind === 'wsl') {
+      try {
+        const candClass = classifyPath(normalizedCandidate);
+        if (candClass.kind !== 'wsl' || candClass.distro !== rootClass.distro) {
+          throw new WorktreeBrokerError('path_denied');
+        }
+      } catch {
+        throw new WorktreeBrokerError('path_denied');
+      }
+    } else {
+      throw new WorktreeBrokerError('path_denied');
+    }
+  }
+
+  // Reject cross-environment POSIX absolute paths on Windows roots and Windows paths on POSIX roots.
+  if (normalizedCandidate.startsWith('/') && rootClass.kind === 'windows') {
+    throw new WorktreeBrokerError('path_denied');
+  }
+  if (/^[A-Za-z]:[\\/]/.test(normalizedCandidate) && rootClass.kind === 'posix') {
+    throw new WorktreeBrokerError('path_denied');
+  }
+
+  let rootReal: string;
+  try {
+    rootReal = fsPort.realpathSync(worktreeRoot);
+  } catch {
+    throw new WorktreeBrokerError('path_denied');
+  }
+
+  const lexicalTarget = resolve(worktreeRoot, normalizedCandidate);
+  if (!isContained(rootReal, lexicalTarget, isWinRoot)) {
+    // Also check relative to lexical worktreeRoot first in case root is symlinked itself.
+    if (!isContained(resolve(worktreeRoot), lexicalTarget, isWinRoot)) {
+      throw new WorktreeBrokerError('path_denied');
+    }
+  }
+
+  let targetReal: string;
+  try {
+    targetReal = options.forWrite
+      ? realpathThroughExistingAncestor(lexicalTarget, fsPort)
+      : fsPort.realpathSync(lexicalTarget);
+  } catch (err) {
+    if (err instanceof WorktreeBrokerError) throw err;
+    throw new WorktreeBrokerError('path_denied');
+  }
+
+  if (!isContained(rootReal, targetReal, isWinRoot)) {
+    throw new WorktreeBrokerError('path_denied');
+  }
+  return targetReal;
+}
+
+/**
+ * True when `safePath` (canonical, contained) has a `.git` segment relative to the worktree root.
+ * Windows normalises trailing dots/spaces (`.git.`, `.git `) and 8.3 aliases (`GIT~1`), so those count too.
+ */
+function touchesGitDir(rootReal: string, safePath: string, isWinStyle: boolean): boolean {
+  const rel = isWinStyle ? win32.relative(rootReal, safePath) : relative(rootReal, safePath);
+  return rel
+    .split(/[\\/]+/)
+    .map((seg) => (isWinStyle ? seg.replace(/[. ]+$/, '') : seg).toLowerCase())
+    .some((seg) => seg === '.git' || (isWinStyle && /^git~\d+$/.test(seg)));
+}
+
+const MAX_APPROVAL_DETAIL_CHARS = 512;
+
+function clipDetail(detail: string): string {
+  return detail.length > MAX_APPROVAL_DETAIL_CHARS
+    ? `${detail.slice(0, MAX_APPROVAL_DETAIL_CHARS - 1)}…`
+    : detail;
+}
+
+export type MutationKind = 'fs.write' | 'terminal.exec';
+
+export interface WorktreeBrokerOptions {
+  readonly worktreeRoot: string;
+  /**
+   * Approval gate. `toolKey` is the stable grant key (`fs/write_text_file`, `terminal/create`);
+   * `detail` is the worktree-relative path or the command line, for display in the prompt.
+   */
+  readonly authorizeMutation: (
+    kind: MutationKind,
+    toolKey: string,
+    detail?: string,
+  ) => Promise<boolean>;
+  readonly onBeforeWrite?: (safePath: string) => Promise<void> | void;
+  readonly fs?: WorktreeFsPort;
+  readonly spawnImpl?: typeof spawn;
+  readonly baseEnv?: Readonly<Record<string, string | undefined>>;
+  readonly envAllowlist?: readonly string[];
+  readonly maxFileBytes?: number;
+  readonly maxTerminalOutputBytes?: number;
+  readonly maxActiveTerminals?: number;
+  readonly readHashTracker?: SessionReadHashTracker;
+  readonly sessionKey?: string;
+  readonly collapsePassingChecks?: boolean;
+}
+
+interface ManagedTerminal {
+  readonly id: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly proc: ChildProcess;
+  readonly job: ProcessTreeGuard | null;
+  readonly chunks: Buffer[];
+  totalBytes: number;
+  truncated: boolean;
+  exitCode: number | null;
+  signal: string | null;
+  readonly exited: Promise<{ exitCode: number | null; signal: string | null }>;
+}
+
+const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
+const DEFAULT_MAX_TERMINAL_OUTPUT_BYTES = 64 * 1024;
+const DEFAULT_MAX_ACTIVE_TERMINALS = 4;
+
+/**
+ * Worktree-scoped `fs/*` and `terminal/*` broker enforcing containment, symlink
+ * canonicalization, mutation approval gates, and size bounds without leaking paths.
+ */
+export class WorktreeBroker {
+  private readonly worktreeRoot: string;
+  private readonly authorizeMutation: WorktreeBrokerOptions['authorizeMutation'];
+  private readonly onBeforeWrite?: WorktreeBrokerOptions['onBeforeWrite'];
+  private readonly fsPort: WorktreeFsPort;
+  private readonly spawnImpl: typeof spawn;
+  private readonly baseEnv: Readonly<Record<string, string | undefined>>;
+  private readonly envAllowlist: readonly string[];
+  private readonly maxFileBytes: number;
+  private readonly maxTerminalOutputBytes: number;
+  private readonly maxActiveTerminals: number;
+  private readonly readHashTracker?: SessionReadHashTracker;
+  private readonly sessionKey: string;
+  private readonly collapsePassingChecks: boolean;
+  private readonly terminals = new Map<string, ManagedTerminal>();
+  private pendingTerminalSlots = 0;
+  private nextTerminalNum = 1;
+
+  /** Exited terminals stay readable until released but no longer count toward the cap. */
+  private runningTerminalCount(): number {
+    let n = 0;
+    for (const term of this.terminals.values()) {
+      if (term.exitCode === null && term.signal === null) n += 1;
+    }
+    return n;
+  }
+
+  constructor(options: WorktreeBrokerOptions) {
+    this.worktreeRoot = options.worktreeRoot;
+    this.authorizeMutation = options.authorizeMutation;
+    this.onBeforeWrite = options.onBeforeWrite;
+    this.fsPort = options.fs ?? DEFAULT_FS;
+    this.spawnImpl = options.spawnImpl ?? spawn;
+    this.baseEnv = options.baseEnv ?? {};
+    this.envAllowlist = options.envAllowlist ?? [];
+    this.maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+    this.maxTerminalOutputBytes =
+      options.maxTerminalOutputBytes ?? DEFAULT_MAX_TERMINAL_OUTPUT_BYTES;
+    this.maxActiveTerminals = options.maxActiveTerminals ?? DEFAULT_MAX_ACTIVE_TERMINALS;
+    this.readHashTracker = options.readHashTracker;
+    this.sessionKey = options.sessionKey ?? options.worktreeRoot;
+    this.collapsePassingChecks = options.collapsePassingChecks ?? false;
+  }
+
+  async readTextFile(input: {
+    readonly path: string;
+    readonly line?: number;
+    readonly limit?: number;
+  }): Promise<{ readonly content: string }> {
+    const safePath = resolveContainedPath(this.worktreeRoot, input.path, {
+      forWrite: false,
+      fs: this.fsPort,
+    });
+    if (input.line !== undefined && (!Number.isSafeInteger(input.line) || input.line < 1)) {
+      throw new WorktreeBrokerError('invalid_argument');
+    }
+    if (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit < 0)) {
+      throw new WorktreeBrokerError('invalid_argument');
+    }
+    const stat = this.fsPort.statSync(safePath);
+    if (stat.size > this.maxFileBytes) {
+      throw new WorktreeBrokerError('size_limit');
+    }
+    const raw = this.fsPort.readFileSync(safePath, 'utf8');
+    if (Buffer.byteLength(raw, 'utf8') > this.maxFileBytes) {
+      throw new WorktreeBrokerError('size_limit');
+    }
+    if (input.line === undefined && input.limit === undefined) {
+      if (this.readHashTracker) {
+        const { rootReal, isWinStyle } = this.rootInfo();
+        const relPath = isWinStyle
+          ? win32.relative(rootReal, safePath)
+          : relative(rootReal, safePath);
+        const tracked = this.readHashTracker.processRead({
+          sessionKey: this.sessionKey,
+          filePath: relPath || input.path,
+          content: raw,
+        });
+        return { content: tracked.content };
+      }
+      return { content: raw };
+    }
+    const lines = raw.split(/\r?\n/);
+    const startIdx = (input.line ?? 1) - 1;
+    const slice =
+      input.limit !== undefined
+        ? lines.slice(startIdx, startIdx + input.limit)
+        : lines.slice(startIdx);
+    return { content: slice.join('\n') };
+  }
+
+  private rootInfo(): { rootReal: string; isWinStyle: boolean } {
+    try {
+      const kind = classifyPath(this.worktreeRoot).kind;
+      return {
+        rootReal: this.fsPort.realpathSync(this.worktreeRoot),
+        isWinStyle: kind === 'windows' || kind === 'wsl',
+      };
+    } catch {
+      throw new WorktreeBrokerError('path_denied');
+    }
+  }
+
+  async writeTextFile(input: {
+    readonly path: string;
+    readonly content: string;
+  }): Promise<Record<string, never>> {
+    if (Buffer.byteLength(input.content, 'utf8') > this.maxFileBytes) {
+      throw new WorktreeBrokerError('size_limit');
+    }
+    const safePath = resolveContainedPath(this.worktreeRoot, input.path, {
+      forWrite: true,
+      fs: this.fsPort,
+    });
+    const { rootReal, isWinStyle } = this.rootInfo();
+    // `.git/hooks`, `.git/config` or a worktree's `.git` pointer file = code execution on next git op.
+    if (touchesGitDir(rootReal, safePath, isWinStyle)) {
+      throw new WorktreeBrokerError('path_denied');
+    }
+    const relPath = isWinStyle ? win32.relative(rootReal, safePath) : relative(rootReal, safePath);
+    const allowed = await this.authorizeMutation(
+      'fs.write',
+      'fs/write_text_file',
+      clipDetail(relPath),
+    );
+    if (!allowed) {
+      throw new WorktreeBrokerError('approval_denied');
+    }
+    await this.onBeforeWrite?.(safePath);
+    const parent = dirname(safePath);
+    if (!this.fsPort.existsSync(parent)) {
+      this.fsPort.mkdirSync(parent, { recursive: true });
+    }
+    this.fsPort.writeFileSync(safePath, input.content, 'utf8');
+    return {};
+  }
+
+  async terminalCreate(input: {
+    readonly command: string;
+    readonly args?: readonly string[];
+    readonly cwd?: string;
+    readonly outputByteLimit?: number;
+  }): Promise<{ readonly terminalId: string }> {
+    const targetCwd = input.cwd
+      ? resolveContainedPath(this.worktreeRoot, input.cwd, { forWrite: false, fs: this.fsPort })
+      : resolveContainedPath(this.worktreeRoot, '.', { forWrite: false, fs: this.fsPort });
+
+    // Reserve the slot synchronously so concurrent creates cannot all pass the check
+    // before any of them registers its terminal (the approval await yields).
+    if (this.runningTerminalCount() + this.pendingTerminalSlots >= this.maxActiveTerminals) {
+      throw new WorktreeBrokerError('terminal_limit');
+    }
+    this.pendingTerminalSlots += 1;
+    let proc: ChildProcess;
+    try {
+      const commandLine = [input.command, ...(input.args ?? [])].join(' ');
+      const allowed = await this.authorizeMutation(
+        'terminal.exec',
+        'terminal/create',
+        clipDetail(commandLine),
+      );
+      if (!allowed) {
+        throw new WorktreeBrokerError('approval_denied');
+      }
+
+      const spec = buildWorktreeSpawnSpec({
+        worktreeRoot: targetCwd,
+        command: input.command,
+        args: input.args ?? [],
+      });
+      const childEnv = buildSafeChildEnv(this.baseEnv, this.envAllowlist);
+      proc = this.spawnImpl(spec.command, [...spec.args], {
+        cwd: spec.cwd,
+        env: childEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } finally {
+      this.pendingTerminalSlots -= 1;
+    }
+    const job = proc.pid ? attachProcessTreeGuard(proc.pid) : null;
+
+    const id = `term-${this.nextTerminalNum++}`;
+    const byteCap = Math.min(
+      this.maxTerminalOutputBytes,
+      input.outputByteLimit ?? this.maxTerminalOutputBytes,
+    );
+
+    let resolveExit: (res: { exitCode: number | null; signal: string | null }) => void = () => {};
+    const exited = new Promise<{ exitCode: number | null; signal: string | null }>((res) => {
+      resolveExit = res;
+    });
+
+    const managed: ManagedTerminal = {
+      id,
+      command: input.command,
+      args: input.args ?? [],
+      proc,
+      job,
+      chunks: [],
+      totalBytes: 0,
+      truncated: false,
+      exitCode: null,
+      signal: null,
+      exited,
+    };
+
+    // Keep the newest `byteCap` bytes: drop/trim from the head byte-wise, never whole-chunk only.
+    const appendChunk = (chunk: Buffer): void => {
+      if (byteCap <= 0) {
+        managed.truncated = managed.truncated || chunk.length > 0;
+        return;
+      }
+      const incoming = chunk.length > byteCap ? chunk.subarray(chunk.length - byteCap) : chunk;
+      if (incoming !== chunk) managed.truncated = true;
+      managed.chunks.push(Buffer.from(incoming));
+      managed.totalBytes += incoming.length;
+      while (managed.totalBytes > byteCap && managed.chunks.length > 0) {
+        managed.truncated = true;
+        const head = managed.chunks[0] as Buffer;
+        const excess = managed.totalBytes - byteCap;
+        if (head.length <= excess) {
+          managed.chunks.shift();
+          managed.totalBytes -= head.length;
+        } else {
+          managed.chunks[0] = Buffer.from(head.subarray(excess));
+          managed.totalBytes -= excess;
+        }
+      }
+    };
+
+    proc.stdout?.on('data', (d: Buffer) => appendChunk(Buffer.from(d)));
+    proc.stderr?.on('data', (d: Buffer) => appendChunk(Buffer.from(d)));
+    proc.once('exit', (code, sig) => {
+      managed.exitCode = code;
+      managed.signal = sig ? String(sig) : null;
+      resolveExit({ exitCode: managed.exitCode, signal: managed.signal });
+    });
+    proc.once('error', () => {
+      managed.exitCode = -1;
+      resolveExit({ exitCode: -1, signal: null });
+    });
+
+    // Bound retained output of exited-but-unreleased terminals: evict the oldest exited ones.
+    const retainCap = Math.max(this.maxActiveTerminals * 4, 8);
+    for (const [oldId, term] of this.terminals) {
+      if (this.terminals.size < retainCap) break;
+      if (term.exitCode !== null || term.signal !== null) this.terminals.delete(oldId);
+    }
+    this.terminals.set(id, managed);
+    return { terminalId: id };
+  }
+
+  terminalOutput(terminalId: string): {
+    readonly output: string;
+    readonly truncated: boolean;
+    readonly exitStatus: {
+      readonly exitCode: number | null;
+      readonly signal: string | null;
+    } | null;
+  } {
+    const term = this.terminals.get(terminalId);
+    if (!term) {
+      throw new WorktreeBrokerError('terminal_not_found');
+    }
+    let buf = Buffer.concat(term.chunks);
+    if (term.truncated) {
+      // Head trimming may cut a multi-byte UTF-8 sequence: skip orphan continuation bytes.
+      let start = 0;
+      while (start < Math.min(3, buf.length) && ((buf[start] as number) & 0xc0) === 0x80) {
+        start += 1;
+      }
+      buf = buf.subarray(start);
+    }
+    const rawOutput = buf.toString('utf8');
+    const output =
+      this.collapsePassingChecks && term.exitCode === 0
+        ? collapsePassingCheckOutput({
+            command: term.command,
+            args: term.args,
+            exitCode: term.exitCode,
+            output: rawOutput,
+          }).output
+        : rawOutput;
+    return {
+      output,
+      truncated: term.truncated,
+      exitStatus:
+        term.exitCode !== null || term.signal !== null
+          ? { exitCode: term.exitCode, signal: term.signal }
+          : null,
+    };
+  }
+
+  async terminalWaitForExit(
+    terminalId: string,
+  ): Promise<{ readonly exitCode: number | null; readonly signal: string | null }> {
+    const term = this.terminals.get(terminalId);
+    if (!term) {
+      throw new WorktreeBrokerError('terminal_not_found');
+    }
+    return term.exited;
+  }
+
+  async terminalKill(terminalId: string): Promise<Record<string, never>> {
+    const term = this.terminals.get(terminalId);
+    if (!term) {
+      throw new WorktreeBrokerError('terminal_not_found');
+    }
+    // A surviving pid is logged by killAndReapProcess; the ACP reply stays `{}` either way.
+    await killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' });
+    return {};
+  }
+
+  async terminalRelease(terminalId: string): Promise<Record<string, never>> {
+    const term = this.terminals.get(terminalId);
+    if (!term) {
+      return {};
+    }
+    this.terminals.delete(terminalId);
+    await killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' });
+    return {};
+  }
+
+  async disposeAll(): Promise<void> {
+    const ids = [...this.terminals.keys()];
+    await Promise.all(ids.map((id) => this.terminalRelease(id)));
+  }
+}

@@ -1,0 +1,18 @@
+{
+  // Child theme extending include-base.jsonc
+  "name": "Child Dark",
+  "include": "./include-base.jsonc",
+  "colors": {
+    "editor.background": "#1e1e1e",
+    "statusBar.background": "#007acc"
+  },
+  "tokenColors": [
+    {
+      "name": "Child Keyword",
+      "scope": ["keyword", "storage.type"],
+      "settings": {
+        "foreground": "#569cd6"
+      }
+    }
+  ]
+}

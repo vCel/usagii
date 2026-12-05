@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "outDir": ".tsbuild", "types": ["bun"] },
+  "include": ["*.ts"],
+  "references": [{ "path": "../packages/shared" }]
+}

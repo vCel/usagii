@@ -1,0 +1,1234 @@
+{
+  "protocolVersion": 1,
+  "messageTypes": [
+    "hello",
+    "hello.ack",
+    "engine.status.get",
+    "engine.status",
+    "engine.quit",
+    "stream.start",
+    "stream.stop",
+    "abort.all",
+    "stream.token",
+    "stream.settled",
+    "error",
+    "appearance.state.get",
+    "appearance.state",
+    "appearance.settings.update",
+    "theme.scan",
+    "theme.scan.result",
+    "theme.import.file",
+    "theme.import.result",
+    "theme.delete",
+    "thread.create",
+    "thread.open",
+    "thread.send",
+    "turn.stop",
+    "turn.retry",
+    "checklist.toggle",
+    "turn.display.get",
+    "thread.accepted",
+    "thread.snapshot",
+    "checklist.stale",
+    "turn.display",
+    "thread.archive",
+    "thread.pin",
+    "thread.list",
+    "thread.filter.set",
+    "thread.filter.get",
+    "search.query",
+    "message.parts.get",
+    "attachment.read",
+    "grant.issue",
+    "grant.revoke",
+    "checklist.get",
+    "turn.split",
+    "thread.list.result",
+    "thread.filter.result",
+    "search.result",
+    "message.parts.result",
+    "attachment.result",
+    "checklist.result",
+    "turn.split.result",
+    "blob.put",
+    "blob.put.result",
+    "blob.get",
+    "blob.get.result",
+    "direct.route.status.get",
+    "direct.route.status",
+    "harness.list",
+    "harness.list.result",
+    "harness.custom.upsert",
+    "harness.switch",
+    "harness.switched",
+    "thread.worktree.set",
+    "thread.worktree.result",
+    "approval.list",
+    "approval.list.result",
+    "approval.respond",
+    "approval.resolved",
+    "project.import",
+    "project.create",
+    "project.worktree.create",
+    "project.worktree.created",
+    "project.list",
+    "project.list.result",
+    "explorer.list",
+    "explorer.list.result",
+    "explorer.read",
+    "explorer.read.result",
+    "git.status",
+    "git.status.result",
+    "git.diff",
+    "git.diff.result",
+    "git.hunk.apply",
+    "git.commit",
+    "git.mutation.result",
+    "git.log",
+    "git.log.result",
+    "git.blame",
+    "git.blame.result",
+    "terminal.open",
+    "terminal.opened",
+    "terminal.write",
+    "terminal.resize",
+    "terminal.read",
+    "terminal.output",
+    "terminal.close",
+    "terminal.ack",
+    "terminal.profiles",
+    "terminal.profiles.result",
+    "workspace.apps.list",
+    "workspace.apps.list.result",
+    "workspace.openExternal",
+    "workspace.openExternal.result",
+    "provider.roster.get",
+    "provider.roster",
+    "provider.upsert",
+    "provider.upsert.result",
+    "provider.enable",
+    "provider.enable.result",
+    "provider.bindings.set",
+    "provider.bindings.set.result",
+    "provider.delete",
+    "provider.delete.result",
+    "provider.models.fetch",
+    "provider.models.fetch.result",
+    "provider.models.probe",
+    "provider.models.probe.result",
+    "provider.model.add",
+    "provider.model.add.result",
+    "provider.model.remove",
+    "provider.model.remove.result",
+    "provider.model.update",
+    "provider.model.update.result",
+    "harness.probe",
+    "provider.test",
+    "provider.test.result",
+    "harness.probe.result",
+    "parallel.list",
+    "parallel.list.result",
+    "parallel.fanout",
+    "parallel.fanout.result",
+    "parallel.candidate.record",
+    "parallel.candidate.result",
+    "walkthrough.generate",
+    "walkthrough.result",
+    "fusion.start",
+    "fusion.resolve",
+    "fusion.result",
+    "forge.grant.upsert",
+    "forge.grant.result",
+    "forge.action.run",
+    "forge.action.result",
+    "extensibility.list",
+    "extensibility.list.result",
+    "computer_use.grant.upsert",
+    "computer_use.grant.result",
+    "computer_use.action.preview",
+    "computer_use.action.result",
+    "computer_use.abort",
+    "vault.request.create",
+    "vault.request.revoke",
+    "vault.request.result",
+    "mcp.server.upsert",
+    "mcp.server.result",
+    "mcp.tool.invoke",
+    "mcp.tool.result",
+    "plugin.register",
+    "plugin.block.action",
+    "plugin.result",
+    "automation.list",
+    "automation.list.result",
+    "paired.client.pair",
+    "paired.client.revoke",
+    "paired.client.result",
+    "paired.client.command",
+    "paired.client.command.result",
+    "remote.worker.lease.create",
+    "remote.worker.reconcile",
+    "remote.worker.result",
+    "workflow.upsert",
+    "workflow.run.start",
+    "workflow.result",
+    "schedule.upsert",
+    "schedule.evaluate",
+    "schedule.result",
+    "bridge.binding.upsert",
+    "bridge.command.dispatch",
+    "bridge.result",
+    "qualification.status",
+    "qualification.status.result",
+    "backup.create",
+    "backup.create.result",
+    "backup.restore",
+    "backup.restore.result",
+    "update.stage",
+    "update.result",
+    "benchmark.run",
+    "benchmark.result",
+    "browser.tabs.load",
+    "browser.tabs.save",
+    "browser.tabs.state",
+    "context.settings.get",
+    "context.settings.update",
+    "context.settings",
+    "context.stats.get",
+    "context.stats",
+    "context.cache.clear",
+    "context.switch.preflight",
+    "context.switch.preflight.result",
+    "context.compact.run",
+    "context.compact.result",
+    "tools.optional.probe",
+    "tools.optional.install",
+    "tools.optional.state",
+    "tools.optional.schemas.get",
+    "tools.optional.schemas",
+    "ui_spec_patch",
+    "ui_interaction_submit",
+    "ui_action_result",
+    "turn.rewind",
+    "turn.rewind.result",
+    "queue.list",
+    "queue.cancel",
+    "queue.promote",
+    "queue.items",
+    "queue.updated",
+    "checkpoint.list",
+    "checkpoint.list.result",
+    "subagent.update",
+    "subagent.list",
+    "subagent.list.result",
+    "subagent.abort",
+    "subagent.abort.result",
+    "subagent.spawn",
+    "subagent.spawn.result",
+    "genui.bridge.call",
+    "genui.bridge.result",
+    "subagents.settings.get",
+    "subagents.settings.set",
+    "subagents.settings.result",
+    "subagent.dispatch",
+    "subagent.dispatch.result",
+    "subagents.repoAgents.scan",
+    "subagents.repoAgents.scan.result",
+    "subagents.repoAgents.import",
+    "usage.settings.get",
+    "usage.settings.set",
+    "usage.settings.result"
+  ],
+  "cases": [
+    {
+      "name": "hello-ok",
+      "raw": "{\"v\":1,\"id\":\"m1\",\"type\":\"hello\",\"payload\":{\"client\":\"shell\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "hello-ack-ok",
+      "raw": "{\"v\":1,\"id\":\"m2\",\"type\":\"hello.ack\",\"payload\":{\"engineVersion\":\"0.1.0\",\"pid\":4242}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "hello-ack-with-build-stamp-ok",
+      "raw": "{\"v\":1,\"id\":\"m2b\",\"type\":\"hello.ack\",\"payload\":{\"engineVersion\":\"0.1.0\",\"pid\":4242,\"buildStamp\":\"c037d56e-b560-4fb3-b88e-bd20cde669cc\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "hello-ack-with-non-string-build-stamp",
+      "raw": "{\"v\":1,\"id\":\"m2c\",\"type\":\"hello.ack\",\"payload\":{\"engineVersion\":\"0.1.0\",\"pid\":4242,\"buildStamp\":123}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "stream-start-ok",
+      "raw": "{\"v\":1,\"id\":\"m3\",\"type\":\"stream.start\",\"payload\":{\"streamId\":\"s1\",\"seed\":42,\"tokensPerSecond\":100,\"maxTokens\":500}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "stream-token-ok",
+      "raw": "{\"v\":1,\"id\":\"m4\",\"type\":\"stream.token\",\"payload\":{\"streamId\":\"s1\",\"seq\":0,\"text\":\"lorem\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "stream-settled-ok",
+      "raw": "{\"v\":1,\"id\":\"m5\",\"type\":\"stream.settled\",\"payload\":{\"streamId\":\"s1\",\"reason\":\"stopped\",\"usage\":{\"outputTokens\":17}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "engine-quit-ok",
+      "raw": "{\"v\":1,\"id\":\"m6\",\"type\":\"engine.quit\",\"payload\":{\"drainTimeoutMs\":5000}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "abort-all-ok",
+      "raw": "{\"v\":1,\"id\":\"m7\",\"type\":\"abort.all\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "version-2",
+      "raw": "{\"v\":2,\"id\":\"m8\",\"type\":\"hello\",\"payload\":{\"client\":\"shell\"}}",
+      "expect": "unsupported_version",
+      "expectEnvelope": "unsupported_version"
+    },
+    {
+      "name": "version-0",
+      "raw": "{\"v\":0,\"id\":\"m9\",\"type\":\"hello\",\"payload\":{\"client\":\"shell\"}}",
+      "expect": "unsupported_version",
+      "expectEnvelope": "unsupported_version"
+    },
+    { "name": "not-json", "raw": "not json", "expect": "malformed", "expectEnvelope": "malformed" },
+    {
+      "name": "missing-version",
+      "raw": "{\"id\":\"m11\",\"type\":\"hello\",\"payload\":{\"client\":\"shell\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "string-version",
+      "raw": "{\"v\":\"1\",\"id\":\"m12\",\"type\":\"hello\",\"payload\":{\"client\":\"shell\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "unknown-type",
+      "raw": "{\"v\":1,\"id\":\"m13\",\"type\":\"shell.exec\",\"payload\":{}}",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "secret-key-in-payload",
+      "raw": "{\"v\":1,\"id\":\"m14\",\"type\":\"hello\",\"payload\":{\"client\":\"shell\",\"apiKey\":\"x\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "negative-token-rate",
+      "raw": "{\"v\":1,\"id\":\"m15\",\"type\":\"stream.start\",\"payload\":{\"streamId\":\"s1\",\"seed\":1,\"tokensPerSecond\":-1,\"maxTokens\":10}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "extra-envelope-key",
+      "raw": "{\"v\":1,\"id\":\"m16\",\"type\":\"hello\",\"payload\":{\"client\":\"shell\"},\"token\":\"x\"}",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "top-level-array",
+      "raw": "[]",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "empty-id",
+      "raw": "{\"v\":1,\"id\":\"\",\"type\":\"abort.all\",\"payload\":{}}",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "appearance-state-get-ok",
+      "raw": "{\"v\":1,\"id\":\"a1\",\"type\":\"appearance.state.get\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "appearance-state-ok",
+      "raw": "{\"v\":1,\"id\":\"a2\",\"type\":\"appearance.state\",\"payload\":{\"settings\":{\"mode\":\"system\",\"lightSlot\":\"usagii-warm-light\",\"darkSlot\":\"usagii-dark\",\"reduceMotion\":\"system\",\"highContrast\":\"system\",\"reduceTransparency\":false},\"themes\":[]}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "appearance-settings-update-ok",
+      "raw": "{\"v\":1,\"id\":\"a3\",\"type\":\"appearance.settings.update\",\"payload\":{\"settings\":{\"mode\":\"dark\",\"lightSlot\":\"usagii-warm-light\",\"darkSlot\":\"import-a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4\",\"reduceMotion\":\"on\",\"highContrast\":\"system\",\"reduceTransparency\":true}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "theme-scan-ok",
+      "raw": "{\"v\":1,\"id\":\"a4\",\"type\":\"theme.scan\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "theme-scan-result-ok",
+      "raw": "{\"v\":1,\"id\":\"a5\",\"type\":\"theme.scan.result\",\"payload\":{\"entries\":[{\"id\":\"vscode:ext.one:dark\",\"label\":\"One Dark\",\"sourceApp\":\"vscode\",\"uiTheme\":\"vs-dark\",\"themePath\":\"C:/Users/demo/.vscode/extensions/ext.one/themes/dark.json\"}]}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "theme-import-file-path-ok",
+      "raw": "{\"v\":1,\"id\":\"a6\",\"type\":\"theme.import.file\",\"payload\":{\"sourceApp\":\"file\",\"sourcePath\":\"C:/themes/custom.jsonc\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "theme-import-file-editor-ok",
+      "raw": "{\"v\":1,\"id\":\"a7\",\"type\":\"theme.import.file\",\"payload\":{\"sourceApp\":\"vscode\",\"discoveryId\":\"vscode:ext.one:dark\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "theme-import-result-ok",
+      "raw": "{\"v\":1,\"id\":\"a8\",\"type\":\"theme.import.result\",\"payload\":{\"theme\":{\"themeId\":\"import-a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4\",\"label\":\"One Dark\",\"sourcePath\":\"C:/Users/demo/.vscode/extensions/ext.one/themes/dark.json\",\"sourceApp\":\"vscode\",\"digest\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"slotKind\":\"dark\",\"tokens\":{\"--ura-bg-canvas\":\"#17130F\",\"--ura-bg-surface\":\"#1E1915\",\"--ura-bg-elevated\":\"#221C17\",\"--ura-bg-subtle\":\"#28211C\",\"--ura-surface-frosted-bg\":\"#1E1915EF\",\"--ura-glass-floating-bg\":\"#262320E8\",\"--ura-element-fill-rest\":\"#FFFFFF14\",\"--ura-element-fill-hover\":\"#FFFFFF1C\",\"--ura-element-fill-selected\":\"#FFFFFF24\",\"--ura-fg-primary\":\"#EDE7E1\",\"--ura-fg-secondary\":\"#C9C2B9\",\"--ura-fg-muted\":\"#B9AEA4\",\"--ura-fg-disabled\":\"#6E665E\",\"--ura-border-subtle\":\"#FFFFFF1A\",\"--ura-border-strong\":\"#A0958B\",\"--ura-accent-solid\":\"#D9643A\",\"--ura-accent-solid-hover\":\"#EB8265\",\"--ura-accent-on-solid\":\"#17130F\",\"--ura-accent-fg\":\"#FF9E7D\",\"--ura-accent-subtle\":\"#362019\",\"--ura-status-success-bg\":\"#132B1E\",\"--ura-status-success-fg\":\"#75DFA0\",\"--ura-status-success-border\":\"#3CA868\",\"--ura-status-info-bg\":\"#132438\",\"--ura-status-info-fg\":\"#85C2FF\",\"--ura-status-info-border\":\"#4790DB\",\"--ura-safety-warning-bg\":\"#2E2008D9\",\"--ura-safety-warning-fg\":\"#FFC766\",\"--ura-safety-warning-border\":\"#D99626\",\"--ura-safety-error-bg\":\"#331414D9\",\"--ura-safety-error-fg\":\"#FF9999\",\"--ura-safety-error-border\":\"#E05252\",\"--ura-safety-error-solid\":\"#F06565\",\"--ura-safety-error-on-solid\":\"#141312\",\"--ura-safety-elevated-bg\":\"#28153BD9\",\"--ura-safety-elevated-fg\":\"#D6ADFF\",\"--ura-safety-elevated-border\":\"#A86EE6\",\"--ura-safety-focus-ring\":\"#F08A6C\"},\"tokenColors\":[{\"name\":\"Comment\",\"scope\":\"comment\",\"settings\":{\"foreground\":\"#A89F95\",\"fontStyle\":\"italic\"}},{\"scope\":[\"keyword\",\"storage.type\"],\"settings\":{\"foreground\":\"#F08A6C\",\"fontStyle\":\"\"}}],\"failingAaPairs\":[]}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "theme-delete-ok",
+      "raw": "{\"v\":1,\"id\":\"a9\",\"type\":\"theme.delete\",\"payload\":{\"themeId\":\"import-a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "appearance-v2-invalid-payload",
+      "raw": "{\"v\":2,\"id\":\"a10\",\"type\":\"appearance.settings.update\",\"payload\":{\"settings\":\"bad\"}}",
+      "expect": "unsupported_version",
+      "expectEnvelope": "unsupported_version"
+    },
+    {
+      "name": "appearance-settings-missing-field",
+      "raw": "{\"v\":1,\"id\":\"a11\",\"type\":\"appearance.settings.update\",\"payload\":{\"settings\":{\"mode\":\"dark\",\"lightSlot\":\"usagii-warm-light\",\"darkSlot\":\"usagii-dark\",\"reduceMotion\":\"system\",\"highContrast\":\"system\"}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "appearance-settings-wrong-enum",
+      "raw": "{\"v\":1,\"id\":\"a12\",\"type\":\"appearance.settings.update\",\"payload\":{\"settings\":{\"mode\":\"sepia\",\"lightSlot\":\"usagii-warm-light\",\"darkSlot\":\"usagii-dark\",\"reduceMotion\":\"system\",\"highContrast\":\"system\",\"reduceTransparency\":false}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "appearance-settings-extra-field",
+      "raw": "{\"v\":1,\"id\":\"a13\",\"type\":\"appearance.settings.update\",\"payload\":{\"settings\":{\"mode\":\"system\",\"lightSlot\":\"usagii-warm-light\",\"darkSlot\":\"usagii-dark\",\"reduceMotion\":\"system\",\"highContrast\":\"system\",\"reduceTransparency\":false,\"extra\":true}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "theme-import-unknown-token",
+      "raw": "{\"v\":1,\"id\":\"a14\",\"type\":\"theme.import.result\",\"payload\":{\"theme\":{\"themeId\":\"t-bad-1\",\"label\":\"Bad Token\",\"sourcePath\":\"C:/themes/bad.jsonc\",\"sourceApp\":\"file\",\"digest\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"slotKind\":\"dark\",\"tokens\":{\"--ura-bg-canvas\":\"#141312\",\"--ura-bg-surface\":\"#1D1B19\",\"--ura-bg-elevated\":\"#262320\",\"--ura-bg-subtle\":\"#302C28\",\"--ura-surface-frosted-bg\":\"#1D1B19CC\",\"--ura-fg-primary\":\"#F5F2EE\",\"--ura-fg-secondary\":\"#C9C2B9\",\"--ura-fg-muted\":\"#A89F95\",\"--ura-fg-disabled\":\"#6E665E\",\"--ura-border-subtle\":\"#38332E\",\"--ura-border-strong\":\"#8A8077\",\"--ura-accent-solid\":\"#E06D4C\",\"--ura-accent-solid-hover\":\"#EB8265\",\"--ura-accent-on-solid\":\"#141312\",\"--ura-accent-fg\":\"#F08A6C\",\"--ura-accent-subtle\":\"#362019\",\"--ura-status-success-bg\":\"#132B1E\",\"--ura-status-success-fg\":\"#75DFA0\",\"--ura-status-success-border\":\"#3CA868\",\"--ura-status-info-bg\":\"#132438\",\"--ura-status-info-fg\":\"#85C2FF\",\"--ura-status-info-border\":\"#4790DB\",\"--ura-safety-warning-bg\":\"#2E2008D9\",\"--ura-safety-warning-fg\":\"#FFC766\",\"--ura-safety-warning-border\":\"#D99626\",\"--ura-safety-error-bg\":\"#331414D9\",\"--ura-safety-error-fg\":\"#FF9999\",\"--ura-safety-error-border\":\"#E05252\",\"--ura-safety-error-solid\":\"#F06565\",\"--ura-safety-error-on-solid\":\"#141312\",\"--ura-safety-elevated-bg\":\"#28153BD9\",\"--ura-safety-elevated-fg\":\"#D6ADFF\",\"--ura-safety-elevated-border\":\"#A86EE6\",\"--ura-safety-focus-ring\":\"#F08A6C\",\"--ura-unknown-token\":\"#FFFFFF\"},\"tokenColors\":[],\"failingAaPairs\":[]}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "theme-import-invalid-color",
+      "raw": "{\"v\":1,\"id\":\"a15\",\"type\":\"theme.import.result\",\"payload\":{\"theme\":{\"themeId\":\"t-bad-2\",\"label\":\"Bad Color\",\"sourcePath\":\"C:/themes/bad.jsonc\",\"sourceApp\":\"file\",\"digest\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"slotKind\":\"dark\",\"tokens\":{\"--ura-bg-canvas\":\"not-a-color\",\"--ura-bg-surface\":\"#1D1B19\",\"--ura-bg-elevated\":\"#262320\",\"--ura-bg-subtle\":\"#302C28\",\"--ura-surface-frosted-bg\":\"#1D1B19CC\",\"--ura-fg-primary\":\"#F5F2EE\",\"--ura-fg-secondary\":\"#C9C2B9\",\"--ura-fg-muted\":\"#A89F95\",\"--ura-fg-disabled\":\"#6E665E\",\"--ura-border-subtle\":\"#38332E\",\"--ura-border-strong\":\"#8A8077\",\"--ura-accent-solid\":\"#E06D4C\",\"--ura-accent-solid-hover\":\"#EB8265\",\"--ura-accent-on-solid\":\"#141312\",\"--ura-accent-fg\":\"#F08A6C\",\"--ura-accent-subtle\":\"#362019\",\"--ura-status-success-bg\":\"#132B1E\",\"--ura-status-success-fg\":\"#75DFA0\",\"--ura-status-success-border\":\"#3CA868\",\"--ura-status-info-bg\":\"#132438\",\"--ura-status-info-fg\":\"#85C2FF\",\"--ura-status-info-border\":\"#4790DB\",\"--ura-safety-warning-bg\":\"#2E2008D9\",\"--ura-safety-warning-fg\":\"#FFC766\",\"--ura-safety-warning-border\":\"#D99626\",\"--ura-safety-error-bg\":\"#331414D9\",\"--ura-safety-error-fg\":\"#FF9999\",\"--ura-safety-error-border\":\"#E05252\",\"--ura-safety-error-solid\":\"#F06565\",\"--ura-safety-error-on-solid\":\"#141312\",\"--ura-safety-elevated-bg\":\"#28153BD9\",\"--ura-safety-elevated-fg\":\"#D6ADFF\",\"--ura-safety-elevated-border\":\"#A86EE6\",\"--ura-safety-focus-ring\":\"#F08A6C\"},\"tokenColors\":[],\"failingAaPairs\":[]}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "theme-import-missing-token",
+      "raw": "{\"v\":1,\"id\":\"a16\",\"type\":\"theme.import.result\",\"payload\":{\"theme\":{\"themeId\":\"t-bad-3\",\"label\":\"Missing Token\",\"sourcePath\":\"C:/themes/bad.jsonc\",\"sourceApp\":\"file\",\"digest\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"slotKind\":\"dark\",\"tokens\":{\"--ura-bg-canvas\":\"#141312\",\"--ura-bg-surface\":\"#1D1B19\",\"--ura-bg-elevated\":\"#262320\",\"--ura-bg-subtle\":\"#302C28\",\"--ura-surface-frosted-bg\":\"#1D1B19CC\",\"--ura-fg-primary\":\"#F5F2EE\",\"--ura-fg-secondary\":\"#C9C2B9\",\"--ura-fg-muted\":\"#A89F95\",\"--ura-fg-disabled\":\"#6E665E\",\"--ura-border-subtle\":\"#38332E\",\"--ura-border-strong\":\"#8A8077\",\"--ura-accent-solid\":\"#E06D4C\",\"--ura-accent-solid-hover\":\"#EB8265\",\"--ura-accent-on-solid\":\"#141312\",\"--ura-accent-fg\":\"#F08A6C\",\"--ura-accent-subtle\":\"#362019\",\"--ura-status-success-bg\":\"#132B1E\",\"--ura-status-success-fg\":\"#75DFA0\",\"--ura-status-success-border\":\"#3CA868\",\"--ura-status-info-bg\":\"#132438\",\"--ura-status-info-fg\":\"#85C2FF\",\"--ura-status-info-border\":\"#4790DB\",\"--ura-safety-warning-bg\":\"#2E2008D9\",\"--ura-safety-warning-fg\":\"#FFC766\",\"--ura-safety-warning-border\":\"#D99626\",\"--ura-safety-error-bg\":\"#331414D9\",\"--ura-safety-error-fg\":\"#FF9999\",\"--ura-safety-error-border\":\"#E05252\",\"--ura-safety-error-solid\":\"#F06565\",\"--ura-safety-error-on-solid\":\"#141312\",\"--ura-safety-elevated-bg\":\"#28153BD9\",\"--ura-safety-elevated-fg\":\"#D6ADFF\",\"--ura-safety-elevated-border\":\"#A86EE6\"},\"tokenColors\":[],\"failingAaPairs\":[]}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "theme-import-invalid-digest",
+      "raw": "{\"v\":1,\"id\":\"a17\",\"type\":\"theme.import.result\",\"payload\":{\"theme\":{\"themeId\":\"t-bad-4\",\"label\":\"Bad Digest\",\"sourcePath\":\"C:/themes/bad.jsonc\",\"sourceApp\":\"file\",\"digest\":\"ABCDEF\",\"slotKind\":\"dark\",\"tokens\":{\"--ura-bg-canvas\":\"#141312\",\"--ura-bg-surface\":\"#1D1B19\",\"--ura-bg-elevated\":\"#262320\",\"--ura-bg-subtle\":\"#302C28\",\"--ura-surface-frosted-bg\":\"#1D1B19CC\",\"--ura-fg-primary\":\"#F5F2EE\",\"--ura-fg-secondary\":\"#C9C2B9\",\"--ura-fg-muted\":\"#A89F95\",\"--ura-fg-disabled\":\"#6E665E\",\"--ura-border-subtle\":\"#38332E\",\"--ura-border-strong\":\"#8A8077\",\"--ura-accent-solid\":\"#E06D4C\",\"--ura-accent-solid-hover\":\"#EB8265\",\"--ura-accent-on-solid\":\"#141312\",\"--ura-accent-fg\":\"#F08A6C\",\"--ura-accent-subtle\":\"#362019\",\"--ura-status-success-bg\":\"#132B1E\",\"--ura-status-success-fg\":\"#75DFA0\",\"--ura-status-success-border\":\"#3CA868\",\"--ura-status-info-bg\":\"#132438\",\"--ura-status-info-fg\":\"#85C2FF\",\"--ura-status-info-border\":\"#4790DB\",\"--ura-safety-warning-bg\":\"#2E2008D9\",\"--ura-safety-warning-fg\":\"#FFC766\",\"--ura-safety-warning-border\":\"#D99626\",\"--ura-safety-error-bg\":\"#331414D9\",\"--ura-safety-error-fg\":\"#FF9999\",\"--ura-safety-error-border\":\"#E05252\",\"--ura-safety-error-solid\":\"#F06565\",\"--ura-safety-error-on-solid\":\"#141312\",\"--ura-safety-elevated-bg\":\"#28153BD9\",\"--ura-safety-elevated-fg\":\"#D6ADFF\",\"--ura-safety-elevated-border\":\"#A86EE6\",\"--ura-safety-focus-ring\":\"#F08A6C\"},\"tokenColors\":[],\"failingAaPairs\":[]}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-create-valid",
+      "raw": "{\"v\":1,\"id\":\"11111111-1111-4111-8111-111111111111\",\"type\":\"thread.create\",\"payload\":{\"title\":\"Design review\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-open-valid",
+      "raw": "{\"v\":1,\"id\":\"22222222-2222-4222-8222-222222222222\",\"type\":\"thread.open\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"afterSeq\":null,\"limit\":16}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-open-cursor-above-2^53",
+      "raw": "{\"v\":1,\"id\":\"22222222-2222-4222-8222-222222222223\",\"type\":\"thread.open\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"afterSeq\":\"9007199254740993\",\"limit\":1}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-send-valid",
+      "raw": "{\"v\":1,\"id\":\"33333333-3333-4333-8333-333333333333\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"Summarise the design\",\"presetId\":\"builder\",\"route\":\"fake\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "turn-stop-valid",
+      "raw": "{\"v\":1,\"id\":\"44444444-4444-4444-8444-444444444444\",\"type\":\"turn.stop\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "turn-retry-valid",
+      "raw": "{\"v\":1,\"id\":\"55555555-5555-4555-8555-555555555555\",\"type\":\"turn.retry\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "checklist-toggle-valid",
+      "raw": "{\"v\":1,\"id\":\"66666666-6666-4666-8666-666666666666\",\"type\":\"checklist.toggle\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"itemId\":\"item:1\",\"expectedRevision\":1,\"checked\":true}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "turn-display-get-valid",
+      "raw": "{\"v\":1,\"id\":\"77777777-7777-4777-8777-777777777777\",\"type\":\"turn.display.get\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"afterByte\":0}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-accepted-valid",
+      "raw": "{\"v\":1,\"id\":\"88888888-8888-4888-8888-888888888888\",\"type\":\"thread.accepted\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":null,\"firstSeq\":\"9007199254740993\",\"lastSeq\":\"9007199254740994\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-snapshot-valid",
+      "raw": "{\"v\":1,\"id\":\"99999999-9999-4999-8999-999999999999\",\"type\":\"thread.snapshot\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"title\":\"Design review\",\"rows\":[],\"nextAfterSeq\":null}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "checklist-stale-valid",
+      "raw": "{\"v\":1,\"id\":\"aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1\",\"type\":\"checklist.stale\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"itemId\":\"item:1\",\"currentRevision\":2,\"checked\":false}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "turn-display-valid",
+      "raw": "{\"v\":1,\"id\":\"bbbbbbb1-bbbb-4bbb-8bbb-bbbbbbbbbbb1\",\"type\":\"turn.display\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"batch\":3,\"committedSeq\":\"9007199254740993\",\"delivery\":{\"kind\":\"delta\",\"startByte\":0,\"text\":\"héllo 世界\"}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "durable-unsupported-integer-version",
+      "raw": "{\"v\":2,\"id\":\"ccccccc1-cccc-4ccc-8ccc-ccccccccccc1\",\"type\":\"thread.create\",\"payload\":{\"title\":\"x\"}}",
+      "expect": "unsupported_version",
+      "expectEnvelope": "unsupported_version"
+    },
+    {
+      "name": "durable-credential-frame-unknown",
+      "raw": "{\"v\":1,\"id\":\"ccccccc2-cccc-4ccc-8ccc-ccccccccccc2\",\"type\":\"credential.set\",\"payload\":{}}",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "durable-thread-create-top-level-extra",
+      "raw": "{\"v\":1,\"id\":\"ccccccc3-cccc-4ccc-8ccc-ccccccccccc3\",\"type\":\"thread.create\",\"payload\":{\"title\":\"x\"},\"token\":\"abc\"}",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "durable-thread-create-nested-extra",
+      "raw": "{\"v\":1,\"id\":\"ccccccc4-cccc-4ccc-8ccc-ccccccccccc4\",\"type\":\"thread.create\",\"payload\":{\"title\":\"x\",\"actorId\":\"dddddddddddddddddddddddddddddddddddddddddddddddd\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "durable-thread-send-key-field",
+      "raw": "{\"v\":1,\"id\":\"ccccccc5-cccc-4ccc-8ccc-ccccccccccc5\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"x\",\"presetId\":\"builder\",\"route\":\"openrouter\",\"apiKey\":\"sk-secret\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "durable-thread-send-authority-field",
+      "raw": "{\"v\":1,\"id\":\"ccccccc6-cccc-4ccc-8ccc-ccccccccccc6\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"x\",\"presetId\":\"builder\",\"route\":\"fake\",\"profile\":\"owner\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "durable-thread-send-blank-prompt",
+      "raw": "{\"v\":1,\"id\":\"ccccccc7-cccc-4ccc-8ccc-ccccccccccc7\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"   \",\"presetId\":\"builder\",\"route\":\"fake\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "durable-thread-open-limit-out-of-bounds",
+      "raw": "{\"v\":1,\"id\":\"ccccccc8-cccc-4ccc-8ccc-ccccccccccc8\",\"type\":\"thread.open\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"afterSeq\":null,\"limit\":17}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "durable-thread-open-leading-zero-cursor",
+      "raw": "{\"v\":1,\"id\":\"ccccccc9-cccc-4ccc-8ccc-ccccccccccc9\",\"type\":\"thread.open\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"afterSeq\":\"01\",\"limit\":1}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "durable-thread-accepted-reversed-span",
+      "raw": "{\"v\":1,\"id\":\"ccccccd1-cccc-4ccc-8ccc-ccccccccccd1\",\"type\":\"thread.accepted\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":null,\"firstSeq\":\"9\",\"lastSeq\":\"2\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "durable-checklist-toggle-bad-boolean",
+      "raw": "{\"v\":1,\"id\":\"ccccccd2-cccc-4ccc-8ccc-ccccccccccd2\",\"type\":\"checklist.toggle\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"itemId\":\"item:1\",\"expectedRevision\":1,\"checked\":\"yes\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-archive-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-001\",\"type\":\"thread.archive\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"archived\":true}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-pin-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-002\",\"type\":\"thread.pin\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"pinned\":true}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-list-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-003\",\"type\":\"thread.list\",\"payload\":{\"cursor\":null,\"limit\":16}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-filter-set-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-004\",\"type\":\"thread.filter.set\",\"payload\":{\"filter\":\"pinned\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-filter-get-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-005\",\"type\":\"thread.filter.get\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "search-query-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-006\",\"type\":\"search.query\",\"payload\":{\"text\":\"hello\",\"cursor\":null,\"limit\":20}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "message-parts-get-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-007\",\"type\":\"message.parts.get\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"afterOrdinal\":0}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "attachment-read-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-008\",\"type\":\"attachment.read\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"refId\":\"issue:1\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "grant-issue-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-009\",\"type\":\"grant.issue\",\"payload\":{\"refId\":\"issue:1\",\"scope\":\"read\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "grant-revoke-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-010\",\"type\":\"grant.revoke\",\"payload\":{\"refId\":\"issue:1\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "checklist-get-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-011\",\"type\":\"checklist.get\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "turn-split-valid",
+      "raw": "{\"v\":1,\"id\":\"t26-012\",\"type\":\"turn.split\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"caretByte\":3}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "threadops-principal-claim-rejected",
+      "raw": "{\"v\":1,\"id\":\"t26-013\",\"type\":\"thread.archive\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"archived\":true,\"principal\":\"b\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "threadops-actor-claim-rejected",
+      "raw": "{\"v\":1,\"id\":\"t26-014\",\"type\":\"grant.issue\",\"payload\":{\"refId\":\"issue:1\",\"scope\":\"read\",\"actorId\":\"b\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "threadops-profile-claim-rejected",
+      "raw": "{\"v\":1,\"id\":\"t26-015\",\"type\":\"thread.list\",\"payload\":{\"cursor\":null,\"limit\":16,\"profile\":\"other\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "threadops-path-claim-rejected",
+      "raw": "{\"v\":1,\"id\":\"t26-016\",\"type\":\"search.query\",\"payload\":{\"text\":\"x\",\"cursor\":null,\"limit\":20,\"path\":\"C:/secret\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "threadops-token-claim-rejected",
+      "raw": "{\"v\":1,\"id\":\"t26-017\",\"type\":\"attachment.read\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"refId\":\"issue:1\",\"token\":\"secret\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "threadops-key-claim-rejected",
+      "raw": "{\"v\":1,\"id\":\"t26-018\",\"type\":\"grant.issue\",\"payload\":{\"refId\":\"issue:1\",\"scope\":\"read\",\"key\":\"secret\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "threadops-bad-limit",
+      "raw": "{\"v\":1,\"id\":\"t26-019\",\"type\":\"thread.list\",\"payload\":{\"cursor\":null,\"limit\":9999}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "threadops-unknown-type",
+      "raw": "{\"v\":1,\"id\":\"t26-020\",\"type\":\"thread.append\",\"payload\":{}}",
+      "expect": "malformed",
+      "expectEnvelope": "malformed"
+    },
+    {
+      "name": "threadops-unsupported-version",
+      "raw": "{\"v\":2,\"id\":\"t26-021\",\"type\":\"thread.archive\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"archived\":true}}",
+      "expect": "unsupported_version",
+      "expectEnvelope": "unsupported_version"
+    },
+    {
+      "name": "blob-put-valid",
+      "raw": "{\"v\":1,\"id\":\"p4-001\",\"type\":\"blob.put\",\"payload\":{\"mediaType\":\"image/png\",\"width\":4,\"height\":4,\"contentBase64\":\"AQIDBA==\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "blob-get-valid",
+      "raw": "{\"v\":1,\"id\":\"p4-002\",\"type\":\"blob.get\",\"payload\":{\"digest\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "direct-route-status-get-valid",
+      "raw": "{\"v\":1,\"id\":\"p4-003\",\"type\":\"direct.route.status.get\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-send-with-parts-valid",
+      "raw": "{\"v\":1,\"id\":\"p4-004\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"hello\",\"presetId\":\"builder\",\"route\":\"fake\",\"parts\":[{\"kind\":\"text\",\"text\":\"hello\"}]}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "blob-put-bad-media-rejected",
+      "raw": "{\"v\":1,\"id\":\"p4-005\",\"type\":\"blob.put\",\"payload\":{\"mediaType\":\"image/svg+xml\",\"width\":4,\"height\":4,\"contentBase64\":\"AQIDBA==\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "blob-get-bad-digest-rejected",
+      "raw": "{\"v\":1,\"id\":\"p4-006\",\"type\":\"blob.get\",\"payload\":{\"digest\":\"not-a-sha256\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "harness-list-valid",
+      "raw": "{\"v\":1,\"id\":\"m3-001\",\"type\":\"harness.list\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-send-acp-valid",
+      "raw": "{\"v\":1,\"id\":\"m3-002\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"run acp\",\"presetId\":\"builder\",\"route\":\"acp\",\"harnessId\":\"opencode\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-send-model-effort-permission-valid",
+      "raw": "{\"v\":1,\"id\":\"cmp-001\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"plan it\",\"presetId\":\"builder\",\"route\":\"openrouter\",\"modelId\":\"anthropic/claude-sonnet-4.5\",\"effort\":\"high\",\"permission\":\"ask\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-send-bad-effort-rejected",
+      "raw": "{\"v\":1,\"id\":\"cmp-002\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"x\",\"presetId\":\"builder\",\"route\":\"fake\",\"effort\":\"extreme\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-send-bad-permission-rejected",
+      "raw": "{\"v\":1,\"id\":\"cmp-003\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"x\",\"presetId\":\"builder\",\"route\":\"fake\",\"permission\":\"admin\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-send-blank-model-rejected",
+      "raw": "{\"v\":1,\"id\":\"cmp-004\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"x\",\"presetId\":\"builder\",\"route\":\"fake\",\"modelId\":\"\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "harness-switch-valid",
+      "raw": "{\"v\":1,\"id\":\"m3-003\",\"type\":\"harness.switch\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"targetRoute\":\"acp\",\"targetHarnessId\":\"gemini-cli\",\"budgetBytes\":16000}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "approval-respond-valid",
+      "raw": "{\"v\":1,\"id\":\"m3-004\",\"type\":\"approval.respond\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"requestId\":\"apr-123\",\"decision\":\"allow_once\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-worktree-set-valid",
+      "raw": "{\"v\":1,\"id\":\"m3-005\",\"type\":\"thread.worktree.set\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"rootPath\":\"C:/work/repo\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "harness-custom-secret-env-rejected",
+      "raw": "{\"v\":1,\"id\":\"m3-006\",\"type\":\"harness.custom.upsert\",\"payload\":{\"harnessId\":\"custom:bad\",\"displayName\":\"Bad\",\"command\":\"peer.exe\",\"args\":[\"--acp\"],\"envAllowlist\":[\"API_KEY\"]}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "approval-respond-bad-decision-rejected",
+      "raw": "{\"v\":1,\"id\":\"m3-007\",\"type\":\"approval.respond\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"requestId\":\"apr-123\",\"decision\":\"allow_forever\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "project-import-valid",
+      "raw": "{\"v\":1,\"id\":\"m4-001\",\"type\":\"project.import\",\"payload\":{\"rootPath\":\"C:/work/repo\",\"name\":\"repo\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "project-create-blank-valid",
+      "raw": "{\"v\":1,\"id\":\"project-blank\",\"type\":\"project.create\",\"payload\":{\"mode\":\"blank\",\"rootPath\":\"C:/work/new folder\",\"name\":\"New project\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "project-create-clone-valid",
+      "raw": "{\"v\":1,\"id\":\"project-clone\",\"type\":\"project.create\",\"payload\":{\"mode\":\"clone\",\"rootPath\":\"C:/work/new folder\",\"url\":\"ssh://git@example.com/org/repo.git\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "project-create-local-clone-rejected",
+      "raw": "{\"v\":1,\"id\":\"project-clone\",\"type\":\"project.create\",\"payload\":{\"mode\":\"clone\",\"rootPath\":\"C:/work/new folder\",\"url\":\"file:///tmp/repo\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "project-worktree-create-valid",
+      "raw": "{\"v\":1,\"id\":\"project-worktree\",\"type\":\"project.worktree.create\",\"payload\":{\"projectId\":\"proj-1234\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "project-worktree-created-valid",
+      "raw": "{\"v\":1,\"id\":\"project-worktree\",\"type\":\"project.worktree.created\",\"payload\":{\"worktreePath\":\"C:/work/worktree\",\"branch\":\"usagii/new\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "git-hunk-apply-valid",
+      "raw": "{\"v\":1,\"id\":\"m4-002\",\"type\":\"git.hunk.apply\",\"payload\":{\"repoPath\":\"C:/work/repo\",\"mode\":\"stage_hunk\",\"filePath\":\"src/a.ts\",\"expectedIndexVersion\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "terminal-open-valid",
+      "raw": "{\"v\":1,\"id\":\"m4-003\",\"type\":\"terminal.open\",\"payload\":{\"worktreeRoot\":\"C:/work/repo\",\"cols\":80,\"rows\":24}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "git-hunk-bad-mode-rejected",
+      "raw": "{\"v\":1,\"id\":\"m4-004\",\"type\":\"git.hunk.apply\",\"payload\":{\"repoPath\":\"C:/work/repo\",\"mode\":\"force_push\",\"filePath\":\"src/a.ts\",\"expectedIndexVersion\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "provider-roster-get-valid",
+      "raw": "{\"v\":1,\"id\":\"m6-001\",\"type\":\"provider.roster.get\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "provider-upsert-valid",
+      "raw": "{\"v\":1,\"id\":\"m6-002\",\"type\":\"provider.upsert\",\"payload\":{\"providerId\":\"custom:local-vllm\",\"displayName\":\"Local vLLM\",\"apiStyle\":\"openai\",\"useWith\":\"direct\",\"baseUrl\":\"http://127.0.0.1:8000\",\"models\":[{\"modelId\":\"qwen2.5-coder:14b\",\"displayName\":\"Qwen Coder\"}],\"compatibility\":\"openai-compatible\",\"accessMode\":\"local\",\"accountAlias\":\"Workstation\",\"enabled\":true}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "provider-upsert-create-bound-to-harness-valid",
+      "raw": "{\"v\":1,\"id\":\"ce-001\",\"type\":\"provider.upsert\",\"payload\":{\"displayName\":\"Acme Claude\",\"apiStyle\":\"anthropic\",\"useWith\":\"claude-code\",\"baseUrl\":\"https://llm.acme.example/anthropic\",\"models\":[{\"modelId\":\"claude-sonnet-4-5\"}]}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "provider-upsert-no-models-rejected",
+      "raw": "{\"v\":1,\"id\":\"ce-002\",\"type\":\"provider.upsert\",\"payload\":{\"displayName\":\"Acme\",\"apiStyle\":\"openai\",\"useWith\":\"direct\",\"baseUrl\":\"https://llm.acme.example/v1\",\"models\":[]}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "provider-upsert-bad-style-rejected",
+      "raw": "{\"v\":1,\"id\":\"ce-003\",\"type\":\"provider.upsert\",\"payload\":{\"displayName\":\"Acme\",\"apiStyle\":\"gemini\",\"useWith\":\"direct\",\"baseUrl\":\"https://llm.acme.example/v1\",\"models\":[{\"modelId\":\"m1\"}]}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "provider-test-valid",
+      "raw": "{\"v\":1,\"id\":\"ce-004\",\"type\":\"provider.test\",\"payload\":{\"providerId\":\"custom:local-vllm\",\"modelId\":\"qwen2.5-coder:14b\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "provider-test-key-field-rejected",
+      "raw": "{\"v\":1,\"id\":\"ce-005\",\"type\":\"provider.test\",\"payload\":{\"providerId\":\"custom:local-vllm\",\"apiKey\":\"sk-nope\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-send-provider-id-valid",
+      "raw": "{\"v\":1,\"id\":\"ce-006\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"hi\",\"presetId\":\"builder\",\"route\":\"openrouter\",\"modelId\":\"qwen2.5-coder:14b\",\"providerId\":\"custom:local-vllm\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "thread-send-provider-id-bad-rejected",
+      "raw": "{\"v\":1,\"id\":\"ce-007\",\"type\":\"thread.send\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"prompt\":\"hi\",\"presetId\":\"builder\",\"route\":\"openrouter\",\"providerId\":\"bad id with spaces\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "provider-models-fetch-valid",
+      "raw": "{\"v\":1,\"id\":\"m6-003\",\"type\":\"provider.models.fetch\",\"payload\":{\"providerId\":\"openai\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "provider-upsert-secret-key-rejected",
+      "raw": "{\"v\":1,\"id\":\"m6-004\",\"type\":\"provider.upsert\",\"payload\":{\"providerId\":\"custom:bad\",\"displayName\":\"Bad\",\"compatibility\":\"openai-compatible\",\"baseUrl\":\"https://example.com\",\"accessMode\":\"api_key\",\"accountAlias\":\"Test\",\"enabled\":true,\"apiKey\":\"sk-nope\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "parallel-list-valid",
+      "raw": "{\"v\":1,\"id\":\"m7-001\",\"type\":\"parallel.list\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "parallel-fanout-valid",
+      "raw": "{\"v\":1,\"id\":\"m7-002\",\"type\":\"parallel.fanout\",\"payload\":{\"repoPath\":\"C:/work/repo\",\"baseBranch\":\"main\",\"baseOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"promptSummary\":\"Fix bug\",\"candidateRoutes\":[\"r1\",\"r2\"]}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "forge-action-run-valid",
+      "raw": "{\"v\":1,\"id\":\"m7-003\",\"type\":\"forge.action.run\",\"payload\":{\"provider\":\"github\",\"host\":\"github.com\",\"ownerRepo\":\"acme/app\",\"accountAlias\":\"work\",\"action\":\"attach_read\",\"kind\":\"pr\",\"resourceNumber\":42}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "parallel-fanout-too-many-rejected",
+      "raw": "{\"v\":1,\"id\":\"m7-004\",\"type\":\"parallel.fanout\",\"payload\":{\"repoPath\":\"C:/work/repo\",\"baseBranch\":\"main\",\"baseOid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"promptSummary\":\"Fix\",\"candidateRoutes\":[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\"]}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "extensibility-list-valid",
+      "raw": "{\"v\":1,\"id\":\"m8-001\",\"type\":\"extensibility.list\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "computer-use-grant-valid",
+      "raw": "{\"v\":1,\"id\":\"m8-002\",\"type\":\"computer_use.grant.upsert\",\"payload\":{\"grantId\":\"g-1\",\"principalId\":\"p-1\",\"capability\":\"native_input\",\"windowId\":\"win-main\",\"allowedActions\":[\"click\",\"type\"],\"active\":true}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "vault-request-valid",
+      "raw": "{\"v\":1,\"id\":\"m8-003\",\"type\":\"vault.request.create\",\"payload\":{\"handleId\":\"vh-1\",\"label\":\"Canary DB\",\"purpose\":\"Single use integration test\",\"consumerId\":\"mcp-1\",\"consumerKind\":\"mcp_server\",\"envVarName\":\"URA_CANARY_ENV\",\"targetEnv\":\"windows\",\"ttlMs\":30000}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "vault-request-unknown-key-rejected",
+      "raw": "{\"v\":1,\"id\":\"m8-004\",\"type\":\"vault.request.create\",\"payload\":{\"handleId\":\"vh-1\",\"label\":\"Canary\",\"purpose\":\"Test\",\"consumerId\":\"mcp-1\",\"consumerKind\":\"mcp_server\",\"envVarName\":\"URA_CANARY_ENV\",\"targetEnv\":\"windows\",\"ttlMs\":30000,\"apiKey\":\"nope\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "automation-list-valid",
+      "raw": "{\"v\":1,\"id\":\"m9-001\",\"type\":\"automation.list\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "paired-client-pair-valid",
+      "raw": "{\"v\":1,\"id\":\"m9-002\",\"type\":\"paired.client.pair\",\"payload\":{\"clientId\":\"dev-1\",\"deviceName\":\"Pixel 9\",\"platform\":\"mobile\",\"mode\":\"read_only_mirror\",\"pairingCode\":\"PAIR-9942\",\"confirmLocal\":true,\"relayKeyFingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"allowedScopes\":[\"thread.read\"]}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "remote-worker-lease-forwarded-auth-rejected",
+      "raw": "{\"v\":1,\"id\":\"m9-003\",\"type\":\"remote.worker.lease.create\",\"payload\":{\"leaseId\":\"l-1\",\"workerId\":\"w-1\",\"jobId\":\"j-1\",\"epoch\":1,\"baseOid\":\"0123456789abcdef\",\"patchDigest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"artifactManifestDigest\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"localAuthForwarded\":true,\"ttlMs\":60000}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "qualification-status-valid",
+      "raw": "{\"v\":1,\"id\":\"m10-001\",\"type\":\"qualification.status\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "browser-tabs-load-valid",
+      "raw": "{\"v\":1,\"id\":\"m11-001\",\"type\":\"browser.tabs.load\",\"payload\":{\"projectId\":\"proj-1\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "browser-tabs-save-secret-key-rejected",
+      "raw": "{\"v\":1,\"id\":\"m11-002\",\"type\":\"browser.tabs.save\",\"payload\":{\"projectId\":\"proj-1\",\"state\":{\"tabs\":[],\"activeIndex\":0},\"apiKey\":\"bad\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "tools-optional-probe-valid",
+      "raw": "{\"v\":1,\"id\":\"t-001\",\"type\":\"tools.optional.probe\",\"payload\":{\"toolId\":\"playwright-core\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "tools-optional-schemas-get-valid",
+      "raw": "{\"v\":1,\"id\":\"t-002\",\"type\":\"tools.optional.schemas.get\",\"payload\":{\"playwrightEnabled\":false}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "tools-optional-install-secret-key-rejected",
+      "raw": "{\"v\":1,\"id\":\"t-003\",\"type\":\"tools.optional.install\",\"payload\":{\"toolId\":\"playwright-core\",\"apiKey\":\"bad\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "genui-spec-patch-valid",
+      "raw": "{\"v\":1,\"id\":\"g-001\",\"type\":\"ui_spec_patch\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"blockId\":\"blk-1\",\"sourceTier\":\"frontier-spec\",\"patches\":[{\"op\":\"add\",\"path\":\"/root\",\"value\":\"main\"}],\"isComplete\":true}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "genui-interaction-submit-valid",
+      "raw": "{\"v\":1,\"id\":\"g-002\",\"type\":\"ui_interaction_submit\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"blockId\":\"blk-1\",\"actionId\":\"act-1\",\"interaction\":{\"kind\":\"submit\",\"value\":{\"choice\":\"opt-a\"}}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "genui-action-result-valid",
+      "raw": "{\"v\":1,\"id\":\"g-003\",\"type\":\"ui_action_result\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"blockId\":\"blk-1\",\"actionId\":\"act-1\",\"status\":\"ok\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "genui-interaction-submit-secret-key-rejected",
+      "raw": "{\"v\":1,\"id\":\"g-004\",\"type\":\"ui_interaction_submit\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"blockId\":\"blk-1\",\"actionId\":\"act-1\",\"interaction\":{\"kind\":\"submit\",\"value\":{\"apiKey\":\"nope\"}}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p1-warm-001",
+      "raw": "{\"v\":1,\"id\":\"p1-warm-001\",\"type\":\"harness.switched\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"packetId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"digest\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"prefixHash\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"selectedCount\":3,\"omittedCount\":0,\"targetRoute\":\"acp\",\"targetHarnessId\":\"opencode\",\"strategy\":\"warm-session-delta\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p1-hunk-001",
+      "raw": "{\"v\":1,\"id\":\"p1-hunk-001\",\"type\":\"git.hunk.apply\",\"payload\":{\"repoPath\":\"C:/work/repo\",\"mode\":\"revert_hunk\",\"filePath\":\"src/a.ts\",\"hunkPatch\":\"@@ -1,1 +1,1 @@\\n-a\\n+b\\n\",\"expectedIndexVersion\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p1-hunk-002",
+      "raw": "{\"v\":1,\"id\":\"p1-hunk-002\",\"type\":\"git.hunk.apply\",\"payload\":{\"repoPath\":\"C:/work/repo\",\"mode\":\"revert_hunk\",\"filePath\":\"src/a.ts\",\"expectedIndexVersion\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"threadId\":\"not-a-uuid\"}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p2-subagent-update-001",
+      "raw": "{\"v\":1,\"id\":\"p2-su-1\",\"type\":\"subagent.update\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"turnId\":\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"run\":{\"runId\":\"run-1\",\"profileId\":\"explore\",\"status\":\"running\",\"currentStep\":1,\"totalSteps\":5,\"steps\":[{\"index\":1,\"label\":\"Inspect\",\"status\":\"running\"}]}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p2-subagent-list-001",
+      "raw": "{\"v\":1,\"id\":\"p2-sl-1\",\"type\":\"subagent.list\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p2-subagent-abort-001",
+      "raw": "{\"v\":1,\"id\":\"p2-sa-1\",\"type\":\"subagent.abort\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"runId\":\"run-1\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p2-subagent-spawn-001",
+      "raw": "{\"v\":1,\"id\":\"p2-sp-1\",\"type\":\"subagent.spawn\",\"payload\":{\"token\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"profileId\":\"implement\",\"task\":\"Update parser\",\"claimFilePaths\":[\"packages/engine/src/main.ts\"]}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p2-subagent-spawn-bad-path-002",
+      "raw": "{\"v\":1,\"id\":\"p2-sp-2\",\"type\":\"subagent.spawn\",\"payload\":{\"token\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"profileId\":\"implement\",\"task\":\"Escape\",\"claimFilePaths\":[\"../secret.txt\"]}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "genui-bridge-call-001",
+      "raw": "{\"v\":1,\"id\":\"gb-1\",\"type\":\"genui.bridge.call\",\"payload\":{\"token\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"tool\":\"ask_user_choice\",\"arguments\":{\"q\":\"Pick\",\"opts\":[{\"id\":\"a\",\"label\":\"A\"}]}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "genui-bridge-call-unknown-tool-002",
+      "raw": "{\"v\":1,\"id\":\"gb-2\",\"type\":\"genui.bridge.call\",\"payload\":{\"token\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"tool\":\"exec_shell\",\"arguments\":{}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "genui-bridge-result-001",
+      "raw": "{\"v\":1,\"id\":\"gb-1\",\"type\":\"genui.bridge.result\",\"payload\":{\"ok\":true,\"status\":\"answered\",\"answer\":{\"choiceId\":\"a\",\"label\":\"A\"}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p3-subagent-settings-get-001",
+      "raw": "{\"v\":1,\"id\":\"p3-ss-1\",\"type\":\"subagents.settings.get\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p3-subagent-settings-set-001",
+      "raw": "{\"v\":1,\"id\":\"p3-ss-2\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":true,\"maxConcurrency\":3,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Read-only codebase scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p3-subagent-settings-set-bad-concurrency-002",
+      "raw": "{\"v\":1,\"id\":\"p3-ss-3\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":true,\"maxConcurrency\":9,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p3-subagent-settings-set-sequential-003",
+      "raw": "{\"v\":1,\"id\":\"p3-ss-4\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":false,\"maxConcurrency\":1,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p3-subagent-settings-set-zero-concurrency-004",
+      "raw": "{\"v\":1,\"id\":\"p3-ss-5\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":true,\"maxConcurrency\":0,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p3-subagent-settings-set-legacy-allow-swarm-005",
+      "raw": "{\"v\":1,\"id\":\"p3-ss-6\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"allowSwarm\":true,\"maxConcurrency\":2,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p3-subagent-dispatch-001",
+      "raw": "{\"v\":1,\"id\":\"p3-sd-1\",\"type\":\"subagent.dispatch\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"profileId\":\"explore\",\"task\":\"Scan the repo\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p3-subagent-dispatch-result-001",
+      "raw": "{\"v\":1,\"id\":\"p3-sd-2\",\"type\":\"subagent.dispatch.result\",\"payload\":{\"threadId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"ok\":true,\"status\":\"started\",\"runId\":\"run-1\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p3-subagents-repo-agents-scan-001",
+      "raw": "{\"v\":1,\"id\":\"p3-rs-1\",\"type\":\"subagents.repoAgents.scan\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p3-subagents-repo-agents-scan-result-001",
+      "raw": "{\"v\":1,\"id\":\"p3-rs-2\",\"type\":\"subagents.repoAgents.scan.result\",\"payload\":{\"candidates\":[],\"errors\":[],\"scannedDirs\":[\".usagii/agents\"]}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "p3-subagents-repo-agents-import-001",
+      "raw": "{\"v\":1,\"id\":\"p3-ri-1\",\"type\":\"subagents.repoAgents.import\",\"payload\":{\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "usage-settings-get-001",
+      "raw": "{\"v\":1,\"id\":\"us-1\",\"type\":\"usage.settings.get\",\"payload\":{}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "usage-settings-set-001",
+      "raw": "{\"v\":1,\"id\":\"us-2\",\"type\":\"usage.settings.set\",\"payload\":{\"settings\":{\"version\":1,\"order\":[\"claude-quota\",\"openrouter-credit\"],\"hidden\":[\"openrouter-credit\"]}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "usage-settings-set-bad-version-002",
+      "raw": "{\"v\":1,\"id\":\"us-3\",\"type\":\"usage.settings.set\",\"payload\":{\"settings\":{\"version\":2,\"order\":[],\"hidden\":[]}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "usage-settings-set-blank-id-003",
+      "raw": "{\"v\":1,\"id\":\"us-4\",\"type\":\"usage.settings.set\",\"payload\":{\"settings\":{\"version\":1,\"order\":[\"  \"],\"hidden\":[]}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "usage-settings-set-unknown-key-004",
+      "raw": "{\"v\":1,\"id\":\"us-5\",\"type\":\"usage.settings.set\",\"payload\":{\"settings\":{\"version\":1,\"order\":[],\"hidden\":[],\"pctLeft\":90}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    }
+  ]
+}

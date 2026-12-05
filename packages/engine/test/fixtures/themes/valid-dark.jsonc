@@ -1,0 +1,34 @@
+{
+  // Valid dark VS Code theme fixture with comments and trailing commas
+  "$schema": "vscode://schemas/color-theme",
+  "name": "Fixture Dark",
+  "type": "dark",
+  "semanticHighlighting": true,
+  "unknownTopLevel": {
+    "nested": "should-be-stripped"
+  },
+  /* Editor & workbench colors */
+  "colors": {
+    "editor.background": "#1e1e1e",
+    "editor.foreground": "#d4d4d4",
+    "sideBar.background": "#252526",
+    "invalid.nonString": 42
+  },
+  "tokenColors": [
+    {
+      "name": "Comments",
+      "scope": "comment",
+      "settings": {
+        "foreground": "#6a9955",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "name": "Keywords",
+      "scope": ["keyword", "storage.type"],
+      "settings": {
+        "foreground": "#569cd6"
+      }
+    }
+  ]
+}

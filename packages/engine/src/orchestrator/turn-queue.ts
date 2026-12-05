@@ -1,0 +1,247 @@
+import type { SendQueueMode } from '@usagii/shared';
+
+/**
+ * @primitive TurnQueue
+ * @invariants
+ * - Buffers mid-stream user inputs per `threadId` into separate `'steer'` and `'queue'` FIFO channels.
+ * - `'steer'` notes drain cleanly at tool-call boundaries without aborting the active stream.
+ * - `'queue'` follow-ups pop one-by-one in FIFO order only after the active turn settles.
+ * - Enforces a bounded per-thread cap (`MAX_PENDING_PER_THREAD = 32`) so memory cannot grow unboundedly.
+ * - `'queue'` follow-ups are mirrored to an optional `TurnQueuePersistence` port (enqueue/shift/promote/cancel/clear) and re-seeded with `restore`; `'steer'` notes are never persisted, and leftovers are moved to the front of the queue via `requeueSteerNotes` when their turn ends.
+ * - `onChange` (constructor arg or `setOnChange`) fires synchronously, once per mutation (enqueue, shift, promote, cancel, clear, requeue, restore) with the affected `threadId`; listener errors are swallowed so a failing subscriber never breaks queue state. `DurableChatService` uses it to push `queue.updated` before the RPC reply.
+ * @consumers `DurableChatService`, `packages/engine/test/turn-queue.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
+ */
+
+export const MAX_PENDING_PER_THREAD = 32;
+
+export interface QueuedTurnInput {
+  readonly id: string;
+  readonly threadId: string;
+  readonly prompt: string;
+  readonly mode: SendQueueMode;
+  readonly createdAt: number;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+interface ThreadQueues {
+  readonly steer: QueuedTurnInput[];
+  readonly queue: QueuedTurnInput[];
+}
+
+/**
+ * Durable mirror for `'queue'` follow-ups (steer notes are turn-bound and never persisted).
+ * Calls are fire-and-forget from the queue's point of view; failures must not break buffering.
+ */
+export interface TurnQueuePersistence {
+  put(item: QueuedTurnInput): void;
+  delete(itemId: string): void;
+  clear(threadId: string): void;
+}
+
+export class TurnQueue {
+  private readonly threads = new Map<string, ThreadQueues>();
+  private onChange?: (threadId: string) => void;
+
+  constructor(
+    private readonly persistence?: TurnQueuePersistence,
+    onChange?: (threadId: string) => void,
+  ) {
+    this.onChange = onChange;
+  }
+
+  /** Registers or replaces the listener invoked whenever a thread's buffered queue mutates. */
+  setOnChange(listener?: (threadId: string) => void): void {
+    this.onChange = listener;
+  }
+
+  private notify(threadId: string): void {
+    if (!this.onChange) return;
+    try {
+      this.onChange(threadId);
+    } catch {
+      // Queue observers must never break turn execution.
+    }
+  }
+
+  private persist(fn: (p: TurnQueuePersistence) => void): void {
+    if (!this.persistence) return;
+    try {
+      fn(this.persistence);
+    } catch {
+      // Persistence is best-effort; the in-memory queue stays authoritative for this process.
+    }
+  }
+
+  /**
+   * Re-seeds `'queue'` follow-ups loaded from durable storage (engine restart). Items are appended
+   * in the given order without re-persisting; duplicates (same id) are skipped.
+   */
+  restore(items: readonly QueuedTurnInput[]): void {
+    const touched = new Set<string>();
+    for (const item of items) {
+      if (item.mode !== 'queue') continue;
+      const entry = this.getOrCreate(item.threadId);
+      if (entry.queue.some((q) => q.id === item.id)) continue;
+      if (entry.steer.length + entry.queue.length >= MAX_PENDING_PER_THREAD) continue;
+      entry.queue.push(item);
+      touched.add(item.threadId);
+    }
+    for (const tid of touched) this.notify(tid);
+  }
+
+  /** Threads that currently hold queued follow-ups (used to resume them after restart). */
+  threadsWithQueuedTurns(): readonly string[] {
+    return [...this.threads.entries()].filter(([, e]) => e.queue.length > 0).map(([id]) => id);
+  }
+
+  /**
+   * Called when a turn ends: steer notes that never reached a tool boundary belong to that turn and
+   * must not be injected into a later, unrelated one. They are moved (in order) to the *front* of
+   * the `'queue'` channel as follow-ups, so the user's input is neither lost nor misapplied.
+   */
+  requeueSteerNotes(threadId: string): readonly QueuedTurnInput[] {
+    const entry = this.threads.get(threadId);
+    if (!entry || entry.steer.length === 0) return [];
+    const moved = entry.steer
+      .splice(0, entry.steer.length)
+      .map((n) => ({ ...n, mode: 'queue' as const }));
+    entry.queue.unshift(...moved);
+    for (const item of moved) this.persist((p) => p.put(item));
+    this.notify(threadId);
+    return moved;
+  }
+
+  private getOrCreate(threadId: string): ThreadQueues {
+    let entry = this.threads.get(threadId);
+    if (!entry) {
+      entry = { steer: [], queue: [] };
+      this.threads.set(threadId, entry);
+    }
+    return entry;
+  }
+
+  /**
+   * Buffers a mid-stream user prompt under `'steer'` or `'queue'`.
+   * Rejects (`accepted: false`) once the thread reaches `MAX_PENDING_PER_THREAD`.
+   */
+  enqueue(item: QueuedTurnInput): {
+    readonly accepted: boolean;
+    readonly position: number;
+    readonly mode: SendQueueMode;
+  } {
+    const entry = this.getOrCreate(item.threadId);
+    const total = entry.steer.length + entry.queue.length;
+    if (total >= MAX_PENDING_PER_THREAD) {
+      return { accepted: false, position: -1, mode: item.mode };
+    }
+    const target = item.mode === 'steer' ? entry.steer : entry.queue;
+    target.push(item);
+    if (item.mode === 'queue') this.persist((p) => p.put(item));
+    this.notify(item.threadId);
+    return { accepted: true, position: target.length - 1, mode: item.mode };
+  }
+
+  /** Returns true when at least one `'steer'` note is waiting for the next tool-call boundary. */
+  hasSteerNotes(threadId: string): boolean {
+    return (this.threads.get(threadId)?.steer.length ?? 0) > 0;
+  }
+
+  /** Drains all buffered `'steer'` notes in FIFO order at a tool-call boundary without aborting the stream. */
+  drainSteerNotes(threadId: string): readonly QueuedTurnInput[] {
+    const entry = this.threads.get(threadId);
+    if (!entry || entry.steer.length === 0) return [];
+    const drained = entry.steer.splice(0, entry.steer.length);
+    if (entry.steer.length === 0 && entry.queue.length === 0) {
+      this.threads.delete(threadId);
+    }
+    this.notify(threadId);
+    return drained;
+  }
+
+  /** Formats drained steering notes into a deterministic system/user boundary injection string. */
+  formatSteerBoundaryInjection(notes: readonly QueuedTurnInput[]): string {
+    if (notes.length === 0) return '';
+    return notes.map((note, idx) => `[Mid-stream steer ${idx + 1}]: ${note.prompt}`).join('\n');
+  }
+
+  /** Pops the next queued follow-up turn in FIFO order once the active turn completes. */
+  shiftQueuedTurn(threadId: string): QueuedTurnInput | undefined {
+    const entry = this.threads.get(threadId);
+    if (!entry || entry.queue.length === 0) return undefined;
+    const next = entry.queue.shift();
+    if (entry.steer.length === 0 && entry.queue.length === 0) {
+      this.threads.delete(threadId);
+    }
+    if (next) {
+      this.persist((p) => p.delete(next.id));
+      this.notify(threadId);
+    }
+    return next;
+  }
+
+  /** Lists pending `'steer'` and `'queue'` items for `threadId` without mutating state. */
+  list(threadId: string): {
+    readonly steer: readonly QueuedTurnInput[];
+    readonly queue: readonly QueuedTurnInput[];
+  } {
+    const entry = this.threads.get(threadId);
+    return {
+      steer: entry ? [...entry.steer] : [],
+      queue: entry ? [...entry.queue] : [],
+    };
+  }
+
+  /**
+   * Promotes a buffered `'queue'` item to `'steer'` so it injects at the next tool-call boundary.
+   * Returns `true` if the item was found in `'queue'` and promoted.
+   */
+  promoteToSteer(threadId: string, itemId: string): boolean {
+    const entry = this.threads.get(threadId);
+    if (!entry) return false;
+    const idx = entry.queue.findIndex((item) => item.id === itemId);
+    if (idx < 0) return false;
+    const [item] = entry.queue.splice(idx, 1);
+    if (!item) return false;
+    entry.steer.push({ ...item, mode: 'steer' });
+    this.persist((p) => p.delete(item.id));
+    this.notify(threadId);
+    return true;
+  }
+
+  /**
+   * Cancels and removes a buffered item from either `'steer'` or `'queue'`.
+   * Returns `true` if the item existed and was removed.
+   */
+  cancel(threadId: string, itemId: string): boolean {
+    const entry = this.threads.get(threadId);
+    if (!entry) return false;
+    const steerIdx = entry.steer.findIndex((item) => item.id === itemId);
+    if (steerIdx >= 0) {
+      entry.steer.splice(steerIdx, 1);
+      if (entry.steer.length === 0 && entry.queue.length === 0) {
+        this.threads.delete(threadId);
+      }
+      this.notify(threadId);
+      return true;
+    }
+    const queueIdx = entry.queue.findIndex((item) => item.id === itemId);
+    if (queueIdx >= 0) {
+      entry.queue.splice(queueIdx, 1);
+      this.persist((p) => p.delete(itemId));
+      if (entry.steer.length === 0 && entry.queue.length === 0) {
+        this.threads.delete(threadId);
+      }
+      this.notify(threadId);
+      return true;
+    }
+    return false;
+  }
+
+  /** Clears all buffered items for `threadId` (e.g. on thread abort/delete). */
+  clear(threadId: string): void {
+    const hadItems = this.threads.has(threadId);
+    this.threads.delete(threadId);
+    this.persist((p) => p.clear(threadId));
+    if (hadItems) this.notify(threadId);
+  }
+}

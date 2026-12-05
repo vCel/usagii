@@ -1,0 +1,59 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "includes": [
+      "**",
+      "!conductor",
+      "!**/dist",
+      "!**/.tsbuild",
+      "!src-tauri/target",
+      "!src-tauri/gen",
+      "!packages/engine/src/genui/baml_client",
+      "!packages/engine/test/fixtures/themes/malformed.jsonc",
+      "!docs/design/mocks",
+      "!**/*.md",
+      "!HANDOVER.md"
+    ]
+  },
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
+  "linter": {
+    "enabled": true,
+    "rules": { "preset": "recommended", "style": { "noDefaultExport": "error" } }
+  },
+  "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "always" } },
+  "overrides": [
+    {
+      "includes": [
+        "packages/ui/vite.config.ts",
+        "packages/engine/src/wasm.d.ts",
+        "oxlint.config.ts"
+      ],
+      "linter": { "rules": { "style": { "noDefaultExport": "off" } } }
+    },
+    {
+      "includes": ["packages/ui/src/features/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@kobalte/core": "Import accessible UI primitives from packages/ui/src/primitives/* instead of @kobalte/core directly.",
+                  "motion": "Import motion helpers from packages/ui/src/primitives/motion/* instead of motion directly."
+                },
+                "patterns": [
+                  {
+                    "group": ["@kobalte/core/*", "motion/*"],
+                    "message": "Direct @kobalte/core and motion imports are restricted to packages/ui/src/primitives/**."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

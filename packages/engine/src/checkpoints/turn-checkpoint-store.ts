@@ -1,0 +1,388 @@
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import type { RewindScope } from '@usagii/shared';
+import { resolveContainedPath } from '../acp/worktree-broker';
+
+/**
+ * @primitive TurnCheckpointStore
+ * @invariants
+ * - Stores content-addressed pre-edit file snapshots keyed by `(threadId, turnId)` inside `<worktreeRoot>/.usagii/checkpoints` (or explicit `storageDir`).
+ * - Legacy read fallback: without an explicit `storageDir`, manifests and blobs missing under `.usagii/checkpoints` are read from the pre-rename `<worktreeRoot>/.uraura/checkpoints`; writes always go to `.usagii`. The legacy tree is never modified or moved.
+ * - First-touch-per-turn invariant: only the initial pre-turn state of each file is captured during a turn so `/rewind` restores the exact pre-turn bytes even across multiple edits.
+ * - Never mutates Git history or unrelated dirty working-tree files.
+ * - Rewinding a turn-created file that has since become a directory never deletes the directory: it is reported in `skippedFiles` (reason `now_a_directory` in `skippedReasons`). Parent directories a turn created are not pruned (the manifest does not record them).
+ * - Capture covers brokered ACP `fs/write_text_file` only (via `AcpAdapterOptions.onBeforeWrite` → `WorktreeBroker.onBeforeWrite`); writes a harness makes directly on disk are not observed.
+ * @consumers `DurableChatService` (ACP `onBeforeWrite` capture, `rewindThreadFromTurn`), `packages/engine/test/turn-checkpoint-store.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
+ */
+
+export interface PreEditFileSnapshot {
+  readonly relativePath: string;
+  readonly existed: boolean;
+  readonly sha256?: string;
+  readonly byteLength?: number;
+  readonly capturedAt: number;
+}
+
+export interface TurnCheckpointManifest {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly worktreeRoot: string;
+  readonly createdAt: number;
+  readonly files: Record<string, PreEditFileSnapshot>;
+}
+
+export interface RewindTurnResult {
+  readonly rewound: boolean;
+  readonly restoredFiles: readonly string[];
+  readonly removedFiles: readonly string[];
+  /**
+   * Files that could not be restored (missing/corrupt blob, invalid manifest entry, a turn-created
+   * file that is now a directory, or an I/O error).
+   */
+  readonly skippedFiles?: readonly string[];
+  /**
+   * Engine-local diagnostics: why each `skippedFiles` entry was skipped, keyed by relative path
+   * (`missing_digest`, `missing_blob`, `now_a_directory`, `restore_failed: <message>`). Not sent
+   * over the wire; `turn.rewind` replies carry only `skippedFiles`.
+   */
+  readonly skippedReasons?: Readonly<Record<string, string>>;
+}
+
+function sanitizeSegment(raw: string): string {
+  const cleaned = raw.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 128) || 'default';
+  if (cleaned === raw && raw !== '.' && raw !== '..') return cleaned;
+  // Lossy sanitising (`a/b` vs `a_b`) must not collide: suffix a short hash of the original.
+  const hash = new Bun.CryptoHasher('sha256').update(raw).digest('hex').slice(0, 8);
+  return `${cleaned.slice(0, 119)}-${hash}`;
+}
+
+const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
+/** Current checkpoint root first (all writes), then the pre-rename root (read-only fallback). */
+const CHECKPOINT_DIR_SEGMENTS = ['.usagii', '.uraura'] as const;
+
+function sha256Hex(bytes: Uint8Array): string {
+  return new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
+}
+
+function writeAtomic(targetPath: string, data: string | Uint8Array): void {
+  const dir = dirname(targetPath);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmpPath, data);
+  renameSync(tmpPath, targetPath);
+}
+
+export class TurnCheckpointStore {
+  private readonly storageDir?: string;
+
+  constructor(options: { readonly storageDir?: string } = {}) {
+    this.storageDir = options.storageDir;
+  }
+
+  /** Write location: always `<worktreeRoot>/.usagii/checkpoints` (or the explicit `storageDir`). */
+  private resolveBaseDir(worktreeRoot: string): string {
+    return this.storageDir ?? join(worktreeRoot, CHECKPOINT_DIR_SEGMENTS[0], 'checkpoints');
+  }
+
+  /**
+   * Read locations in priority order: the current `.usagii/checkpoints`, then the pre-rename
+   * `.uraura/checkpoints` so turns recorded before the rename can still be rewound. An explicit
+   * `storageDir` has no legacy fallback.
+   */
+  private readBaseDirs(worktreeRoot: string): readonly string[] {
+    if (this.storageDir) return [this.storageDir];
+    return CHECKPOINT_DIR_SEGMENTS.map((segment) => join(worktreeRoot, segment, 'checkpoints'));
+  }
+
+  private manifestRelPath(threadId: string, turnId: string): string {
+    return join('turns', sanitizeSegment(threadId), `${sanitizeSegment(turnId)}.json`);
+  }
+
+  private manifestPath(worktreeRoot: string, threadId: string, turnId: string): string {
+    return join(this.resolveBaseDir(worktreeRoot), this.manifestRelPath(threadId, turnId));
+  }
+
+  /** First existing manifest for the turn across the read locations, or null. */
+  private findManifestFile(worktreeRoot: string, threadId: string, turnId: string): string | null {
+    const rel = this.manifestRelPath(threadId, turnId);
+    for (const base of this.readBaseDirs(worktreeRoot)) {
+      const file = join(base, rel);
+      if (existsSync(file)) return file;
+    }
+    return null;
+  }
+
+  private assertDigest(sha256: string): void {
+    if (!SHA256_PATTERN.test(sha256)) {
+      throw new Error(`invalid_checkpoint_digest: ${sha256}`);
+    }
+  }
+
+  private blobPath(worktreeRoot: string, sha256: string): string {
+    this.assertDigest(sha256);
+    return join(this.resolveBaseDir(worktreeRoot), 'blobs', sha256);
+  }
+
+  /** Bytes of the first blob matching `sha256` across the read locations, or null. */
+  private readBlob(worktreeRoot: string, sha256: string): Buffer | null {
+    this.assertDigest(sha256);
+    for (const base of this.readBaseDirs(worktreeRoot)) {
+      const blob = join(base, 'blobs', sha256);
+      if (!existsSync(blob)) continue;
+      const bytes = readFileSync(blob);
+      if (sha256Hex(bytes) === sha256) return bytes;
+    }
+    return null;
+  }
+
+  /** Restores a set of snapshots; shared by `rewindTurn` and `rewindFromTurn`. */
+  private restoreSnapshots(
+    worktreeRoot: string,
+    snaps: Iterable<PreEditFileSnapshot>,
+  ): {
+    restoredFiles: string[];
+    removedFiles: string[];
+    skippedFiles: string[];
+    skippedReasons: Record<string, string>;
+  } {
+    const restoredFiles: string[] = [];
+    const removedFiles: string[] = [];
+    const skippedFiles: string[] = [];
+    const skippedReasons: Record<string, string> = {};
+    const skip = (path: string, reason: string): void => {
+      skippedFiles.push(path);
+      skippedReasons[path] = reason;
+    };
+
+    for (const snap of snaps) {
+      try {
+        const safePath = resolveContainedPath(worktreeRoot, snap.relativePath, { forWrite: true });
+        if (snap.existed) {
+          if (!snap.sha256) {
+            skip(snap.relativePath, 'missing_digest: manifest entry has no sha256');
+            continue;
+          }
+          const bytes = this.readBlob(worktreeRoot, snap.sha256);
+          if (!bytes) {
+            skip(snap.relativePath, 'missing_blob: snapshot blob is missing or corrupt');
+            continue;
+          }
+          writeAtomic(safePath, bytes);
+          restoredFiles.push(snap.relativePath);
+        } else if (existsSync(safePath)) {
+          // A turn-created file that is now a directory is left alone: removing it would delete
+          // contents the turn never recorded.
+          if (lstatSync(safePath).isDirectory()) {
+            skip(
+              snap.relativePath,
+              'now_a_directory: turn-created file was replaced by a directory',
+            );
+            continue;
+          }
+          rmSync(safePath, { force: true });
+          removedFiles.push(snap.relativePath);
+        }
+      } catch (error) {
+        skip(
+          snap.relativePath,
+          `restore_failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return { restoredFiles, removedFiles, skippedFiles, skippedReasons };
+  }
+
+  private loadManifest(
+    worktreeRoot: string,
+    threadId: string,
+    turnId: string,
+  ): TurnCheckpointManifest | null {
+    const file = this.findManifestFile(worktreeRoot, threadId, turnId);
+    if (!file) return null;
+    try {
+      return JSON.parse(readFileSync(file, 'utf8')) as TurnCheckpointManifest;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Captures the pre-edit snapshot of `filePath` inside `worktreeRoot` before mutation.
+   * Subsequent edits to the same file in the same `(threadId, turnId)` keep the original snapshot.
+   */
+  capturePreEdit(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly worktreeRoot: string;
+    readonly filePath: string;
+  }): PreEditFileSnapshot {
+    const safePath = resolveContainedPath(input.worktreeRoot, input.filePath, { forWrite: true });
+    const rootReal = realpathSync(input.worktreeRoot);
+    const relPath = relative(rootReal, safePath).replaceAll('\\', '/');
+
+    const manifestFile = this.manifestPath(input.worktreeRoot, input.threadId, input.turnId);
+    const existing = this.loadManifest(input.worktreeRoot, input.threadId, input.turnId);
+    const manifest: TurnCheckpointManifest = existing ?? {
+      threadId: input.threadId,
+      turnId: input.turnId,
+      worktreeRoot: rootReal,
+      createdAt: Date.now(),
+      files: {},
+    };
+
+    const alreadyCaptured = manifest.files[relPath];
+    if (alreadyCaptured) {
+      return alreadyCaptured;
+    }
+
+    let snapshot: PreEditFileSnapshot;
+    if (existsSync(safePath)) {
+      const bytes = readFileSync(safePath);
+      const sha256 = sha256Hex(bytes);
+      const blob = this.blobPath(input.worktreeRoot, sha256);
+      if (!existsSync(blob)) {
+        writeAtomic(blob, bytes);
+      }
+      snapshot = {
+        relativePath: relPath,
+        existed: true,
+        sha256,
+        byteLength: bytes.byteLength,
+        capturedAt: Date.now(),
+      };
+    } else {
+      snapshot = {
+        relativePath: relPath,
+        existed: false,
+        capturedAt: Date.now(),
+      };
+    }
+
+    manifest.files[relPath] = snapshot;
+    writeAtomic(manifestFile, JSON.stringify(manifest, null, 2));
+    return snapshot;
+  }
+
+  /**
+   * Rewinds all files mutated during `(threadId, turnId)` without touching Git history
+   * or any unrelated dirty files in the working tree.
+   */
+  rewindTurn(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly worktreeRoot: string;
+  }): RewindTurnResult {
+    const manifest = this.loadManifest(input.worktreeRoot, input.threadId, input.turnId);
+    if (!manifest) {
+      return { rewound: false, restoredFiles: [], removedFiles: [] };
+    }
+
+    const { restoredFiles, removedFiles, skippedFiles, skippedReasons } = this.restoreSnapshots(
+      input.worktreeRoot,
+      Object.values(manifest.files),
+    );
+    return {
+      rewound: skippedFiles.length === 0,
+      restoredFiles,
+      removedFiles,
+      skippedFiles,
+      skippedReasons,
+    };
+  }
+
+  /** Returns true when `(threadId, turnId)` has a recorded pre-edit checkpoint manifest. */
+  hasTurnCheckpoint(threadId: string, turnId: string, worktreeRoot: string): boolean {
+    return this.findManifestFile(worktreeRoot, threadId, turnId) !== null;
+  }
+
+  /**
+   * Rewinds all checkpoints from `turnId` through the latest recorded turn in `threadId`
+   * by merging the earliest pre-edit snapshot per file across `turnId..latest`.
+   * Respects `scope` (`'code' | 'conversation' | 'both'`).
+   */
+  rewindFromTurn(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly worktreeRoot: string;
+    readonly scope?: RewindScope;
+  }): RewindTurnResult & { readonly scope: RewindScope; readonly turnsIncluded: number } {
+    const scope: RewindScope = input.scope ?? 'both';
+    const manifests = this.listTurnCheckpoints(input.threadId, input.worktreeRoot);
+    const startIdx = manifests.findIndex((m) => m.turnId === input.turnId);
+    if (startIdx < 0) {
+      return { rewound: false, restoredFiles: [], removedFiles: [], scope, turnsIncluded: 0 };
+    }
+
+    const slice = manifests.slice(startIdx);
+    if (scope === 'conversation') {
+      return {
+        rewound: true,
+        restoredFiles: [],
+        removedFiles: [],
+        scope,
+        turnsIncluded: slice.length,
+      };
+    }
+
+    // Earliest pre-edit snapshot wins per path so rewinding an earlier turn undoes later turns too.
+    const earliestByPath = new Map<string, PreEditFileSnapshot>();
+    for (const manifest of slice) {
+      for (const snap of Object.values(manifest.files)) {
+        if (!earliestByPath.has(snap.relativePath)) {
+          earliestByPath.set(snap.relativePath, snap);
+        }
+      }
+    }
+
+    const { restoredFiles, removedFiles, skippedFiles, skippedReasons } = this.restoreSnapshots(
+      input.worktreeRoot,
+      earliestByPath.values(),
+    );
+
+    return {
+      rewound: skippedFiles.length === 0,
+      restoredFiles,
+      removedFiles,
+      skippedFiles,
+      skippedReasons,
+      scope,
+      turnsIncluded: slice.length,
+    };
+  }
+
+  /**
+   * Lists all stored checkpoint manifests for `threadId` in `worktreeRoot`, merging the current and
+   * pre-rename locations (a turn present in both is read from the current one).
+   */
+  listTurnCheckpoints(threadId: string, worktreeRoot: string): readonly TurnCheckpointManifest[] {
+    const seen = new Set<string>();
+    const out: TurnCheckpointManifest[] = [];
+    for (const base of this.readBaseDirs(worktreeRoot)) {
+      const dir = join(base, 'turns', sanitizeSegment(threadId));
+      if (!existsSync(dir)) continue;
+      for (const entry of readdirSync(dir)) {
+        if (!entry.endsWith('.json') || seen.has(entry)) continue;
+        try {
+          out.push(JSON.parse(readFileSync(join(dir, entry), 'utf8')) as TurnCheckpointManifest);
+          seen.add(entry);
+        } catch {
+          // Ignore corrupt manifest entries.
+        }
+      }
+    }
+    return out.sort((a, b) => a.createdAt - b.createdAt);
+  }
+}

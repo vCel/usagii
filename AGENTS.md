@@ -1,0 +1,35 @@
+# UI & Systems Architecture Rules (Non-Negotiable)
+
+1. **Primitive-First, Feature-Second (Zero One-Off Containers):**
+   - Never build feature-locked layout containers (e.g., `BrowserRightPanel`, `TerminalBottomDrawer`, `CustomModalOverlay`).
+   - Always build or extend generic layout hosts in `packages/ui/src/primitives/*` (`WorkspaceShell`, `RightSplitHost`, `BottomDrawerHost`, `PaneTabBar`, `ActivityRail`, `SecondaryDrawerHost`, `ModalHost`, `GlassPopover`, `InlineBlockHost`) and register domain views in `packages/ui/src/registries/*`.
+   - Domain modules (`packages/ui/src/features/*`) are strictly consumers mounted inside registry slots.
+
+2. **Strict Import & Layer Boundaries:**
+   - `packages/ui/src/primitives/*`: **ZERO imports** from `features/*`, `adapters/*`, or domain schemas (`BrowserState`, `GitDiff`, `SubagentStep`). Only primitives may define viewport widths, resize dividers, `backdrop-filter` glass surfaces, fixed backdrops, or custom scrollbars.
+   - `packages/ui/src/features/*`: May **NEVER** render raw `position: fixed; inset: 0` overlays, custom modal backdrops, resize handles, or feature-owned tab strips.
+   - `packages/shared/src/*`: Single source of truth for Zod schemas, discriminated unions (`AgentEvent`), `MOD_API_VERSION = 1`, and disjoint auth routes (`OfficialBinaryRoute` vs. `DirectApiKeyRoute`).
+
+3. **Workspace & Surface Invariants:**
+   - **3-Pane Workspace Cap (`MAX_RIGHT_PANES = 2`):** `<RightSplitHost />` manages up to `2` concurrent right panes (`1 Main Chat + up to 2 Right Panes = 3 Total Panes max`), each with horizontal drag-resize handles and auto-collapse when its last tab closes.
+   - **Shared `<PaneTabBar />` + `+` Registry Menu:** Both `<RightSplitHost />` and `<BottomDrawerHost />` must share `<PaneTabBar />`. Clicking `+` triggers an origin-blooming `<GlassPopover />` menu driven by the host's registry (spawning directly if only 1 entry is registered, and auto-disabling `Split Right ◫` at 2 right panes).
+   - **Bottom Drawer Containment:** `<BottomDrawerHost />` docks strictly inside the Main Chat column (`min-h: 140px`, `max-h: 65%`, `Ctrl+\``) and never spans underneath Right Split Panes.
+   - **WebView2 Modal Coordination:** Opening any modal via `<ModalHost />` automatically signals `setModalOverlayActive(true)` so native `WebView2` browser panes never clip over open modals: a bridge-handled pane parks its native view off-screen and streams a live screencast onto a canvas under the backdrop; otherwise it falls back to a one-shot snapshot and hides. Popovers instead cut `SetWindowRgn` holes in the native view.
+   - **Surface & Scroll Grammar (`docs/DESIGN_SYSTEM.md`):** Recessed outer shell (`--bg-shell`, `56px` rail) framing elevated flat canvas (`--bg-canvas`, `16px` radius, `1px` border — zero radial gradients); `9999px` pill standalone controls vs. `8px` stacked list rows; `.smart-scroll` hidden when cursor is outside or at `scrollTop === 0` / bottom.
+   - **Expressive Motion & Chat Surface Invariants (`docs/DESIGN_SYSTEM.md`):** Serious, work-ready visual surfaces paired with expressive `yui540`-inspired velocity curves: popovers pop with a playful overshoot (`BLOOM_OPEN_DURATION_MS = 385ms` open / `BLOOM_CLOSE_DURATION_MS = 225ms` close, from `scale(0.78)`) while thought & tool accordions glide slower (`ACCORDION_OPEN_DURATION_MS = 480ms` open / `ACCORDION_CLOSE_DURATION_MS = 360ms` close, `cubic-bezier(0.16, 1, 0.3, 1)`). Thinking indicators wrap `<Lightbulb />` in `<OrbitalIconSpinner />` (no yellow circle), thought trails group into semantic chapters with fragment healing and zero repeating paragraph icons, and both thoughts and tool calls open live and auto-collapse on completion. Turn footer actions (including Retry) are `24×24px` icon-only ghost buttons; selecting a model auto-persists as the new-session default (no extra footer toggle); and the Side Nav top bar stays calm (`<=2` buttons: Add Project/Worktree and New Thread; collapse is the AppShell titlebar toggle; Filter & Sort unified in `<GlassPopover />`).
+
+4. **Spec-Before-Code Gate (Mandatory Before Multi-File Edits):**
+   - Before writing `.tsx` or multi-file engine code, output a concise 4-point design check and wait for approval:
+     1. Which primitive(s) and registry(ies) are being reused or newly created.
+     2. What at least 2–3 current or future features will share this abstraction.
+     3. Confirmation of zero `features/*` imports inside `primitives/*` and zero layout chrome inside `features/*`.
+     4. Exact CSS variables, radii (`9999px` vs `8px`), and easing curves (`--ease-expo-out`, `--ease-spring-soft`) from `docs/DESIGN_SYSTEM.md`.
+
+5. **Living Primitive & Core Element Documentation Gate (Definition of Done):**
+   - A task touching `packages/ui/src/primitives/*`, `packages/ui/src/registries/*`, `packages/engine/src/*`, or `packages/shared/src/*` is **NOT complete** until:
+     1. Every new or updated primitive, registry, protocol contract, or core engine service is documented in `docs/PRIMITIVES.md` (with exact path, layer, invariants, public contract, and consumers).
+     2. Every exported primitive component, registry, and core engine service includes a top-level TSDoc block with `@primitive`, `@invariants`, and `@consumers`.
+
+6. **Explicit UI Consent & Impeccable-First Mocking Gate:**
+   - Never add, remove, or change user-facing UI controls, layout chrome, or interaction flows without explicit user permission.
+   - Always produce an interactive Impeccable mockup for any UI redesign before implementing production code.

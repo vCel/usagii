@@ -1,0 +1,55 @@
+{
+  "$comment": "Colour reference only (user-supplied 2026-11-25). Not a layout reference.",
+  "id": "usagi-duo",
+  "name": "Usagi (Light & Dark)",
+  "variants": {
+    "light": {
+      "shikiTheme": "vitesse-light",
+      "tokens": {
+        "--bg-shell": "#EFECE4",
+        "--bg-canvas": "#FAF8F3",
+        "--bg-surface": "#F3EFE6",
+        "--bg-surface-elevated": "#FFFFFF",
+        "--glass-bg": "rgba(250, 248, 243, 0.80)",
+        "--glass-border": "rgba(68, 56, 38, 0.12)",
+        "--border-subtle": "rgba(68, 56, 38, 0.09)",
+        "--border-strong": "rgba(68, 56, 38, 0.18)",
+        "--text-primary": "#1F1C18",
+        "--text-secondary": "#575046",
+        "--text-muted": "#7C7365",
+        "--accent-primary": "#E8AB1E",
+        "--accent-on-primary": "#1D180E",
+        "--accent-soft": "rgba(232, 171, 30, 0.16)",
+        "--accent-blush": "#D96B52",
+        "--status-success": "#1B8754",
+        "--status-info": "#2B7CD3",
+        "--status-warning": "#C97A10",
+        "--status-danger": "#C93B3B"
+      }
+    },
+    "dark": {
+      "shikiTheme": "vitesse-dark",
+      "tokens": {
+        "--bg-shell": "#171614",
+        "--bg-canvas": "#11100E",
+        "--bg-surface": "#1A1815",
+        "--bg-surface-elevated": "#211E1A",
+        "--glass-bg": "rgba(24, 22, 19, 0.74)",
+        "--glass-border": "rgba(246, 201, 82, 0.13)",
+        "--border-subtle": "rgba(244, 239, 230, 0.08)",
+        "--border-strong": "rgba(244, 239, 230, 0.16)",
+        "--text-primary": "#F4EFE6",
+        "--text-secondary": "#ABA293",
+        "--text-muted": "#756E63",
+        "--accent-primary": "#F6C952",
+        "--accent-on-primary": "#1A160D",
+        "--accent-soft": "rgba(246, 201, 82, 0.14)",
+        "--accent-blush": "#F29B82",
+        "--status-success": "#34D399",
+        "--status-info": "#60A5FA",
+        "--status-warning": "#FBBF24",
+        "--status-danger": "#F87171"
+      }
+    }
+  }
+}

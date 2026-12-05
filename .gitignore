@@ -1,0 +1,48 @@
+node_modules/
+dist/
+.tsbuild/
+coverage/
+src-tauri/target/
+src-tauri/gen/schemas/
+src-tauri/binaries/
+.tmp-test/
+
+# Local tool state and design mocks (OpenChamber sessions, Conductor tracks/handoffs, HTML mocks)
+.openchamber/
+/conductor/
+/docs/design/mocks/
+HANDOVER.md
+
+# Secrets and credentials (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+.npmrc
+.pypirc
+*.tauri-signing*.key
+
+# Local data, logs and dumps
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+*.har
+*.dmp
+
+# Local agent / editor state
+.claude/
+.cursor/
+.vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,7 @@
+{
+  "name": "Cycle B",
+  "include": "./cycle-a.jsonc",
+  "colors": {
+    "editor.background": "#222222"
+  }
+}

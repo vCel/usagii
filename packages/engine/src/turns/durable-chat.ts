@@ -1,0 +1,5759 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readdir, realpath } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { basename, isAbsolute, join, relative } from 'node:path';
+import {
+  AGENT_EVENT_VERSION,
+  type ApprovalDecision,
+  buildHarnessTurnArgs,
+  CHECKPOINT_TURN_LIST_CAP,
+  type ChecklistItem,
+  type ContextPin,
+  type ContextSettings,
+  type ContextTokenBreakdown,
+  type CustomAcpHarness,
+  DEFAULT_SUBAGENT_PROFILES,
+  type HandoffRecord,
+  type HarnessSummary,
+  harnessAllowsBlockingMcpTools,
+  harnessSupportsMcpTools,
+  inferSubagentRoleKind,
+  isRelativeWorktreePath,
+  isSubagentInheritHarnessId,
+  type JsonPatchOp,
+  type McpServerRecord,
+  type Message,
+  type MessagePartDescriptor,
+  type PendingApprovalItem,
+  type PermissionLevel,
+  PROTOCOL_VERSION,
+  type ProviderRecord,
+  providerBindingsOf,
+  type QueuedFollowUpItem,
+  REWIND_FILE_LIST_CAP,
+  type ReasoningEffort,
+  type RewindScope,
+  type SendQueueMode,
+  SUBAGENT_HARNESS_DEFAULT_MODEL_ID,
+  type SubagentOrchestrationSettings,
+  type SubagentProfile,
+  type SubagentRunState,
+  type SwitchPreflight,
+  type SwitchReplayMode,
+  type ThreadFilter,
+  type UiCapabilityTier,
+  type UiRenderMode,
+  type UiSpecPatch,
+} from '@usagii/shared';
+import {
+  AcpAdapter,
+  type AcpAdapterOptions,
+  type AcpElicitationRequest,
+  type AcpElicitationResponse,
+} from '../acp/adapter';
+import {
+  type ApprovalMode,
+  ApprovalPolicyEngine,
+  type ApprovalResolution,
+  type PendingApprovalRecord,
+} from '../acp/approvals';
+import { dialectForHarness } from '../acp/dialects';
+import { type HandoffSourceRow, hydrateStoredHandoffPacket } from '../acp/handoff';
+import { HarnessRegistry, type LaunchResolution } from '../acp/registry';
+import {
+  AcpAuthRequiredError,
+  AcpConnectionClosedError,
+  AcpUnavailableError,
+} from '../acp/transport/errors';
+import { buildWorktreeSpawnSpec } from '../acp/transport/process-tree';
+import type { AdapterContract } from '../adapters/contract';
+import { createFakeAdapter } from '../adapters/fake/adapter';
+import { OPENROUTER_MODEL, type OpenRouterFetchResponse } from '../adapters/openrouter/adapter';
+import type { DiskBlobStore } from '../blobs/disk-store';
+import { createWorkerCacheBackend, LocalCache } from '../cache/local-cache';
+import { type RewindTurnResult, TurnCheckpointStore } from '../checkpoints/turn-checkpoint-store';
+import { AstWorkingSetLedger } from '../context/ast-ledger';
+import { BackgroundCompactor, type CompactionOutcome } from '../context/background-compactor';
+import {
+  classifyTransition,
+  HandoffCompiler,
+  type RouteEndpointIdentity,
+} from '../context/handoff-compiler';
+import { buildHarnessKey, HarnessPool, type WarmHarnessSession } from '../context/harness-pool';
+import { type AcpMcpServerEntry, gateMcpServersForTurn } from '../context/mcp-gate';
+import type { ContextChatDelegate } from '../context/service';
+import { inferProviderFamily, TokenCounter } from '../context/tokenizer';
+import type { StoredHandoffPacket, WorktreeBinding } from '../db/acp-store';
+import type { CompactionCheckpointRecord } from '../db/context-store';
+import { DbError } from '../db/errors';
+import {
+  createWorkerSubagentStore,
+  SubagentClaimPathError,
+  SubagentFileClaimConflictError,
+} from '../db/subagent-store';
+import type { ThreadOpsStore } from '../db/thread-ops-store';
+import type { Receipt } from '../db/turn-store';
+import {
+  type AsyncUsageRailStore,
+  createWorkerUsageRailStore,
+  type UsageRailSettingsState,
+} from '../db/usage-rail-store';
+import type { SqliteWorkerClient } from '../db/worker-client';
+import { ExtensionHookError, ExtensionHost } from '../extensions/extension-host';
+import {
+  buildGenUiMacroPatch,
+  decodeCardAnswer,
+  elicitationResponseFor,
+  GenerativeUiStreamTransformer,
+  GenUiInteractionCoordinator,
+  GenUiToolBridge,
+  mapElicitationToCard,
+  type resolveTurnGenUiBundle,
+  resolveTurnGenUiRouting,
+} from '../genui';
+import type { GitExecFn } from '../git/service';
+import {
+  HeadlessPromptError,
+  runHeadlessPrompt,
+  supportsHeadlessPrompt,
+} from '../orchestrator/headless-prompt';
+import type { GenUiBridgeReply } from '../orchestrator/mcp-spawn-bridge';
+import {
+  importRepoAgents,
+  RepoAgentImportError,
+  scanRepoAgents,
+} from '../orchestrator/repo-agents';
+import {
+  buildTurnMcpServersWithSubagentBridge,
+  isTurnBridgeAvailable,
+  resolveSubagentsEnabled,
+} from '../orchestrator/subagent-gate';
+import {
+  composeSubagentPrompt,
+  resolveSubagentRoute,
+  SUBAGENT_MAX_PARALLEL,
+  SubagentOrchestrator,
+  SubagentOrchestratorError,
+  subagentModelCandidates,
+} from '../orchestrator/subagent-orchestrator';
+import { isFileWriteTool, subagentToolLabel } from '../orchestrator/tool-aliases';
+import { type QueuedTurnInput, TurnQueue } from '../orchestrator/turn-queue';
+import {
+  cleanupIsolatedWorktree,
+  createIsolatedWorktree,
+  type GitCommandRunner,
+  listSubagentWorktreeChanges,
+  mergeSubagentWorktree,
+  ParallelWorktreeError,
+  resolveSubagentWorktreePath,
+  snapshotWorkingTreeBase,
+} from '../parallel/worktrees';
+import type { ProcessRunner } from '../process/process-runner';
+import { buildEndpointLaunch, isLocalEndpoint } from '../providers/endpoint';
+import { OPENROUTER_PROVIDER_ID, ProviderKeyStore } from '../providers/key-store';
+import { SessionReadHashTracker } from '../tools/read-hashes';
+import {
+  RECALL_THREAD_HISTORY_TOOL_NAME,
+  RecallHistoryRegistry,
+  type RecallThreadHistoryResult,
+} from '../tools/recall-history';
+import { DisplayController } from './display';
+import { modelForRoute, type PresetId, presetSnapshot, type Route } from './presets';
+import { ThinkTagSplitter } from './think-splitter';
+
+/** Outcome of one bounded read: the text, a regular file over the cap, or no usable file. */
+type BoundedTextResult =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'oversized' }
+  | { readonly kind: 'unavailable' };
+
+async function readBoundedText(
+  root: string,
+  entry: string,
+  maxBytes: number,
+): Promise<BoundedTextResult> {
+  try {
+    const directory = await realpath(root);
+    const path = await realpath(join(directory, entry));
+    const inside = relative(directory, path);
+    if (
+      !inside ||
+      isAbsolute(inside) ||
+      inside === '..' ||
+      inside.startsWith('../') ||
+      inside.startsWith('..\\')
+    ) {
+      return { kind: 'unavailable' };
+    }
+    const file = Bun.file(path);
+    const info = await file.stat();
+    if (!info.isFile()) return { kind: 'unavailable' };
+    if (info.size > maxBytes) return { kind: 'oversized' };
+    return { kind: 'text', text: await file.text() };
+  } catch {
+    return { kind: 'unavailable' };
+  }
+}
+
+async function boundedWorkspaceText(
+  root: string,
+  entry: string,
+  maxBytes: number,
+): Promise<string> {
+  const result = await readBoundedText(root, entry, maxBytes);
+  return result.kind === 'text' ? result.text : '';
+}
+
+/**
+ * @primitive readGlobalRulesText
+ * @invariants Reads the global rules file `entry` (relative, e.g. `AGENTS.md` or
+ * `harnesses/<id>/AGENTS.md`) from `~/.usagii` in a single attempt (no exists-then-read race):
+ * realpath-contained inside `~/.usagii`, a regular file, at most `maxBytes`. A regular `~/.usagii`
+ * file over the cap still wins and yields `''` (the new location is authoritative). On any other
+ * failure (missing, a directory, escaping the root, read error) it falls back to the pre-rename
+ * `~/.uraura/<entry>` under the same rules. Never throws; yields `''` when neither is usable.
+ * @consumers `DurableChatService` (global and per-harness AGENTS.md rules),
+ * `packages/engine/test/global-rules-legacy.test.ts`
+ */
+export async function readGlobalRulesText(
+  entry: string,
+  maxBytes: number,
+  home: string = homedir(),
+): Promise<string> {
+  const current = await readBoundedText(join(home, '.usagii'), entry, maxBytes);
+  if (current.kind === 'text') return current.text;
+  if (current.kind === 'oversized') return '';
+  return boundedWorkspaceText(join(home, '.uraura'), entry, maxBytes);
+}
+
+function parseContextWindow(value: string | number | null | undefined): number | undefined {
+  if (typeof value === 'number') return value;
+  const match = value?.trim().match(/^(\d+(?:\.\d+)?)([KM])?$/i);
+  if (!match) return undefined;
+  const suffix = match[2]?.toUpperCase();
+  return Math.floor(Number(match[1]) * (suffix === 'M' ? 1_000_000 : suffix === 'K' ? 1_000 : 1));
+}
+const DISPLAY_TAIL_BYTES = 16 * 1024;
+/**
+ * Full tool outputs up to this UTF-8 size are persisted inline on the `tool.update` payload;
+ * larger ones go to the text-blob store and the payload carries only an `outputRef`
+ * (`{ digest, byteLength }`, fetched on demand via `blob.get` with `kind: 'text'`). Either way
+ * the output is display-only: token estimation strips `output`/`outputRef` and handoff replay
+ * keeps using `summary`.
+ */
+export const TOOL_OUTPUT_INLINE_MAX_BYTES = 16 * 1024;
+
+function toolOutputFields(
+  blobStore: DiskBlobStore,
+  output: string,
+): { readonly output?: string; readonly outputRef?: { digest: string; byteLength: number } } {
+  const byteLength = Buffer.byteLength(output, 'utf8');
+  if (byteLength <= TOOL_OUTPUT_INLINE_MAX_BYTES) return { output };
+  try {
+    if (typeof blobStore.putText === 'function') {
+      const ref = blobStore.putText(output);
+      return { outputRef: { digest: ref.digest, byteLength: ref.byteLength } };
+    }
+  } catch {
+    // Blob IO must never fail turn persistence: fall through to the capped inline output.
+  }
+  return { output };
+}
+const DEFAULT_FLUSH_INTERVAL_MS = 2_000;
+const GRANT_PLACEHOLDER_THREAD_ID = '00000000-0000-4000-8000-000000000000';
+/** Same as the shared wire `UUID_RE`: checkpoint turn ids that fail it are dropped, never sent. */
+const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export class DurableChatError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message = code) {
+    super(message);
+    this.name = 'DurableChatError';
+    this.code = code;
+  }
+}
+
+/**
+ * Best-effort lifecycle mirror (AHP arbitrator). Called synchronously; exceptions are swallowed
+ * and never affect turn execution.
+ */
+export interface DurableChatLifecycle {
+  onTurnStarted?(threadId: string, turnId: string): void;
+  /**
+   * Called after the canonical `finishTurn` (status and reason) is written, so the durable log
+   * always records why a turn ended before any mirror reports it.
+   */
+  onTurnFinished?(
+    threadId: string,
+    turnId: string,
+    status: 'completed' | 'stopped',
+    reason: 'completed' | 'requested' | 'interrupted' | 'adapter_failed',
+  ): void;
+  onApprovalPending?(threadId: string, requestId: string): void;
+  onApprovalSettled?(threadId: string, requestId: string, decision: ApprovalDecision): void;
+}
+
+export interface DurableChatOptions {
+  readonly worker: SqliteWorkerClient;
+  readonly lifecycle?: DurableChatLifecycle;
+  readonly blobStore: DiskBlobStore;
+  readonly principalId: string;
+  readonly profileId: string;
+  readonly fakeAdapterDefaults?: {
+    readonly seed?: number;
+    readonly tokenCount?: number;
+    readonly tokensPerSec?: number;
+  };
+  readonly flushIntervalMs?: number;
+  readonly fetchImpl?: (
+    url: string,
+    init?: Record<string, unknown>,
+  ) => Promise<OpenRouterFetchResponse>;
+  readonly onDisplayPush?: (turnId: string, byteEnd: number) => void;
+  /** Harness registry (defaults to built-in manifests, all fail-closed until certified). */
+  readonly registry?: HarnessRegistry;
+  readonly approvalMode?: ApprovalMode;
+  readonly approvalTimeoutMs?: number;
+  readonly defaultWorktreeRoot?: string;
+  readonly resolveContextRules?: (input: {
+    readonly worktreeRoot?: string;
+    readonly harnessId: string | null;
+  }) => Promise<{ readonly rules: readonly string[]; readonly activeSkills: readonly string[] }>;
+  readonly acpBaseEnv?: Readonly<Record<string, string | undefined>>;
+  /** Shared supervisor for ACP harness children (Job Objects + crash-orphan ledger). */
+  readonly processRunner?: ProcessRunner;
+  /** Memory-only provider keys; share the instance with the provider service and key channel. */
+  readonly keyStore?: ProviderKeyStore;
+  /** Optional shared SQLite local cache instance. */
+  readonly localCache?: LocalCache;
+  /** Optional warm-session pool injected into `HandoffCompiler` (defaults to `maxWarm: 2`, D1). */
+  readonly harnessPool?: HarnessPool;
+  /** Optional git executor test seam forwarded to `HandoffCompiler.compile` (D1). */
+  readonly handoffGitExec?: GitExecFn;
+  /** Optional shared `SubagentOrchestrator` (constructed in `main.ts` over `createWorkerSubagentStore`). */
+  readonly subagentOrchestrator?: SubagentOrchestrator;
+  /**
+   * Optional usage rail preferences store (`usage.settings.*`). Defaults to the worker's `usageRailOp`
+   * when the worker exposes it, else an in-memory copy (test doubles without SQLite).
+   */
+  readonly usageRailStore?: AsyncUsageRailStore;
+  /** Engine named pipe path exposed to the `--mcp-spawn-bridge` stdio MCP server on ACP turns (R7). */
+  readonly subagentBridgePipeName?: string;
+  /**
+   * Dev-only force-on override for the `usagii-subagents` spawn bridge (`main.ts` sets it from
+   * `USAGII_SUBAGENTS=1`). Defaults to `false`, in which case the persisted
+   * `subagentOrchestrationSettings.enabled` (read per turn via `SubagentOrchestrator.getSettings`)
+   * is the only gate. WSL turns (with a `distro`) never receive the bridge either way.
+   */
+  readonly subagentBridgeEnvOverride?: boolean;
+  /** Optional worktree prepare/cleanup seam for `workspaceMode === 'worktree'` subagents (R9). */
+  readonly subagentWorktreeLifecycle?: {
+    readonly prepareWorktree: (input: {
+      readonly runId: string;
+      readonly repoPath: string;
+      readonly distro?: string;
+    }) => Promise<{ readonly worktreePath: string; readonly branchName?: string }>;
+    readonly cleanupWorktree: (input: {
+      readonly repoPath: string;
+      readonly worktreePath: string;
+      readonly branchName?: string;
+      readonly distro?: string;
+    }) => Promise<void>;
+  };
+  /** Test seam: replaces the real ACP subprocess adapter. */
+  readonly acpAdapterFactory?: (input: {
+    readonly launch: LaunchResolution;
+    readonly threadId: string;
+    readonly worktreeRoot: string;
+    readonly approvals: ApprovalPolicyEngine;
+    readonly distro?: string;
+    readonly endpointEnv?: Readonly<Record<string, string>>;
+    readonly resumeSessionId?: string;
+    readonly onResumeFallback?: AcpAdapterOptions['onResumeFallback'];
+    readonly onFileTouch?: (filePath: string) => void;
+    readonly onBeforeWrite?: AcpAdapterOptions['onBeforeWrite'];
+    readonly interceptToolCall?: AcpAdapterOptions['interceptToolCall'];
+    readonly onElicitation?: AcpAdapterOptions['onElicitation'];
+    readonly mcpServers?: readonly AcpMcpServerEntry[];
+  }) => AdapterContract;
+}
+
+/** Per-turn composer controls (spec R9); null = not chosen, use route defaults. */
+export interface TurnControls {
+  readonly modelId: string | null;
+  /** Custom endpoint the model belongs to; null = built-in route default. */
+  readonly providerId?: string | null;
+  readonly effort: ReasoningEffort | null;
+  readonly permission: PermissionLevel | null;
+  readonly renderMode?: UiRenderMode | null;
+}
+
+/**
+ * Q3: a turn's permission overrides the engine-wide approval mode for that turn.
+ * Absent permission keeps the engine-wide mode.
+ */
+export function approvalModeForPermission(
+  permission: PermissionLevel | null | undefined,
+  engineMode: ApprovalMode,
+): ApprovalMode {
+  if (permission === 'full') return 'allow';
+  if (permission === 'ask') return 'ask';
+  if (permission === 'read_only') return 'deny';
+  return engineMode;
+}
+
+/**
+ * Q2: appends the manifest's declarative model/effort/read-only CLI args for
+ * this turn. Harnesses without templates are returned unchanged.
+ */
+export function withTurnArgs(
+  launch: LaunchResolution,
+  controls: TurnControls | undefined,
+): LaunchResolution {
+  if (!controls) return launch;
+  const extra = buildHarnessTurnArgs(launch.manifest.cliArgs, {
+    modelId: controls.modelId,
+    effort: controls.effort,
+    readOnly: controls.permission === 'read_only',
+  });
+  return extra.length === 0 ? launch : { ...launch, args: [...launch.args, ...extra] };
+}
+
+/**
+ * @primitive SubagentApprovalScope
+ * @invariants A write subagent's approvals go through its PARENT turn's `ApprovalPolicyEngine`:
+ * `ask` parents surface each child write/command as a normal pending approval on the parent
+ * `(threadId, turnId)` (via `approval.list` / `approval.respond`), `full` parents auto-allow, and
+ * thread grants are shared. Child ids never collide with the parent's: `sessionId` becomes
+ * `subagent:<runId>`, `toolCallId` `subagent:<runId>:<id>`, `requestId` `apr-sub-<runId>-<uuid>`.
+ * `cancelAllPending` (child stop/dispose) rejects only this child's own open requests, never the
+ * parent's. Read-only subagents do not use it (they keep a `deny` engine).
+ * @consumers `DurableChatService.handleSubagentSpawn`, `packages/engine/test/durable-chat-subagents.test.ts`
+ */
+export class SubagentApprovalScope extends ApprovalPolicyEngine {
+  private readonly ownRequestIds = new Set<string>();
+
+  constructor(
+    private readonly parent: ApprovalPolicyEngine,
+    private readonly scope: {
+      readonly runId: string;
+      readonly threadId: string;
+      readonly turnId: string;
+    },
+    /**
+     * Optional engine-boundary gate (the run's `AgentHookRunner.beforeToolCall`): a refused request
+     * resolves `reject_once` with the gate's reason and never reaches the parent.
+     */
+    private readonly gate?: (
+      request: Omit<PendingApprovalRecord, 'requestId'>,
+    ) => Promise<{ readonly allowed: boolean; readonly reason?: string }>,
+  ) {
+    super({ defaultMode: 'deny' });
+  }
+
+  override hasThreadGrant(toolKey: string): boolean {
+    return this.parent.hasThreadGrant(toolKey);
+  }
+
+  override listPending(threadId?: string): PendingApprovalRecord[] {
+    return this.parent.listPending(threadId).filter((r) => this.ownRequestIds.has(r.requestId));
+  }
+
+  override requestApproval(
+    input: Omit<PendingApprovalRecord, 'requestId'> & { readonly requestId?: string },
+    callbacks?: {
+      readonly onRequested?: (record: PendingApprovalRecord) => void;
+      readonly onResolved?: (requestId: string, resolution: ApprovalResolution) => void;
+    },
+  ): Promise<ApprovalResolution> {
+    const gate = this.gate;
+    if (!gate) return this.forwardToParent(input, callbacks);
+    return gate(input).then(
+      (decision) =>
+        decision.allowed
+          ? this.forwardToParent(input, callbacks)
+          : {
+              decision: 'reject_once',
+              optionId: null,
+              reason: decision.reason ?? 'blocked_by_hook',
+            },
+      () => ({ decision: 'reject_once', optionId: null, reason: 'hook_gate_failed' }),
+    );
+  }
+
+  private forwardToParent(
+    input: Omit<PendingApprovalRecord, 'requestId'> & { readonly requestId?: string },
+    callbacks?: {
+      readonly onRequested?: (record: PendingApprovalRecord) => void;
+      readonly onResolved?: (requestId: string, resolution: ApprovalResolution) => void;
+    },
+  ): Promise<ApprovalResolution> {
+    const { runId, threadId, turnId } = this.scope;
+    const requestId = `apr-sub-${runId}-${randomUUID()}`;
+    this.ownRequestIds.add(requestId);
+    return this.parent.requestApproval(
+      {
+        requestId,
+        threadId,
+        turnId,
+        sessionId: `subagent:${runId}`,
+        toolCallId: `subagent:${runId}:${input.toolCallId}`,
+        toolKey: input.toolKey,
+        title: `Subagent: ${input.title}`,
+        toolKind: input.toolKind,
+      },
+      {
+        onRequested: (record) => callbacks?.onRequested?.(record),
+        onResolved: (id, resolution) => {
+          this.ownRequestIds.delete(id);
+          callbacks?.onResolved?.(id, resolution);
+        },
+      },
+    );
+  }
+
+  override resolveRequest(
+    requestId: string,
+    decision: ApprovalDecision,
+    threadId?: string,
+  ): ReturnType<ApprovalPolicyEngine['resolveRequest']> {
+    if (!this.ownRequestIds.has(requestId)) return { ok: false, code: 'not_found' };
+    return this.parent.resolveRequest(requestId, decision, threadId);
+  }
+
+  override cancelAllPending(reason: 'stop' | 'switch' | 'shutdown' | 'timeout' = 'stop'): number {
+    let count = 0;
+    for (const requestId of [...this.ownRequestIds]) {
+      if (this.parent.cancelRequest(requestId, reason)) count += 1;
+      this.ownRequestIds.delete(requestId);
+    }
+    return count;
+  }
+}
+
+/** Max claims a `subagent.spawn` / dispatch may carry (mirrors the wire `claimFilePaths.max(64)`). */
+const MAX_SUBAGENT_CLAIMS = 64;
+
+/**
+ * Whole-repository claim set for a user-dispatched write subagent: every top-level entry except
+ * `.git` (directory prefixes claim everything below them). `undefined` when the root cannot be
+ * read or has more than `MAX_SUBAGENT_CLAIMS` entries.
+ */
+async function wholeRepoClaims(root: string): Promise<readonly string[] | undefined> {
+  const entries = await readdir(root).catch(() => null);
+  if (!entries) return undefined;
+  const claims = entries.filter((name) => name !== '.git' && name.trim() !== '').sort();
+  if (claims.length === 0 || claims.length > MAX_SUBAGENT_CLAIMS) return undefined;
+  return claims;
+}
+
+/** Terminal `failed` run state pushed when a user dispatch is refused before its run started. */
+function refusedDispatchRun(input: {
+  readonly runId: string;
+  readonly profile: SubagentProfile;
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly summary: string;
+}): SubagentRunState {
+  const now = Date.now();
+  return {
+    runId: input.runId,
+    profileId: input.profile.id,
+    profileName: input.profile.name,
+    roleKind: inferSubagentRoleKind(input.profile),
+    parentThreadId: input.threadId,
+    parentTurnId: input.turnId,
+    status: 'failed',
+    currentStep: 1,
+    totalSteps: 1,
+    steps: [{ index: 1, label: 'Start', status: 'failed', summary: input.summary.slice(0, 400) }],
+    returnEnvelope: input.summary.slice(0, 1200),
+    startedAt: now,
+    finishedAt: now,
+  };
+}
+
+/** Who a subagent runs for: a bridge-authenticated parent turn or a user `/spawn:` dispatch. */
+interface SubagentParentContext {
+  readonly threadId: string;
+  /** Parent turn id (UUID); a dispatch uses a fresh synthetic UUID. */
+  readonly turnId: string;
+  readonly parentHarnessId: string;
+  readonly permission: PermissionLevel | null;
+  readonly presetId: PresetId;
+  readonly worktreeRoot: string;
+  readonly distro?: string;
+  readonly activeSkillPaths?: readonly string[];
+  readonly approvals: ApprovalPolicyEngine;
+  /** False once the parent ended (bridge token revoked); checked before launching the child. */
+  readonly isActive: () => boolean;
+}
+
+interface SubagentSpawnOutcome {
+  readonly ok: boolean;
+  readonly runId?: string;
+  readonly status: 'completed' | 'failed' | 'cancelled' | 'refused';
+  readonly summary: string;
+  readonly errorCode?: string;
+  readonly returnTokens?: number;
+}
+
+interface ActiveTurnState {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly presetId: PresetId;
+  readonly route: Route;
+  readonly harnessId: string | null;
+  readonly adapter: AdapterContract;
+  readonly approvals?: ApprovalPolicyEngine;
+  readonly chunks: Uint8Array[];
+  readonly thoughtChunks: Uint8Array[];
+  totalBytes: number;
+  thoughtTotalBytes: number;
+  committedByteEnd: number;
+  thoughtCommittedByteEnd: number;
+  thoughtSeq: number;
+  committedSeq: string | null;
+  stopRequested: boolean;
+  finished: boolean;
+  flushTimer?: ReturnType<typeof setInterval>;
+  displayTimer?: ReturnType<typeof setInterval>;
+  flushChain: Promise<void>;
+  done: Promise<void>;
+  tailStartByte: number;
+  tailBytes: Uint8Array;
+  thoughtTailStartByte: number;
+  thoughtTailBytes: Uint8Array;
+  /** Aborted on stop/switch/shutdown and when the turn ends: cancels GenUI MCP calls and cards. */
+  readonly abortController: AbortController;
+}
+
+/**
+ * Late-bound GenUI patch sink of one turn: set once the turn's `ui_spec_patch` pipeline (16 ms
+ * batch) exists, cleared when it ends. MCP `genui.bridge.call` and ACP elicitations emit through it.
+ */
+interface GenUiTurnSink {
+  emit?: (patch: UiSpecPatch) => void;
+}
+
+/** GenUI scope of a `usagii-subagents` bridge token (absent = the token carries no GenUI tools). */
+interface GenUiBridgeScope {
+  readonly tools: ReadonlySet<string>;
+  /** The parent turn's abort signal. */
+  readonly signal: AbortSignal;
+  readonly sink: GenUiTurnSink;
+}
+
+function concatTail(
+  prevTail: Uint8Array,
+  prevStart: number,
+  chunk: Uint8Array,
+  newTotal: number,
+): { tailStartByte: number; tailBytes: Uint8Array } {
+  const combined = new Uint8Array(prevTail.length + chunk.length);
+  combined.set(prevTail, 0);
+  combined.set(chunk, prevTail.length);
+  if (combined.length <= DISPLAY_TAIL_BYTES) {
+    return { tailStartByte: prevStart, tailBytes: combined };
+  }
+  const trim = combined.length - DISPLAY_TAIL_BYTES;
+  // Advance trim forward past UTF-8 continuation bytes so the tail stays valid UTF-8.
+  let alignedTrim = trim;
+  while (alignedTrim < combined.length) {
+    const byte = combined[alignedTrim];
+    if (byte === undefined || (byte & 0xc0) !== 0x80) break;
+    alignedTrim += 1;
+  }
+  return {
+    tailStartByte: newTotal - (combined.length - alignedTrim),
+    tailBytes: combined.subarray(alignedTrim).slice(),
+  };
+}
+
+function sliceValidUtf8Window(
+  buf: Uint8Array,
+  relStart: number,
+  maxBytes: number,
+): { text: string; byteEndRel: number } {
+  let start = Math.max(0, Math.min(relStart, buf.length));
+  while (start > 0 && start < buf.length) {
+    const byte = buf[start];
+    if (byte === undefined || (byte & 0xc0) !== 0x80) break;
+    start -= 1;
+  }
+  let end = Math.min(buf.length, start + maxBytes);
+  while (end > start && end < buf.length) {
+    const byte = buf[end];
+    if (byte === undefined || (byte & 0xc0) !== 0x80) break;
+    end -= 1;
+  }
+  return {
+    text: Buffer.from(buf.subarray(start, end)).toString('utf8'),
+    byteEndRel: end,
+  };
+}
+
+function parseChecklistItemsFromText(text: string): Array<{ itemId: string; label: string }> {
+  const items: Array<{ itemId: string; label: string }> = [];
+  const seen = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*[-*]\s+\[[ xX]\]\s+(.+)$/.exec(line);
+    if (!match?.[1]) continue;
+    const label = match[1].trim().slice(0, 256);
+    if (!label) continue;
+    const itemId = `chk-${items.length + 1}`;
+    if (seen.has(itemId)) continue;
+    seen.add(itemId);
+    items.push({ itemId, label });
+    if (items.length >= 16) break;
+  }
+  return items;
+}
+
+function defaultFetchImpl(
+  url: string,
+  init?: Record<string, unknown>,
+): Promise<OpenRouterFetchResponse> {
+  return globalThis.fetch(url, init as RequestInit).then((res) => {
+    const headers: Record<string, string> = {};
+    res.headers.forEach((v, k) => {
+      headers[k.toLowerCase()] = v;
+    });
+    return {
+      ok: res.ok,
+      status: res.status,
+      headers,
+      body: res.body,
+    };
+  });
+}
+
+function seedFromUuid(id: string): number {
+  let acc = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    acc ^= id.charCodeAt(i);
+    acc = Math.imul(acc, 16777619) >>> 0;
+  }
+  return acc || 1;
+}
+
+function toWireCode(error: unknown): { code: string; message: string } {
+  if (error instanceof DurableChatError || error instanceof DbError) {
+    return { code: error.code, message: error.code };
+  }
+  return { code: 'worker_failed', message: 'chat operation failed' };
+}
+
+export type DurableInboundMessage = Extract<
+  Message,
+  {
+    readonly type:
+      | 'thread.create'
+      | 'thread.open'
+      | 'thread.send'
+      | 'turn.stop'
+      | 'turn.retry'
+      | 'checklist.toggle'
+      | 'turn.display.get'
+      | 'thread.archive'
+      | 'thread.pin'
+      | 'thread.list'
+      | 'thread.filter.set'
+      | 'thread.filter.get'
+      | 'search.query'
+      | 'message.parts.get'
+      | 'attachment.read'
+      | 'grant.issue'
+      | 'grant.revoke'
+      | 'checklist.get'
+      | 'turn.split'
+      | 'blob.put'
+      | 'blob.get'
+      | 'direct.route.status.get'
+      | 'harness.list'
+      | 'harness.custom.upsert'
+      | 'thread.worktree.set'
+      | 'harness.switch'
+      | 'approval.list'
+      | 'approval.respond'
+      | 'turn.rewind'
+      | 'queue.list'
+      | 'queue.cancel'
+      | 'queue.promote'
+      | 'checkpoint.list'
+      | 'subagent.list'
+      | 'subagent.abort'
+      | 'subagent.spawn'
+      | 'subagents.settings.get'
+      | 'subagents.settings.set'
+      | 'subagent.dispatch'
+      | 'subagents.repoAgents.scan'
+      | 'subagents.repoAgents.import'
+      | 'usage.settings.get'
+      | 'usage.settings.set'
+      | 'ui_interaction_submit'
+      | 'genui.bridge.call';
+  }
+>;
+
+export const DURABLE_INBOUND_TYPES = new Set<string>([
+  'thread.create',
+  'thread.open',
+  'thread.send',
+  'turn.stop',
+  'turn.retry',
+  'checklist.toggle',
+  'turn.display.get',
+  'thread.archive',
+  'thread.pin',
+  'thread.list',
+  'thread.filter.set',
+  'thread.filter.get',
+  'search.query',
+  'message.parts.get',
+  'attachment.read',
+  'grant.issue',
+  'grant.revoke',
+  'checklist.get',
+  'turn.split',
+  'blob.put',
+  'blob.get',
+  'direct.route.status.get',
+  'harness.list',
+  'harness.custom.upsert',
+  'thread.worktree.set',
+  'harness.switch',
+  'approval.list',
+  'approval.respond',
+  'ui_interaction_submit',
+  'turn.rewind',
+  'queue.list',
+  'queue.cancel',
+  'queue.promote',
+  'checkpoint.list',
+  'subagent.list',
+  'subagent.abort',
+  'subagent.spawn',
+  'subagents.settings.get',
+  'subagents.settings.set',
+  'subagent.dispatch',
+  'subagents.repoAgents.scan',
+  'subagents.repoAgents.import',
+  'usage.settings.get',
+  'usage.settings.set',
+  'genui.bridge.call',
+]);
+
+/** In-memory usage rail store for services constructed without a SQLite-backed worker (test doubles). */
+function createMemoryUsageRailStore(): AsyncUsageRailStore {
+  let state: UsageRailSettingsState | null = null;
+  return {
+    async getSettings() {
+      return state ?? { settings: { version: 1, order: [], hidden: [] }, isDefault: true };
+    },
+    async saveSettings(settings) {
+      state = { settings, isDefault: false };
+      return settings;
+    },
+  };
+}
+
+/**
+ * Production M2 durable chat engine orchestrator backed by SqliteWorkerClient,
+ * DiskBlobStore, FTS5 search, 16ms DisplayController + 2s incremental commits,
+ * and a memory-only per-provider key store (endpoint launches + background compactor).
+ */
+export function classifyTurnError(err: unknown): { errorCode: string; errorMessage: string } {
+  const msg = err instanceof Error ? err.message : '';
+  if (
+    err instanceof AcpAuthRequiredError ||
+    /\b(api[_ -]?key|invalid[_ -]?key|expired[_ -]?(api[_ -]?key|token|credential)|unauthorized|authentication[_ -]?(failed|required)|(?:http|status)\s*(?:401|403))\b/i.test(
+      msg,
+    )
+  ) {
+    return {
+      errorCode: 'auth_expired',
+      errorMessage:
+        'API key expired or invalid. Update your credentials in Settings → Providers or re-authenticate this harness.',
+    };
+  }
+  if (/\b(rate[_ -]?limit|429)\b/i.test(msg)) {
+    return {
+      errorCode: 'rate_limited',
+      errorMessage: 'Provider rate limit reached. Wait a moment or switch to another model.',
+    };
+  }
+  if (/\b(timeout|timed out)\b/i.test(msg)) {
+    return {
+      errorCode: 'timeout',
+      errorMessage: 'The request timed out before the model finished responding.',
+    };
+  }
+  if (err instanceof AcpConnectionClosedError) {
+    return {
+      errorCode: 'connection_closed',
+      errorMessage: 'The harness process exited unexpectedly before completing the turn.',
+    };
+  }
+  return {
+    errorCode: 'adapter_failed',
+    errorMessage:
+      'The model request failed before completing. Check your provider credentials or try again.',
+  };
+}
+
+/** @primitive DurableChatService
+ * @invariants Adapter launches separate stable instructions from turn context; journal and pins
+ * remain durable across harness switches and checkpoint projection changes. The `usagii-subagents`
+ * bridge (per-turn token + MCP entry) is offered when the persisted subagent setting `enabled` is
+ * `true` (read per turn; a failed read counts as disabled) or the dev override
+ * `subagentBridgeEnvOverride` (`USAGII_SUBAGENTS=1`) is set, OR when the turn's GenUI routing
+ * (`resolveTurnGenUiRouting`, before the adapter is built) wants GenUI MCP tools; never on WSL
+ * turns or without the engine pipe. The token session is scoped to exactly the listed tools;
+ * `subagent.spawn` is refused with `subagents_disabled` for stale or GenUI-only bridges, and
+ * `genui.bridge.call` runs through the turn's late-bound `ui_spec_patch` sink (16 ms batch) and
+ * the coordinator, cancelled by the turn's `AbortController` or the pipe connection closing.
+ * ACP form elicitations (and harness-native question paths) become premade Choice/Form cards via
+ * `handleTurnElicitation` (`accept` typed content; abort => `cancel`).
+ * Subagent children launch via `withTurnArgs` with
+ * the profile's model/effort (read-only roles add the read-only args), write children approve
+ * through the parent turn (`SubagentApprovalScope`), built-in defaults apply only until settings
+ * are saved (`unknown_profile` after), and `worktree` write workers are merged back
+ * (`mergeSubagentWorktree`) or kept with their branch when that is unsafe.
+ * @consumers EnginePipeServer, ContextService, adapter implementations, `main.ts`
+ */
+export class DurableChatService implements ContextChatDelegate {
+  private readonly worker: SqliteWorkerClient;
+  private readonly blobStore: DiskBlobStore;
+  private readonly principalId: string;
+  private readonly profileId: string;
+  private readonly flushIntervalMs: number;
+  private readonly fakeDefaults: Required<{
+    seed: number;
+    tokenCount: number;
+    tokensPerSec: number;
+  }>;
+  private readonly fetchImpl: (
+    url: string,
+    init?: Record<string, unknown>,
+  ) => Promise<OpenRouterFetchResponse>;
+  private readonly displayController: DisplayController;
+  private readonly activeTurns = new Map<string, ActiveTurnState>();
+  private readonly turnQueue = new TurnQueue({
+    // Durable mirror of 'queue' follow-ups (migration v22). Fire-and-forget: a failed write never
+    // blocks buffering, and the worker may not exist yet in unit fakes.
+    put: (item) =>
+      this.threadOpQuiet('putQueuedFollowup', {
+        itemId: item.id,
+        threadId: item.threadId,
+        prompt: item.prompt,
+        payloadJson: JSON.stringify(item.metadata?.payload ?? null),
+        createdAt: item.createdAt,
+      }),
+    delete: (itemId) => this.threadOpQuiet('deleteQueuedFollowup', { itemId }),
+    clear: (threadId) => this.threadOpQuiet('clearQueuedFollowups', { threadId }),
+  });
+  private readonly checkpointStore = new TurnCheckpointStore();
+  private extensionHost = new ExtensionHost();
+  private readonly acpSessionIds = new Map<string, string>();
+  /** Per-harness last known real ACP session id keyed by `threadId + '\u0000' + buildHarnessKey(...)` (D2). */
+  private readonly lastAcpSessionByHarness = new Map<string, string>();
+  private readonly keyStore: ProviderKeyStore;
+  private readonly localCache: LocalCache;
+  private readonly tokenCounter: TokenCounter;
+  private readonly astLedger: AstWorkingSetLedger;
+  private readonly harnessPool: HarnessPool;
+  private readonly handoffGitExec: GitExecFn | undefined;
+  private readonly recallHistoryRegistry: RecallHistoryRegistry;
+  private readonly readHashTracker: SessionReadHashTracker;
+  private readonly handoffCompiler: HandoffCompiler;
+  private readonly compactor: BackgroundCompactor;
+  private readonly subagentOrchestrator: SubagentOrchestrator;
+  private readonly usageRailStore: AsyncUsageRailStore;
+  private readonly subagentBridgePipeName: string | undefined;
+  /** Dev-only force-on (`USAGII_SUBAGENTS=1`); the persisted `enableSubagents` setting gates otherwise. */
+  private readonly subagentBridgeEnvOverride: boolean;
+  /** Set once a per-turn settings read failed, so the failure is logged only once. */
+  private subagentSettingsReadFailureLogged = false;
+  /**
+   * Per-thread approval engines for user `/spawn:` dispatches (no parent turn owns them); merged
+   * into `approval.list` / `approval.respond` so a write role's prompts show in the thread.
+   */
+  private readonly dispatchApprovals = new Map<
+    string,
+    { readonly engine: ApprovalPolicyEngine; readonly mode: ApprovalMode; users: number }
+  >();
+  private readonly subagentWorktreeLifecycle: DurableChatOptions['subagentWorktreeLifecycle'];
+  private readonly subagentBridgeSessions = new Map<
+    string,
+    {
+      readonly token: string;
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly parentHarnessId: string;
+      readonly permission: PermissionLevel | null;
+      readonly presetId: PresetId;
+      readonly worktreeRoot: string;
+      readonly distro?: string;
+      readonly activeSkillPaths?: readonly string[];
+      readonly approvals: ApprovalPolicyEngine;
+      /** False when the token was minted only for GenUI tools: `subagent.spawn` is refused. */
+      readonly subagentsEnabled: boolean;
+      readonly genUi?: GenUiBridgeScope;
+    }
+  >();
+  private displayBatchSeq = 0;
+  private readonly registry: HarnessRegistry;
+  private registryHydrated = false;
+  private readonly switchingThreads = new Set<string>();
+  private readonly approvalMode: ApprovalMode;
+  private readonly approvalTimeoutMs: number | undefined;
+  private readonly defaultWorktreeRoot: string | undefined;
+  private readonly lastStaticPrefixes = new Map<string, string>();
+  private readonly resolveContextRules: DurableChatOptions['resolveContextRules'];
+  private readonly acpBaseEnv: Readonly<Record<string, string | undefined>> | undefined;
+  private readonly processRunner: ProcessRunner | undefined;
+  private readonly acpAdapterFactory: DurableChatOptions['acpAdapterFactory'];
+  private readonly lifecycle: DurableChatLifecycle | undefined;
+  private readonly genUiCoordinator = new GenUiInteractionCoordinator();
+  private readonly genUiListeners = new Set<(msg: Message) => void>();
+  private readonly turnGenUiMeta = new Map<
+    string,
+    {
+      readonly effectiveTier: UiCapabilityTier;
+      readonly degradedReason?: 'acp_guided_tools_unbridged';
+    }
+  >();
+  private genUiFrameSeq = 0;
+
+  constructor(options: DurableChatOptions) {
+    this.worker = options.worker;
+    this.lifecycle = options.lifecycle;
+    this.blobStore = options.blobStore;
+    this.principalId = options.principalId;
+    this.profileId = options.profileId;
+    this.registry = options.registry ?? new HarnessRegistry();
+    this.approvalMode = options.approvalMode ?? 'ask';
+    this.approvalTimeoutMs = options.approvalTimeoutMs;
+    this.defaultWorktreeRoot = options.defaultWorktreeRoot;
+    this.resolveContextRules = options.resolveContextRules;
+    this.acpBaseEnv = options.acpBaseEnv;
+    this.processRunner = options.processRunner;
+    this.keyStore = options.keyStore ?? new ProviderKeyStore();
+    this.localCache =
+      options.localCache ?? new LocalCache({ backend: createWorkerCacheBackend(this.worker) });
+    this.tokenCounter = new TokenCounter();
+    this.astLedger = new AstWorkingSetLedger({
+      cache: this.localCache,
+      tokenCounter: this.tokenCounter,
+    });
+    this.harnessPool = options.harnessPool ?? new HarnessPool({ maxWarm: 2 });
+    this.handoffGitExec = options.handoffGitExec;
+    this.recallHistoryRegistry = new RecallHistoryRegistry();
+    this.readHashTracker = new SessionReadHashTracker();
+    this.subagentBridgePipeName = options.subagentBridgePipeName;
+    this.subagentBridgeEnvOverride = options.subagentBridgeEnvOverride ?? false;
+    this.subagentWorktreeLifecycle = options.subagentWorktreeLifecycle;
+    this.subagentOrchestrator =
+      options.subagentOrchestrator ??
+      new SubagentOrchestrator({
+        store:
+          typeof (this.worker as { subagentOp?: unknown }).subagentOp === 'function'
+            ? createWorkerSubagentStore(this.worker)
+            : undefined,
+        releaseOrphanedClaims: false,
+      });
+    this.subagentOrchestrator.subscribeUpdates((run) => this.emitSubagentUpdate(run));
+    this.usageRailStore =
+      options.usageRailStore ??
+      (typeof (this.worker as { usageRailOp?: unknown }).usageRailOp === 'function'
+        ? createWorkerUsageRailStore(this.worker)
+        : createMemoryUsageRailStore());
+    this.handoffCompiler = new HandoffCompiler({
+      astLedger: this.astLedger,
+      localCache: this.localCache,
+      tokenCounter: this.tokenCounter,
+      harnessPool: this.harnessPool,
+      onCrossHarnessSwitch: (tid) => {
+        this.recallHistoryRegistry.markCrossHarnessSwitch(tid);
+      },
+    });
+    this.fetchImpl = options.fetchImpl ?? defaultFetchImpl;
+    this.compactor = new BackgroundCompactor({
+      worker: this.worker,
+      keyStore: this.keyStore,
+      localCache: this.localCache,
+      tokenCounter: this.tokenCounter,
+      astLedger: this.astLedger,
+      handoffCompiler: this.handoffCompiler,
+      readThreadRows: (tid) => this.readAllThreadRows(tid),
+      readChecklist: (tid, rows) => this.loadLatestChecklist(tid, rows),
+      onCompactionCut: (tid) => {
+        this.recallHistoryRegistry.markCompacted(tid);
+        this.readHashTracker.resetSession(tid);
+      },
+      onCompacted: async (threadId, turnId, sourceTokens, tokens) => {
+        const id = `compact:${turnId}`;
+        await this.worker.acpOp('appendAcpEvent', {
+          principalId: this.principalId,
+          threadId,
+          turnId,
+          presetId: 'builder',
+          kind: 'context_compacted',
+          eventId: id,
+          idempotencyKey: id,
+          payload: {
+            v: AGENT_EVENT_VERSION,
+            kind: 'context_compacted',
+            threadId,
+            turnId,
+            sourceTokens,
+            tokens,
+          },
+        });
+      },
+      getWorktreeRoot: async (tid) => {
+        const binding = await this.worker
+          .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: tid })
+          .catch(() => null);
+        return binding?.rootPath ?? this.defaultWorktreeRoot;
+      },
+      fetchImpl: this.fetchImpl,
+    });
+    this.acpAdapterFactory = options.acpAdapterFactory;
+    this.flushIntervalMs = options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS;
+    this.fakeDefaults = {
+      seed: options.fakeAdapterDefaults?.seed ?? 42,
+      tokenCount: options.fakeAdapterDefaults?.tokenCount ?? 24,
+      tokensPerSec: options.fakeAdapterDefaults?.tokensPerSec ?? 120,
+    };
+    this.displayController = new DisplayController({
+      intervalMs: 16,
+      maxQueueBytes: DISPLAY_TAIL_BYTES,
+      onBatch: (batch) => {
+        this.displayBatchSeq = batch.batch;
+        for (const d of batch.deltas) {
+          options.onDisplayPush?.(d.streamId, d.byteStart + Buffer.byteLength(d.text, 'utf8'));
+        }
+      },
+    });
+    this.turnQueue.setOnChange((threadId) => {
+      this.emitQueueUpdated(threadId);
+    });
+  }
+
+  private harnessSessionRecordKey(
+    threadId: string,
+    identity: Pick<RouteEndpointIdentity, 'route' | 'harnessId' | 'providerId'>,
+  ): string {
+    return `${threadId}\u0000${buildHarnessKey(identity)}`;
+  }
+
+  private getLastAcpSession(
+    threadId: string,
+    identity: Pick<RouteEndpointIdentity, 'route' | 'harnessId' | 'providerId'>,
+  ): string | undefined {
+    return this.lastAcpSessionByHarness.get(this.harnessSessionRecordKey(threadId, identity));
+  }
+
+  private recordLastAcpSession(
+    threadId: string,
+    identity: Pick<RouteEndpointIdentity, 'route' | 'harnessId' | 'providerId'>,
+    sessionId: string,
+  ): void {
+    const key = this.harnessSessionRecordKey(threadId, identity);
+    if (this.lastAcpSessionByHarness.size >= 128 && !this.lastAcpSessionByHarness.has(key)) {
+      const oldestKey = this.lastAcpSessionByHarness.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.lastAcpSessionByHarness.delete(oldestKey);
+      }
+    }
+    this.lastAcpSessionByHarness.delete(key);
+    this.lastAcpSessionByHarness.set(key, sessionId);
+  }
+
+  /**
+   * Resolves a resumable warm entry for `target` only when `target.route === 'acp'`, the pooled
+   * session id is non-synthetic (not `warm-*`), and it matches the real recorded ACP session id
+   * for `(threadId, target)` (D3). Otherwise returns `null` to force lean snapshot replay.
+   */
+  private resolveWarmTargetSession(
+    threadId: string,
+    target: Pick<RouteEndpointIdentity, 'route' | 'harnessId' | 'providerId'>,
+  ): WarmHarnessSession | null {
+    if (target.route !== 'acp') return null;
+    const entry = this.harnessPool.getWarmSession(threadId, buildHarnessKey(target));
+    if (!entry) return null;
+    if (!this.isResumableWarmSession(threadId, target, entry.sessionId)) return null;
+    return entry;
+  }
+
+  private isResumableWarmSession(
+    threadId: string,
+    identity: Pick<RouteEndpointIdentity, 'route' | 'harnessId' | 'providerId'>,
+    warmSessionId: string | undefined,
+  ): boolean {
+    if (!warmSessionId || warmSessionId.startsWith('warm-')) return false;
+    return this.getLastAcpSession(threadId, identity) === warmSessionId;
+  }
+
+  /** Marks any open turns left behind by a prior crash as stopped/needsReview. */
+  async recover(): Promise<number> {
+    const recovered = await this.worker.turn<number>('recoverOpenTurns', this.principalId);
+    await this.restoreQueuedFollowups();
+    return recovered;
+  }
+
+  /** Stores (or replaces) one provider's key in memory only. */
+  installProviderKey(providerId: string, keyBytes: Uint8Array): boolean {
+    return this.keyStore.set(providerId, keyBytes);
+  }
+
+  /** Drops one provider's key; true when a key existed. */
+  removeProviderKey(providerId: string): boolean {
+    return this.keyStore.remove(providerId);
+  }
+
+  hasProviderKey(providerId: string): boolean {
+    return this.keyStore.has(providerId);
+  }
+
+  /** Zeroes every key held by this service (engine shutdown). */
+  clearAllKeys(): void {
+    this.keyStore.clear();
+  }
+  /**
+   * Subscribes to unsolicited outbound v1 frames: 16ms-batched GenUI `ui_spec_patch` and
+   * `queue.updated`. Frames are not filtered per thread or subscriber; clients key them by
+   * `threadId` and ignore threads they are not showing (single local principal).
+   */
+  subscribeGenUi(listener: (msg: Message) => void): () => void {
+    this.genUiListeners.add(listener);
+    return () => {
+      this.genUiListeners.delete(listener);
+    };
+  }
+
+  /** Returns true while a turn is actively executing on `threadId`. */
+  isTurnActive(threadId: string): boolean {
+    const active = this.activeTurns.get(threadId);
+    return Boolean(active && !active.finished);
+  }
+
+  /** Best-effort thread op whose failure (or a worker fake without the method) is ignored. */
+  private threadOpQuiet(method: string, input: unknown): void {
+    void Promise.resolve()
+      .then(() => this.worker.threadOp(method, input))
+      .catch(() => undefined);
+  }
+
+  /**
+   * Re-seeds durable `'queue'` follow-ups after a restart and resumes them on idle threads.
+   * Called from `recover()`; safe to call when the table is empty or the worker lacks the op.
+   */
+  private async restoreQueuedFollowups(): Promise<void> {
+    const rows = await Promise.resolve()
+      .then(() =>
+        this.worker.threadOp<
+          ReadonlyArray<{
+            itemId: string;
+            threadId: string;
+            prompt: string;
+            payloadJson: string;
+            createdAt: number;
+          }>
+        >('listQueuedFollowups', {}),
+      )
+      .catch(() => [] as const);
+    if (!Array.isArray(rows) || rows.length === 0) return;
+    const items: QueuedTurnInput[] = [];
+    for (const row of rows) {
+      let payload: unknown = null;
+      try {
+        payload = JSON.parse(row.payloadJson);
+      } catch {
+        payload = null;
+      }
+      items.push({
+        id: row.itemId,
+        threadId: row.threadId,
+        prompt: row.prompt,
+        mode: 'queue',
+        createdAt: row.createdAt,
+        metadata: { payload },
+      });
+    }
+    // Not dispatched here: at boot provider keys are not installed yet and no client is attached.
+    // Restored items resume when their thread is next opened while idle (`thread.open`).
+    this.turnQueue.restore(items);
+  }
+
+  /** Sends the next queued follow-up for `threadId` as a fresh `thread.send` (hooks re-run). */
+  private dispatchNextQueuedTurn(threadId: string): void {
+    const queued = this.turnQueue.shiftQueuedTurn(threadId);
+    const queuedPayload = queued?.metadata?.payload as
+      | Extract<Message, { readonly type: 'thread.send' }>['payload']
+      | null
+      | undefined;
+    if (!queued || !queuedPayload || typeof queuedPayload !== 'object') return;
+    void this.handleCommand({
+      v: PROTOCOL_VERSION,
+      // A fresh command id: reusing the queued item's id could collide with the idempotency key
+      // of the original (buffered) `thread.send` frame.
+      id: randomUUID(),
+      type: 'thread.send',
+      // The original payload (not `queued.prompt`): requeued steer notes stored their hook-expanded
+      // text, and hooks re-run on this send anyway.
+      payload: { ...queuedPayload, queueMode: undefined },
+    }).catch(() => undefined);
+  }
+
+  /**
+   * Runs extension `input.receive` hooks before a turn starts. Returns the text to persist (hook
+   * rewritten) and the prompt to send (rewritten text plus host-attributed context blocks).
+   * A blocking or failing-required hook rejects the send with `prompt_blocked` (fail closed).
+   */
+  private async applyPromptHooks(
+    prompt: string,
+  ): Promise<{ readonly persisted: string; readonly effective: string }> {
+    let outcome: Awaited<ReturnType<ExtensionHost['onBeforePrompt']>>;
+    try {
+      outcome = await this.extensionHost.onBeforePrompt({ text: prompt });
+    } catch (err) {
+      if (err instanceof ExtensionHookError) throw new DurableChatError('prompt_blocked');
+      throw err;
+    }
+    if (outcome.blocked) throw new DurableChatError('prompt_blocked');
+    if (outcome.context.length === 0) return { persisted: outcome.text, effective: outcome.text };
+    const blocks = outcome.context.map(
+      (b) => `[Extension context: ${b.label} (${b.sourcePluginId ?? 'extension'})]\n${b.text}`,
+    );
+    return { persisted: outcome.text, effective: `${outcome.text}\n\n${blocks.join('\n\n')}` };
+  }
+
+  /**
+   * Runs extension `tool.call` hooks for a tool about to execute. Returns the (possibly rewritten)
+   * arguments, or a block decision. A failing required hook blocks (fail closed).
+   */
+  private async applyToolCallHooks(input: {
+    readonly callId: string;
+    readonly name: string;
+    readonly arguments: Record<string, unknown>;
+  }): Promise<
+    | {
+        readonly blocked: false;
+        readonly arguments: Record<string, unknown>;
+        /** True when at least one hook replaced the arguments. */
+        readonly rewritten: boolean;
+      }
+    | { readonly blocked: true; readonly reason: string; readonly answer?: string }
+  > {
+    try {
+      const outcome = await this.extensionHost.onBeforeToolCall(input);
+      if (outcome.blocked) {
+        return {
+          blocked: true,
+          reason: outcome.reason ?? 'blocked by extension',
+          ...(outcome.answer !== undefined ? { answer: outcome.answer } : {}),
+        };
+      }
+      return {
+        blocked: false,
+        arguments: outcome.payload.arguments,
+        rewritten: outcome.applied.length > 0,
+      };
+    } catch (err) {
+      if (err instanceof ExtensionHookError) {
+        return { blocked: true, reason: `required extension "${err.pluginId}" failed` };
+      }
+      throw err;
+    }
+  }
+
+  /** Exposes the per-thread mid-stream `'steer'` / `'queue'` buffer. */
+  getTurnQueue(): TurnQueue {
+    return this.turnQueue;
+  }
+
+  /** Exposes the extension lifecycle intercept host (`input.receive` & `tool.call`). */
+  getExtensionHost(): ExtensionHost {
+    return this.extensionHost;
+  }
+
+  /** Replaces the active extension lifecycle intercept host. */
+  setExtensionHost(host: ExtensionHost): void {
+    this.extensionHost = host;
+  }
+
+  /** Exposes the pre-edit turn checkpoint store for non-Git `/rewind`. */
+  getCheckpointStore(): TurnCheckpointStore {
+    return this.checkpointStore;
+  }
+
+  /** Returns true when `(threadId, turnId)` has a recorded pre-edit file checkpoint. */
+  hasTurnCheckpoint(threadId: string, turnId: string, worktreeRoot?: string): boolean {
+    const root = worktreeRoot ?? this.defaultWorktreeRoot;
+    if (!root) return false;
+    return this.checkpointStore.hasTurnCheckpoint(threadId, turnId, root);
+  }
+
+  /** Rewinds pre-edit file snapshots for `(threadId, turnId)` without mutating Git history. */
+  rewindTurn(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly worktreeRoot?: string;
+  }): RewindTurnResult {
+    const root = input.worktreeRoot ?? this.defaultWorktreeRoot;
+    if (!root) {
+      // No known worktree root: never guess `process.cwd()` and touch unrelated files.
+      return { rewound: false, restoredFiles: [], removedFiles: [] };
+    }
+    return this.checkpointStore.rewindTurn({
+      threadId: input.threadId,
+      turnId: input.turnId,
+      worktreeRoot: root,
+    });
+  }
+
+  /** Rewinds all checkpoints from `turnId` through the latest recorded turn in `threadId`. */
+  rewindFromTurn(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly worktreeRoot?: string;
+    readonly scope?: RewindScope;
+  }): RewindTurnResult & { readonly scope: RewindScope; readonly turnsIncluded: number } {
+    const scope: RewindScope = input.scope ?? 'both';
+    const root = input.worktreeRoot ?? this.defaultWorktreeRoot;
+    if (!root) {
+      // No known worktree root: never guess `process.cwd()` and touch unrelated files.
+      return { rewound: false, restoredFiles: [], removedFiles: [], scope, turnsIncluded: 0 };
+    }
+    return this.checkpointStore.rewindFromTurn({
+      threadId: input.threadId,
+      turnId: input.turnId,
+      worktreeRoot: root,
+      scope: input.scope,
+    });
+  }
+
+  /**
+   * Production `/rewind` entry: resolves the thread's bound worktree (falling back to the
+   * configured default, never `process.cwd()`), refuses while a turn is running on the thread,
+   * and restores code checkpoints from `turnId` through the latest captured turn.
+   */
+  async rewindThreadFromTurn(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly scope?: RewindScope;
+  }): Promise<RewindTurnResult & { readonly scope: RewindScope; readonly turnsIncluded: number }> {
+    if (this.isTurnActive(input.threadId)) {
+      throw new DurableChatError('thread_busy');
+    }
+    const binding = await this.worker
+      .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
+      .catch(() => null);
+    // A turn may have started during the worker round trip (send, idle-open resume, turn-end
+    // dispatch). The restore below is synchronous, so re-checking here closes the race.
+    if (this.isTurnActive(input.threadId)) {
+      throw new DurableChatError('thread_busy');
+    }
+    return this.rewindFromTurn({
+      threadId: input.threadId,
+      turnId: input.turnId,
+      scope: input.scope,
+      ...(binding?.rootPath ? { worktreeRoot: binding.rootPath } : {}),
+    });
+  }
+
+  /**
+   * Turn ids of `threadId` with at least one captured pre-edit file, oldest first (newest kept
+   * when capped at `CHECKPOINT_TURN_LIST_CAP`). Resolves the bound worktree like
+   * `rewindThreadFromTurn`; with no known root it returns `[]` (never scans `process.cwd()`).
+   */
+  async listCheckpointTurnIds(threadId: string): Promise<string[]> {
+    const binding = await this.worker
+      .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId })
+      .catch(() => null);
+    const root = binding?.rootPath ?? this.defaultWorktreeRoot;
+    if (!root) return [];
+    const ids = this.checkpointStore
+      .listTurnCheckpoints(threadId, root)
+      .filter((m) => Object.keys(m.files).length > 0)
+      .map((m) => m.turnId)
+      .filter((id) => UUID_LIKE.test(id));
+    return ids.slice(-CHECKPOINT_TURN_LIST_CAP);
+  }
+
+  /** Buffers a mid-stream user prompt when `threadId` has an active turn. */
+  enqueueMidStreamTurn(input: {
+    readonly id: string;
+    readonly threadId: string;
+    readonly prompt: string;
+    readonly mode: SendQueueMode;
+    readonly metadata?: Readonly<Record<string, unknown>>;
+  }): { readonly accepted: boolean; readonly position: number; readonly mode: SendQueueMode } {
+    return this.turnQueue.enqueue({
+      id: input.id,
+      threadId: input.threadId,
+      prompt: input.prompt,
+      mode: input.mode,
+      createdAt: Date.now(),
+      metadata: input.metadata,
+    });
+  }
+
+  /**
+   * Promotes a buffered `'queue'` follow-up to `'steer'` so it injects at the next tool boundary.
+   * Refused (false, no mutation) on an idle thread: steer notes are not persisted and never
+   * auto-dispatch, so promoting there would strand the item or leak it into an unrelated turn.
+   */
+  promoteQueuedTurnToSteer(threadId: string, itemId: string): boolean {
+    if (!this.isTurnActive(threadId)) return false;
+    return this.turnQueue.promoteToSteer(threadId, itemId);
+  }
+
+  /** Cancels a buffered `'steer'` or `'queue'` follow-up for `threadId`. */
+  cancelQueuedTurn(threadId: string, itemId: string): boolean {
+    return this.turnQueue.cancel(threadId, itemId);
+  }
+
+  /** Lists pending buffered `'steer'` and `'queue'` follow-ups for `threadId`. */
+  listQueuedTurns(threadId: string) {
+    return this.turnQueue.list(threadId);
+  }
+
+  /**
+   * Serializes buffered `'steer'` and `'queue'` items into strict wire `QueuedFollowUpItem[]`.
+   * The wire `prompt` is always the user's original text (`metadata.payload.prompt`), never the
+   * hook-expanded steer text: extension context must not reach the UI or be re-drafted by Edit.
+   */
+  private serializeQueueItems(threadId: string): QueuedFollowUpItem[] {
+    const { steer, queue } = this.turnQueue.list(threadId);
+    const userPrompt = (item: QueuedTurnInput): string => {
+      const original = (item.metadata?.payload as { prompt?: unknown } | null | undefined)?.prompt;
+      return typeof original === 'string' && original.trim() ? original : item.prompt;
+    };
+    return [
+      ...steer.map((item) => ({
+        id: item.id,
+        threadId: item.threadId,
+        prompt: userPrompt(item),
+        mode: 'steer' as const,
+        status: 'steer_queued' as const,
+        createdAt: item.createdAt,
+      })),
+      ...queue.map((item) => ({
+        id: item.id,
+        threadId: item.threadId,
+        prompt: userPrompt(item),
+        mode: 'queue' as const,
+        status: 'queued' as const,
+        createdAt: item.createdAt,
+      })),
+    ];
+  }
+
+  /** Pushes `queue.updated` to subscribed IPC pipe clients whenever a thread's queue changes. */
+  private emitQueueUpdated(threadId: string): void {
+    this.emitGenUiFrame({
+      v: PROTOCOL_VERSION,
+      id: `qu-${randomUUID()}`,
+      type: 'queue.updated',
+      payload: {
+        threadId,
+        items: this.serializeQueueItems(threadId),
+      },
+    });
+  }
+
+  /** Pushes unsolicited `subagent.update` frames to subscribed IPC pipe clients (R10). */
+  private emitSubagentUpdate(run: SubagentRunState): void {
+    if (!run.parentThreadId || !run.parentTurnId) return;
+    if (!UUID_LIKE.test(run.parentThreadId) || !UUID_LIKE.test(run.parentTurnId)) {
+      // The wire schema requires UUID-like ids; log the drop by run id only (no ids/content).
+      console.warn(
+        `[durable-chat] subagent.update dropped: non-UUID parent ids (runId=${run.runId})`,
+      );
+      return;
+    }
+    this.emitGenUiFrame({
+      v: PROTOCOL_VERSION,
+      id: `su-${randomUUID()}`,
+      type: 'subagent.update',
+      payload: {
+        threadId: run.parentThreadId,
+        turnId: run.parentTurnId,
+        run,
+      },
+    });
+  }
+
+  /**
+   * Resolves whether subagents are on for the next turn/spawn: the persisted `enableSubagents` setting or
+   * the dev env override. A failed settings read counts as disabled and is logged once (no content).
+   * Also returns the live concurrency cap for the spawn tool description.
+   */
+  private async resolveSubagentGate(): Promise<{
+    readonly enabled: boolean;
+    readonly maxParallel: number;
+  }> {
+    const maxParallel = this.subagentOrchestrator.getEffectiveMaxParallel();
+    if (this.subagentBridgeEnvOverride) return { enabled: true, maxParallel };
+    try {
+      const state = await this.subagentOrchestrator.getSettings();
+      return {
+        enabled: resolveSubagentsEnabled(state.settings, this.subagentBridgeEnvOverride),
+        maxParallel,
+      };
+    } catch {
+      if (!this.subagentSettingsReadFailureLogged) {
+        this.subagentSettingsReadFailureLogged = true;
+        console.warn(
+          '[durable-chat] subagent settings read failed; treating subagents as disabled',
+        );
+      }
+      return { enabled: false, maxParallel };
+    }
+  }
+
+  /** Returns the orchestrator owned or attached to this chat service. */
+  getSubagentOrchestrator(): SubagentOrchestrator {
+    return this.subagentOrchestrator;
+  }
+
+  /** Returns the resolved GenUI tier and optional degradation reason recorded for `turnId`. */
+  getTurnGenUiMetadata(turnId: string):
+    | {
+        readonly effectiveTier: UiCapabilityTier;
+        readonly degradedReason?: 'acp_guided_tools_unbridged';
+      }
+    | undefined {
+    return this.turnGenUiMeta.get(turnId);
+  }
+
+  private emitGenUiFrame(msg: Message): void {
+    for (const listener of this.genUiListeners) {
+      try {
+        listener(msg);
+      } catch {
+        // Outbound listeners must never break turn execution.
+      }
+    }
+  }
+
+  async abortAll(): Promise<void> {
+    this.subagentBridgeSessions.clear();
+    await this.subagentOrchestrator.abortAll().catch(() => undefined);
+    const entries = [...this.activeTurns.values()];
+    for (const active of entries) {
+      active.stopRequested = true;
+      active.abortController.abort();
+      this.genUiCoordinator.abortTurn(active.threadId, active.turnId);
+      active.approvals?.cancelAllPending('shutdown');
+    }
+    await Promise.all(
+      entries.map(async (active) => {
+        await active.adapter.requestStop().catch(() => undefined);
+        await active.done.catch(() => undefined);
+      }),
+    );
+  }
+
+  /**
+   * Immediate abort hook (AHP `abort_turn`): marks the thread's turn stopped, cancels its pending
+   * approvals and starts adapter teardown (process-tree kill) without awaiting it. Returns false
+   * when no turn is running on the thread.
+   */
+  requestAbortThread(threadId: string): boolean {
+    const active = this.activeTurns.get(threadId);
+    if (!active || active.finished) return false;
+    active.stopRequested = true;
+    active.abortController.abort();
+    this.genUiCoordinator.abortTurn(active.threadId, active.turnId);
+    active.approvals?.cancelAllPending('stop');
+    void active.adapter.requestStop().catch(() => undefined);
+    return true;
+  }
+
+  /** True when the thread exists and belongs to this engine's principal. */
+  async hasThread(threadId: string): Promise<boolean> {
+    try {
+      await this.worker.threadOp('openThreadFull', {
+        principalId: this.principalId,
+        threadId,
+        afterSeq: null,
+        limit: 1,
+      });
+      return true;
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'not_found') return false;
+      throw error;
+    }
+  }
+
+  /**
+   * Last-write-wins checklist toggle on the thread's latest checklist (AHP `toggle_checklist`).
+   * Reads the current revision and retries once if a concurrent toggle moved it. Returns false
+   * when the item does not exist.
+   */
+  async setLatestChecklistItem(
+    threadId: string,
+    itemId: string,
+    checked: boolean,
+    commandId: string,
+  ): Promise<boolean> {
+    const rows = await this.readAllThreadRows(threadId);
+    const turnId = [...rows].reverse().find((r) => typeof r.turnId === 'string')?.turnId;
+    if (!turnId) return false;
+    const items = await this.worker.threadOp<ChecklistItem[]>('getChecklist', {
+      principalId: this.principalId,
+      threadId,
+      turnId,
+    });
+    const found = items.find((item) => item.itemId === itemId);
+    if (!found) return false;
+    let revision: number = found.revision;
+    type ToggleResult =
+      | { stale: false; receipt: Receipt }
+      | { stale: true; currentRevision: number; checked: boolean };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res: ToggleResult = await this.worker.turn<ToggleResult>('toggleChecklist', {
+        principalId: this.principalId,
+        threadId,
+        turnId,
+        commandId: `${commandId}:${attempt}`,
+        itemId,
+        expectedRevision: revision,
+        checked,
+      });
+      if (!res.stale) return true;
+      if (res.checked === checked) return true;
+      revision = res.currentRevision;
+    }
+    throw new DurableChatError('checklist_contended');
+  }
+
+  private notifyLifecycle(fn: (lifecycle: DurableChatLifecycle) => void): void {
+    if (!this.lifecycle) return;
+    try {
+      fn(this.lifecycle);
+    } catch {
+      // Lifecycle mirrors are best-effort and must never break a turn.
+    }
+  }
+
+  /**
+   * Handles one durable command. `context.signal` (from `EnginePipeServer`) aborts when the
+   * sending pipe connection closes; only `genui.bridge.call` uses it (drop = cancel the card).
+   */
+  async handleCommand(
+    msg: DurableInboundMessage,
+    context?: { readonly signal?: AbortSignal },
+  ): Promise<Message> {
+    try {
+      return await this.dispatch(msg, context);
+    } catch (error) {
+      const wireErr = toWireCode(error);
+      return {
+        v: PROTOCOL_VERSION,
+        id: msg.id,
+        type: 'error',
+        payload: wireErr,
+      };
+    }
+  }
+
+  private async dispatch(
+    msg: DurableInboundMessage,
+    context?: { readonly signal?: AbortSignal },
+  ): Promise<Message> {
+    switch (msg.type) {
+      case 'thread.create': {
+        const res = await this.worker.turn<{ threadId: string; receipt: Receipt }>('createThread', {
+          principalId: this.principalId,
+          title: msg.payload.title,
+          commandId: msg.id,
+        });
+        await this.worker.threadOp('upsertSearchDoc', {
+          sourceId: `th:${res.threadId.slice(0, 36)}`,
+          kind: 'turn',
+          threadId: res.threadId,
+          title: msg.payload.title,
+          body: msg.payload.title,
+        });
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.accepted',
+          payload: {
+            threadId: res.threadId,
+            turnId: null,
+            firstSeq: res.receipt.firstSeq,
+            lastSeq: res.receipt.lastSeq,
+          },
+        };
+      }
+
+      case 'thread.open': {
+        const snapshot = await this.worker.threadOp<ReturnType<ThreadOpsStore['openThreadFull']>>(
+          'openThreadFull',
+          {
+            principalId: this.principalId,
+            threadId: msg.payload.threadId,
+            afterSeq: msg.payload.afterSeq,
+            limit: msg.payload.limit,
+          },
+        );
+        // Resume follow-ups restored after an engine restart once a client opens the idle thread.
+        if (msg.payload.afterSeq === null && !this.isTurnActive(msg.payload.threadId)) {
+          const threadId = msg.payload.threadId;
+          setTimeout(() => {
+            if (!this.isTurnActive(threadId)) this.dispatchNextQueuedTurn(threadId);
+          }, 0);
+        }
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.snapshot',
+          payload: snapshot,
+        };
+      }
+
+      case 'thread.send': {
+        const { threadId, presetId, route, parts, queueMode } = msg.payload;
+        // Hook result computed for a steer note; reused if the turn ended while hooks ran.
+        let preHooked: { readonly persisted: string; readonly effective: string } | undefined;
+        if (queueMode && this.isTurnActive(threadId)) {
+          // Steer notes are injected straight into the running turn, so hooks run now. Queued
+          // follow-ups run hooks when they are dispatched as a fresh `thread.send`.
+          if (queueMode === 'steer') preHooked = await this.applyPromptHooks(msg.payload.prompt);
+        }
+        // Re-checked after the (possibly async) hooks: if the turn ended meanwhile, the prompt
+        // starts a fresh turn below instead of being buffered on an idle thread, where a steer
+        // note would never be persisted or dispatched and would leak into an unrelated turn.
+        if (queueMode && this.isTurnActive(threadId)) {
+          const active = this.activeTurns.get(threadId);
+          const bufferedPrompt =
+            queueMode === 'steer'
+              ? (preHooked ?? (await this.applyPromptHooks(msg.payload.prompt))).effective
+              : msg.payload.prompt;
+          const buffered = this.enqueueMidStreamTurn({
+            id: msg.id,
+            threadId,
+            prompt: bufferedPrompt,
+            mode: queueMode,
+            metadata: { payload: msg.payload },
+          });
+          if (!buffered.accepted) {
+            throw new DurableChatError('thread_busy');
+          }
+          return {
+            v: PROTOCOL_VERSION,
+            id: msg.id,
+            type: 'thread.accepted',
+            payload: {
+              threadId,
+              turnId: active?.turnId ?? randomUUID(),
+              firstSeq: '0',
+              lastSeq: '0',
+            },
+          };
+        }
+        const harnessId = route === 'acp' ? (msg.payload.harnessId ?? null) : null;
+        const controls: TurnControls = {
+          modelId: msg.payload.modelId ?? null,
+          providerId: msg.payload.providerId ?? null,
+          effort: msg.payload.effort ?? null,
+          permission: msg.payload.permission ?? null,
+          renderMode: msg.payload.renderMode ?? null,
+        };
+        // `input.receive` hooks: persist the rewritten text, send it plus extension context.
+        // (Already run when a steer note fell through because its turn just ended.)
+        const hooked = preHooked ?? (await this.applyPromptHooks(msg.payload.prompt));
+        const prompt = hooked.persisted;
+        const prepared = await this.prepareTurnLaunch({
+          threadId,
+          presetId,
+          route,
+          harnessId,
+          providerId: controls.providerId ?? null,
+          modelId: controls.modelId ?? null,
+          activeSkillPaths: msg.payload.activeSkillPaths,
+          renderMode: controls.renderMode,
+        });
+        const started = await this.worker.turn<{ turnId: string; receipt: Receipt }>('startTurn', {
+          principalId: this.principalId,
+          threadId,
+          commandId: msg.id,
+          prompt,
+          presetId,
+          route,
+          harnessId,
+          retryOf: null,
+          activeSkillPaths: msg.payload.activeSkillPaths,
+          ...controls,
+        });
+        await this.persistInitialTurnState({
+          threadId,
+          turnId: started.turnId,
+          prompt,
+          parts,
+        });
+        this.launchTurnExecution({
+          threadId,
+          turnId: started.turnId,
+          prompt: hooked.effective,
+          presetId,
+          route,
+          harnessId,
+          committedSeq: started.receipt.lastSeq,
+          activeSkillPaths: msg.payload.activeSkillPaths,
+          controls,
+          ...prepared,
+        });
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.accepted',
+          payload: {
+            threadId,
+            turnId: started.turnId,
+            firstSeq: started.receipt.firstSeq,
+            lastSeq: started.receipt.lastSeq,
+          },
+        };
+      }
+
+      case 'turn.stop': {
+        const { threadId, turnId } = msg.payload;
+        const active = this.activeTurns.get(threadId);
+        if (!active || active.turnId !== turnId) {
+          throw new DurableChatError('turn_not_running');
+        }
+        active.stopRequested = true;
+        active.abortController.abort();
+        this.genUiCoordinator.abortTurn(threadId, turnId);
+        await active.adapter.requestStop();
+        await active.done;
+        const snap = await this.worker.turn<{ rows: readonly { seq: string }[] }>('openThread', {
+          principalId: this.principalId,
+          threadId,
+          afterSeq: null,
+          limit: 1,
+        });
+        const seq = active.committedSeq ?? snap.rows[0]?.seq ?? '1';
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.accepted',
+          payload: { threadId, turnId, firstSeq: seq, lastSeq: seq },
+        };
+      }
+
+      case 'turn.retry': {
+        const { threadId, turnId } = msg.payload;
+        if (this.activeTurns.has(threadId)) {
+          throw new DurableChatError('thread_busy');
+        }
+        const meta = await this.worker.threadOp<ReturnType<ThreadOpsStore['getTurnPromptMeta']>>(
+          'getTurnPromptMeta',
+          { principalId: this.principalId, threadId, turnId },
+        );
+        if (meta.status !== 'stopped') {
+          throw new DurableChatError('turn_not_retryable');
+        }
+        const retryHarnessId = meta.route === 'acp' ? meta.harnessId : null;
+        // Policy may have changed since the original send: hooks re-run on retry too.
+        const retryHooked = await this.applyPromptHooks(meta.prompt);
+        const retryControls: TurnControls = {
+          modelId: meta.modelId,
+          providerId: meta.providerId,
+          effort: meta.effort,
+          permission: meta.permission,
+        };
+        const prepared = await this.prepareTurnLaunch({
+          threadId,
+          presetId: meta.presetId,
+          route: meta.route,
+          harnessId: retryHarnessId,
+          providerId: meta.providerId,
+          modelId: meta.modelId,
+          activeSkillPaths: meta.activeSkillPaths,
+        });
+        const started = await this.worker.turn<{ turnId: string; receipt: Receipt }>('startTurn', {
+          principalId: this.principalId,
+          threadId,
+          commandId: msg.id,
+          prompt: meta.prompt,
+          presetId: meta.presetId,
+          route: meta.route,
+          harnessId: retryHarnessId,
+          retryOf: turnId,
+          activeSkillPaths: meta.activeSkillPaths,
+          ...retryControls,
+        });
+        await this.persistInitialTurnState({
+          threadId,
+          turnId: started.turnId,
+          prompt: meta.prompt,
+        });
+        this.launchTurnExecution({
+          threadId,
+          turnId: started.turnId,
+          prompt: retryHooked.effective,
+          presetId: meta.presetId,
+          route: meta.route,
+          harnessId: retryHarnessId,
+          committedSeq: started.receipt.lastSeq,
+          controls: retryControls,
+          activeSkillPaths: meta.activeSkillPaths,
+          ...prepared,
+        });
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.accepted',
+          payload: {
+            threadId,
+            turnId: started.turnId,
+            firstSeq: started.receipt.firstSeq,
+            lastSeq: started.receipt.lastSeq,
+          },
+        };
+      }
+
+      case 'checklist.toggle': {
+        const res = await this.worker.turn<
+          | { stale: false; receipt: Receipt }
+          | { stale: true; currentRevision: number; checked: boolean }
+        >('toggleChecklist', {
+          principalId: this.principalId,
+          threadId: msg.payload.threadId,
+          turnId: msg.payload.turnId,
+          commandId: msg.id,
+          itemId: msg.payload.itemId,
+          expectedRevision: msg.payload.expectedRevision,
+          checked: msg.payload.checked,
+        });
+        if (res.stale) {
+          return {
+            v: PROTOCOL_VERSION,
+            id: msg.id,
+            type: 'checklist.stale',
+            payload: {
+              threadId: msg.payload.threadId,
+              turnId: msg.payload.turnId,
+              itemId: msg.payload.itemId,
+              currentRevision: res.currentRevision,
+              checked: res.checked,
+            },
+          };
+        }
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.accepted',
+          payload: {
+            threadId: msg.payload.threadId,
+            turnId: msg.payload.turnId,
+            firstSeq: res.receipt.firstSeq,
+            lastSeq: res.receipt.lastSeq,
+          },
+        };
+      }
+
+      case 'turn.display.get': {
+        const { threadId, turnId, afterByte, afterThoughtByte } = msg.payload;
+        const active = this.activeTurns.get(threadId);
+        if (active && active.turnId === turnId) {
+          type DisplayDelivery =
+            | { readonly kind: 'delta'; readonly startByte: number; readonly text: string }
+            | { readonly kind: 'unchanged' }
+            | { readonly kind: 'reset' };
+
+          const computeDelivery = (
+            cursorByte: number,
+            tailStart: number,
+            tailBuf: Uint8Array,
+            total: number,
+          ): DisplayDelivery => {
+            if (cursorByte < tailStart) return { kind: 'reset' };
+            if (cursorByte >= total) return { kind: 'unchanged' };
+            const relStart = cursorByte - tailStart;
+            const sliced = sliceValidUtf8Window(tailBuf, relStart, 16_000);
+            if (!sliced.text) return { kind: 'unchanged' };
+            return { kind: 'delta', startByte: cursorByte, text: sliced.text };
+          };
+
+          const delivery = computeDelivery(
+            afterByte,
+            active.tailStartByte,
+            active.tailBytes,
+            active.totalBytes,
+          );
+          const thoughtDelivery =
+            afterThoughtByte !== undefined
+              ? computeDelivery(
+                  afterThoughtByte,
+                  active.thoughtTailStartByte,
+                  active.thoughtTailBytes,
+                  active.thoughtTotalBytes,
+                )
+              : undefined;
+
+          const hasDelta = delivery.kind === 'delta' || thoughtDelivery?.kind === 'delta';
+          return {
+            v: PROTOCOL_VERSION,
+            id: msg.id,
+            type: 'turn.display',
+            payload: {
+              threadId,
+              turnId,
+              batch: hasDelta ? ++this.displayBatchSeq : this.displayBatchSeq,
+              committedSeq: active.committedSeq,
+              delivery,
+              ...(thoughtDelivery !== undefined ? { thoughtDelivery } : {}),
+            },
+          };
+        }
+
+        const committedText = await this.worker.threadOp<string>('getTurnCommittedText', {
+          principalId: this.principalId,
+          threadId,
+          turnId,
+        });
+        const buf = Buffer.from(committedText, 'utf8');
+        if (afterByte >= buf.length) {
+          return {
+            v: PROTOCOL_VERSION,
+            id: msg.id,
+            type: 'turn.display',
+            payload: {
+              threadId,
+              turnId,
+              batch: this.displayBatchSeq,
+              committedSeq: null,
+              delivery: { kind: 'unchanged' },
+              ...(afterThoughtByte !== undefined
+                ? { thoughtDelivery: { kind: 'unchanged' as const } }
+                : {}),
+            },
+          };
+        }
+        const sliced = sliceValidUtf8Window(buf, afterByte, 16_000);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'turn.display',
+          payload: {
+            threadId,
+            turnId,
+            batch: ++this.displayBatchSeq,
+            committedSeq: null,
+            delivery: sliced.text
+              ? { kind: 'delta', startByte: afterByte, text: sliced.text }
+              : { kind: 'unchanged' },
+            ...(afterThoughtByte !== undefined
+              ? { thoughtDelivery: { kind: 'unchanged' as const } }
+              : {}),
+          },
+        };
+      }
+
+      case 'thread.archive': {
+        const res = await this.worker.threadOp<{ firstSeq: string; lastSeq: string }>(
+          'archiveThread',
+          {
+            principalId: this.principalId,
+            threadId: msg.payload.threadId,
+            archived: msg.payload.archived,
+            commandId: msg.id,
+          },
+        );
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.accepted',
+          payload: {
+            threadId: msg.payload.threadId,
+            turnId: null,
+            firstSeq: res.firstSeq,
+            lastSeq: res.lastSeq,
+          },
+        };
+      }
+
+      case 'thread.pin': {
+        const res = await this.worker.threadOp<{ firstSeq: string; lastSeq: string }>('pinThread', {
+          principalId: this.principalId,
+          threadId: msg.payload.threadId,
+          pinned: msg.payload.pinned,
+          commandId: msg.id,
+        });
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.accepted',
+          payload: {
+            threadId: msg.payload.threadId,
+            turnId: null,
+            firstSeq: res.firstSeq,
+            lastSeq: res.lastSeq,
+          },
+        };
+      }
+
+      case 'thread.list': {
+        const list = await this.worker.threadOp<ReturnType<ThreadOpsStore['listThreads']>>(
+          'listThreads',
+          {
+            principalId: this.principalId,
+            cursor: msg.payload.cursor,
+            limit: msg.payload.limit,
+          },
+        );
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.list.result',
+          payload: list,
+        };
+      }
+
+      case 'thread.filter.set': {
+        const filter = await this.worker.threadOp<ThreadFilter>('setFilter', msg.payload.filter);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.filter.result',
+          payload: { filter },
+        };
+      }
+
+      case 'thread.filter.get': {
+        const filter = await this.worker.threadOp<ThreadFilter>('getFilter', undefined);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.filter.result',
+          payload: { filter },
+        };
+      }
+
+      case 'search.query': {
+        const hits = await this.worker.threadOp<ReturnType<ThreadOpsStore['search']>>('search', {
+          principalId: this.principalId,
+          text: msg.payload.text,
+          limit: msg.payload.limit,
+        });
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'search.result',
+          payload: { hits },
+        };
+      }
+
+      case 'message.parts.get': {
+        const parts = await this.worker.threadOp<ReturnType<ThreadOpsStore['getMessageParts']>>(
+          'getMessageParts',
+          {
+            principalId: this.principalId,
+            threadId: msg.payload.threadId,
+            turnId: msg.payload.turnId,
+            afterOrdinal: msg.payload.afterOrdinal,
+            profile: this.profileId,
+          },
+        );
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'message.parts.result',
+          payload: {
+            threadId: msg.payload.threadId,
+            turnId: msg.payload.turnId,
+            parts,
+          },
+        };
+      }
+
+      case 'attachment.read': {
+        const res = await this.worker.threadOp<ReturnType<ThreadOpsStore['readAttachment']>>(
+          'readAttachment',
+          {
+            profile: this.profileId,
+            principalId: this.principalId,
+            threadId: msg.payload.threadId,
+            refId: msg.payload.refId,
+          },
+        );
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'attachment.result',
+          payload: res,
+        };
+      }
+
+      case 'grant.issue': {
+        await this.worker.threadOp('grantIssue', {
+          profile: this.profileId,
+          refId: msg.payload.refId,
+          principalId: this.principalId,
+        });
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'attachment.result',
+          payload: {
+            threadId: GRANT_PLACEHOLDER_THREAD_ID,
+            refId: msg.payload.refId,
+            granted: true,
+          },
+        };
+      }
+
+      case 'grant.revoke': {
+        await this.worker.threadOp('grantRevoke', {
+          profile: this.profileId,
+          refId: msg.payload.refId,
+          principalId: this.principalId,
+        });
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'attachment.result',
+          payload: {
+            threadId: GRANT_PLACEHOLDER_THREAD_ID,
+            refId: msg.payload.refId,
+            granted: false,
+          },
+        };
+      }
+
+      case 'checklist.get': {
+        const items = await this.worker.threadOp<ReturnType<ThreadOpsStore['getChecklist']>>(
+          'getChecklist',
+          {
+            principalId: this.principalId,
+            threadId: msg.payload.threadId,
+            turnId: msg.payload.turnId,
+          },
+        );
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'checklist.result',
+          payload: {
+            threadId: msg.payload.threadId,
+            turnId: msg.payload.turnId,
+            items,
+          },
+        };
+      }
+
+      case 'turn.split': {
+        const split = await this.worker.threadOp<ReturnType<ThreadOpsStore['splitThread']>>(
+          'splitThread',
+          {
+            principalId: this.principalId,
+            sourceThreadId: msg.payload.threadId,
+            turnId: msg.payload.turnId,
+            caretByte: msg.payload.caretByte,
+            commandId: msg.id,
+          },
+        );
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'turn.split.result',
+          payload: split,
+        };
+      }
+
+      case 'blob.put': {
+        const saved = this.blobStore.put(msg.payload);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'blob.put.result',
+          payload: saved,
+        };
+      }
+
+      case 'blob.get': {
+        const loaded =
+          msg.payload.kind === 'text'
+            ? this.blobStore.getText(msg.payload.digest)
+            : this.blobStore.get(msg.payload.digest);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'blob.get.result',
+          payload: loaded,
+        };
+      }
+
+      case 'direct.route.status.get': {
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'direct.route.status',
+          payload: {
+            // Kept for wire compatibility (UI client + Tauri allowlist still declare it). There is
+            // no direct chat route any more; `ready` only reports whether the OpenRouter provider
+            // key is held (used by the background compactor, never by chat turns).
+            ready: this.keyStore.has(OPENROUTER_PROVIDER_ID),
+            model: OPENROUTER_MODEL,
+          },
+        };
+      }
+
+      case 'harness.list': {
+        await this.ensureRegistryHydrated();
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'harness.list.result',
+          payload: {
+            harnesses: this.toHarnessSummaries(),
+          },
+        };
+      }
+
+      case 'harness.custom.upsert': {
+        await this.ensureRegistryHydrated();
+        const saved = await this.worker.acpOp<CustomAcpHarness>('upsertCustomHarness', msg.payload);
+        this.registry.upsertCustomHarness(saved);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'harness.list.result',
+          payload: {
+            harnesses: this.toHarnessSummaries(),
+          },
+        };
+      }
+
+      case 'thread.worktree.set': {
+        const { threadId, rootPath } = msg.payload;
+        let spec: ReturnType<typeof buildWorktreeSpawnSpec>;
+        try {
+          spec = buildWorktreeSpawnSpec({ worktreeRoot: rootPath, command: 'noop', args: [] });
+        } catch {
+          throw new DurableChatError('invalid_worktree');
+        }
+        const saved = await this.worker.acpOp<WorktreeBinding>('setThreadWorktree', {
+          threadId,
+          rootPath,
+          envKind: spec.kind,
+          distro: spec.distro ?? null,
+        });
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'thread.worktree.result',
+          payload: {
+            threadId: saved.threadId,
+            rootPath: saved.rootPath,
+            envKind: saved.envKind,
+            distro: saved.distro,
+          },
+        };
+      }
+
+      case 'harness.switch': {
+        const {
+          threadId,
+          targetRoute,
+          targetHarnessId,
+          budgetBytes,
+          replayMode,
+          budgetTokens,
+          targetModelId,
+          targetProviderId,
+        } = msg.payload;
+        // The engine's own direct chat route is gone; 'openrouter' stays in the route enum only so
+        // historical rows parse. Switching to it is refused before anything is fenced or compiled.
+        if (targetRoute === 'openrouter') {
+          throw new DurableChatError('harness_unavailable');
+        }
+        if (this.switchingThreads.has(threadId)) {
+          throw new DurableChatError('thread_busy');
+        }
+        this.switchingThreads.add(threadId);
+        try {
+          if (targetRoute === 'acp') {
+            await this.ensureRegistryHydrated();
+            if (!targetHarnessId) {
+              throw new DurableChatError('harness_unavailable');
+            }
+            try {
+              this.registry.resolveLaunchable(targetHarnessId);
+            } catch (err) {
+              if (err instanceof AcpUnavailableError) {
+                throw new DurableChatError('harness_unavailable');
+              }
+              throw err;
+            }
+          }
+
+          // Fence and settle any active turn cleanly at a safe boundary before compiling snapshot.
+          const active = this.activeTurns.get(threadId);
+          let sourceRoute: Route = 'fake';
+          let sourceHarnessId: string | null = null;
+          const sourceModelId: string | null = null;
+          const sourceProviderId: string | null = null;
+          if (active) {
+            sourceRoute = active.route;
+            sourceHarnessId = active.harnessId;
+            active.stopRequested = true;
+            active.abortController.abort();
+            active.approvals?.cancelAllPending('switch');
+            await active.adapter.requestStop().catch(() => undefined);
+            await active.done.catch(() => undefined);
+          }
+
+          const allRows = await this.readAllThreadRows(threadId);
+          const resolvedSource = this.resolveLastSourceIdentity(allRows, {
+            route: sourceRoute,
+            harnessId: sourceHarnessId,
+            modelId: sourceModelId,
+            providerId: sourceProviderId,
+          });
+
+          const settings = await this.worker
+            .contextOp<ContextSettings>('getContextSettings')
+            .catch(() => ({
+              switchReplayMode: 'lean' as const,
+              switchBudgetTokens: 12_000,
+              compactionThresholdTokens: 45_000,
+              compactionModel: 'off' as const,
+            }));
+          const effectiveMode: SwitchReplayMode = replayMode ?? settings.switchReplayMode;
+          const effectiveBudget =
+            budgetTokens ??
+            (budgetBytes !== undefined
+              ? Math.max(2_000, Math.floor(budgetBytes / 4))
+              : settings.switchBudgetTokens);
+
+          const target: RouteEndpointIdentity = {
+            route: targetRoute,
+            harnessId: targetHarnessId ?? null,
+            modelId: targetModelId ?? null,
+            providerId: targetProviderId ?? null,
+          };
+
+          const [binding, latestCheckpoint, mcpState, checklistItems, pins] = await Promise.all([
+            this.worker
+              .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId })
+              .catch(() => null),
+            this.worker
+              .contextOp<CompactionCheckpointRecord | null>('getLatestCompactionCheckpoint', {
+                threadId,
+              })
+              .catch(() => null),
+            this.worker
+              .extensibilityOp<{ readonly mcpServers: readonly McpServerRecord[] }>('listAll')
+              .catch(() => ({ mcpServers: [] as readonly McpServerRecord[] })),
+            this.loadLatestChecklist(threadId, allRows),
+            this.worker.contextOp<ContextPin[]>('listContextPins', { threadId }),
+          ]);
+          const latestSourceTurnId = [...allRows]
+            .reverse()
+            .find((row) => row.kind === 'turn.started' && typeof row.turnId === 'string')?.turnId;
+          const latestSourceMeta = latestSourceTurnId
+            ? await this.worker
+                .threadOp<ReturnType<ThreadOpsStore['getTurnPromptMeta']>>('getTurnPromptMeta', {
+                  principalId: this.principalId,
+                  threadId,
+                  turnId: latestSourceTurnId,
+                })
+                .catch(() => null)
+            : null;
+
+          const transitionKind = classifyTransition(resolvedSource, target);
+          const mcpGate = gateMcpServersForTurn({
+            servers: mcpState.mcpServers,
+            transitionKind,
+          });
+
+          const packetId = `pkt-${randomUUID()}`;
+          const staticPrefix =
+            transitionKind === 'cross_provider'
+              ? await this.compileTargetPrefix(
+                  target,
+                  binding?.rootPath,
+                  latestSourceMeta?.presetId ?? active?.presetId ?? 'builder',
+                  latestSourceMeta?.activeSkillPaths,
+                  undefined,
+                  undefined,
+                  binding?.distro ?? undefined,
+                )
+              : undefined;
+          const sourceSessionId = this.getLastAcpSession(threadId, resolvedSource);
+          const warmTargetSession = this.resolveWarmTargetSession(threadId, target);
+          const compiled = await this.handoffCompiler.compile({
+            packetId,
+            threadId,
+            rows: allRows,
+            checklistItems,
+            pins,
+            source: resolvedSource,
+            target,
+            mode: effectiveMode,
+            budgetTokens: effectiveBudget,
+            worktreeRoot: binding?.rootPath ?? this.defaultWorktreeRoot,
+            distro: binding?.distro ?? undefined,
+            ...(this.handoffGitExec ? { gitExec: this.handoffGitExec } : {}),
+            latestCheckpoint,
+            mcpDiscoveryNote: mcpGate.discoveryNote,
+            ...(sourceSessionId ? { sourceSessionId } : {}),
+            warmTargetSession,
+            recordCacheSavings: true,
+            staticPrefix,
+          });
+
+          if (!compiled.shouldInjectReplay || !compiled.packet) {
+            return {
+              v: PROTOCOL_VERSION,
+              id: msg.id,
+              type: 'harness.switched',
+              payload: {
+                threadId,
+                packetId: 'pkt-dormant',
+                digest: '0'.repeat(64),
+                prefixHash: '0'.repeat(64),
+                selectedCount: 0,
+                omittedCount: 0,
+                targetRoute,
+                targetHarnessId: targetHarnessId ?? null,
+                replayMode: compiled.mode,
+                transitionKind: compiled.transitionKind,
+                estimatedTokens: 0,
+                tokensSaved: 0,
+              },
+            };
+          }
+
+          const packet = compiled.packet;
+          if (compiled.snapshot) {
+            await this.worker.contextOp('saveSemanticSnapshot', compiled.snapshot);
+          }
+          await this.worker.acpOp<StoredHandoffPacket>('saveHandoffPacket', {
+            packetId: packet.packetId,
+            threadId: packet.threadId,
+            sourceRoute: packet.sourceRoute,
+            sourceHarnessId: packet.sourceHarnessId,
+            targetRoute: packet.targetRoute,
+            targetHarnessId: packet.targetHarnessId,
+            digest: packet.digest,
+            prefixHash: packet.prefixHash,
+            selectedCount: packet.selectedCount,
+            omittedCount: packet.omittedCount,
+            packetJson: packet.packetJson,
+          });
+
+          if (allRows.length > 0) {
+            const lastTurnId =
+              allRows
+                .slice()
+                .reverse()
+                .find((r) => r.kind === 'turn.started' && typeof r.turnId === 'string')?.turnId ??
+              '00000000-0000-4000-8000-000000000000';
+            if (compiled.tokens) {
+              const handoff: HandoffRecord = {
+                id: packet.packetId,
+                threadId,
+                fromHarness: resolvedSource.harnessId,
+                fromModel: resolvedSource.modelId ?? null,
+                toHarness: target.harnessId,
+                toModel: target.modelId ?? null,
+                strategy: compiled.strategy,
+                snapshotTokens: compiled.snapshot?.totalTokens ?? compiled.estimatedTokens,
+                savedTokensEstimate: compiled.tokensSaved,
+                createdAt: Date.now(),
+              };
+              await this.appendContextHandoff(
+                lastTurnId,
+                handoff,
+                compiled.tokens,
+                compiled.overflowTokens,
+              );
+            }
+            await this.worker
+              .acpOp('appendAcpEvent', {
+                principalId: this.principalId,
+                threadId,
+                turnId: lastTurnId,
+                presetId: 'builder',
+                kind: 'handoff.packet',
+                eventId: `hp-${packet.packetId.slice(0, 48)}`,
+                idempotencyKey: `hp-${packet.packetId.slice(0, 48)}`,
+                payload: {
+                  packetId: packet.packetId,
+                  digest: packet.digest,
+                  prefixHash: packet.prefixHash,
+                  selectedCount: packet.selectedCount,
+                  omittedCount: packet.omittedCount,
+                  targetRoute: packet.targetRoute,
+                  targetHarnessId: packet.targetHarnessId,
+                  replayMode: compiled.mode,
+                  transitionKind: compiled.transitionKind,
+                  estimatedTokens: compiled.estimatedTokens,
+                  tokensSaved: compiled.tokensSaved,
+                },
+              })
+              .catch(() => undefined);
+          }
+
+          return {
+            v: PROTOCOL_VERSION,
+            id: msg.id,
+            type: 'harness.switched',
+            payload: {
+              threadId,
+              packetId: packet.packetId,
+              digest: packet.digest,
+              prefixHash: packet.prefixHash,
+              selectedCount: packet.selectedCount,
+              omittedCount: packet.omittedCount,
+              targetRoute,
+              targetHarnessId: targetHarnessId ?? null,
+              replayMode: compiled.mode,
+              transitionKind: compiled.transitionKind,
+              strategy: compiled.strategy,
+              estimatedTokens: compiled.estimatedTokens,
+              tokensSaved: compiled.tokensSaved,
+              ...(compiled.overflowTokens ? { overflowTokens: compiled.overflowTokens } : {}),
+            },
+          };
+        } finally {
+          this.switchingThreads.delete(threadId);
+        }
+      }
+
+      case 'approval.list': {
+        const active = this.activeTurns.get(msg.payload.threadId);
+        const pending: PendingApprovalItem[] = [
+          ...(active?.approvals?.listPending(msg.payload.threadId) ?? []),
+          // User `/spawn:` dispatches have no parent turn; their prompts live in a thread engine.
+          ...(this.dispatchApprovals
+            .get(msg.payload.threadId)
+            ?.engine.listPending(msg.payload.threadId) ?? []),
+        ].map((item) => ({
+          requestId: item.requestId,
+          turnId: item.turnId,
+          toolCallId: item.toolCallId,
+          toolKey: item.toolKey,
+          title: item.title,
+          toolKind: item.toolKind,
+        }));
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'approval.list.result',
+          payload: {
+            threadId: msg.payload.threadId,
+            pending,
+          },
+        };
+      }
+
+      case 'approval.respond': {
+        const { threadId, requestId, decision } = msg.payload;
+        const active = this.activeTurns.get(threadId);
+        const dispatchEngine = this.dispatchApprovals.get(threadId)?.engine;
+        const owner = dispatchEngine
+          ?.listPending(threadId)
+          .some((item) => item.requestId === requestId)
+          ? dispatchEngine
+          : active?.approvals;
+        if (!owner) {
+          return {
+            v: PROTOCOL_VERSION,
+            id: msg.id,
+            type: 'approval.resolved',
+            payload: { threadId, requestId, decision, applied: false },
+          };
+        }
+        const res = owner.resolveRequest(requestId, decision, threadId);
+        if (!res.ok) {
+          return {
+            v: PROTOCOL_VERSION,
+            id: msg.id,
+            type: 'approval.resolved',
+            payload: { threadId, requestId, decision, applied: false },
+          };
+        }
+        if (decision === 'allow_tool_in_thread') {
+          await this.worker.acpOp('grantToolInThread', {
+            profile: this.profileId,
+            threadId,
+            toolKey: res.record.toolKey,
+            principal: this.principalId,
+          });
+        }
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'approval.resolved',
+          payload: { threadId, requestId, decision, applied: true },
+        };
+      }
+
+      case 'ui_interaction_submit': {
+        const result = this.genUiCoordinator.handleInteraction(msg.payload);
+        if (result.status === 'ok' && msg.payload.interaction.kind === 'submit') {
+          const activeTurn = this.activeTurns.get(msg.payload.threadId);
+          const safeAction = result.actionId.replace(/[^A-Za-z0-9._:+-]/g, '_').slice(0, 32);
+          await this.worker
+            .acpOp('appendAcpEvent', {
+              principalId: this.principalId,
+              threadId: msg.payload.threadId,
+              turnId: result.turnId,
+              presetId: activeTurn?.presetId ?? 'builder',
+              kind: 'ui.action_result',
+              idempotencyKey: `genui-a-${result.turnId.slice(0, 8)}-${safeAction}`,
+              eventId: `ev-genui-a-${result.turnId.slice(0, 8)}-${safeAction}`,
+              payload: {
+                blockId: result.blockId,
+                actionId: result.actionId,
+                status: 'ok',
+                submittedValue: msg.payload.interaction.value,
+              },
+            })
+            .catch(() => undefined);
+        } else if (
+          result.status === 'ok' &&
+          msg.payload.interaction.kind === 'local' &&
+          msg.payload.interaction.patches.length > 0
+        ) {
+          const activeTurn = this.activeTurns.get(msg.payload.threadId);
+          const safeAction = result.actionId.replace(/[^A-Za-z0-9._:+-]/g, '_').slice(0, 32);
+          await this.worker
+            .acpOp('appendAcpEvent', {
+              principalId: this.principalId,
+              threadId: msg.payload.threadId,
+              turnId: result.turnId,
+              presetId: activeTurn?.presetId ?? 'builder',
+              kind: 'ui.spec_patch',
+              idempotencyKey: `genui-l-${result.turnId.slice(0, 8)}-${safeAction}`,
+              eventId: `ev-genui-l-${result.turnId.slice(0, 8)}-${safeAction}`,
+              payload: {
+                blockId: result.blockId,
+                sourceTier: 'structured-text',
+                patches: msg.payload.interaction.patches,
+                isComplete: true,
+              },
+            })
+            .catch(() => undefined);
+        }
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'ui_action_result',
+          payload:
+            result.status === 'ok'
+              ? {
+                  threadId: msg.payload.threadId,
+                  turnId: result.turnId,
+                  blockId: result.blockId,
+                  actionId: result.actionId,
+                  status: 'ok',
+                }
+              : {
+                  threadId: msg.payload.threadId,
+                  turnId: result.turnId,
+                  blockId: result.blockId,
+                  actionId: result.actionId,
+                  status: 'rejected',
+                  code: result.code,
+                },
+        };
+      }
+
+      case 'turn.rewind': {
+        const { threadId, turnId } = msg.payload;
+        // Conversation truncation is not implemented, so every requested scope restores code.
+        // Forwarding `'conversation'` would make the store skip the files yet report
+        // `rewound: true` — a success claim for an action that never happened.
+        const result = await this.rewindThreadFromTurn({ threadId, turnId, scope: 'code' });
+        // Files are already rewritten at this point, so the reply must always encode: the store
+        // returns worktree-relative paths, anything else is dropped (never rewritten into a
+        // misleading relative path), and each list is capped while true counts travel alongside.
+        const restored = result.restoredFiles.filter(isRelativeWorktreePath);
+        const removed = result.removedFiles.filter(isRelativeWorktreePath);
+        const skipped = (result.skippedFiles ?? []).filter(isRelativeWorktreePath);
+        const skippedTotal = (result.skippedFiles ?? []).length;
+        // Set when any list is capped or had a non-relative path dropped.
+        const truncated =
+          Math.min(restored.length, REWIND_FILE_LIST_CAP) < result.restoredFiles.length ||
+          Math.min(removed.length, REWIND_FILE_LIST_CAP) < result.removedFiles.length ||
+          Math.min(skipped.length, REWIND_FILE_LIST_CAP) < skippedTotal;
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'turn.rewind.result',
+          payload: {
+            threadId,
+            turnId,
+            rewound: result.rewound,
+            restoredFiles: restored.slice(0, REWIND_FILE_LIST_CAP),
+            removedFiles: removed.slice(0, REWIND_FILE_LIST_CAP),
+            skippedFiles: skipped.slice(0, REWIND_FILE_LIST_CAP),
+            restoredCount: result.restoredFiles.length,
+            removedCount: result.removedFiles.length,
+            skippedCount: skippedTotal,
+            truncated,
+            // Only code files are restored (conversation truncation is not implemented), so the
+            // reply reports what actually happened rather than echoing the requested scope.
+            scope: 'code',
+            turnsIncluded: result.turnsIncluded,
+          },
+        };
+      }
+
+      case 'checkpoint.list': {
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'checkpoint.list.result',
+          payload: {
+            threadId: msg.payload.threadId,
+            turnIds: await this.listCheckpointTurnIds(msg.payload.threadId),
+          },
+        };
+      }
+
+      case 'queue.list': {
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'queue.items',
+          payload: {
+            threadId: msg.payload.threadId,
+            items: this.serializeQueueItems(msg.payload.threadId),
+          },
+        };
+      }
+
+      case 'queue.cancel': {
+        const changed = this.cancelQueuedTurn(msg.payload.threadId, msg.payload.itemId);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'queue.items',
+          payload: {
+            threadId: msg.payload.threadId,
+            items: this.serializeQueueItems(msg.payload.threadId),
+            changed,
+          },
+        };
+      }
+
+      case 'queue.promote': {
+        const changed = this.promoteQueuedTurnToSteer(msg.payload.threadId, msg.payload.itemId);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'queue.items',
+          payload: {
+            threadId: msg.payload.threadId,
+            items: this.serializeQueueItems(msg.payload.threadId),
+            changed,
+          },
+        };
+      }
+
+      case 'subagent.list': {
+        const runs = await this.subagentOrchestrator.listRunsForThread(
+          msg.payload.threadId,
+          msg.payload.turnId,
+        );
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'subagent.list.result',
+          payload: {
+            threadId: msg.payload.threadId,
+            runs: runs.slice(-64),
+          },
+        };
+      }
+
+      case 'subagent.abort': {
+        const { threadId, runId } = msg.payload;
+        const tracked = this.subagentOrchestrator.listRuns().find((r) => r.runId === runId);
+        const aborted =
+          tracked?.parentThreadId && tracked.parentThreadId !== threadId
+            ? false
+            : await this.subagentOrchestrator.abortRun(runId);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'subagent.abort.result',
+          payload: { threadId, runId, aborted },
+        };
+      }
+
+      case 'subagent.spawn': {
+        const result = await this.handleSubagentSpawn(msg.payload);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'subagent.spawn.result',
+          payload: result,
+        };
+      }
+
+      case 'genui.bridge.call': {
+        const result = await this.handleGenUiBridgeCall(msg.payload, context?.signal);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'genui.bridge.result',
+          payload: result,
+        };
+      }
+
+      case 'subagent.dispatch': {
+        const result = await this.handleSubagentDispatch(msg.payload);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'subagent.dispatch.result',
+          payload: { threadId: msg.payload.threadId, ...result },
+        };
+      }
+
+      case 'subagents.repoAgents.scan': {
+        // Manual only: this frame is the single entry point to `scanRepoAgents`.
+        const root = msg.payload.threadId
+          ? await this.worker
+              .acpOp<WorktreeBinding | null>('getThreadWorktree', {
+                threadId: msg.payload.threadId,
+              })
+              .then((b) => b?.rootPath ?? this.defaultWorktreeRoot)
+              .catch(() => this.defaultWorktreeRoot)
+          : this.defaultWorktreeRoot;
+        const existing = await this.subagentOrchestrator.getSettings().catch(() => null);
+        const scan = root
+          ? await scanRepoAgents(root, {
+              includeForeign: msg.payload.includeForeign ?? true,
+              existingProfileIds: existing?.settings.profiles.map((p) => p.id) ?? [],
+            })
+          : { candidates: [], errors: [], scannedDirs: [] };
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'subagents.repoAgents.scan.result',
+          payload: {
+            candidates: scan.candidates.slice(0, 320),
+            errors: scan.errors.slice(0, 320),
+            scannedDirs: scan.scannedDirs,
+          },
+        };
+      }
+
+      case 'subagents.repoAgents.import': {
+        const { settings: current } = await this.subagentOrchestrator.getSettings();
+        let merged: SubagentOrchestrationSettings;
+        try {
+          merged = importRepoAgents(msg.payload.profiles, current);
+        } catch (error) {
+          if (error instanceof RepoAgentImportError) {
+            // The wire error vocabulary is fixed (`ERROR_CODES`); the UI pre-checks the 16-profile
+            // cap, so either import error is a malformed request here.
+            throw new DurableChatError('malformed', error.code);
+          }
+          throw error;
+        }
+        const settings = await this.subagentOrchestrator.saveSettings(merged);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'subagents.settings.result',
+          payload: { settings, isDefault: false },
+        };
+      }
+
+      case 'subagents.settings.get': {
+        const { settings, isDefault } = await this.subagentOrchestrator.getSettings();
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'subagents.settings.result',
+          payload: { settings, isDefault },
+        };
+      }
+
+      case 'subagents.settings.set': {
+        const settings = await this.subagentOrchestrator.saveSettings(msg.payload.settings);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'subagents.settings.result',
+          payload: { settings, isDefault: false },
+        };
+      }
+
+      case 'usage.settings.get': {
+        const { settings, isDefault } = await this.usageRailStore.getSettings();
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'usage.settings.result',
+          payload: { settings, isDefault },
+        };
+      }
+
+      case 'usage.settings.set': {
+        const settings = await this.usageRailStore.saveSettings(msg.payload.settings);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'usage.settings.result',
+          payload: { settings, isDefault: false },
+        };
+      }
+    }
+  }
+
+  /**
+   * Executes a `subagent.spawn` RPC initiated by an ACP parent turn's stdio `--mcp-spawn-bridge`
+   * server (R7, R8, R9, R10). Authenticates the per-turn bridge token, enforces parent turn
+   * permissions (`read_only` refusal / `ask` approval gate / `full` auto-allow), launches the
+   * child ACP harness with zero bridge MCP servers (`maxDepth = 1`), and returns a bounded summary.
+   * Profiles: stored profile, else built-in default only while settings were never saved, else
+   * `unknown_profile`. Child launch = `withTurnArgs(launch, { profile model (not for `'inherit'`, which
+   * runs on the parent harness; legacy `'direct-api'` is treated the same),
+   * effort (not 'default'), read_only for read-only routes else the parent permission })`.
+   * Write children approve through the parent engine (`SubagentApprovalScope`); read-only children
+   * use a `deny` engine. `worktree` workers start from a `snapshotWorkingTreeBase` snapshot of the
+   * parent tree (tracked edits + untracked non-ignored files, tracked-only past the size guard), live at `<git-common-dir>/usagii-worktrees/<runId>`, and on success their claimed edits are
+   * applied to the parent (`mergeSubagentWorktree`); edits outside claims or a failed apply keep the
+   * worktree + branch and name them in the summary. Failed/aborted workers are cleaned up (branch
+   * deleted) as before.
+   */
+  private async handleSubagentSpawn(input: {
+    readonly token: string;
+    readonly profileId: string;
+    readonly task: string;
+    readonly stepLabels?: readonly string[];
+    readonly claimFilePaths?: readonly string[];
+  }): Promise<{
+    readonly ok: boolean;
+    readonly runId?: string;
+    readonly status: 'completed' | 'failed' | 'cancelled' | 'refused';
+    readonly summary: string;
+    readonly errorCode?: string;
+    readonly returnTokens?: number;
+  }> {
+    const session = this.subagentBridgeSessions.get(input.token);
+    if (!session) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'unauthorized_bridge_token',
+        summary: 'Invalid or expired subagent bridge session token.',
+      };
+    }
+
+    // A token minted only for GenUI tools never spawns workers.
+    if (!session.subagentsEnabled) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'subagents_disabled',
+        summary: 'Subagents are disabled in Settings.',
+      };
+    }
+
+    // Defence in depth: a bridge minted before the user turned subagents off must not spawn.
+    const gate = await this.resolveSubagentGate();
+    if (!gate.enabled) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'subagents_disabled',
+        summary: 'Subagents are disabled in Settings.',
+      };
+    }
+
+    return await this.runSubagentForParent(
+      { ...session, isActive: () => this.subagentBridgeSessions.has(input.token) },
+      input,
+    );
+  }
+
+  /**
+   * Executes a `genui.bridge.call` from the turn's `usagii-subagents` MCP bridge
+   * (`ask_user_choice` / `request_user_form` / `render_diagram`). The token must belong to a live
+   * turn whose bridge scope lists the tool; extension `tool.call` hooks may block it. The call
+   * runs through the same `GenUiToolBridge` + `GenUiInteractionCoordinator` path as engine-owned
+   * tool loops, so the card goes out through the turn's 16 ms `ui_spec_patch` batch and blocking
+   * tools suspend until `ui_interaction_submit`. The turn's abort signal and the pipe
+   * connection's close signal both cancel the pending card (`cancelled`); nothing is fabricated.
+   */
+  private async handleGenUiBridgeCall(
+    input: {
+      readonly token: string;
+      readonly tool: 'ask_user_choice' | 'request_user_form' | 'render_diagram';
+      readonly arguments: Record<string, unknown>;
+    },
+    connectionSignal?: AbortSignal,
+  ): Promise<GenUiBridgeReply> {
+    const session = this.subagentBridgeSessions.get(input.token);
+    if (!session) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'unauthorized_bridge_token',
+        summary: 'Invalid or expired bridge session token.',
+      };
+    }
+    const scope = session.genUi;
+    if (!scope?.tools.has(input.tool)) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'genui_tool_disabled',
+        summary: `${input.tool} is not available for this turn.`,
+      };
+    }
+    const emit = scope.sink.emit;
+    if (!emit || scope.signal.aborted) {
+      return {
+        ok: false,
+        status: scope.signal.aborted ? 'cancelled' : 'refused',
+        errorCode: scope.signal.aborted ? 'turn_aborted' : 'turn_not_ready',
+        summary: 'The turn is not accepting UI cards.',
+      };
+    }
+    const callId = `mcp-${randomUUID()}`;
+    const hooked = await this.applyToolCallHooks({
+      callId,
+      name: input.tool,
+      arguments: input.arguments,
+    });
+    if (hooked.blocked) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'blocked_by_extension',
+        summary: hooked.reason.slice(0, 1200),
+      };
+    }
+    const signal = connectionSignal
+      ? AbortSignal.any([scope.signal, connectionSignal])
+      : scope.signal;
+    const bridge = new GenUiToolBridge({ coordinator: this.genUiCoordinator, onPatch: emit });
+    const result = await bridge.executeToolCall({
+      threadId: session.threadId,
+      turnId: session.turnId,
+      callId,
+      toolName: input.tool,
+      rawArguments: hooked.rewritten ? hooked.arguments : input.arguments,
+      signal,
+    });
+    if (typeof result.error === 'string') {
+      return {
+        ok: false,
+        status: 'invalid',
+        errorCode: result.error.slice(0, 64),
+        summary: `Invalid arguments for ${input.tool}.`,
+      };
+    }
+    if (result.aborted === true) {
+      return {
+        ok: false,
+        status: 'cancelled',
+        errorCode: scope.signal.aborted ? 'turn_aborted' : 'client_cancelled',
+        summary: 'The user did not answer before the request was cancelled.',
+      };
+    }
+    if (result.rendered === true) return { ok: true, status: 'rendered' };
+    return { ok: true, status: 'answered', answer: result };
+  }
+
+  /**
+   * ACP form elicitation -> premade Choice/Form card (`elicitation-mapper.ts`). Returns `null`
+   * (built-in adapter behaviour) for schemas the cards cannot represent or before the turn's
+   * patch pipeline exists. Otherwise emits the card through the turn's `ui_spec_patch` batch,
+   * waits for a schema-valid `ui_interaction_submit` (invalid answers are rejected with
+   * `invalid_value` and the card stays open) and returns `accept` with typed content; turn abort,
+   * thread stop or the agent cancelling the request => `cancel`.
+   */
+  private async handleTurnElicitation(
+    ctx: {
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly sink: GenUiTurnSink;
+      readonly turnSignal: AbortSignal;
+    },
+    request: AcpElicitationRequest,
+    requestSignal: AbortSignal,
+  ): Promise<AcpElicitationResponse | null> {
+    const card = mapElicitationToCard(request.message, request.requestedSchema, request.meta);
+    const emit = ctx.sink.emit;
+    if (!card || !emit) return null;
+    if (ctx.turnSignal.aborted || requestSignal.aborted) return { action: 'cancel' };
+    const blockId = `elicit-${randomUUID()}`;
+    emit(buildGenUiMacroPatch(ctx.turnId, blockId, card.macro));
+    const answer = await this.genUiCoordinator.awaitInteraction({
+      threadId: ctx.threadId,
+      turnId: ctx.turnId,
+      blockId,
+      macro: card.macro,
+      signal: AbortSignal.any([ctx.turnSignal, requestSignal]),
+      validate: (candidate) => decodeCardAnswer(card, candidate) !== null,
+    });
+    const aborted =
+      typeof answer === 'object' &&
+      answer !== null &&
+      (answer as { readonly aborted?: unknown }).aborted === true;
+    return elicitationResponseFor(
+      card,
+      aborted ? { kind: 'aborted' } : { kind: 'answered', answer },
+    );
+  }
+
+  /**
+   * User `/spawn:<role> <prompt>` dispatch (`subagent.dispatch`). Refused unless `enableSubagents`
+   * (or the dev override) is on, the profile exists, and the thread is not a WSL thread. The parent
+   * identity (harness for `'inherit'` roles, permission, preset, skills) comes from the thread's
+   * latest turn. Write roles claim the whole repository (its top-level entries, <= 64) so they never
+   * race another writer, and ask for approval in the thread through a per-thread dispatch engine
+   * that `approval.list` / `approval.respond` include. Returns once the run is scheduled; progress
+   * and a refusal both arrive as `subagent.update` pushes under a fresh synthetic parent turn id.
+   */
+  private async handleSubagentDispatch(input: {
+    readonly threadId: string;
+    readonly profileId: string;
+    readonly task: string;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly status: 'started' | 'refused';
+    readonly runId?: string;
+    readonly errorCode?: string;
+    readonly summary?: string;
+  }> {
+    const refused = (errorCode: string, summary: string) =>
+      ({ ok: false, status: 'refused', errorCode, summary }) as const;
+    const gate = await this.resolveSubagentGate();
+    if (!gate.enabled) return refused('subagents_disabled', 'Subagents are disabled in Settings.');
+    const profile = await this.resolveSubagentProfile(input.profileId);
+    if (!profile) return refused('unknown_profile', `Unknown subagent profile: ${input.profileId}`);
+    const binding = await this.worker
+      .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
+      .catch(() => null);
+    if (binding?.distro) {
+      return refused('wsl_unsupported', 'Subagent dispatch is not available for WSL threads.');
+    }
+    const worktreeRoot = binding?.rootPath ?? this.defaultWorktreeRoot;
+    if (!worktreeRoot) return refused('no_workspace', 'This thread has no workspace folder.');
+    const meta = await this.resolveDispatchParentMeta(input.threadId);
+    const inherits = isSubagentInheritHarnessId(profile.harnessId);
+    const parentHarnessId = meta?.harnessId ?? (inherits ? null : profile.harnessId);
+    if (!parentHarnessId) {
+      return refused(
+        'no_parent_harness',
+        `${profile.name} runs on the chat's harness ("Inherit current"), but this thread has no harness turn yet.`,
+      );
+    }
+    const isWriteRole = resolveSubagentRoute(profile, '').sandboxPolicy !== 'read-only';
+    const claimFilePaths = isWriteRole ? await wholeRepoClaims(worktreeRoot) : undefined;
+    if (isWriteRole && !claimFilePaths) {
+      return refused(
+        'too_many_top_level_entries',
+        'The workspace has too many top-level entries to claim for a write subagent.',
+      );
+    }
+    const permission = meta?.permission ?? null;
+    const runId = `sub-${randomUUID()}`;
+    const turnId = randomUUID();
+    const approvals = this.dispatchApprovalsFor(input.threadId, permission);
+    const parent: SubagentParentContext = {
+      threadId: input.threadId,
+      turnId,
+      parentHarnessId,
+      permission,
+      presetId: meta?.presetId ?? 'builder',
+      worktreeRoot,
+      ...(meta?.activeSkillPaths ? { activeSkillPaths: meta.activeSkillPaths } : {}),
+      approvals,
+      isActive: () => true,
+    };
+    void this.runSubagentForParent(parent, {
+      profileId: profile.id,
+      task: input.task,
+      runId,
+      ...(claimFilePaths ? { claimFilePaths } : {}),
+    })
+      .then((outcome) => {
+        // Refusals happen before a run exists; push one terminal update so the UI can show why.
+        if (outcome.status === 'refused') {
+          this.emitSubagentUpdate(
+            refusedDispatchRun({
+              runId,
+              profile,
+              threadId: input.threadId,
+              turnId,
+              summary: outcome.summary,
+            }),
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        console.warn(
+          `[durable-chat] subagent dispatch failed (runId=${runId}): ${error instanceof Error ? error.name : 'error'}`,
+        );
+      })
+      .finally(() => this.releaseDispatchApprovals(input.threadId, approvals));
+    return { ok: true, status: 'started', runId };
+  }
+
+  /** Harness, preset, permission and skills of the thread's latest turn (`null` without one). */
+  private async resolveDispatchParentMeta(threadId: string): Promise<{
+    readonly harnessId: string | null;
+    readonly presetId: PresetId;
+    readonly permission: PermissionLevel | null;
+    readonly activeSkillPaths?: readonly string[];
+  } | null> {
+    const rows = await this.readAllThreadRows(threadId).catch(() => []);
+    const latestTurnId = [...rows]
+      .reverse()
+      .find((row) => row.kind === 'turn.started' && typeof row.turnId === 'string')?.turnId;
+    if (!latestTurnId) return null;
+    const meta = await this.worker
+      .threadOp<ReturnType<ThreadOpsStore['getTurnPromptMeta']>>('getTurnPromptMeta', {
+        principalId: this.principalId,
+        threadId,
+        turnId: latestTurnId,
+      })
+      .catch(() => null);
+    if (!meta) return null;
+    return {
+      harnessId: meta.route === 'acp' ? meta.harnessId : null,
+      presetId: meta.presetId,
+      permission: meta.permission,
+      ...(meta.activeSkillPaths ? { activeSkillPaths: meta.activeSkillPaths } : {}),
+    };
+  }
+
+  /** The thread's dispatch approval engine (created on first use, mode from the thread's permission). */
+  private dispatchApprovalsFor(
+    threadId: string,
+    permission: PermissionLevel | null,
+  ): ApprovalPolicyEngine {
+    const mode = approvalModeForPermission(permission, this.approvalMode);
+    const existing = this.dispatchApprovals.get(threadId);
+    // Reuse only while the thread's permission mode is unchanged (or prompts are still open, so
+    // they stay answerable); a thread moved from `full` to `ask` must not stay auto-approved.
+    if (
+      existing &&
+      (existing.mode === mode ||
+        existing.users > 0 ||
+        existing.engine.listPending(threadId).length > 0)
+    ) {
+      existing.users += 1;
+      return existing.engine;
+    }
+    const engine = new ApprovalPolicyEngine({
+      defaultMode: mode,
+      timeoutMs: this.approvalTimeoutMs,
+      observer: {
+        onPending: (record) =>
+          this.notifyLifecycle((l) => l.onApprovalPending?.(record.threadId, record.requestId)),
+        onSettled: (record, resolution) =>
+          this.notifyLifecycle((l) =>
+            l.onApprovalSettled?.(record.threadId, record.requestId, resolution.decision),
+          ),
+      },
+    });
+    this.dispatchApprovals.set(threadId, { engine, mode, users: 1 });
+    return engine;
+  }
+
+  /**
+   * Releases one dispatch's hold on the thread engine; the engine is dropped once no dispatch uses
+   * it and nothing is pending (no unbounded growth, and a mode change applies to the next one).
+   */
+  private releaseDispatchApprovals(threadId: string, engine: ApprovalPolicyEngine): void {
+    const entry = this.dispatchApprovals.get(threadId);
+    if (entry?.engine !== engine) return;
+    entry.users = Math.max(0, entry.users - 1);
+    if (entry.users === 0 && engine.listPending(threadId).length === 0) {
+      this.dispatchApprovals.delete(threadId);
+    }
+  }
+
+  /** Resolves a profile id: saved profile, else a built-in default only while nothing was ever saved. */
+  private async resolveSubagentProfile(profileId: string): Promise<SubagentProfile | undefined> {
+    const storedProfile = await this.subagentOrchestrator
+      .getStoredProfile(profileId)
+      .catch(() => null);
+    if (storedProfile) return storedProfile;
+    const settingsState = await this.subagentOrchestrator.getSettings().catch(() => null);
+    return settingsState?.isDefault
+      ? DEFAULT_SUBAGENT_PROFILES.find((p) => p.id === profileId)
+      : undefined;
+  }
+
+  /**
+   * Runs one subagent for a parent context: a bridge-authenticated parent ACP turn
+   * (`subagent.spawn`) or a user `/spawn:<role>` dispatch (`subagent.dispatch`). Everything after
+   * authentication and the `enableSubagents` gate: profile lookup, write-role permission/approval,
+   * harness launch (`maxDepth = 1`: children get `mcpServers: []`), hook enforcement through the
+   * run's `AgentHookRunner` (permission requests are gated by `beforeToolCall`, observed tool calls
+   * by the profile's `onBeforeToolCall` rules, edited files queued for `onFileMutated`, and the
+   * end-of-turn gate runs before any worktree merge-back), and the Antigravity `agy -p` headless
+   * fallback for read-only roles when the ACP route fails to start.
+   */
+  private async runSubagentForParent(
+    parent: SubagentParentContext,
+    input: {
+      readonly profileId: string;
+      readonly task: string;
+      readonly stepLabels?: readonly string[];
+      readonly claimFilePaths?: readonly string[];
+      readonly runId?: string;
+    },
+  ): Promise<SubagentSpawnOutcome> {
+    const bridge = parent;
+
+    // Built-in defaults apply only while no settings were ever saved; once saved, a profile that is
+    // absent from the saved list (unknown or removed) is refused instead of resurrected.
+    const profile = await this.resolveSubagentProfile(input.profileId);
+    if (!profile) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'unknown_profile',
+        summary: `Unknown subagent profile: ${input.profileId}`,
+      };
+    }
+
+    const staticInstructions = await this.compileSubagentStaticInstructions(
+      bridge.worktreeRoot,
+      bridge.parentHarnessId,
+      bridge.activeSkillPaths,
+    );
+    const route = resolveSubagentRoute(profile, staticInstructions);
+    const isWriteRole = route.sandboxPolicy !== 'read-only';
+
+    // R8: enforce parent turn permission level before acquiring claims or spawning.
+    if (isWriteRole) {
+      if (bridge.permission === 'read_only' || bridge.presetId === 'reviewer') {
+        return {
+          ok: false,
+          status: 'refused',
+          errorCode: 'read_only_refused',
+          summary: `Parent turn is read-only and cannot spawn write subagent "${profile.name}".`,
+        };
+      }
+      const approval = await bridge.approvals.requestApproval({
+        threadId: bridge.threadId,
+        turnId: bridge.turnId,
+        sessionId: 'subagent-bridge',
+        toolCallId: `subspawn-${randomUUID().slice(0, 12)}`,
+        toolKey: `subagent.spawn:${profile.id}`,
+        title: `Spawn write subagent: ${profile.name}`,
+        toolKind: 'subagent',
+      });
+      if (approval.decision !== 'allow_once' && approval.decision !== 'allow_tool_in_thread') {
+        return {
+          ok: false,
+          status: 'refused',
+          errorCode: 'approval_denied',
+          summary: `Write subagent "${profile.name}" was declined (${approval.reason}).`,
+        };
+      }
+    }
+
+    await this.ensureRegistryHydrated();
+    // Primary model, then `fallbackModels` in order; only launchable harnesses are kept.
+    // `'inherit'` (or a legacy `'direct-api'` profile) runs on the parent chat's harness.
+    const candidates = subagentModelCandidates(profile).flatMap((ref) => {
+      const inherits = isSubagentInheritHarnessId(ref.harnessId);
+      const harnessId = inherits ? bridge.parentHarnessId : ref.harnessId;
+      try {
+        return [
+          { ...ref, inherits, harnessId, launch: this.registry.resolveLaunchable(harnessId) },
+        ];
+      } catch {
+        return [];
+      }
+    });
+    if (candidates.length === 0) {
+      const tried = [
+        ...new Set(
+          subagentModelCandidates(profile).map((ref) =>
+            isSubagentInheritHarnessId(ref.harnessId) ? bridge.parentHarnessId : ref.harnessId,
+          ),
+        ),
+      ];
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'harness_unavailable',
+        summary: `Subagent harness "${tried.join('", "')}" is not available.`,
+      };
+    }
+
+    const worktreeBranches = new Map<string, string | undefined>();
+    /** Built-in git worktrees only (not the test seam): base oid for the merge-back. */
+    const worktreeBases = new Map<string, string>();
+    /** Worktrees whose edits could not be merged back: never removed, branch kept. */
+    const keptWorktrees = new Set<string>();
+    const gitExec = this.handoffGitExec;
+    const gitRunner: GitCommandRunner | undefined = gitExec
+      ? async (argv, options) => {
+          const r = await gitExec(argv, {
+            ...(options?.stdin !== undefined ? { stdin: options.stdin } : {}),
+            ...(options?.env !== undefined ? { env: options.env } : {}),
+            timeoutMs: 120_000,
+          });
+          return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr };
+        }
+      : undefined;
+    const prepareWorktree =
+      profile.workspaceMode === 'worktree'
+        ? async (runId: string): Promise<string> => {
+            if (this.subagentWorktreeLifecycle) {
+              const created = await this.subagentWorktreeLifecycle.prepareWorktree({
+                runId,
+                repoPath: bridge.worktreeRoot,
+                distro: bridge.distro,
+              });
+              worktreeBranches.set(created.worktreePath, created.branchName);
+              return created.worktreePath;
+            }
+            const branchName = `usagii-sub-${runId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)}`;
+            // Base = snapshot of the parent's working tree (`stash create`, else HEAD, plus
+            // untracked non-ignored files via a temp index), so the worker sees the parent's
+            // uncommitted edits and new files, and its diff applies cleanly on top.
+            const baseOid = await snapshotWorkingTreeBase({
+              repoPath: bridge.worktreeRoot,
+              distro: bridge.distro,
+              runner: gitRunner,
+            });
+            const wtPath = await resolveSubagentWorktreePath({
+              repoPath: bridge.worktreeRoot,
+              runId,
+              distro: bridge.distro,
+              runner: gitRunner,
+            });
+            await createIsolatedWorktree({
+              repoPath: bridge.worktreeRoot,
+              worktreePath: wtPath,
+              branchName,
+              baseOid,
+              distro: bridge.distro,
+              runner: gitRunner,
+            });
+            worktreeBranches.set(wtPath, branchName);
+            worktreeBases.set(wtPath, baseOid);
+            return wtPath;
+          }
+        : undefined;
+
+    const cleanupWorktree =
+      profile.workspaceMode === 'worktree'
+        ? async (wtPath: string): Promise<void> => {
+            const branchName = worktreeBranches.get(wtPath);
+            worktreeBranches.delete(wtPath);
+            worktreeBases.delete(wtPath);
+            if (keptWorktrees.has(wtPath)) {
+              keptWorktrees.delete(wtPath);
+              return;
+            }
+            if (this.subagentWorktreeLifecycle) {
+              await this.subagentWorktreeLifecycle.cleanupWorktree({
+                repoPath: bridge.worktreeRoot,
+                worktreePath: wtPath,
+                branchName,
+                distro: bridge.distro,
+              });
+              return;
+            }
+            await cleanupIsolatedWorktree({
+              repoPath: bridge.worktreeRoot,
+              worktreePath: wtPath,
+              branchName,
+              distro: bridge.distro,
+              runner: gitRunner,
+            });
+          }
+        : undefined;
+
+    let activeChildAdapter: AdapterContract | undefined;
+    const stepLabels =
+      input.stepLabels && input.stepLabels.length > 0
+        ? input.stepLabels
+        : ['Analyze task', 'Execute', 'Summarize'];
+
+    // Re-verify the parent is still active after approval/hydration awaits so a stopped parent
+    // turn never spawns an orphaned child worker.
+    if (!parent.isActive()) {
+      return {
+        ok: false,
+        status: 'cancelled',
+        errorCode: 'parent_turn_ended',
+        summary: 'Parent turn ended before the subagent could start.',
+      };
+    }
+
+    try {
+      const execResult = await this.subagentOrchestrator.executeRun({
+        ...(input.runId ? { runId: input.runId } : {}),
+        profile,
+        task: input.task,
+        // Hook commands run in the run's worktree when it has one, else the parent workspace.
+        hookCwd: bridge.worktreeRoot,
+        stepLabels,
+        staticInstructions,
+        parentThreadId: bridge.threadId,
+        parentTurnId: bridge.turnId,
+        depth: 1,
+        ...(input.claimFilePaths ? { claimFilePaths: input.claimFilePaths } : {}),
+        ...(prepareWorktree ? { prepareWorktree } : {}),
+        ...(cleanupWorktree ? { cleanupWorktree } : {}),
+        onAbortTeardown: async () => {
+          await activeChildAdapter?.requestStop().catch(() => undefined);
+        },
+        worker: async (ctx) => {
+          if (ctx.signal.aborted || !parent.isActive()) {
+            throw new Error('Parent turn ended before child worker launched.');
+          }
+          const childRoot = ctx.worktreePath ?? bridge.worktreeRoot;
+          const readOnlyChild = ctx.route.sandboxPolicy === 'read-only';
+          // Read-only roles deny every mutation; write roles route approvals through the PARENT
+          // turn's engine (ask => parent approval, full => allow) with collision-free ids.
+          const childApprovals: ApprovalPolicyEngine = readOnlyChild
+            ? new ApprovalPolicyEngine({ defaultMode: 'deny', timeoutMs: this.approvalTimeoutMs })
+            : new SubagentApprovalScope(
+                bridge.approvals,
+                {
+                  runId: ctx.runId,
+                  threadId: bridge.threadId,
+                  turnId: bridge.turnId,
+                },
+                // Engine-boundary gate before the parent ever sees the request: built-in blocks
+                // (spawning tools, allowlist) and the profile's `onBeforeToolCall` rules.
+                (request) =>
+                  ctx.hooks.beforeToolCall(subagentToolLabel(request.toolKind, request.title), {
+                    callId: request.toolCallId,
+                  }),
+              );
+          // Model / effort / read-only args come from the candidate (primary, then fallbacks). An
+          // `'inherit'` candidate runs on the parent's harness, where a model id means nothing; a
+          // `'default'` model id means "the harness's own default" (no model arg).
+          const makeChildAdapter = (candidate: (typeof candidates)[number]): AdapterContract => {
+            const effort = candidate.reasoningEffort ?? profile.reasoningEffort;
+            const childControls: TurnControls = {
+              modelId:
+                candidate.inherits || candidate.modelId === SUBAGENT_HARNESS_DEFAULT_MODEL_ID
+                  ? null
+                  : candidate.primary
+                    ? ctx.route.modelId
+                    : candidate.modelId,
+              effort: effort === 'default' ? null : effort,
+              permission: readOnlyChild ? 'read_only' : bridge.permission,
+            };
+            const launch = withTurnArgs(candidate.launch, childControls);
+            // Child workers NEVER receive the spawn MCP bridge (`mcpServers: []`, depth <= 1).
+            return this.acpAdapterFactory
+              ? this.acpAdapterFactory({
+                  launch,
+                  threadId: bridge.threadId,
+                  worktreeRoot: childRoot,
+                  approvals: childApprovals,
+                  distro: bridge.distro,
+                  mcpServers: [],
+                })
+              : new AcpAdapter({
+                  launch,
+                  dialect: dialectForHarness(candidate.launch.manifest.harnessId),
+                  worktreeRoot: childRoot,
+                  threadId: bridge.threadId,
+                  approvals: childApprovals,
+                  baseEnv: this.acpBaseEnv,
+                  distro: bridge.distro,
+                  mcpServers: [],
+                });
+          };
+          const disposeChildAdapter = async (
+            adapter: AdapterContract,
+            stopIfNotDisposable: boolean,
+          ): Promise<void> => {
+            if (adapter instanceof AcpAdapter) {
+              await adapter.dispose().catch(() => undefined);
+              return;
+            }
+            const maybeDisposable = adapter as AdapterContract & {
+              readonly dispose?: () => Promise<void>;
+            };
+            if (typeof maybeDisposable.dispose === 'function') {
+              await maybeDisposable.dispose().catch(() => undefined);
+            } else if (stopIfNotDisposable) {
+              await adapter.requestStop().catch(() => undefined);
+            }
+          };
+          const firstCandidate = candidates[0];
+          if (!firstCandidate) {
+            throw new Error('No launchable subagent model candidates.');
+          }
+          let attempt = 0;
+          let childLaunch = firstCandidate.launch;
+          let childAdapter: AdapterContract = makeChildAdapter(firstCandidate);
+          activeChildAdapter = childAdapter;
+          let chunks: string[] = [];
+          let completedTools = 0;
+          let sawEvent = false;
+          let hookRefusal: string | undefined;
+          const calls = new Map<
+            string,
+            { readonly name: string; readonly paths: readonly string[] }
+          >();
+          const recordMutation = (name: string, paths: readonly string[]): void => {
+            if (paths.length > 0 && isFileWriteTool(name)) ctx.hooks.recordFileMutation(paths);
+          };
+          const prompt = composeSubagentPrompt(ctx.profile.instructions, ctx.task);
+          const onAbort = () => {
+            void activeChildAdapter?.requestStop().catch(() => undefined);
+          };
+          ctx.signal.addEventListener('abort', onAbort, { once: true });
+          try {
+            const childTurnId = randomUUID();
+            for (;;) {
+              try {
+                for await (const ev of childAdapter.start(
+                  { turnId: childTurnId, prompt },
+                  {
+                    mode: ctx.route.sandboxPolicy === 'read-only' ? 'review' : 'build',
+                    instructions: ctx.route.staticPrefixText,
+                    mcpServers: [],
+                  },
+                )) {
+                  if (ev.kind !== 'unknown_update') sawEvent = true;
+                  if (ctx.signal.aborted) break;
+                  if (ev.kind === 'text') {
+                    chunks.push(ev.text);
+                  } else if (ev.kind === 'tool_call') {
+                    const name = subagentToolLabel(ev.toolKind, ev.title);
+                    calls.set(ev.toolCallId, { name, paths: ev.paths ?? [] });
+                    if (ev.status === 'pending' || ev.status === 'in_progress') {
+                      ctx.tracker.recordToolActivity(ev.toolKind || ev.title, { path: ev.title });
+                      // Observed calls get the built-in blocks too (a harness may auto-approve a
+                      // native `Task` or a write without asking), then the profile's rules; the
+                      // call id cache keeps hook commands from running twice.
+                      const decision = await ctx.hooks.beforeToolCall(name, {
+                        callId: ev.toolCallId,
+                        phase: 'observed',
+                      });
+                      if (!decision.allowed) {
+                        hookRefusal = decision.reason ?? 'Blocked by a hook rule';
+                        void childAdapter.requestStop().catch(() => undefined);
+                        break;
+                      }
+                    } else if (ev.status === 'completed') {
+                      completedTools += 1;
+                      recordMutation(name, ev.paths ?? []);
+                      ctx.tracker.recordTurnProgress(
+                        completedTools,
+                        Math.max(ctx.profile.maxTurns, stepLabels.length),
+                      );
+                    }
+                  } else if (ev.kind === 'tool_call_update' && ev.status === 'completed') {
+                    const known = calls.get(ev.toolCallId);
+                    if (known) recordMutation(known.name, ev.paths ?? known.paths);
+                  }
+                }
+              } catch (startErr) {
+                let attemptErr: unknown = startErr;
+                // Antigravity `agy -p` fallback: only when the ACP route failed before producing
+                // anything, for read-only roles (no tool stream => no observed-tool hooks).
+                // If headless also fails, fall through to any remaining fallback models.
+                if (
+                  !sawEvent &&
+                  !ctx.signal.aborted &&
+                  readOnlyChild &&
+                  !bridge.distro &&
+                  supportsHeadlessPrompt(childLaunch)
+                ) {
+                  try {
+                    return await runHeadlessPrompt({
+                      launch: childLaunch,
+                      prompt,
+                      cwd: childRoot,
+                      signal: ctx.signal,
+                      ...(this.acpBaseEnv ? { baseEnv: this.acpBaseEnv } : {}),
+                    });
+                  } catch (headlessErr) {
+                    if (headlessErr instanceof HeadlessPromptError) {
+                      const acpReason =
+                        startErr instanceof Error ? startErr.message : String(startErr);
+                      attemptErr = new Error(
+                        `ACP start failed (${acpReason}); headless fallback failed: ${headlessErr.message}`,
+                        { cause: headlessErr },
+                      );
+                    } else {
+                      attemptErr = headlessErr;
+                    }
+                  }
+                }
+                // Next fallback model: only when this one failed before producing anything.
+                const next = candidates[attempt + 1];
+                if (!sawEvent && !ctx.signal.aborted && next !== undefined) {
+                  await disposeChildAdapter(childAdapter, true);
+                  attempt += 1;
+                  childLaunch = next.launch;
+                  childAdapter = makeChildAdapter(next);
+                  activeChildAdapter = childAdapter;
+                  chunks = [];
+                  completedTools = 0;
+                  continue;
+                }
+                throw attemptErr;
+              }
+              break;
+            }
+            if (hookRefusal !== undefined) {
+              await childAdapter.settle().catch(() => undefined);
+              throw new Error(`Blocked by hook: ${hookRefusal}`);
+            }
+            let settled: Awaited<ReturnType<AdapterContract['settle']>>;
+            try {
+              settled = await childAdapter.settle();
+            } catch (err) {
+              if (ctx.signal.aborted) {
+                return chunks.join('').trim() || 'Cancelled.';
+              }
+              throw err;
+            }
+            const text = chunks.join('').trim() || 'Completed without text output.';
+            if (ctx.signal.aborted) return text;
+            const baseOid = ctx.worktreePath ? worktreeBases.get(ctx.worktreePath) : undefined;
+            if (settled.outcome !== 'completed') {
+              const branchName = ctx.worktreePath
+                ? (worktreeBranches.get(ctx.worktreePath) ?? '(unknown branch)')
+                : undefined;
+              const worktreeNote =
+                ctx.worktreePath && baseOid
+                  ? `\n\n[worktree] Worker did not complete; its edits were discarded and branch ${branchName} deleted.`
+                  : '';
+              const detail =
+                chunks.join('').trim() || `Subagent did not complete (${settled.outcome}).`;
+              throw new Error(`${detail}${worktreeNote}`);
+            }
+            // End-of-turn hook gate (`onFileMutated` + `onTurnCompleted`) BEFORE any merge-back,
+            // so a failed validation never lands the worker's edits in the parent tree. For a
+            // worktree the authoritative changed set is the same diff the merge-back applies
+            // (full repo-relative paths, shell-written files included).
+            if (ctx.worktreePath && baseOid) {
+              const changed = await listSubagentWorktreeChanges({
+                worktreePath: ctx.worktreePath,
+                baseOid,
+                distro: bridge.distro,
+                runner: gitRunner,
+              });
+              if (changed) ctx.hooks.setMutations(changed);
+            }
+            const hookGate = await ctx.hooks.completeTurn();
+            if (!hookGate.ok) {
+              // Keep the worker's edits: a flaky check must not throw away a finished run.
+              const keptNote =
+                ctx.worktreePath && baseOid
+                  ? ` Edits kept on branch ${worktreeBranches.get(ctx.worktreePath) ?? '(unknown branch)'} at ${ctx.worktreePath}.`
+                  : '';
+              if (ctx.worktreePath && baseOid) keptWorktrees.add(ctx.worktreePath);
+              throw new Error(`Hook check failed: ${hookGate.failures.join('; ')}.${keptNote}`);
+            }
+            if (!ctx.worktreePath || !baseOid) return text;
+            const branchName = worktreeBranches.get(ctx.worktreePath) ?? '(unknown branch)';
+            const merged = await mergeSubagentWorktree({
+              repoPath: bridge.worktreeRoot,
+              worktreePath: ctx.worktreePath,
+              baseOid,
+              claimFilePaths: ctx.claimedFiles,
+              distro: bridge.distro,
+              runner: gitRunner,
+            });
+            if (merged.status !== 'kept') {
+              const applied =
+                merged.status === 'applied'
+                  ? `Applied ${merged.changedFiles.length} file(s) to the parent worktree: ${merged.changedFiles.slice(0, 8).join(', ')}`
+                  : 'No file changes to apply.';
+              return `${text}\n\n[worktree] ${applied}`;
+            }
+            keptWorktrees.add(ctx.worktreePath);
+            const why =
+              merged.reason === 'outside_claims'
+                ? `changed files outside its claims (${(merged.outsideClaims ?? []).slice(0, 5).join(', ')})`
+                : merged.reason === 'apply_failed'
+                  ? 'the patch did not apply cleanly to the parent worktree'
+                  : 'git failed while collecting its changes';
+            const files = merged.changedFiles.slice(0, 8).join(', ');
+            // The orchestrator bounds the envelope (<=1200 chars / 300 tokens); keep the note whole.
+            const note = `[worktree] NOT applied: ${why}. Kept branch ${branchName} at ${ctx.worktreePath}. Changed: ${files || '(none)'}${merged.changedFiles.length > 8 ? ', ...' : ''}.`;
+            const room = Math.max(0, 600 - note.length);
+            const head = text.length > room ? `${text.slice(0, Math.max(0, room - 3))}...` : text;
+            return `${head}\n\n${note}`;
+          } finally {
+            ctx.signal.removeEventListener('abort', onAbort);
+            activeChildAdapter = undefined;
+            await disposeChildAdapter(childAdapter, false);
+          }
+        },
+      });
+      return {
+        ok: execResult.state.status === 'completed',
+        runId: execResult.state.runId,
+        status:
+          execResult.state.status === 'completed'
+            ? 'completed'
+            : execResult.state.status === 'cancelled'
+              ? 'cancelled'
+              : 'failed',
+        summary: execResult.state.returnEnvelope ?? '',
+        returnTokens: execResult.returnTokens,
+      };
+    } catch (err) {
+      if (err instanceof SubagentOrchestratorError) {
+        return { ok: false, status: 'refused', errorCode: err.code, summary: err.message };
+      }
+      if (err instanceof SubagentFileClaimConflictError) {
+        return {
+          ok: false,
+          status: 'refused',
+          errorCode: 'file_claim_conflict',
+          summary: err.message,
+        };
+      }
+      if (err instanceof SubagentClaimPathError) {
+        return {
+          ok: false,
+          status: 'refused',
+          errorCode: 'invalid_claim_path',
+          summary: err.message,
+        };
+      }
+      if (err instanceof ParallelWorktreeError) {
+        return { ok: false, status: 'refused', errorCode: err.code, summary: err.message };
+      }
+      return {
+        ok: false,
+        status: 'failed',
+        errorCode: 'worker_failed',
+        summary: err instanceof Error ? err.message : 'Subagent execution failed.',
+      };
+    }
+  }
+
+  private async compileSubagentStaticInstructions(
+    worktreeRoot: string,
+    harnessId: string,
+    activeSkillPaths?: readonly string[],
+  ): Promise<string> {
+    const sections: string[] = [];
+    if (this.resolveContextRules) {
+      const resolved = await this.resolveContextRules({ worktreeRoot, harnessId }).catch(() => ({
+        rules: [] as readonly string[],
+        activeSkills: [] as readonly string[],
+      }));
+      sections.push(...resolved.rules, ...resolved.activeSkills);
+    } else {
+      const agents = await boundedWorkspaceText(worktreeRoot, 'AGENTS.md', 16_384);
+      if (agents) sections.push(agents);
+      for (const rel of activeSkillPaths ?? []) {
+        const skill = await boundedWorkspaceText(worktreeRoot, rel, 16_384);
+        if (skill) sections.push(skill);
+      }
+    }
+    return sections.join('\n\n');
+  }
+
+  async preflightSwitch(input: {
+    readonly threadId: string;
+    readonly targetRoute: 'fake' | 'openrouter' | 'acp';
+    readonly targetHarnessId: string | null;
+    readonly targetModelId?: string;
+    readonly targetProviderId?: string;
+    readonly replayMode?: SwitchReplayMode;
+  }): Promise<SwitchPreflight> {
+    const [allRows, settings, binding, latestCheckpoint, pins] = await Promise.all([
+      this.readAllThreadRows(input.threadId),
+      this.worker.contextOp<ContextSettings>('getContextSettings').catch(() => ({
+        switchReplayMode: 'lean' as const,
+        switchBudgetTokens: 12_000,
+        compactionThresholdTokens: 45_000,
+        compactionModel: 'off' as const,
+      })),
+      this.worker
+        .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
+        .catch(() => null),
+      this.worker
+        .contextOp<CompactionCheckpointRecord | null>('getLatestCompactionCheckpoint', {
+          threadId: input.threadId,
+        })
+        .catch(() => null),
+      this.worker.contextOp<ContextPin[]>('listContextPins', { threadId: input.threadId }),
+    ]);
+    const checklistItems = await this.loadLatestChecklist(input.threadId, allRows);
+    const source = this.resolveLastSourceIdentity(allRows, {
+      route: 'fake',
+      harnessId: null,
+      modelId: null,
+      providerId: null,
+    });
+    return this.handoffCompiler.preflight({
+      threadId: input.threadId,
+      rows: allRows,
+      checklistItems,
+      pins,
+      source,
+      target: {
+        route: input.targetRoute,
+        harnessId: input.targetHarnessId,
+        modelId: input.targetModelId ?? null,
+        providerId: input.targetProviderId ?? null,
+      },
+      mode: input.replayMode ?? settings.switchReplayMode,
+      budgetTokens: settings.switchBudgetTokens,
+      worktreeRoot: binding?.rootPath ?? this.defaultWorktreeRoot,
+      distro: binding?.distro ?? undefined,
+      latestCheckpoint,
+      compactionThresholdTokens: settings.compactionThresholdTokens,
+    });
+  }
+
+  async runManualCompaction(threadId: string): Promise<CompactionOutcome> {
+    return this.compactor.compactNow(threadId);
+  }
+
+  private async compileTurnPrefix(input: {
+    readonly worktreeRoot?: string;
+    readonly harnessId: string | null;
+    readonly presetInstructions: string;
+    readonly activeSkillPaths?: readonly string[];
+    readonly bundle: ReturnType<typeof resolveTurnGenUiBundle>;
+  }) {
+    const worktreeRoot = input.worktreeRoot ?? this.defaultWorktreeRoot;
+    const ruleInputs = await this.resolveContextRules?.({
+      worktreeRoot,
+      harnessId: input.harnessId,
+    });
+    const [globalRules, harnessRules] = await Promise.all([
+      readGlobalRulesText('AGENTS.md', 16 * 1024),
+      input.harnessId && /^[\w.-]+$/.test(input.harnessId)
+        ? readGlobalRulesText(`harnesses/${input.harnessId}/AGENTS.md`, 16 * 1024)
+        : '',
+    ]);
+    const [workspaceRules, skills] = worktreeRoot
+      ? await Promise.all([
+          boundedWorkspaceText(worktreeRoot, 'AGENTS.md', 64 * 1024),
+          Promise.all(
+            [...new Set(input.activeSkillPaths ?? [])]
+              .filter(
+                (path) => !isAbsolute(path) && basename(path.replaceAll('\\', '/')) === 'SKILL.md',
+              )
+              .map((path) => boundedWorkspaceText(worktreeRoot, path, 8 * 1024)),
+          ),
+        ])
+      : (['', []] as const);
+    return this.handoffCompiler.compileStaticPrefix(
+      [
+        workspaceRules,
+        globalRules,
+        harnessRules,
+        input.presetInstructions,
+        ...(ruleInputs?.rules ?? []),
+      ],
+      [...skills, ...(ruleInputs?.activeSkills ?? [])],
+      input.bundle,
+    );
+  }
+
+  private async compileTargetPrefix(
+    target: RouteEndpointIdentity,
+    worktreeRoot: string | undefined,
+    presetId: PresetId,
+    activeSkillPaths?: readonly string[],
+    renderMode?: UiRenderMode | null,
+    uiTier?: UiCapabilityTier,
+    distro?: string,
+  ) {
+    // Same ACP tier routing as the turn launch, so the target prefix matches the real turn's.
+    const manifest =
+      target.route === 'acp' && target.harnessId
+        ? this.registry.getManifest(target.harnessId)
+        : undefined;
+    return this.compileTurnPrefix({
+      worktreeRoot,
+      harnessId: target.harnessId,
+      activeSkillPaths,
+      presetInstructions: (await presetSnapshot(presetId)).instructions,
+      bundle: resolveTurnGenUiRouting({
+        // Targets are ACP or fake only; 'openrouter' is refused before a prefix is compiled.
+        providerId: target.providerId ?? target.route,
+        modelId: target.modelId ?? modelForRoute(target.route, target.harnessId),
+        renderMode: renderMode ?? 'auto',
+        route: target.route,
+        ...(uiTier !== undefined ? { uiTier } : {}),
+        harnessMcpTools: manifest ? harnessSupportsMcpTools(manifest) : false,
+        harnessBlockingMcpTools: manifest ? harnessAllowsBlockingMcpTools(manifest) : false,
+        bridgeAvailable: isTurnBridgeAvailable({ pipeName: this.subagentBridgePipeName, distro }),
+      }).bundle,
+    });
+  }
+
+  /**
+   * Appends a thread-scoped `diff.hunk_reverted` event on the thread's latest turn so the next
+   * semantic snapshot's Do Not Retry list includes the reverted hunk (R4, D9). No-op when the
+   * thread has no turns yet.
+   * @invariants Appends only when `getLatestTurnId` returns a non-null turn id; uses a fresh UUID `eventId` and `idempotencyKey`.
+   * @consumers WorkspaceService (`onHunkReverted` wired in `main.ts`), Inspector hunk reverts, future inline-diff and implement-worker reverts.
+   */
+  async recordHunkReverted(input: {
+    readonly threadId: string;
+    readonly filePath: string;
+    readonly header?: string;
+  }): Promise<void> {
+    const turnId = await this.worker.threadOp<string | null>('getLatestTurnId', {
+      principalId: this.principalId,
+      threadId: input.threadId,
+    });
+    if (!turnId) return;
+    const id = randomUUID();
+    await this.worker.acpOp('appendAcpEvent', {
+      principalId: this.principalId,
+      threadId: input.threadId,
+      turnId,
+      presetId: 'builder',
+      kind: 'diff.hunk_reverted',
+      eventId: id,
+      idempotencyKey: id,
+      payload: {
+        filePath: input.filePath,
+        ...(input.header ? { header: input.header } : {}),
+      },
+    });
+  }
+
+  private async appendContextHandoff(
+    turnId: string,
+    handoff: HandoffRecord,
+    tokens: ContextTokenBreakdown,
+    overflowTokens?: number,
+  ): Promise<void> {
+    const id = `handoff:${handoff.id}`;
+    await this.worker.acpOp('appendAcpEvent', {
+      principalId: this.principalId,
+      threadId: handoff.threadId,
+      turnId,
+      presetId: 'builder',
+      kind: 'handoff_event',
+      eventId: id,
+      idempotencyKey: id,
+      payload: {
+        v: AGENT_EVENT_VERSION,
+        kind: 'context_handoff',
+        turnId,
+        handoff,
+        tokens,
+        ...(overflowTokens ? { overflowTokens } : {}),
+      },
+    });
+  }
+
+  private resolveLastSourceIdentity(
+    allRows: readonly HandoffSourceRow[],
+    fallback: RouteEndpointIdentity,
+  ): RouteEndpointIdentity {
+    let route = fallback.route;
+    let harnessId = fallback.harnessId;
+    let modelId = fallback.modelId ?? null;
+    let providerId = fallback.providerId ?? null;
+    for (const row of allRows) {
+      if (row.kind !== 'turn.started') continue;
+      try {
+        const p = JSON.parse(row.payloadJson) as {
+          agent?: {
+            route?: string;
+            harnessId?: string | null;
+            modelId?: string | null;
+            providerId?: string | null;
+          };
+        };
+        if (
+          p.agent?.route === 'acp' ||
+          p.agent?.route === 'openrouter' ||
+          p.agent?.route === 'fake'
+        ) {
+          route = p.agent.route;
+          harnessId = typeof p.agent.harnessId === 'string' ? p.agent.harnessId : null;
+          modelId = typeof p.agent.modelId === 'string' ? p.agent.modelId : null;
+          providerId = typeof p.agent.providerId === 'string' ? p.agent.providerId : null;
+        }
+      } catch {
+        // Ignore malformed historical row metadata.
+      }
+    }
+    return { route, harnessId, modelId, providerId };
+  }
+
+  private async loadLatestChecklist(
+    threadId: string,
+    allRows: readonly HandoffSourceRow[],
+  ): Promise<ChecklistItem[]> {
+    const lastTurnId = [...allRows]
+      .reverse()
+      .find((r) => r.kind === 'turn.started' && typeof r.turnId === 'string')?.turnId;
+    if (!lastTurnId) return [];
+    return this.worker
+      .threadOp<ChecklistItem[]>('getChecklist', {
+        principalId: this.principalId,
+        threadId,
+        turnId: lastTurnId,
+      })
+      .catch(() => []);
+  }
+
+  private async prepareTurnLaunch(input: {
+    readonly threadId: string;
+    readonly presetId: PresetId;
+    readonly route: Route;
+    readonly harnessId: string | null;
+    readonly providerId: string | null;
+    readonly modelId?: string | null;
+    readonly activeSkillPaths?: readonly string[];
+    readonly renderMode?: UiRenderMode | null;
+  }): Promise<{
+    readonly launch?: LaunchResolution;
+    readonly endpoint?: ProviderRecord;
+    readonly worktreeRoot?: string;
+    readonly distro?: string;
+    readonly grants?: readonly string[];
+    readonly pendingHandoff: StoredHandoffPacket | null;
+    readonly contextCheckpoint: CompactionCheckpointRecord | null;
+    readonly mcpServers?: readonly AcpMcpServerEntry[];
+    readonly subagentGate?: { readonly enabled: boolean; readonly maxParallel: number };
+  }> {
+    const { threadId, presetId, route, harnessId, providerId } = input;
+    if (this.switchingThreads.has(threadId) || this.activeTurns.has(threadId)) {
+      throw new DurableChatError('thread_busy');
+    }
+    if (route === 'openrouter') {
+      throw new DurableChatError('harness_unavailable');
+    }
+    const [endpoint, contextCheckpoint, binding] = await Promise.all([
+      this.resolveEndpoint(route, harnessId, providerId),
+      this.worker.contextOp<CompactionCheckpointRecord | null>('getLatestCompactionCheckpoint', {
+        threadId,
+      }),
+      this.worker.acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId }),
+    ]);
+    if (endpoint && !this.keyStore.has(endpoint.providerId) && !isLocalEndpoint(endpoint.baseUrl)) {
+      throw new DurableChatError('key_required');
+    }
+
+    let launch: LaunchResolution | undefined;
+    const worktreeRoot = binding?.rootPath;
+    const distro = binding?.distro ?? undefined;
+    let grants: readonly string[] | undefined;
+    let mcpServers: readonly AcpMcpServerEntry[] | undefined;
+    if (route === 'acp') {
+      await this.ensureRegistryHydrated();
+      if (!harnessId) {
+        throw new DurableChatError('harness_unavailable');
+      }
+      try {
+        launch = this.registry.resolveLaunchable(harnessId);
+      } catch (err) {
+        if (err instanceof AcpUnavailableError) {
+          throw new DurableChatError('harness_unavailable');
+        }
+        throw err;
+      }
+      if (presetId === 'reviewer' && !launch.manifest.capabilities.enforceableReadOnly) {
+        throw new DurableChatError('read_only_unenforceable');
+      }
+      if (endpoint && !launch.manifest.customEndpoint?.styles.includes(endpoint.apiStyle)) {
+        throw new DurableChatError('harness_unavailable');
+      }
+      grants = await this.worker.acpOp<string[]>('listThreadToolGrants', {
+        profile: this.profileId,
+        threadId,
+        principal: this.principalId,
+      });
+    }
+
+    let pendingHandoff: StoredHandoffPacket | null = null;
+    if (route === 'acp') {
+      const pending = await this.worker.acpOp<StoredHandoffPacket | null>(
+        'getLatestPendingHandoff',
+        { threadId },
+      );
+      const pendingProvider = pending
+        ? hydrateStoredHandoffPacket(pending.packetJson).targetProviderId
+        : undefined;
+      if (
+        pending &&
+        pending.targetRoute === route &&
+        pending.targetHarnessId === harnessId &&
+        (pendingProvider === undefined || (pendingProvider ?? null) === (providerId ?? null))
+      ) {
+        pendingHandoff = pending;
+      }
+      if (!pendingHandoff) {
+        const latestTurnId = await this.worker.threadOp<string | null>('getLatestTurnId', {
+          principalId: this.principalId,
+          threadId,
+        });
+        if (latestTurnId) {
+          const source = await this.worker.threadOp<RouteEndpointIdentity>('getTurnPromptMeta', {
+            principalId: this.principalId,
+            threadId,
+            turnId: latestTurnId,
+          });
+          const target: RouteEndpointIdentity = {
+            route,
+            harnessId,
+            providerId,
+            modelId: input.modelId,
+          };
+          if (classifyTransition(source, target) === 'cross_provider') {
+            const [rows, pins, settings] = await Promise.all([
+              this.readAllThreadRows(threadId),
+              this.worker.contextOp<ContextPin[]>('listContextPins', { threadId }),
+              this.worker.contextOp<ContextSettings>('getContextSettings'),
+            ]);
+            const sourceSessionId = this.getLastAcpSession(threadId, source);
+            const warmTargetSession = this.resolveWarmTargetSession(threadId, target);
+            const compiled = await this.handoffCompiler.compile({
+              packetId: `pkt-${randomUUID()}`,
+              threadId,
+              rows,
+              pins,
+              source,
+              target,
+              mode: settings.switchReplayMode,
+              budgetTokens: settings.switchBudgetTokens,
+              checklistItems: await this.loadLatestChecklist(threadId, rows),
+              worktreeRoot: worktreeRoot ?? this.defaultWorktreeRoot,
+              distro,
+              ...(this.handoffGitExec ? { gitExec: this.handoffGitExec } : {}),
+              latestCheckpoint: contextCheckpoint,
+              ...(sourceSessionId ? { sourceSessionId } : {}),
+              warmTargetSession,
+              staticPrefix: await this.compileTargetPrefix(
+                target,
+                worktreeRoot,
+                presetId,
+                input.activeSkillPaths,
+                input.renderMode,
+                endpoint?.models.find((model) => model.modelId === input.modelId)?.uiTier,
+                distro,
+              ),
+            });
+            if (compiled.packet) {
+              if (compiled.snapshot) {
+                await this.worker.contextOp('saveSemanticSnapshot', compiled.snapshot);
+              }
+              pendingHandoff = await this.worker.acpOp<StoredHandoffPacket>(
+                'saveHandoffPacket',
+                compiled.packet,
+              );
+              if (compiled.tokens) {
+                await this.appendContextHandoff(
+                  latestTurnId,
+                  {
+                    id: compiled.packet.packetId,
+                    threadId,
+                    fromHarness: source.harnessId,
+                    fromModel: source.modelId ?? null,
+                    toHarness: harnessId,
+                    toModel: input.modelId ?? null,
+                    strategy: compiled.strategy,
+                    snapshotTokens: compiled.snapshot?.totalTokens ?? compiled.estimatedTokens,
+                    savedTokensEstimate: compiled.tokensSaved,
+                    createdAt: Date.now(),
+                  },
+                  compiled.tokens,
+                  compiled.overflowTokens,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+    if (route === 'acp') {
+      const mcpState = await this.worker
+        .extensibilityOp<{ readonly mcpServers: readonly McpServerRecord[] }>('listAll')
+        .catch(() => ({ mcpServers: [] as readonly McpServerRecord[] }));
+      mcpServers = gateMcpServersForTurn({
+        servers: mcpState.mcpServers,
+        transitionKind: pendingHandoff ? 'cross_provider' : 'same_provider',
+        presetId,
+      }).acpMcpServers;
+    }
+    // Per-turn subagent gate (persisted `enableSubagents` or dev override); only read when the bridge could
+    // be offered at all (ACP, pipe present, non-WSL).
+    const subagentGate =
+      route === 'acp' && this.subagentBridgePipeName && !distro
+        ? await this.resolveSubagentGate()
+        : undefined;
+
+    return {
+      launch,
+      endpoint,
+      worktreeRoot,
+      distro,
+      grants,
+      pendingHandoff,
+      mcpServers,
+      contextCheckpoint,
+      ...(subagentGate ? { subagentGate } : {}),
+    };
+  }
+
+  /**
+   * Resolves the custom endpoint a turn targets (D7). The endpoint must exist, be enabled and be
+   * bound to exactly this route/harness; anything else is `not_found` so a stale picker entry
+   * can never launch against a different target. The historical 'openrouter' route never reaches
+   * here: `prepareTurnLaunch` refuses it with `harness_unavailable` first.
+   */
+  private async resolveEndpoint(
+    route: Route,
+    harnessId: string | null,
+    providerId: string | null,
+  ): Promise<ProviderRecord | undefined> {
+    if (!providerId) return undefined;
+    if (route !== 'acp') throw new DurableChatError('not_found');
+    const providers = await this.worker.providerOp<ProviderRecord[]>('listProviders');
+    const found = providers.find((p) => p.providerId === providerId);
+    const isUsableBuiltin =
+      found?.kind === 'builtin' &&
+      found.available &&
+      (found.accessMode === 'api_key' || found.accessMode === 'local');
+    if (!found?.enabled || (found.kind !== 'custom' && !isUsableBuiltin)) {
+      throw new DurableChatError('not_found');
+    }
+    const bound = harnessId;
+    if (!bound || !providerBindingsOf(found).includes(bound)) {
+      throw new DurableChatError('not_found');
+    }
+    return found;
+  }
+
+  private async ensureRegistryHydrated(): Promise<void> {
+    if (this.registryHydrated) return;
+    this.registryHydrated = true;
+    try {
+      const customs = await this.worker.acpOp<CustomAcpHarness[]>('listCustomHarnesses', undefined);
+      for (const c of customs) {
+        this.registry.upsertCustomHarness(c);
+      }
+    } catch {
+      // Ignore if database has no custom entries.
+    }
+  }
+
+  private toHarnessSummaries(): HarnessSummary[] {
+    return this.registry.list().map((m) => ({
+      harnessId: m.harnessId,
+      displayName: m.displayName,
+      availability: m.certification.state,
+      blocker: m.certification.blocker,
+      verifiedVersion: m.certification.verifiedVersion,
+      enforceableReadOnly: m.capabilities.enforceableReadOnly,
+      isCustom: m.harnessId.startsWith('custom:'),
+      supportsModel: m.cliArgs?.model !== undefined,
+      supportsEffort: m.cliArgs?.effort !== undefined,
+      customEndpointStyles: [...(m.customEndpoint?.styles ?? [])],
+      ...(m.models ? { models: [...m.models] } : {}),
+    }));
+  }
+
+  private async readAllThreadRows(
+    threadId: string,
+  ): Promise<Array<HandoffSourceRow & { readonly turnId: string | null }>> {
+    const out: Array<HandoffSourceRow & { readonly turnId: string | null }> = [];
+    let afterSeq: string | null = null;
+    for (;;) {
+      const page: ReturnType<ThreadOpsStore['openThreadFull']> = await this.worker.threadOp<
+        ReturnType<ThreadOpsStore['openThreadFull']>
+      >('openThreadFull', {
+        principalId: this.principalId,
+        threadId,
+        afterSeq,
+        limit: 16,
+      });
+      for (const r of page.rows) {
+        if (r.kind && r.payloadJson && r.presetId) {
+          out.push({
+            seq: r.seq,
+            turnId: r.turnId,
+            kind: r.kind,
+            presetId: r.presetId,
+            payloadJson: r.payloadJson,
+            ...(r.tokenCount !== undefined ? { tokenCount: r.tokenCount } : {}),
+            ...(r.isPinned !== undefined ? { isPinned: r.isPinned } : {}),
+            ...(r.pinKind !== undefined ? { pinKind: r.pinKind } : {}),
+          });
+        }
+      }
+      if (!page.nextAfterSeq) break;
+      afterSeq = page.nextAfterSeq;
+    }
+    return out;
+  }
+
+  private async persistInitialTurnState(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly prompt: string;
+    readonly parts?: readonly MessagePartDescriptor[];
+  }): Promise<void> {
+    if (input.parts && input.parts.length > 0) {
+      await this.worker.threadOp('saveMessageParts', {
+        principalId: this.principalId,
+        threadId: input.threadId,
+        turnId: input.turnId,
+        parts: input.parts,
+        profile: this.profileId,
+      });
+    }
+    const snap = await this.worker.turn<{ rows: readonly unknown[]; nextAfterSeq: string | null }>(
+      'openThread',
+      {
+        principalId: this.principalId,
+        threadId: input.threadId,
+        afterSeq: null,
+        limit: 1,
+      },
+    );
+    let title = input.prompt.slice(0, 80);
+    const first = snap.rows[0] as { payload?: { title?: string } } | undefined;
+    if (first?.payload?.title) {
+      title = first.payload.title;
+    }
+    await this.worker.threadOp('upsertSearchDoc', {
+      sourceId: `u:${input.turnId.slice(0, 36)}`,
+      kind: 'turn',
+      threadId: input.threadId,
+      title,
+      body: input.prompt,
+    });
+  }
+
+  private launchTurnExecution(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly prompt: string;
+    readonly presetId: PresetId;
+    readonly route: Route;
+    readonly harnessId: string | null;
+    readonly committedSeq: string;
+    readonly controls?: TurnControls;
+    readonly launch?: LaunchResolution;
+    readonly endpoint?: ProviderRecord;
+    readonly worktreeRoot?: string;
+    readonly distro?: string;
+    readonly grants?: readonly string[];
+    readonly pendingHandoff?: StoredHandoffPacket | null;
+    readonly contextCheckpoint?: CompactionCheckpointRecord | null;
+    readonly activeSkillPaths?: readonly string[];
+    readonly mcpServers?: readonly AcpMcpServerEntry[];
+    /** Resolved per turn by `prepareTurnLaunch`; absent/`enabled: false` => no spawn bridge. */
+    readonly subagentGate?: { readonly enabled: boolean; readonly maxParallel: number };
+  }): void {
+    let approvals: ApprovalPolicyEngine | undefined;
+    let adapter: AdapterContract;
+    let acpSessionKey: string | null = null;
+    let subagentBridgeToken: string | null = null;
+    let effectiveMcpServers: readonly AcpMcpServerEntry[] | undefined = input.mcpServers;
+    const controls = input.controls;
+    const endpoint = input.endpoint;
+    /** Turn-scoped abort: stop/switch/shutdown and turn end cancel GenUI MCP calls and cards. */
+    const turnAbort = new AbortController();
+    /** Bound to the turn's `ui_spec_patch` pipeline once it exists (see `enqueueGenUiPatch`). */
+    const genUiSink: GenUiTurnSink = {};
+
+    // GenUI tier routing is resolved before the adapter is built: on ACP a `guided-tools` turn only
+    // keeps its semantic tools when they can be delivered through the `usagii-subagents` MCP bridge.
+    const resolvedModelId =
+      controls?.modelId ??
+      endpoint?.models[0]?.modelId ??
+      modelForRoute(input.route, input.harnessId);
+    const endpointModel = endpoint?.models.find((m) => m.modelId === resolvedModelId);
+    const resolvedProviderId = controls?.providerId ?? endpoint?.providerId ?? input.route;
+    const launchManifest = input.route === 'acp' ? input.launch?.manifest : undefined;
+    const genUiRouting = resolveTurnGenUiRouting({
+      providerId: resolvedProviderId,
+      modelId: resolvedModelId,
+      ...(endpointModel?.uiTier !== undefined ? { uiTier: endpointModel.uiTier } : {}),
+      renderMode: controls?.renderMode ?? 'auto',
+      route: input.route,
+      harnessMcpTools: launchManifest ? harnessSupportsMcpTools(launchManifest) : false,
+      harnessBlockingMcpTools: launchManifest
+        ? harnessAllowsBlockingMcpTools(launchManifest)
+        : false,
+      bridgeAvailable: isTurnBridgeAvailable({
+        pipeName: this.subagentBridgePipeName,
+        distro: input.distro,
+      }),
+    });
+
+    // `prepareTurnLaunch` rejects the historical 'openrouter' route with `harness_unavailable`,
+    // so a launch is either a real ACP harness or the deterministic fake adapter.
+    if (input.route === 'acp' && input.launch) {
+      approvals = new ApprovalPolicyEngine({
+        defaultMode: approvalModeForPermission(controls?.permission, this.approvalMode),
+        timeoutMs: this.approvalTimeoutMs,
+        initialThreadGrants: new Set(input.grants ?? []),
+        observer: {
+          onPending: (record) =>
+            this.notifyLifecycle((l) => l.onApprovalPending?.(record.threadId, record.requestId)),
+          onSettled: (record, resolution) =>
+            this.notifyLifecycle((l) =>
+              l.onApprovalSettled?.(record.threadId, record.requestId, resolution.decision),
+            ),
+        },
+      });
+      const root = input.worktreeRoot ?? this.defaultWorktreeRoot ?? tmpdir();
+      // Opt-in gate: the `usagii-subagents` bridge is offered when the persisted `enableSubagents`
+      // setting is on (or the `USAGII_SUBAGENTS=1` dev override) OR this turn's GenUI routing wants
+      // MCP tools, a pipe exists, and the turn is not a WSL turn. Neither => no token minted, no
+      // MCP entry, no tool schema. The token session is scoped to exactly the listed tools.
+      const subagentsEnabled = input.subagentGate?.enabled === true;
+      const withBridge = buildTurnMcpServersWithSubagentBridge({
+        enabled: subagentsEnabled,
+        genUiTools: genUiRouting.bridgeTools,
+        pipeName: this.subagentBridgePipeName,
+        distro: input.distro,
+        base: input.mcpServers ?? [],
+        maxParallel: input.subagentGate?.maxParallel ?? SUBAGENT_MAX_PARALLEL,
+        mintToken: () => randomBytes(32).toString('hex'),
+      });
+      if (withBridge.token !== undefined) {
+        subagentBridgeToken = withBridge.token;
+        const genUiTools = (withBridge.tools ?? []).filter((t) => t !== 'spawn_subagent');
+        this.subagentBridgeSessions.set(subagentBridgeToken, {
+          token: subagentBridgeToken,
+          threadId: input.threadId,
+          turnId: input.turnId,
+          parentHarnessId: input.launch.manifest.harnessId,
+          permission: controls?.permission ?? null,
+          presetId: input.presetId,
+          worktreeRoot: root,
+          distro: input.distro,
+          activeSkillPaths: input.activeSkillPaths,
+          approvals,
+          subagentsEnabled,
+          ...(genUiTools.length > 0
+            ? { genUi: { tools: new Set(genUiTools), signal: turnAbort.signal, sink: genUiSink } }
+            : {}),
+        });
+        effectiveMcpServers = [...withBridge.servers];
+      }
+      const onElicitation: NonNullable<AcpAdapterOptions['onElicitation']> = (request, signal) =>
+        this.handleTurnElicitation(
+          {
+            threadId: input.threadId,
+            turnId: input.turnId,
+            sink: genUiSink,
+            turnSignal: turnAbort.signal,
+          },
+          request,
+          signal,
+        );
+      let launch = withTurnArgs(input.launch, controls);
+      // D4: the endpoint's env/args are built for this launch only; nothing is stored or merged
+      // into the allowlist, so the next turn without an endpoint starts clean.
+      let endpointEnv: Readonly<Record<string, string>> | undefined;
+      if (endpoint) {
+        const built = buildEndpointLaunch(
+          launch.manifest,
+          endpoint,
+          this.keyStore.get(endpoint.providerId),
+          controls?.modelId ?? endpoint.models[0]?.modelId ?? null,
+          controls?.effort,
+        );
+        if (built) {
+          endpointEnv = built.env;
+          launch = { ...launch, args: [...launch.args, ...built.args] };
+        }
+      }
+      const onFileTouch = (filePath: string): void => {
+        void this.astLedger.recordFileTouch({
+          threadId: input.threadId,
+          filePath,
+          worktreeRoot: root,
+        });
+      };
+      // `/rewind`: capture first-touch pre-edit bytes for every brokered write of this turn. Only
+      // for a real worktree (never the tmpdir fallback). A capture failure must not block the edit.
+      const rewindRoot = input.worktreeRoot ?? this.defaultWorktreeRoot;
+      const onBeforeWrite = rewindRoot
+        ? (safePath: string): void => {
+            try {
+              this.checkpointStore.capturePreEdit({
+                threadId: input.threadId,
+                turnId: input.turnId,
+                worktreeRoot: rewindRoot,
+                filePath: safePath,
+              });
+            } catch {
+              // Best effort: the write proceeds; rewind will report the file as not captured.
+            }
+          }
+        : undefined;
+      const interceptToolCall: NonNullable<AcpAdapterOptions['interceptToolCall']> = async (
+        call,
+      ) => ({ blocked: (await this.applyToolCallHooks(call)).blocked });
+      acpSessionKey = JSON.stringify([
+        input.threadId,
+        input.launch.manifest.harnessId,
+        root,
+        controls?.providerId ?? null,
+        input.contextCheckpoint?.id ?? null,
+      ]);
+      const launchIdentity: Pick<RouteEndpointIdentity, 'route' | 'harnessId' | 'providerId'> = {
+        route: 'acp',
+        harnessId: input.launch.manifest.harnessId,
+        providerId: controls?.providerId ?? null,
+      };
+      const hydratedPending = input.pendingHandoff
+        ? hydrateStoredHandoffPacket(input.pendingHandoff.packetJson)
+        : null;
+      const isWarmDeltaResume =
+        hydratedPending?.strategy === 'warm-session-delta' &&
+        this.isResumableWarmSession(input.threadId, launchIdentity, hydratedPending.warmSessionId);
+      const resumeSessionId = isWarmDeltaResume
+        ? hydratedPending.warmSessionId
+        : input.pendingHandoff
+          ? undefined
+          : this.acpSessionIds.get(acpSessionKey);
+      const pendingPacket = input.pendingHandoff;
+      const onResumeFallback: AcpAdapterOptions['onResumeFallback'] =
+        isWarmDeltaResume && pendingPacket
+          ? async () => {
+              const [rows, pins, settings] = await Promise.all([
+                this.readAllThreadRows(input.threadId),
+                this.worker.contextOp<ContextPin[]>('listContextPins', {
+                  threadId: input.threadId,
+                }),
+                this.worker.contextOp<ContextSettings>('getContextSettings'),
+              ]);
+              const fallback = await this.handoffCompiler.compile({
+                packetId: `pkt-fallback-${randomUUID()}`,
+                threadId: input.threadId,
+                rows,
+                pins,
+                checklistItems: await this.loadLatestChecklist(input.threadId, rows),
+                source: {
+                  route: pendingPacket.sourceRoute as Route,
+                  harnessId: pendingPacket.sourceHarnessId,
+                  providerId: null,
+                },
+                target: {
+                  ...launchIdentity,
+                  modelId: controls?.modelId ?? null,
+                },
+                mode: 'lean',
+                budgetTokens: settings.switchBudgetTokens,
+                worktreeRoot: root,
+                distro: input.distro,
+                ...(this.handoffGitExec ? { gitExec: this.handoffGitExec } : {}),
+                latestCheckpoint: input.contextCheckpoint,
+                warmTargetSession: null,
+                recordCacheSavings: false,
+              });
+              return fallback.packet?.renderedReplay ?? null;
+            }
+          : undefined;
+      adapter = this.acpAdapterFactory
+        ? this.acpAdapterFactory({
+            launch,
+            threadId: input.threadId,
+            worktreeRoot: root,
+            approvals,
+            distro: input.distro,
+            ...(endpointEnv ? { endpointEnv } : {}),
+            ...(resumeSessionId ? { resumeSessionId } : {}),
+            ...(onResumeFallback ? { onResumeFallback } : {}),
+            onFileTouch,
+            ...(onBeforeWrite ? { onBeforeWrite } : {}),
+            interceptToolCall,
+            onElicitation,
+            ...(effectiveMcpServers ? { mcpServers: effectiveMcpServers } : {}),
+          })
+        : new AcpAdapter({
+            launch,
+            dialect: dialectForHarness(input.launch.manifest.harnessId),
+            worktreeRoot: root,
+            threadId: input.threadId,
+            approvals,
+            baseEnv: this.acpBaseEnv,
+            ...(this.processRunner ? { processRunner: this.processRunner } : {}),
+            distro: input.distro,
+            ...(endpointEnv ? { endpointEnv } : {}),
+            ...(resumeSessionId ? { resumeSessionId } : {}),
+            ...(onResumeFallback ? { onResumeFallback } : {}),
+            onFileTouch,
+            ...(onBeforeWrite ? { onBeforeWrite } : {}),
+            interceptToolCall,
+            readHashTracker: this.readHashTracker,
+            collapsePassingChecks: true,
+            onElicitation,
+            ...(effectiveMcpServers ? { mcpServers: effectiveMcpServers } : {}),
+          });
+    } else {
+      adapter = createFakeAdapter({
+        seed: seedFromUuid(input.turnId) ^ this.fakeDefaults.seed,
+        tokenCount: this.fakeDefaults.tokenCount,
+        tokensPerSec: this.fakeDefaults.tokensPerSec,
+      });
+    }
+
+    const active: ActiveTurnState = {
+      threadId: input.threadId,
+      turnId: input.turnId,
+      presetId: input.presetId,
+      route: input.route,
+      harnessId: input.harnessId,
+      adapter,
+      approvals,
+      chunks: [],
+      thoughtChunks: [],
+      totalBytes: 0,
+      thoughtTotalBytes: 0,
+      committedByteEnd: 0,
+      thoughtCommittedByteEnd: 0,
+      thoughtSeq: 0,
+      committedSeq: input.committedSeq,
+      stopRequested: false,
+      finished: false,
+      flushChain: Promise.resolve(),
+      done: Promise.resolve(),
+      tailStartByte: 0,
+      tailBytes: new Uint8Array(0),
+      thoughtTailStartByte: 0,
+      thoughtTailBytes: new Uint8Array(0),
+      abortController: turnAbort,
+    };
+    this.activeTurns.set(input.threadId, active);
+    this.notifyLifecycle((l) => l.onTurnStarted?.(input.threadId, input.turnId));
+
+    let flushSeq = 0;
+    const queueFlush = (): Promise<void> => {
+      active.flushChain = active.flushChain.then(async () => {
+        if (active.totalBytes > active.committedByteEnd) {
+          const full = Buffer.concat(active.chunks, active.totalBytes);
+          while (active.committedByteEnd < full.length) {
+            const remaining = full.length - active.committedByteEnd;
+            let end = Math.min(full.length, active.committedByteEnd + 65_536);
+            while (end > active.committedByteEnd && end < full.length) {
+              const byte = full[end];
+              if (byte === undefined || (byte & 0xc0) !== 0x80) break;
+              end -= 1;
+            }
+            if (end <= active.committedByteEnd && remaining > 0) {
+              end = full.length;
+            }
+            const sliceText = full.subarray(active.committedByteEnd, end).toString('utf8');
+            if (!sliceText) break;
+            flushSeq += 1;
+            const receipt = await this.worker.turn<Receipt>('appendText', {
+              principalId: this.principalId,
+              threadId: active.threadId,
+              turnId: active.turnId,
+              commandId: `flush:${active.turnId}:${flushSeq}`,
+              startByte: active.committedByteEnd,
+              text: sliceText,
+            });
+            active.committedByteEnd = end;
+            active.committedSeq = receipt.lastSeq;
+          }
+        }
+
+        if (active.thoughtTotalBytes > active.thoughtCommittedByteEnd) {
+          const fullThought = Buffer.concat(active.thoughtChunks, active.thoughtTotalBytes);
+          while (active.thoughtCommittedByteEnd < fullThought.length) {
+            const remaining = fullThought.length - active.thoughtCommittedByteEnd;
+            let end = Math.min(fullThought.length, active.thoughtCommittedByteEnd + 65_536);
+            while (end > active.thoughtCommittedByteEnd && end < fullThought.length) {
+              const byte = fullThought[end];
+              if (byte === undefined || (byte & 0xc0) !== 0x80) break;
+              end -= 1;
+            }
+            if (end <= active.thoughtCommittedByteEnd && remaining > 0) {
+              end = fullThought.length;
+            }
+            const sliceText = fullThought
+              .subarray(active.thoughtCommittedByteEnd, end)
+              .toString('utf8');
+            if (!sliceText) break;
+            active.thoughtSeq += 1;
+            const key = `th:${active.turnId.slice(0, 32)}:${active.thoughtSeq}`;
+            const appended = await this.worker.acpOp<{ seq: string }>('appendAcpEvent', {
+              principalId: this.principalId,
+              threadId: active.threadId,
+              turnId: active.turnId,
+              presetId: active.presetId,
+              kind: 'thought.range',
+              eventId: `ev-${key}`,
+              idempotencyKey: key,
+              payload: {
+                startByte: active.thoughtCommittedByteEnd,
+                text: sliceText,
+              },
+            });
+            active.thoughtCommittedByteEnd = end;
+            active.committedSeq = appended.seq;
+          }
+        }
+      });
+      return active.flushChain;
+    };
+
+    const pendingGenUiFrames: Message[] = [];
+    const flushGenUiFrames = (): void => {
+      if (pendingGenUiFrames.length === 0) return;
+      const batch = pendingGenUiFrames.splice(0, pendingGenUiFrames.length);
+      for (const frame of batch) {
+        this.emitGenUiFrame(frame);
+      }
+    };
+
+    active.displayTimer = setInterval(() => {
+      this.displayController.tick(Date.now());
+      flushGenUiFrames();
+    }, 16);
+    active.displayTimer.unref?.();
+
+    active.flushTimer = setInterval(() => {
+      void queueFlush().catch(() => undefined);
+    }, this.flushIntervalMs);
+    active.flushTimer.unref?.();
+
+    active.done = (async () => {
+      let endStatus: 'completed' | 'stopped' = 'completed';
+      let endReason: 'completed' | 'requested' | 'interrupted' | 'adapter_failed' = 'completed';
+      let endErrorCode: string | null = null;
+      let endErrorMessage: string | null = null;
+      let needsReview = false;
+      let usage: { inputCount: number; outputCount: number } | null = null;
+      let usageReported = false;
+      let hadAcpFailure = false;
+      const pendingGenUiPersists: Array<Promise<unknown>> = [];
+      let contextMeasurement: { contextTokens: number; contextWindow?: number } | undefined;
+      let prefixFingerprint: string | undefined;
+
+      try {
+        const snapshot = await presetSnapshot(input.presetId);
+        const checkpoint = input.contextCheckpoint;
+        const pins = await this.worker.contextOp<ContextPin[]>('listContextPins', {
+          threadId: input.threadId,
+        });
+        const context = await this.worker.threadOp<
+          ReturnType<ThreadOpsStore['getTurnContextMessages']>
+        >('getTurnContextMessages', {
+          principalId: this.principalId,
+          threadId: input.threadId,
+          beforeTurnId: input.turnId,
+          afterTurnId: checkpoint?.upToTurnId,
+        });
+
+        let handoffPrefix: string | undefined;
+        if (input.pendingHandoff) {
+          // Only ACP turns launch (openrouter is rejected in `prepareTurnLaunch`), so a pending
+          // packet always surfaces as the rendered replay prefix, never as replaced context.
+          const hydrated = hydrateStoredHandoffPacket(input.pendingHandoff.packetJson);
+          if (hydrated.renderedReplay) {
+            handoffPrefix = hydrated.renderedReplay;
+          }
+        } else {
+          if (checkpoint) {
+            context.unshift({
+              role: 'user',
+              content: `<context_checkpoint>\n${checkpoint.summaryMd}\n</context_checkpoint>`,
+              pinned: true,
+            });
+          }
+          const references = pins.filter((pin) => pin.kind !== 'message');
+          if (references.length) {
+            context.unshift({
+              role: 'user',
+              content: `<context_pins>\n${references.map((pin) => `${pin.kind}: ${pin.target}`).join('\n')}\n</context_pins>`,
+              pinned: true,
+            });
+          }
+        }
+
+        const targetFamily = inferProviderFamily({
+          route: input.route,
+          harnessId: input.harnessId,
+          modelId: controls?.modelId ?? null,
+          providerId: controls?.providerId ?? null,
+        });
+        const estimatedInputTokens =
+          this.tokenCounter.countMessages(context, targetFamily) +
+          this.tokenCounter.countTokens(handoffPrefix ?? '', targetFamily) +
+          this.tokenCounter.countTokens(input.prompt, targetFamily);
+        const genUiBundle = genUiRouting.bundle;
+        if (this.turnGenUiMeta.size >= 256 && !this.turnGenUiMeta.has(input.turnId)) {
+          const oldestTurnId = this.turnGenUiMeta.keys().next().value;
+          if (oldestTurnId !== undefined) {
+            this.turnGenUiMeta.delete(oldestTurnId);
+          }
+        }
+        this.turnGenUiMeta.set(input.turnId, {
+          effectiveTier: genUiBundle.effectiveTier,
+          ...(genUiBundle.degradedReason ? { degradedReason: genUiBundle.degradedReason } : {}),
+        });
+        const staticPrefix = await this.compileTurnPrefix({
+          worktreeRoot: input.worktreeRoot,
+          harnessId: input.harnessId,
+          presetInstructions: snapshot.instructions,
+          activeSkillPaths: input.activeSkillPaths,
+          bundle: genUiBundle,
+        });
+        const systemTokens = this.tokenCounter.countTokens(staticPrefix.instructions);
+        const toolTokens = this.tokenCounter.countTokens(
+          staticPrefix.tools.length ? JSON.stringify(staticPrefix.tools) : '',
+        );
+        contextMeasurement = {
+          contextTokens: estimatedInputTokens + systemTokens + toolTokens,
+          contextWindow: parseContextWindow(
+            endpointModel?.contextWindow ??
+              input.launch?.manifest.models?.find((model) => model.modelId === resolvedModelId)
+                ?.contextWindow,
+          ),
+        };
+        await this.worker
+          .contextOp('upsertTurnTokenUsage', {
+            turnId: input.turnId,
+            threadId: input.threadId,
+            inputTokens: contextMeasurement.contextTokens,
+            outputTokens: 0,
+            isEstimated: true,
+            providerFamily: targetFamily,
+          })
+          .catch(() => undefined);
+        prefixFingerprint = new Bun.CryptoHasher('sha256')
+          .update(
+            JSON.stringify([
+              input.route,
+              input.harnessId,
+              resolvedProviderId,
+              resolvedModelId,
+              staticPrefix.serialized,
+            ]),
+          )
+          .digest('hex');
+        if (
+          !input.pendingHandoff &&
+          this.lastStaticPrefixes.get(input.threadId) === prefixFingerprint
+        ) {
+          await this.appendContextHandoff(
+            input.turnId,
+            {
+              id: input.turnId,
+              threadId: input.threadId,
+              fromHarness: input.harnessId,
+              fromModel: resolvedModelId,
+              toHarness: input.harnessId,
+              toModel: resolvedModelId,
+              strategy: 'cache-prefix-reuse',
+              snapshotTokens: 0,
+              savedTokensEstimate: 0,
+              createdAt: Date.now(),
+            },
+            {
+              system: systemTokens,
+              tools: toolTokens,
+              pinned: this.tokenCounter.countTokens(
+                context
+                  .filter((message) => message.pinned)
+                  .map((message) => message.content)
+                  .join('\n'),
+              ),
+              history: this.tokenCounter.countTokens(
+                context
+                  .filter((message) => !message.pinned)
+                  .map((message) => message.content)
+                  .join('\n'),
+              ),
+            },
+          ).catch(() => undefined);
+        }
+
+        const pushProseText = (text: string): void => {
+          if (text.length === 0) return;
+          const bytes = new Uint8Array(Buffer.from(text, 'utf8'));
+          active.chunks.push(bytes);
+          active.totalBytes += bytes.length;
+          const nextTail = concatTail(
+            active.tailBytes,
+            active.tailStartByte,
+            bytes,
+            active.totalBytes,
+          );
+          active.tailStartByte = nextTail.tailStartByte;
+          active.tailBytes = nextTail.tailBytes;
+          this.displayController.push(input.turnId, text);
+        };
+
+        const pushThoughtText = (text: string): void => {
+          if (text.length === 0) return;
+          const bytes = new Uint8Array(Buffer.from(text, 'utf8'));
+          active.thoughtChunks.push(bytes);
+          active.thoughtTotalBytes += bytes.length;
+          const nextThoughtTail = concatTail(
+            active.thoughtTailBytes,
+            active.thoughtTailStartByte,
+            bytes,
+            active.thoughtTotalBytes,
+          );
+          active.thoughtTailStartByte = nextThoughtTail.tailStartByte;
+          active.thoughtTailBytes = nextThoughtTail.tailBytes;
+          this.displayController.push(`${input.turnId}:thought`, text);
+        };
+
+        const genUiBlockAccum = new Map<
+          string,
+          { sourceTier: UiCapabilityTier; patches: JsonPatchOp[] }
+        >();
+        let genUiPersistSeq = 0;
+
+        const enqueueGenUiPatch = (patch: UiSpecPatch): void => {
+          this.genUiCoordinator.registerKnownBlock(input.threadId, input.turnId, patch.blockId);
+          let accum = genUiBlockAccum.get(patch.blockId);
+          if (!accum) {
+            accum = { sourceTier: patch.sourceTier, patches: [] };
+            genUiBlockAccum.set(patch.blockId, accum);
+          }
+          accum.patches.push(...patch.patches);
+          if (patch.isComplete) {
+            const seq = ++genUiPersistSeq;
+            const persistOp = this.worker
+              .acpOp('appendAcpEvent', {
+                principalId: this.principalId,
+                threadId: input.threadId,
+                turnId: input.turnId,
+                presetId: input.presetId,
+                kind: 'ui.spec_patch',
+                idempotencyKey: `genui-p-${input.turnId.slice(0, 8)}-${seq}`,
+                eventId: `ev-genui-p-${input.turnId.slice(0, 8)}-${seq}`,
+                payload: {
+                  blockId: patch.blockId,
+                  sourceTier: accum.sourceTier,
+                  patches: [...accum.patches],
+                  isComplete: true,
+                },
+              })
+              .catch(() => undefined);
+            pendingGenUiPersists.push(persistOp);
+          }
+          const frame: Message = {
+            v: PROTOCOL_VERSION,
+            id: `genui-${++this.genUiFrameSeq}`,
+            type: 'ui_spec_patch',
+            payload: {
+              threadId: input.threadId,
+              turnId: input.turnId,
+              blockId: patch.blockId,
+              sourceTier: patch.sourceTier,
+              patches: patch.patches,
+              isComplete: patch.isComplete,
+            },
+          };
+          pendingGenUiFrames.push(frame);
+          if (patch.isComplete && patch.sourceTier === 'guided-tools') {
+            flushGenUiFrames();
+          }
+        };
+        // MCP `genui.bridge.call` and ACP elicitations emit through the same 16 ms batch.
+        genUiSink.emit = enqueueGenUiPatch;
+
+        const streamTransformer =
+          genUiBundle.effectiveTier !== 'markdown-only'
+            ? new GenerativeUiStreamTransformer({
+                turnId: input.turnId,
+                sourceTier: genUiBundle.effectiveTier,
+                onProse: pushProseText,
+                onPatch: enqueueGenUiPatch,
+              })
+            : undefined;
+
+        const thinkSplitter = new ThinkTagSplitter({
+          onThought: pushThoughtText,
+          onProse: (text) => {
+            if (streamTransformer) {
+              streamTransformer.push(text);
+            } else {
+              pushProseText(text);
+            }
+          },
+        });
+
+        const toolBridge =
+          genUiBundle.tools.length > 0
+            ? new GenUiToolBridge({
+                coordinator: this.genUiCoordinator,
+                onPatch: enqueueGenUiPatch,
+              })
+            : undefined;
+
+        const turnSemanticTools = this.recallHistoryRegistry.getToolSchemasForThread(
+          input.threadId,
+          genUiBundle.tools.length > 0 && toolBridge ? staticPrefix.tools : [],
+        );
+        for await (const ev of adapter.start(
+          { turnId: input.turnId, prompt: input.prompt, seed: seedFromUuid(input.turnId) },
+          {
+            mode: snapshot.mode,
+            instructions: staticPrefix.instructions,
+            context,
+            handoffPrefix,
+            ...(effectiveMcpServers ? { mcpServers: effectiveMcpServers } : {}),
+            ...(turnSemanticTools.length > 0
+              ? {
+                  genUiTools: turnSemanticTools,
+                  executeSemanticTool: async ({ callId, toolName, rawArguments, signal }) => {
+                    // `tool.call` hooks: may rewrite arguments or block (with an answer stand-in).
+                    let parsedArgs: Record<string, unknown> = {};
+                    try {
+                      const parsed: unknown = JSON.parse(rawArguments || '{}');
+                      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                        parsedArgs = parsed as Record<string, unknown>;
+                      }
+                    } catch {
+                      // Malformed arguments are left for the bridge to reject.
+                    }
+                    const hooked = await this.applyToolCallHooks({
+                      callId,
+                      name: toolName,
+                      arguments: parsedArgs,
+                    });
+                    if (hooked.blocked) {
+                      return {
+                        error: 'blocked_by_extension',
+                        reason: hooked.reason,
+                        ...(hooked.answer !== undefined ? { answer: hooked.answer } : {}),
+                      };
+                    }
+                    const effectiveArgs = hooked.rewritten ? hooked.arguments : parsedArgs;
+                    if (toolName === RECALL_THREAD_HISTORY_TOOL_NAME) {
+                      const query =
+                        typeof effectiveArgs.query === 'string' ? effectiveArgs.query : undefined;
+                      const eventId =
+                        typeof effectiveArgs.eventId === 'number' &&
+                        Number.isSafeInteger(effectiveArgs.eventId)
+                          ? effectiveArgs.eventId
+                          : undefined;
+                      const recalled = await this.worker.contextOp<RecallThreadHistoryResult>(
+                        'recallThreadHistory',
+                        {
+                          threadId: input.threadId,
+                          ...(query !== undefined ? { query } : {}),
+                          ...(eventId !== undefined ? { eventId } : {}),
+                        },
+                      );
+                      return {
+                        ok: recalled.ok,
+                        content: recalled.content,
+                        tokens: recalled.tokens,
+                        truncated: recalled.truncated,
+                        hitCount: recalled.hits.length,
+                      };
+                    }
+                    if (!toolBridge) {
+                      return { error: 'tool_unavailable' };
+                    }
+                    return toolBridge.executeToolCall({
+                      threadId: input.threadId,
+                      turnId: input.turnId,
+                      callId,
+                      toolName,
+                      rawArguments: hooked.rewritten
+                        ? JSON.stringify(hooked.arguments)
+                        : rawArguments,
+                      signal,
+                    });
+                  },
+                }
+              : {}),
+            isCrossProviderSwitch: Boolean(input.pendingHandoff),
+            drainSteerNotes: () => {
+              if (!this.turnQueue.hasSteerNotes(input.threadId)) return null;
+              const notes = this.turnQueue.drainSteerNotes(input.threadId);
+              return this.turnQueue.formatSteerBoundaryInjection(notes) || null;
+            },
+          },
+        )) {
+          if (ev.kind === 'text' && ev.text.length > 0) {
+            thinkSplitter.push(ev.text);
+          } else if (ev.kind === 'thought' && ev.text.length > 0) {
+            pushThoughtText(ev.text);
+          } else if (ev.kind === 'tool_call') {
+            void this.astLedger.recordToolEvent({
+              threadId: input.threadId,
+              title: ev.title,
+              paths: ev.paths,
+              worktreeRoot: input.worktreeRoot ?? this.defaultWorktreeRoot,
+            });
+            const idKey = `tc:${input.turnId.slice(0, 16)}:${ev.toolCallId.slice(0, 24)}:${ev.ordinal}`;
+            await this.worker.acpOp('appendAcpEvent', {
+              principalId: this.principalId,
+              threadId: input.threadId,
+              turnId: input.turnId,
+              presetId: input.presetId,
+              kind: 'tool.call',
+              eventId: `ev-${idKey}`,
+              idempotencyKey: idKey,
+              payload: {
+                sessionId: ev.sessionId,
+                toolCallId: ev.toolCallId,
+                ordinal: ev.ordinal,
+                title: ev.title,
+                toolKind: ev.toolKind,
+                status: ev.status,
+                ...(ev.paths?.length ? { paths: ev.paths } : {}),
+                ...(ev.urls?.length ? { urls: ev.urls } : {}),
+                ...(ev.query ? { query: ev.query } : {}),
+                ...(ev.command ? { command: ev.command } : {}),
+                ...(ev.description ? { description: ev.description } : {}),
+              },
+            });
+          } else if (ev.kind === 'tool_call_update') {
+            void this.astLedger.recordToolEvent({
+              threadId: input.threadId,
+              summary: ev.summary,
+              paths: ev.paths,
+              worktreeRoot: input.worktreeRoot ?? this.defaultWorktreeRoot,
+            });
+            const idKey = `tu:${input.turnId.slice(0, 16)}:${ev.toolCallId.slice(0, 24)}:${ev.ordinal}`;
+            const outputFields = ev.output ? toolOutputFields(this.blobStore, ev.output) : {};
+            await this.worker.acpOp('appendAcpEvent', {
+              principalId: this.principalId,
+              threadId: input.threadId,
+              turnId: input.turnId,
+              presetId: input.presetId,
+              kind: 'tool.update',
+              eventId: `ev-${idKey}`,
+              idempotencyKey: idKey,
+              payload: {
+                sessionId: ev.sessionId,
+                toolCallId: ev.toolCallId,
+                ordinal: ev.ordinal,
+                status: ev.status,
+                ...(ev.title ? { title: ev.title } : {}),
+                ...(ev.summary ? { summary: ev.summary } : {}),
+                ...outputFields,
+                ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
+                ...(ev.paths?.length ? { paths: ev.paths } : {}),
+                ...(ev.urls?.length ? { urls: ev.urls } : {}),
+                ...(ev.query ? { query: ev.query } : {}),
+                ...(ev.command ? { command: ev.command } : {}),
+                ...(ev.description ? { description: ev.description } : {}),
+              },
+            });
+            if (ev.status === 'completed' && this.turnQueue.hasSteerNotes(input.threadId)) {
+              const steerNotes = this.turnQueue.drainSteerNotes(input.threadId);
+              const steerText = this.turnQueue.formatSteerBoundaryInjection(steerNotes);
+              if (steerText) {
+                const steerKey = `steer:${input.turnId.slice(0, 16)}:${ev.toolCallId.slice(0, 24)}:${ev.ordinal}`;
+                await this.worker.acpOp('appendAcpEvent', {
+                  principalId: this.principalId,
+                  threadId: input.threadId,
+                  turnId: input.turnId,
+                  presetId: input.presetId,
+                  kind: 'thought.delta',
+                  eventId: `ev-${steerKey}`,
+                  idempotencyKey: steerKey,
+                  payload: { sessionId: ev.sessionId, text: `\n${steerText}\n` },
+                });
+              }
+            }
+          } else if (ev.kind === 'plan') {
+            const idKey = `pl:${input.turnId.slice(0, 24)}:${ev.ordinal}`;
+            await this.worker.acpOp('appendAcpEvent', {
+              principalId: this.principalId,
+              threadId: input.threadId,
+              turnId: input.turnId,
+              presetId: input.presetId,
+              kind: 'plan.update',
+              eventId: `ev-${idKey}`,
+              idempotencyKey: idKey,
+              payload: {
+                sessionId: ev.sessionId,
+                ordinal: ev.ordinal,
+                entries: ev.entries,
+              },
+            });
+          } else if (ev.kind === 'approval_requested') {
+            const idKey = `aprq:${ev.requestId.slice(0, 48)}`;
+            await this.worker.acpOp('appendAcpEvent', {
+              principalId: this.principalId,
+              threadId: input.threadId,
+              turnId: input.turnId,
+              presetId: input.presetId,
+              kind: 'approval.requested',
+              eventId: `ev-${idKey}`,
+              idempotencyKey: idKey,
+              payload: {
+                requestId: ev.requestId,
+                sessionId: ev.sessionId,
+                toolCallId: ev.toolCallId,
+                toolKey: ev.toolKey,
+                title: ev.title,
+                toolKind: ev.toolKind,
+              },
+            });
+          } else if (ev.kind === 'approval_resolved') {
+            const idKey = `aprs:${ev.requestId.slice(0, 48)}`;
+            await this.worker.acpOp('appendAcpEvent', {
+              principalId: this.principalId,
+              threadId: input.threadId,
+              turnId: input.turnId,
+              presetId: input.presetId,
+              kind: 'approval.resolved',
+              eventId: `ev-${idKey}`,
+              idempotencyKey: idKey,
+              payload: {
+                requestId: ev.requestId,
+                decision: ev.decision,
+                reason: ev.reason,
+              },
+            });
+          } else if (ev.kind === 'unknown_update') {
+            const idKey = `unk:${input.turnId.slice(0, 24)}:${ev.ordinal}`;
+            await this.worker.acpOp('appendAcpEvent', {
+              principalId: this.principalId,
+              threadId: input.threadId,
+              turnId: input.turnId,
+              presetId: input.presetId,
+              kind: 'acp.unknown',
+              eventId: `ev-${idKey}`,
+              idempotencyKey: idKey,
+              payload: {
+                sessionId: ev.sessionId,
+                ordinal: ev.ordinal,
+                variant: ev.variant,
+              },
+            });
+          }
+        }
+
+        thinkSplitter.flush();
+        streamTransformer?.flush();
+        flushGenUiFrames();
+        const settled = await adapter.settle();
+        usage =
+          settled.usage.provenance === 'unavailable'
+            ? null
+            : {
+                inputCount: settled.usage.inputTokens,
+                outputCount: settled.usage.outputTokens,
+              };
+        if (settled.usage.provenance === 'reported') {
+          usageReported = true;
+          this.handoffCompiler.reconcileUsageEvent({
+            threadId: input.threadId,
+            endpoint: {
+              route: input.route,
+              harnessId: input.harnessId,
+              modelId: controls?.modelId ?? null,
+              providerId: endpoint?.providerId ?? controls?.providerId ?? null,
+            },
+            cacheReadTokens: settled.usage.cacheReadTokens ?? 0,
+            cacheWriteTokens: settled.usage.cacheWriteTokens ?? 0,
+            inputTokens: settled.usage.inputTokens,
+          });
+          await this.worker
+            .contextOp('reconcileTurnTokenUsage', {
+              turnId: input.turnId,
+              threadId: input.threadId,
+              inputTokens: settled.usage.inputTokens,
+              outputTokens: settled.usage.outputTokens,
+              cacheReadTokens: settled.usage.cacheReadTokens ?? 0,
+              cacheWriteTokens: settled.usage.cacheWriteTokens ?? 0,
+              providerFamily: targetFamily,
+            })
+            .catch(() => undefined);
+        }
+        if (active.stopRequested || settled.outcome === 'stopped') {
+          endStatus = 'stopped';
+          endReason = 'requested';
+          needsReview = false;
+        } else {
+          endStatus = 'completed';
+          endReason = 'completed';
+          needsReview = false;
+        }
+      } catch (err) {
+        hadAcpFailure = true;
+        endStatus = 'stopped';
+        if (err instanceof AcpAuthRequiredError) {
+          endReason = 'interrupted';
+          needsReview = true;
+          const classified = classifyTurnError(err);
+          endErrorCode = classified.errorCode;
+          endErrorMessage = classified.errorMessage;
+        } else {
+          endReason = active.stopRequested ? 'requested' : 'adapter_failed';
+          needsReview = !active.stopRequested;
+          if (!active.stopRequested) {
+            const classified = classifyTurnError(err);
+            endErrorCode = classified.errorCode;
+            endErrorMessage = classified.errorMessage;
+          }
+        }
+      } finally {
+        const duckSessionId = (adapter as { sessionId?: unknown }).sessionId;
+        const recordedSessionId =
+          typeof duckSessionId === 'string' && duckSessionId.length > 0 ? duckSessionId : undefined;
+        if (input.route === 'acp' && !hadAcpFailure && recordedSessionId) {
+          this.recordLastAcpSession(
+            input.threadId,
+            {
+              route: 'acp',
+              harnessId: input.launch?.manifest.harnessId ?? input.harnessId,
+              providerId: controls?.providerId ?? null,
+            },
+            recordedSessionId,
+          );
+        }
+        if (adapter instanceof AcpAdapter) {
+          if (!hadAcpFailure && adapter.sessionId && acpSessionKey) {
+            if (this.acpSessionIds.size >= 128 && !this.acpSessionIds.has(acpSessionKey)) {
+              const oldestKey = this.acpSessionIds.keys().next().value;
+              if (oldestKey !== undefined) {
+                this.acpSessionIds.delete(oldestKey);
+              }
+            }
+            this.acpSessionIds.delete(acpSessionKey);
+            this.acpSessionIds.set(acpSessionKey, adapter.sessionId);
+          }
+          void adapter.dispose().catch(() => undefined);
+        }
+        if (active.flushTimer) clearInterval(active.flushTimer);
+        if (active.displayTimer) clearInterval(active.displayTimer);
+        // Session end: no more cards; pending GenUI MCP calls / elicitations resolve cancelled.
+        genUiSink.emit = undefined;
+        turnAbort.abort();
+        if (subagentBridgeToken) {
+          this.subagentBridgeSessions.delete(subagentBridgeToken);
+          await this.subagentOrchestrator
+            .abortRunsForTurn(input.threadId, input.turnId)
+            .catch(() => undefined);
+        }
+        this.genUiCoordinator.abortTurn(input.threadId, input.turnId);
+        flushGenUiFrames();
+        active.approvals?.cancelAllPending(active.stopRequested ? 'stop' : 'shutdown');
+        this.displayController.tick(Date.now() + 32);
+        this.displayController.reset(input.turnId);
+        this.displayController.reset(`${input.turnId}:thought`);
+
+        await queueFlush().catch(() => undefined);
+        if (pendingGenUiPersists.length > 0) {
+          await Promise.allSettled(pendingGenUiPersists);
+        }
+        const fullText = Buffer.concat(active.chunks, active.totalBytes).toString('utf8');
+        if (fullText.trim().length > 0) {
+          await this.worker
+            .threadOp('upsertSearchDoc', {
+              sourceId: `a:${input.turnId.slice(0, 36)}`,
+              kind: 'turn',
+              threadId: input.threadId,
+              title: `${input.presetId === 'reviewer' ? 'Reviewer' : 'Builder'} (${controls?.modelId ?? modelForRoute(input.route, input.harnessId)})`,
+              body: fullText,
+            })
+            .catch(() => undefined);
+          const parsedChecklist = parseChecklistItemsFromText(fullText);
+          if (parsedChecklist.length > 0) {
+            await this.worker
+              .threadOp('seedChecklistItems', {
+                principalId: this.principalId,
+                threadId: input.threadId,
+                turnId: input.turnId,
+                items: parsedChecklist,
+              })
+              .catch(() => undefined);
+          }
+        }
+        await this.worker
+          .turn<Receipt>('finishTurn', {
+            principalId: this.principalId,
+            threadId: input.threadId,
+            turnId: input.turnId,
+            commandId: `finish:${input.turnId}`,
+            status: endStatus,
+            needsReview,
+            reason: endReason,
+            usage,
+            ...(endErrorCode ? { errorCode: endErrorCode } : {}),
+            ...(endErrorMessage ? { errorMessage: endErrorMessage } : {}),
+          })
+          .then((r) => {
+            active.committedSeq = r.lastSeq;
+          })
+          .catch(() => undefined);
+
+        // Consume the pending handoff packet only after the post-switch turn starts/finishes cleanly;
+        // a failed launch leaves the packet pending so the next launch can resume (R12).
+        if (input.pendingHandoff && !hadAcpFailure && endStatus === 'completed') {
+          await this.worker
+            .acpOp('markHandoffConsumed', {
+              packetId: input.pendingHandoff.packetId,
+              turnId: input.turnId,
+            })
+            .catch(() => undefined);
+        }
+
+        if (endStatus === 'completed') {
+          if (prefixFingerprint) {
+            this.lastStaticPrefixes.delete(input.threadId);
+            this.lastStaticPrefixes.set(input.threadId, prefixFingerprint);
+            if (this.lastStaticPrefixes.size > 256) {
+              const oldest = this.lastStaticPrefixes.keys().next().value;
+              if (oldest) this.lastStaticPrefixes.delete(oldest);
+            }
+          }
+          if (contextMeasurement && usage && usageReported && usage.inputCount > 0) {
+            contextMeasurement = {
+              ...contextMeasurement,
+              contextTokens: Math.max(contextMeasurement.contextTokens, usage.inputCount),
+            };
+          }
+          void this.compactor
+            .maybeCompact(input.threadId, contextMeasurement)
+            .catch(() => undefined);
+        }
+
+        active.finished = true;
+        this.activeTurns.delete(input.threadId);
+        this.notifyLifecycle((l) =>
+          l.onTurnFinished?.(input.threadId, input.turnId, endStatus, endReason),
+        );
+        if (active.stopRequested) {
+          // An explicit stop cancels everything the user buffered behind this turn.
+          this.turnQueue.clear(input.threadId);
+        } else {
+          // Steer notes that never reached a tool boundary belong to *this* turn: turn them into
+          // front-of-queue follow-ups instead of letting them leak into a later, unrelated turn.
+          this.turnQueue.requeueSteerNotes(input.threadId);
+          // Queued means "send when idle": a failed turn does not cancel the user's follow-ups.
+          this.dispatchNextQueuedTurn(input.threadId);
+        }
+      }
+    })();
+  }
+}
