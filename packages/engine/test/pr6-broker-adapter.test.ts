@@ -177,7 +177,7 @@ describe('AcpAdapter approved-permission lifecycle (PR #6 finding 2)', () => {
       onApprovedPermissionCancelled: (call) => {
         order.push(`cancelled:${call.callId}`);
       },
-      onApprovedPermissionReleased: async (call) => {
+      onApprovedPermissionReleased: (call) => {
         order.push(`released:${call.callId}`);
         throw new Error('release failure must be swallowed');
       },
