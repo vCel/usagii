@@ -12,7 +12,7 @@ use std::fmt;
 pub const PROTOCOL_VERSION: i64 = 1;
 
 /// Every v1 message type; must equal `MESSAGE_TYPES` in `packages/shared/src/protocol.ts`.
-pub const MESSAGE_TYPES: [&str; 236] = [
+pub const MESSAGE_TYPES: [&str; 238] = [
     "hello",
     "hello.ack",
     "engine.status.get",
@@ -222,6 +222,8 @@ pub const MESSAGE_TYPES: [&str; 236] = [
     "ui_action_result",
     "turn.rewind",
     "turn.rewind.result",
+    "turn.rewind.symbol",
+    "turn.rewind.symbol.result",
     "queue.list",
     "queue.cancel",
     "queue.promote",
@@ -733,6 +735,22 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
             require_uuid(obj, "turnId")?;
             if let Some(scope) = obj.get("scope") {
                 if !matches!(scope.as_str(), Some("code" | "conversation" | "both")) {
+                    return Err(durable_rejected());
+                }
+            }
+            Ok(())
+        }
+        "turn.rewind.symbol" => {
+            require_only(obj, &["threadId", "turnId", "filePath", "symbolName", "kind"])?;
+            require_uuid(obj, "threadId")?;
+            require_uuid(obj, "turnId")?;
+            if !bounded_text(obj.get("filePath"), 1, 1024)
+                || !bounded_text(obj.get("symbolName"), 1, 256)
+            {
+                return Err(durable_rejected());
+            }
+            if let Some(kind) = obj.get("kind") {
+                if !bounded_text(Some(kind), 1, 64) {
                     return Err(durable_rejected());
                 }
             }
@@ -1806,6 +1824,7 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
         | "ui_spec_patch"
         | "ui_action_result"
         | "turn.rewind.result"
+        | "turn.rewind.symbol.result"
         | "checkpoint.list.result"
         | "queue.items"
         | "queue.updated"
@@ -3327,7 +3346,7 @@ mod tests {
         // Wire parity is unchanged: the type remains known at the envelope level, and the
         // engine's reply stays accepted.
         assert!(MESSAGE_TYPES.contains(&"subagent.spawn"));
-        assert_eq!(MESSAGE_TYPES.len(), 236);
+        assert_eq!(MESSAGE_TYPES.len(), 238);
         accepts("subagent.spawn.result", r#"{}"#);
         assert!(!is_webview_forbidden_request("subagent.spawn.result"));
         for kind in WEBVIEW_FORBIDDEN_REQUEST_TYPES {

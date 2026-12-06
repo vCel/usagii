@@ -449,6 +449,9 @@ body,
   --color-status-info-bg: var(--ura-status-info-bg);
   --color-status-info-fg: var(--ura-status-info-fg);
   --color-status-info-border: var(--ura-status-info-border);
+  --color-diff-add-bg: var(--ura-diff-add-bg);
+  --color-diff-add-fg: var(--ura-diff-add-fg);
+  --color-diff-remove-bg: var(--ura-diff-remove-bg);
   --color-safety-warning-bg: var(--ura-safety-warning-bg);
   --color-safety-warning-fg: var(--ura-safety-warning-fg);
   --color-safety-warning-border: var(--ura-safety-warning-border);
@@ -11653,4 +11656,294 @@ span.ura-thinking-detail {
 .ura-prop-identity .ura-prop-row-label {
   font-size: var(--ura-type-heading);
   font-weight: var(--ura-heading-weight);
+}
+
+/* ============================================================
+   StickyActionBar compact variant, Timeline Checkpoint Badge &
+   Diff Walkthrough Pane (Issue #4)
+   ============================================================ */
+
+.ura-sticky-action-compact {
+  width: fit-content;
+  max-width: 100%;
+  gap: var(--ura-space-4);
+  padding: var(--ura-space-1_5) var(--ura-space-2) var(--ura-space-1_5) var(--ura-space-3_5);
+}
+
+.ura-kbd-on-accent {
+  font-family: var(--ura-font-code);
+  font-size: var(--ura-chat-detail-size);
+  font-weight: var(--ura-label-weight);
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ura-accent-on-solid) 14%, transparent);
+  color: var(--ura-accent-on-solid);
+  opacity: 0.85;
+}
+
+.ura-checkpoint-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 var(--ura-space-2);
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-element-fill-rest);
+  color: var(--ura-fg-muted);
+  font-family: var(--ura-font-ui);
+  font-size: var(--ura-chat-meta-size);
+  font-weight: var(--ura-label-weight);
+}
+
+.ura-checkpoint-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-accent-solid);
+  flex: none;
+}
+
+.ura-diff-walkthrough {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--ura-bg-canvas);
+}
+
+.ura-diff-walkthrough-header {
+  padding: var(--ura-space-2_5) var(--ura-space-4);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ura-space-3);
+  border-bottom: var(--ura-hairline) solid var(--ura-border-subtle);
+  background: var(--ura-bg-canvas);
+  flex: none;
+}
+
+.ura-diff-walkthrough-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--ura-space-2_5);
+  min-width: 0;
+}
+
+.ura-diff-walkthrough-title {
+  font-size: var(--ura-type-body);
+  font-weight: 600;
+  color: var(--ura-fg-primary);
+  white-space: nowrap;
+}
+
+.ura-diff-walkthrough-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ura-space-2);
+  font-size: var(--ura-type-caption);
+  color: var(--ura-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ura-diff-stat-add {
+  font-family: var(--ura-font-code);
+  font-size: var(--ura-type-caption);
+  font-weight: var(--ura-label-weight);
+  color: var(--ura-diff-add-fg);
+}
+
+.ura-diff-stat-del {
+  font-family: var(--ura-font-code);
+  font-size: var(--ura-type-caption);
+  font-weight: var(--ura-label-weight);
+  color: var(--ura-safety-error-fg);
+}
+
+.ura-diff-walkthrough-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ura-space-2);
+  flex: none;
+}
+
+.ura-diff-symbol-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.ura-diff-symbol-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 240px;
+}
+
+.ura-diff-symbol-popover-title {
+  padding: var(--ura-space-1_5) var(--ura-space-2);
+  font-size: var(--ura-type-caption);
+  font-weight: 600;
+  color: var(--ura-fg-muted);
+}
+
+.ura-diff-symbol-row {
+  width: 100%;
+  justify-content: space-between;
+  border-radius: 8px;
+}
+
+.ura-diff-symbol-name {
+  font-family: var(--ura-font-code);
+  font-size: var(--ura-type-caption);
+  color: var(--ura-fg-primary);
+}
+
+.ura-diff-symbol-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ura-space-1_5);
+  font-family: var(--ura-font-code);
+  font-size: var(--ura-chat-detail-size);
+  color: var(--ura-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ura-diff-symbol-kind {
+  font-family: var(--ura-font-ui);
+  padding: 1px 6px;
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-element-fill-rest);
+  color: var(--ura-fg-secondary);
+}
+
+.ura-diff-walkthrough-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: var(--ura-space-3_5) var(--ura-space-4) var(--ura-space-5);
+}
+
+.ura-diff-walkthrough-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ura-space-3_5);
+}
+
+.ura-diff-walkthrough-empty {
+  padding: var(--ura-space-8) var(--ura-space-4);
+  text-align: center;
+  color: var(--ura-fg-muted);
+  font-size: var(--ura-type-body);
+}
+
+.ura-diff-file-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--ura-space-2);
+  min-width: 0;
+}
+
+.ura-diff-file-path {
+  font-family: var(--ura-font-code);
+  font-size: var(--ura-type-caption);
+  font-weight: 600;
+  color: var(--ura-fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ura-diff-file-dir {
+  color: var(--ura-fg-muted);
+  font-weight: 400;
+}
+
+.ura-diff-file-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ura-space-2);
+  flex: none;
+}
+
+.ura-diff-hunk-strip {
+  display: flex;
+  flex-direction: column;
+}
+
+.ura-diff-hunk-header {
+  font-family: var(--ura-font-code);
+  font-size: var(--ura-chat-meta-size);
+  color: var(--ura-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ura-diff-pierre-host {
+  --diffs-font-family: var(--ura-font-code);
+  --diffs-header-font-family: var(--ura-font-ui);
+  --diffs-bg: var(--ura-bg-canvas);
+  --diffs-fg: var(--ura-fg-primary);
+  --diffs-fg-number: var(--ura-fg-muted);
+  --diffs-addition-color-override: var(--ura-diff-add-fg);
+  --diffs-deletion-color-override: var(--ura-safety-error-fg);
+  --diffs-bg-addition-override: var(--ura-diff-add-bg);
+  --diffs-bg-deletion-override: var(--ura-diff-remove-bg);
+  overflow-x: auto;
+}
+
+.ura-diff-draft-wrap {
+  padding: var(--ura-space-2_5) var(--ura-space-3_5);
+  border-top: var(--ura-hairline) solid var(--ura-border-subtle);
+  background: var(--ura-bg-canvas);
+}
+
+.ura-diff-note-surface {
+  max-width: 560px;
+  background: var(--ura-bg-elevated);
+  border: var(--ura-hairline) solid var(--ura-border-subtle);
+  border-radius: var(--ura-radius-field);
+  padding: var(--ura-space-2_5) var(--ura-space-3);
+  font-family: var(--ura-font-ui);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ura-space-2);
+  margin: var(--ura-space-1_5) var(--ura-space-3);
+}
+
+.ura-diff-note-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ura-space-2);
+}
+
+.ura-diff-note-meta {
+  font-size: var(--ura-chat-meta-size);
+  font-weight: 600;
+  color: var(--ura-fg-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ura-diff-note-remove {
+  font-size: var(--ura-chat-meta-size);
+  color: var(--ura-fg-muted);
+  cursor: pointer;
+  padding: 2px var(--ura-space-2);
+  border-radius: var(--ura-radius-pill);
+}
+
+.ura-diff-note-remove:hover {
+  background: var(--ura-safety-error-bg);
+  color: var(--ura-safety-error-fg);
+}
+
+.ura-diff-note-body {
+  font-size: var(--ura-type-code);
+  line-height: 1.5;
+  color: var(--ura-fg-primary);
+}
+
+.ura-diff-draft-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--ura-space-1_5);
 }

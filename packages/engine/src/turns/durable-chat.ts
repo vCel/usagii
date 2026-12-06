@@ -805,6 +805,7 @@ export type DurableInboundMessage = Extract<
       | 'approval.list'
       | 'approval.respond'
       | 'turn.rewind'
+      | 'turn.rewind.symbol'
       | 'queue.list'
       | 'queue.cancel'
       | 'queue.promote'
@@ -855,6 +856,7 @@ export const DURABLE_INBOUND_TYPES = new Set<string>([
   'approval.respond',
   'ui_interaction_submit',
   'turn.rewind',
+  'turn.rewind.symbol',
   'queue.list',
   'queue.cancel',
   'queue.promote',
@@ -3314,6 +3316,41 @@ export class DurableChatService implements ContextChatDelegate {
             scope: 'code',
             turnsIncluded: result.turnsIncluded,
           },
+        };
+      }
+
+      case 'turn.rewind.symbol': {
+        const { threadId, turnId, filePath, symbolName, kind } = msg.payload;
+        const result = await this.rewindThreadSymbol({
+          threadId,
+          turnId,
+          filePath,
+          symbolName,
+          ...(kind ? { kind } : {}),
+        });
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'turn.rewind.symbol.result',
+          payload: result.reverted
+            ? {
+                threadId,
+                turnId,
+                filePath: result.filePath,
+                symbolName: result.symbolName,
+                reverted: true,
+                startLine: result.startLine,
+                endLine: result.endLine,
+                unchanged: result.unchanged,
+              }
+            : {
+                threadId,
+                turnId,
+                filePath,
+                symbolName,
+                reverted: false,
+                reason: result.reason,
+              },
         };
       }
 

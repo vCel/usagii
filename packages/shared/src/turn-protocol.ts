@@ -687,6 +687,43 @@ const turnRewindResult = durableEnvelope(
   }),
 );
 
+const symbolRewindFailureSchema = z.enum([
+  'no_checkpoint',
+  'invalid_path',
+  'file_missing',
+  'file_changed',
+  'unsupported_span',
+  'symbol_not_in_checkpoint',
+  'symbol_not_found',
+  'symbol_ambiguous',
+]);
+
+const turnRewindSymbol = durableEnvelope(
+  'turn.rewind.symbol',
+  z.strictObject({
+    threadId,
+    turnId,
+    filePath: relativeWorktreePath,
+    symbolName: utf8Bytes(1, 256).refine(nonWhitespace, REFINE_MSG),
+    kind: utf8Bytes(1, 64).refine(nonWhitespace, REFINE_MSG).optional(),
+  }),
+);
+
+const turnRewindSymbolResult = durableEnvelope(
+  'turn.rewind.symbol.result',
+  z.strictObject({
+    threadId,
+    turnId,
+    filePath: relativeWorktreePath,
+    symbolName: utf8Bytes(1, 256).refine(nonWhitespace, REFINE_MSG),
+    reverted: z.boolean(),
+    startLine: safeNonnegative.optional(),
+    endLine: safeNonnegative.optional(),
+    unchanged: z.boolean().optional(),
+    reason: symbolRewindFailureSchema.optional(),
+  }),
+);
+
 const queueList = durableEnvelope('queue.list', z.strictObject({ threadId }));
 
 const queueCancel = durableEnvelope(
@@ -1063,6 +1100,8 @@ export const DURABLE_MESSAGE_TYPES = [
   'ui_action_result',
   'turn.rewind',
   'turn.rewind.result',
+  'turn.rewind.symbol',
+  'turn.rewind.symbol.result',
   'queue.list',
   'queue.cancel',
   'queue.promote',
@@ -1170,6 +1209,8 @@ export const durableMessageSchema = z.discriminatedUnion('type', [
   uiActionResult,
   turnRewind,
   turnRewindResult,
+  turnRewindSymbol,
+  turnRewindSymbolResult,
   queueList,
   queueCancel,
   queuePromote,

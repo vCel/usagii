@@ -13,6 +13,7 @@ export type RightPaneKind =
   | 'terminal'
   | 'side-chat'
   | 'file-explorer'
+  | 'diff'
   | 'git'
   | 'git-history'
   | 'context-inspector'
