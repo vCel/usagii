@@ -44,8 +44,9 @@ import {
   mapElicitationToCard,
   normalizeElicitationSchema,
 } from '../src/genui/elicitation-mapper';
+import { GenUiInteractionCoordinator } from '../src/genui/interaction-coordinator';
 import { buildGenUiMcpTools, GENUI_SEMANTIC_TOOLS } from '../src/genui/semantic-tool-schemas';
-import { resolveTurnGenUiRouting } from '../src/genui/tool-bridge';
+import { GenUiToolBridge, resolveTurnGenUiRouting } from '../src/genui/tool-bridge';
 import {
   type BridgeToolName,
   buildSpawnBridgeMcpEntry,
@@ -1294,6 +1295,35 @@ describe('usagii-subagents MCP bridge: GenUI tools', () => {
       [SUBAGENT_BRIDGE_PIPE_ENV]: 'p',
       [SUBAGENT_BRIDGE_TOKEN_ENV]: 't',
     });
+  });
+});
+
+describe('GenUiToolBridge: already-aborted signal', () => {
+  test('emits no patch and returns { aborted: true } for Choice, Form and Diagram', async () => {
+    const patches: unknown[] = [];
+    const bridge = new GenUiToolBridge({
+      coordinator: new GenUiInteractionCoordinator(),
+      onPatch: (patch) => patches.push(patch),
+    });
+    const controller = new AbortController();
+    controller.abort();
+    const calls = [
+      ['ask_user_choice', '{"q":"Pick","opts":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}'],
+      ['request_user_form', '{"title":"T","fields":[{"name":"n","label":"N","type":"text"}]}'],
+      ['render_diagram', '{"kind":"flowchart","code":"A-->B"}'],
+    ] as const;
+    for (const [toolName, rawArguments] of calls) {
+      const result = await bridge.executeToolCall({
+        threadId: randomUUID(),
+        turnId: randomUUID(),
+        callId: `call-${toolName}`,
+        toolName,
+        rawArguments,
+        signal: controller.signal,
+      });
+      expect(result).toEqual({ aborted: true });
+    }
+    expect(patches).toHaveLength(0);
   });
 });
 

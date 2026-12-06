@@ -28,7 +28,7 @@ describe('Slice 1: HarnessRegistry & Fail-Closed Route Boundary (R2–R4)', () =
   test('refuses uncertified built-ins and custom binaries, keeping them listed', () => {
     const registry = new HarnessRegistry();
     const listedIds = registry.list().map((h) => h.harnessId);
-    expect(listedIds).toHaveLength(16);
+    expect(listedIds).toHaveLength(29);
     expect(listedIds.slice(0, 2)).toEqual(['gemini-cli', 'opencode']);
 
     for (const id of ['gemini-cli', 'opencode']) {

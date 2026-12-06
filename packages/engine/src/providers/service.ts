@@ -102,6 +102,19 @@ const ADAPTER_MODE_BY_HARNESS: Readonly<Record<string, HarnessRosterEntry['adapt
   'qwen-code': 'acp',
   goose: 'structured_cli',
   aider: 'pty',
+  'codebuddy-code': 'acp',
+  'factory-droid': 'acp',
+  'mistral-vibe': 'acp',
+  kilo: 'acp',
+  cline: 'acp',
+  'kiro-cli': 'acp',
+  amp: 'acp',
+  qoder: 'acp',
+  devin: 'acp',
+  auggie: 'acp',
+  junie: 'acp',
+  blackbox: 'acp',
+  'deepseek-harness': 'acp',
 };
 
 export interface ProviderTestFetchResponse {
@@ -196,7 +209,7 @@ function toRosterEntry(manifest: HarnessManifest, binaryPath: string | null): Ha
 
 /**
  * Coordinates M6 SQLite provider/model registry persistence, explicit authenticated
- * model discovery, and 16-target official harness binary certification probing.
+ * model discovery, and 29-target official harness binary certification probing.
  *
  * `provider.enable` is the only path that changes `enabled` on a seeded built-in record;
  * `provider.upsert` ignores `enabled` for built-ins and never changes their identity or base URL.

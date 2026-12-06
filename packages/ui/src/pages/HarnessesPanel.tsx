@@ -304,7 +304,7 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
       harnessId: `custom:${rawSlug}`,
       displayName: customName().trim(),
       command: customCmd().trim(),
-      args: args.length > 0 ? args : ['--stdio'],
+      args,
       envAllowlist: [],
     });
     if (!parsed.success) {

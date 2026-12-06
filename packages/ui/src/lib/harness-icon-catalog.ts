@@ -22,9 +22,10 @@ export interface HarnessIconSpec {
 const HARNESS_MANIFEST_ENTRIES = ICON_MANIFEST.filter((entry) => entry.kind === 'harness');
 
 /**
- * Real monochrome vendor SVG marks for all 16 built-in harnesses, derived from the harness entries of
- * `assets/provider-icons/manifest.ts`. Kept separate from `PROVIDER_ICON_CATALOG` so the provider
- * catalog preserves exact 1:1 parity with `BUILTIN_PROVIDERS`.
+ * Real monochrome vendor SVG marks for built-in harnesses, derived from the harness entries of
+ * `assets/provider-icons/manifest.ts` (harnesses without a mark fall back to `DEFAULT_SPEC`). Kept
+ * separate from `PROVIDER_ICON_CATALOG` so the provider catalog preserves exact 1:1 parity with
+ * `BUILTIN_PROVIDERS`.
  */
 export const HARNESS_ICON_CATALOG: Readonly<Record<string, HarnessIconSpec>> = Object.fromEntries(
   HARNESS_MANIFEST_ENTRIES.map((entry) => [entry.id, { assetPath: entry.file, tint: entry.tint }]),
@@ -132,6 +133,56 @@ const HARNESS_CLI_COMMANDS: Readonly<Record<string, HarnessCliCommands>> = {
   aider: {
     install: 'pip install aider-chat',
     connect: 'aider',
+  },
+  'codebuddy-code': {
+    install: 'npm install -g @tencent-ai/codebuddy-code',
+    connect: 'codebuddy',
+  },
+  'factory-droid': {
+    install: 'npm install -g droid',
+    connect: 'droid',
+  },
+  'mistral-vibe': {
+    install: 'uv tool install --python 3.14 mistral-vibe',
+    connect: 'vibe',
+  },
+  kilo: {
+    install: 'npm install -g @kilocode/cli',
+    connect: 'kilo auth login',
+  },
+  cline: {
+    install: 'npm install -g cline',
+    connect: 'cline auth',
+  },
+  'kiro-cli': {
+    connect: 'kiro-cli login',
+  },
+  amp: {
+    // The adapter drives the Amp CLI, which must also be installed and signed in.
+    install: 'npm install -g @sourcegraph/amp amp-acp',
+    connect: 'amp login',
+  },
+  qoder: {
+    install: 'npm install -g @qoder-ai/qodercli',
+    connect: 'qodercli',
+  },
+  devin: {
+    connect: 'devin auth login',
+  },
+  auggie: {
+    install: 'npm install -g @augmentcode/auggie',
+    connect: 'auggie auth login',
+  },
+  junie: {
+    install: 'npm install -g @jetbrains/junie',
+    connect: 'junie',
+  },
+  blackbox: {
+    connect: 'blackbox configure',
+  },
+  'deepseek-harness': {
+    // dsh's ACP profile needs no sign-in; the DeepSeek provider credential lives in its profile config.
+    install: 'npm install -g @deepseek-ai/dsh',
   },
 };
 

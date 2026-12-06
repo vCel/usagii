@@ -200,6 +200,8 @@ export class GenUiToolBridge {
     if (!this.isSemanticTool(input.toolName)) {
       return { error: 'unsupported_tool' };
     }
+    // Already cancelled (e.g. while tool hooks ran): never emit a card nobody can answer.
+    if (input.signal?.aborted) return { aborted: true };
 
     let macro: UiMacro;
     try {
