@@ -236,7 +236,11 @@
     "subagents.repoAgents.import",
     "usage.settings.get",
     "usage.settings.set",
-    "usage.settings.result"
+    "usage.settings.result",
+    "skills.list",
+    "skills.list.result",
+    "projects.importExternal",
+    "projects.importExternal.result"
   ],
   "cases": [
     {

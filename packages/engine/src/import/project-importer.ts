@@ -15,7 +15,7 @@ import { classifyPath } from '../wsl/paths';
  *   duplicate projects, threads, or turns.
  * - Strictly ignores credential, auth, secret, and token files (`.credentials.json`, `auth.json`,
  *   `*secret*`, `*token*`, `.env*`).
- * @consumers `WorkspaceService`, onboarding / profile migration
+ * @consumers `WorkspaceService`, `SkillsImportService` (`projects.importExternal`), onboarding / profile migration
  */
 
 export interface ProjectImportOptions {

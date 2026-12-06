@@ -29,6 +29,7 @@ import {
   sendQueueModeSchema,
 } from './model-controls';
 import { BROWSER_TABS_MESSAGE_TYPES, browserTabsMessageSchema } from './preview-tabs';
+import { SKILLS_IMPORT_MESSAGE_TYPES, skillsImportMessageSchema } from './skills-import-protocol';
 import { OPTIONAL_TOOLS_MESSAGE_TYPES, optionalToolsMessageSchema } from './tools';
 import {
   DURABLE_MESSAGE_TYPES,
@@ -146,6 +147,7 @@ export const messageSchema = z.discriminatedUnion('type', [
   ...browserTabsMessageSchema.options,
   ...contextMessageSchema.options,
   ...optionalToolsMessageSchema.options,
+  ...skillsImportMessageSchema.options,
 ]);
 
 /** A validated v1 message. */
@@ -185,6 +187,7 @@ export const MESSAGE_TYPES: readonly MessageType[] = [
   ...BROWSER_TABS_MESSAGE_TYPES,
   ...CONTEXT_MESSAGE_TYPES,
   ...OPTIONAL_TOOLS_MESSAGE_TYPES,
+  ...SKILLS_IMPORT_MESSAGE_TYPES,
 ];
 
 /** Parses (if a string) and validates one wire message. Throws ProtocolError on rejection. */

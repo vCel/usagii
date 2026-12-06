@@ -8,7 +8,7 @@ export interface TokenViolation {
   message: string;
 }
 
-const HARDCODED_COLOR_RE = /(?<![\w&#-])#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(/i;
+const HARDCODED_COLOR_RE = /(?<![\w&#-])#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\s*\(/i;
 const ARBITRARY_TW_RE =
   /(?<![\w-])(?:bg|text|border|ring|fill|stroke|outline|from|via|to)-\[#|(?<![\w-])(?:p|px|py|pt|pr|pb|pl|ps|pe|m|mx|my|mt|mr|mb|ml|ms|me|w|min-w|max-w|h|min-h|max-h|size|gap|gap-x|gap-y|space-x|space-y|rounded(?:-[trblse]{1,2})?)-\[/;
 const RAW_INTERACTIVE_TAG_RE = /<(?:button|input|select|textarea|dialog)(?=[\s/>]|$)/;
@@ -131,7 +131,7 @@ export function checkFeatureFile(filePath: string, content: string): TokenViolat
         file: filePath,
         line,
         rule: 'no-hardcoded-color',
-        message: 'Hardcoded hex/RGB color is forbidden; use --ura-* semantic tokens.',
+        message: 'Hardcoded hex/RGB/HSL color is forbidden; use --ura-* semantic tokens.',
       });
     }
     if (ARBITRARY_TW_RE.test(lineText)) {

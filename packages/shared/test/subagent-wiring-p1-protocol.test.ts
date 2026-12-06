@@ -33,8 +33,8 @@ function outcome(raw: unknown): string {
 }
 
 describe('Phase 1 shared protocol contracts (D6, D7, R12)', () => {
-  test('MESSAGE_TYPES count is 236 after Phase 3 subagent settings and GenUI MCP bridge additions', () => {
-    expect(MESSAGE_TYPES.length).toBe(236);
+  test('MESSAGE_TYPES count is 240 after subagent settings, GenUI MCP bridge and skills/import additions', () => {
+    expect(MESSAGE_TYPES.length).toBe(240);
   });
 
   test('harness.switched accepts optional strategy enum and rejects bogus values', () => {
