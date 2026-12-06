@@ -964,7 +964,7 @@ export const JA_CATALOG = {
     '選択したエンドポイントまたはモデルは利用できません。設定 → プロバイダーで確認するか、別のモデルを選んでください。',
   'chat.error.harnessUnavailable':
     '選択したハーネスは利用できません。別のモデルを選ぶか、設定 → プロバイダーでハーネスを確認してください。',
-  'providers.harnesses.heading': '公式ハーネス一覧 (16 ターゲット)',
+  'providers.harnesses.heading': '公式ハーネス一覧',
   'providers.harnessPicker.heading': 'ハーネス',
   'providers.harnessPicker.hint':
     'モデル選択画面での表示順と表示・非表示を設定します。使用中のハーネスは常に表示されます。',

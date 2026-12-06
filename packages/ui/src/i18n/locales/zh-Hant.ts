@@ -916,7 +916,7 @@ export const ZH_HANT_CATALOG = {
   'chat.error.notFound': '所選端點或模型已無法使用。請檢查設定 → 提供者，或選擇其他模型。',
   'chat.error.harnessUnavailable':
     '所選執行器無法使用。請選擇其他模型，或在設定 → 提供者中檢查執行器。',
-  'providers.harnesses.heading': '官方 CLI 認證名錄（16 項目標）',
+  'providers.harnesses.heading': '官方 CLI 認證名錄',
   'providers.harnessPicker.heading': '執行環境',
   'providers.harnessPicker.hint': '設定模型選擇器中的顯示順序與可見性。使用中的執行環境一律顯示。',
   'providers.harnessPicker.available': '可用',

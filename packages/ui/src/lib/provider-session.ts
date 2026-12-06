@@ -117,7 +117,7 @@ function errorCodeOf(error: unknown): string {
   return 'worker_failed';
 }
 
-/** Reactive SolidJS store for M6 two-axis model route switching, provider discovery, and 16-target roster. */
+/** Reactive SolidJS store for M6 two-axis model route switching, provider discovery, and 29-target roster. */
 export function createProviderSession(ipc: ProviderSessionIpc): ProviderSession {
   const [loading, setLoading] = createSignal(false);
   const [busy, setBusy] = createSignal(false);

@@ -945,7 +945,7 @@ export const EN_CATALOG = {
     'The selected endpoint or model is no longer available. Check Settings → Providers or choose another model.',
   'chat.error.harnessUnavailable':
     'The selected harness is unavailable. Choose another model or check the harness in Settings → Providers.',
-  'providers.harnesses.heading': 'Official Harness Roster (16 Targets)',
+  'providers.harnesses.heading': 'Official Harness Roster',
   'providers.harnessPicker.heading': 'Harnesses',
   'providers.harnessPicker.hint':
     'Choose the order and visibility in the model picker. The harness in use stays visible.',

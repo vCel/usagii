@@ -916,7 +916,7 @@ export const ZH_HANS_CATALOG = {
   'chat.error.notFound': '所选端点或模型已不可用。请检查设置 → 提供方，或选择其他模型。',
   'chat.error.harnessUnavailable':
     '所选运行器不可用。请选择其他模型，或在设置 → 提供方中检查运行器。',
-  'providers.harnesses.heading': '官方 CLI 认证名录（16 个目标）',
+  'providers.harnesses.heading': '官方 CLI 认证名录',
   'providers.harnessPicker.heading': '运行环境',
   'providers.harnessPicker.hint':
     '设置模型选择器中的显示顺序和可见性。正在使用的运行环境始终可见。',

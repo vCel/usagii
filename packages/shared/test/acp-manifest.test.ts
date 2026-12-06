@@ -145,4 +145,25 @@ describe('M3 ACP & M6 harness manifests and enums', () => {
       }),
     ).toThrow();
   });
+
+  test('built-in acpArgs and custom args accept [] and cap at 16 args', () => {
+    const base = BUILTIN_HARNESS_MANIFESTS[0];
+    if (!base) throw new Error('expected gemini-cli manifest');
+    const args = (n: number) => Array.from({ length: n }, (_, i) => `--a${i}`);
+    const custom = (a: string[]) => ({
+      harnessId: 'custom:no-arg',
+      displayName: 'No Arg',
+      command: 'adapter-acp.exe',
+      args: a,
+      envAllowlist: [],
+    });
+
+    expect(harnessManifestSchema.safeParse({ ...base, acpArgs: [] }).success).toBe(true);
+    expect(harnessManifestSchema.safeParse({ ...base, acpArgs: args(16) }).success).toBe(true);
+    expect(harnessManifestSchema.safeParse({ ...base, acpArgs: args(17) }).success).toBe(false);
+
+    expect(customAcpHarnessSchema.safeParse(custom([])).success).toBe(true);
+    expect(customAcpHarnessSchema.safeParse(custom(args(16))).success).toBe(true);
+    expect(customAcpHarnessSchema.safeParse(custom(args(17))).success).toBe(false);
+  });
 });

@@ -219,7 +219,8 @@ function fullOutputField(
   summary: string | undefined,
 ): { output?: string } {
   if (full === undefined || full.trim().length === 0) return {};
-  const output = redactLocalPaths(capToolOutput(full));
+  // Redact first, then cap, so redaction can never push the stored output past the cap.
+  const output = capToolOutput(redactLocalPaths(full));
   return output.trim() === summary ? {} : { output };
 }
 

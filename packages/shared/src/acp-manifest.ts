@@ -190,7 +190,8 @@ export const customAcpHarnessSchema = z.strictObject({
     .refine((c) => !c.includes('\0') && !/[;&|`$<>]/.test(c), {
       message: 'custom binary path cannot contain shell metacharacters',
     }),
-  args: z.array(z.string().min(1).max(CUSTOM_HARNESS_ARG_MAX)).min(1).max(16),
+  /** May be empty for no-arg ACP adapter binaries, matching built-in `acpArgs`. */
+  args: z.array(z.string().min(1).max(CUSTOM_HARNESS_ARG_MAX)).max(16),
   envAllowlist: z.array(envAllowlistEntrySchema).max(16),
 });
 export type CustomAcpHarness = z.infer<typeof customAcpHarnessSchema>;

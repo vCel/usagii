@@ -466,6 +466,27 @@ describe('4. full tool output next to the compact summary', () => {
     expect(small && 'output' in small).toBe(false);
   });
 
+  test('full output stays within the byte cap even when path redaction lengthens it', () => {
+    // Each `C:\a ` (5 bytes) redacts to `[path] ` (7 bytes): under the cap raw, over it redacted.
+    const raw = `C:\\a ${'C:\\a '.repeat(Math.floor(MAX_TOOL_OUTPUT_BYTES / 5) - 1)}`;
+    expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
+    const ev = normalizeSessionUpdate(
+      {
+        sessionId: 's',
+        update: OPENCODE_ACP_DIALECT.normalizeToolUpdate({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-redact',
+          rawOutput: { metadata: { exit: 0, output: raw } },
+        }),
+      },
+      { tokenIndex: 0, ordinal: 0 },
+    );
+    if (ev?.kind !== 'tool_call_update') throw new Error('expected tool_call_update');
+    expect(ev.output).toContain('[path]');
+    expect(ev.output).not.toContain('C:\\a');
+    expect(Buffer.byteLength(ev.output ?? '', 'utf8')).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
+  });
+
   test('adapter emits the capped full output end to end', async () => {
     const { events, error } = await runTurn('opencode', OPENCODE_ACP_DIALECT, 'big_tool_output');
     expect(error).toBeUndefined();
