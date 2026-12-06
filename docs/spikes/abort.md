@@ -6,7 +6,7 @@
 
 - **Harness:** `packages/engine/src/spikes/abort-load.ts` (`runAbortLoadTrial`)
 - **Benchmark:** `packages/engine/src/spikes/measure-abort.ts` (`bun packages/engine/src/spikes/measure-abort.ts`)
-- **Tests:** `packages/engine/test/abort.integration.test.ts` (`bun test packages/engine/test/abort.integration.test.ts` — 2 pass, 0 fail)
+- **Tests:** `packages/engine/test/abort.integration.test.ts` (`bun test --config=./bunfig.integration.toml ./packages/engine/test/abort.integration.test.ts` — 2 pass, 0 fail)
 - **Load per trial:** 6 concurrent fake streams at 100 tok/s over the `EnginePipeServer` Windows named pipe + 1 MiB/s ConPTY child flood (`150 ms` warmup per trial).
 - **Measured interval:** Wall-clock milliseconds from writing `abort.all` to the named pipe and killing the ConPTY flood child until all 6 streams emit `stream.settled` and the ConPTY flood child exits.
 - **Environment:** Windows (`win32`), Bun 1.4.0.

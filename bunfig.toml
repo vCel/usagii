@@ -2,7 +2,7 @@
 preload = ["./packages/ui/test/setup-dom.ts"]
 coverageThreshold = 0.7
 coverageSkipTestFiles = true
-# thin node:fs / process.env shims; replaced process-wide by fake-adapter.test.ts mock.module for the M1 R7 auth-boundary test; all callers take injected seams
+# thin node:fs / process.env shims; replaced process-wide by fake-adapter.integration.test.ts mock.module (runs isolated via test:integration --isolate) for the M1 R7 auth-boundary test; all callers take injected seams
 coveragePathIgnorePatterns = ["packages/engine/src/adapters/fs-access.ts", "packages/engine/src/adapters/env-access.ts"]
 # Fast default loop: real-process tests (git.exe, wsl.exe, ConPTY, compiled exes, engine child processes)
 # live in *.integration.test.ts and run through `bun run test:integration` (bunfig.integration.toml).
