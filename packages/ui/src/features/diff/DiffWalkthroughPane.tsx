@@ -11,7 +11,16 @@ import {
   diffLineCommentSchema,
   type GitDiffFile,
 } from '@usagii/shared';
-import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  type JSX,
+  on,
+  onCleanup,
+  Show,
+} from 'solid-js';
 import { Input, SegmentedControl } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { ActionRow } from '../../primitives/controls/ActionRow';
@@ -41,6 +50,8 @@ export interface DraftLineAnchor {
 
 export interface DiffWalkthroughPaneProps {
   readonly files: readonly GitDiffFile[];
+  /** Thread the pending review comments belong to; a change discards comments and the draft. */
+  readonly activeThreadId?: string | null;
   /** Active turn id with a checkpoint, required for AST-scoped symbol revert. */
   readonly checkpointTurnId?: string | null;
   readonly busy?: boolean;
@@ -72,6 +83,29 @@ const SYMBOL_HEADER_PATTERNS: ReadonlyArray<{
   { regex: /\b(?:export\s+)?const\s+([A-Z][\w$]*)\s*=/, kind: 'component' },
   { regex: /\b(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^({]+)?\{?$/, kind: 'method' },
 ];
+
+/** Display kinds whose engine outline kind differs (`ast-ledger` emits `function` / `function_binding`). */
+const ENGINE_SYMBOL_KIND: Readonly<Record<string, string>> = {
+  fn: 'function',
+  component: 'function_binding',
+};
+
+/** Maps a candidate's display kind to the outline kind the engine's `turn.rewind.symbol` matches. */
+export function toEngineSymbolKind(kind: string): string {
+  return ENGINE_SYMBOL_KIND[kind] ?? kind;
+}
+
+/** Strips pane-local fields so the batch matches the strict `diffLineCommentSchema`. */
+export function toDiffLineComments(
+  comments: readonly (DiffLineComment & { readonly id?: string })[],
+): readonly DiffLineComment[] {
+  return comments.map(({ filePath, lineNumber, side, body }) => ({
+    filePath,
+    lineNumber,
+    side,
+    body,
+  }));
+}
 
 /** Extracts unique function/class/component candidates from unified diff hunk headers. */
 export function extractDiffSymbols(files: readonly GitDiffFile[]): readonly DiffSymbolCandidate[] {
@@ -268,6 +302,26 @@ export function DiffWalkthroughPane(props: DiffWalkthroughPaneProps): JSX.Elemen
   const [draftAnchor, setDraftAnchor] = createSignal<DraftLineAnchor | null>(null);
   const [draftBody, setDraftBody] = createSignal('');
   const [draftError, setDraftError] = createSignal<string | null>(null);
+  // Thread the pending comments were written for; a batch is only ever sent to that thread.
+  let commentsThreadId: string | null = props.activeThreadId ?? null;
+
+  const resetComments = (): void => {
+    setComments([]);
+    setDraftAnchor(null);
+    setDraftBody('');
+    setDraftError(null);
+  };
+
+  createEffect(
+    on(
+      () => props.activeThreadId ?? null,
+      (threadId) => {
+        commentsThreadId = threadId;
+        resetComments();
+      },
+      { defer: true },
+    ),
+  );
 
   const totalAdded = createMemo(() => props.files.reduce((sum, file) => sum + file.addedCount, 0));
   const totalRemoved = createMemo(() =>
@@ -320,11 +374,11 @@ export function DiffWalkthroughPane(props: DiffWalkthroughPaneProps): JSX.Elemen
   };
 
   const handleSendBatch = (batch: readonly DiffLineComment[]): void => {
-    props.onSendReviewComments?.(batch);
-    setComments([]);
-    setDraftAnchor(null);
-    setDraftBody('');
-    setDraftError(null);
+    if ((props.activeThreadId ?? null) === commentsThreadId) {
+      props.onSendReviewComments?.(batch);
+    }
+    commentsThreadId = props.activeThreadId ?? null;
+    resetComments();
   };
 
   return (
@@ -390,7 +444,7 @@ export function DiffWalkthroughPane(props: DiffWalkthroughPaneProps): JSX.Elemen
                           void props.onRevertSymbol?.({
                             filePath: sym.filePath,
                             symbolName: sym.symbolName,
-                            kind: sym.kind,
+                            kind: toEngineSymbolKind(sym.kind),
                           });
                         }}
                       >
@@ -548,7 +602,7 @@ export function DiffWalkthroughPane(props: DiffWalkthroughPaneProps): JSX.Elemen
           </Show>
 
           <DiffCommentBar
-            comments={comments()}
+            comments={toDiffLineComments(comments())}
             busy={props.busy}
             onSend={handleSendBatch}
             onClear={() => {

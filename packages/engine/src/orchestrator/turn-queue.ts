@@ -7,7 +7,7 @@ import type { SendQueueMode } from '@usagii/shared';
  * - `'steer'` notes drain cleanly at tool-call boundaries without aborting the active stream.
  * - `'queue'` follow-ups pop one-by-one in FIFO order only after the active turn settles.
  * - Enforces a bounded per-thread cap (`MAX_PENDING_PER_THREAD = 32`) so memory cannot grow unboundedly.
- * - `'queue'` follow-ups are mirrored to an optional `TurnQueuePersistence` port (enqueue/shift/promote/cancel/clear) and re-seeded with `restore`; `'steer'` notes are never persisted, and leftovers are moved to the front of the queue via `requeueSteerNotes` when their turn ends.
+ * - `'queue'` follow-ups are mirrored to an optional `TurnQueuePersistence` port (enqueue/shift/unshift/promote/cancel/clear) and re-seeded with `restore`; `unshiftQueuedTurn` puts a shifted follow-up that could not be admitted back at the front; `'steer'` notes are never persisted, and leftovers are moved to the front of the queue via `requeueSteerNotes` when their turn ends.
  * - `onChange` (constructor arg or `setOnChange`) fires synchronously, once per mutation (enqueue, shift, promote, cancel, clear, requeue, restore) with the affected `threadId`; listener errors are swallowed so a failing subscriber never breaks queue state. `DurableChatService` uses it to push `queue.updated` before the RPC reply.
  * @consumers `DurableChatService`, `packages/engine/test/turn-queue.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
  */
@@ -177,6 +177,21 @@ export class TurnQueue {
       this.notify(threadId);
     }
     return next;
+  }
+
+  /**
+   * Puts a follow-up taken with `shiftQueuedTurn` back at the *front* of its thread's `'queue'`
+   * channel (and re-persists it) when it could not be admitted, e.g. while a rewind holds the
+   * thread or its worktree. A duplicate id is ignored; the per-thread cap does not apply, since
+   * the item already counted towards it.
+   */
+  unshiftQueuedTurn(item: QueuedTurnInput): void {
+    const entry = this.getOrCreate(item.threadId);
+    if (entry.queue.some((q) => q.id === item.id)) return;
+    const restored = { ...item, mode: 'queue' as const };
+    entry.queue.unshift(restored);
+    this.persist((p) => p.put(restored));
+    this.notify(item.threadId);
   }
 
   /** Lists pending `'steer'` and `'queue'` items for `threadId` without mutating state. */

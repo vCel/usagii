@@ -293,7 +293,11 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
 
   /**
    * Finds the exact closing `}` offset of a brace-delimited symbol starting at `startOffset`,
-   * skipping string literals and comments. Returns `null` if no balanced brace block is found.
+   * skipping string literals and comments. Returns `null` if no balanced brace block is found, or
+   * when the first `{` cannot be proven to open the body: it sits inside the parameter list /
+   * brackets / generics (`f(x = { a: 1 }) {`, `Promise<{ a: 1 }>`) or directly follows a type or
+   * assignment operator (`): { a: 1 } {`, `type T = {`). Callers then omit offsets, so symbol
+   * rollback refuses with `unsupported_span` instead of splicing a partial declaration.
    */
   const findBraceSpan = (
     startIdx: number,
@@ -304,6 +308,9 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
     let quote: string | null = null;
     let inLineComment = false;
     let inBlockComment = false;
+    let parenDepth = 0;
+    let angleDepth = 0;
+    let prevSignificant = '';
     const firstLineEnd = lineEnds[startIdx] ?? content.length;
 
     for (let j = startOffset; j < content.length; j += 1) {
@@ -339,8 +346,24 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         continue;
       }
       if (ch === "'" || ch === '"' || ch === '`') {
+        if (!sawOpen) prevSignificant = ch;
         quote = ch;
         continue;
+      }
+      if (!sawOpen) {
+        if (ch === '(' || ch === '[') parenDepth += 1;
+        else if (ch === ')' || ch === ']') parenDepth = Math.max(0, parenDepth - 1);
+        else if (parenDepth === 0 && ch === '<') angleDepth += 1;
+        else if (
+          parenDepth === 0 &&
+          ch === '>' &&
+          prevSignificant !== '=' &&
+          prevSignificant !== '-'
+        )
+          angleDepth = Math.max(0, angleDepth - 1);
+        if (ch === '{' && (parenDepth > 0 || angleDepth > 0 || /[:|&,<(=[?]/.test(prevSignificant)))
+          return null;
+        if (!/\s/.test(ch)) prevSignificant = ch;
       }
       if (ch === '{') {
         depth += 1;

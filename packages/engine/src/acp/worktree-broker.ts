@@ -27,7 +27,9 @@ export type WorktreeBrokerErrorCode =
   | 'terminal_limit'
   | 'terminal_failed'
   | 'terminal_not_found'
-  | 'invalid_argument';
+  | 'invalid_argument'
+  /** A `writeTextFile` whose RPC signal aborted or whose broker was disposed before the write. */
+  | 'write_cancelled';
 
 /** Fixed-code worktree error; NEVER embeds raw file paths or peer stderr (R9). */
 export class WorktreeBrokerError extends Error {
@@ -265,6 +267,13 @@ const DEFAULT_MAX_ACTIVE_TERMINALS = 4;
  *   before the write, `onBeforeTerminal(commandLine)` after approval and before the spawn.
  * - `writeTextFile` keeps the file's dominant CRLF/LF style, else `.editorconfig` `end_of_line`,
  *   else writes the content as sent (`preserveLineEndings`, default true).
+ * - `maxFileBytes` bounds the UTF-8 bytes actually written (after line-ending conversion); an
+ *   oversized write throws `size_limit` before approval, `onBeforeWrite` or any disk change.
+ * - `terminalCreate` never spawns once its RPC `signal` aborts or `disposeAll()` runs (epoch check
+ *   before and after `onBeforeTerminal`); a spawned terminal is registered synchronously, so
+ *   `disposeAll()` always kills it.
+ * - `writeTextFile` likewise never writes once its RPC `signal` aborts or `disposeAll()` runs
+ *   (checked before and after `onBeforeWrite`): it throws `write_cancelled` instead.
  * @consumers `AcpAdapter`, `CheckpointManager` (via `DurableChatService` hooks), `TurnCheckpointStore`
  */
 export class WorktreeBroker {
@@ -375,10 +384,20 @@ export class WorktreeBroker {
     }
   }
 
-  async writeTextFile(input: {
-    readonly path: string;
-    readonly content: string;
-  }): Promise<Record<string, never>> {
+  async writeTextFile(
+    input: {
+      readonly path: string;
+      readonly content: string;
+    },
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<Record<string, never>> {
+    const epoch = this.disposeEpoch;
+    const assertNotStopped = (): void => {
+      if (options?.signal?.aborted || this.disposeEpoch !== epoch) {
+        throw new WorktreeBrokerError('write_cancelled');
+      }
+    };
+    assertNotStopped();
     if (Buffer.byteLength(input.content, 'utf8') > this.maxFileBytes) {
       throw new WorktreeBrokerError('size_limit');
     }
@@ -391,6 +410,12 @@ export class WorktreeBroker {
     if (touchesGitDir(rootReal, safePath, isWinStyle)) {
       throw new WorktreeBrokerError('path_denied');
     }
+    // LF -> CRLF can double the byte length: cap the bytes actually written, before any prompt,
+    // checkpoint or write, so an oversized write leaves the existing file untouched.
+    const content = this.withPreservedLineEndings(rootReal, safePath, input.content);
+    if (Buffer.byteLength(content, 'utf8') > this.maxFileBytes) {
+      throw new WorktreeBrokerError('size_limit');
+    }
     const relPath = isWinStyle ? win32.relative(rootReal, safePath) : relative(rootReal, safePath);
     const allowed = await this.authorizeMutation(
       'fs.write',
@@ -400,16 +425,15 @@ export class WorktreeBroker {
     if (!allowed) {
       throw new WorktreeBrokerError('approval_denied');
     }
+    assertNotStopped();
     await this.onBeforeWrite?.(safePath);
+    // The (async) checkpoint capture may outlast a stop: never write after it.
+    assertNotStopped();
     const parent = dirname(safePath);
     if (!this.fsPort.existsSync(parent)) {
       this.fsPort.mkdirSync(parent, { recursive: true });
     }
-    this.fsPort.writeFileSync(
-      safePath,
-      this.withPreservedLineEndings(rootReal, safePath, input.content),
-      'utf8',
-    );
+    this.fsPort.writeFileSync(safePath, content, 'utf8');
     return {};
   }
 

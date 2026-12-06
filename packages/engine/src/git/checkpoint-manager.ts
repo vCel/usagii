@@ -24,6 +24,7 @@ import { classifyPath, toWslUnc } from '../wsl/paths';
 import { applyLineEnding, detectLineEnding } from './line-endings';
 import { defaultGitExec, type GitExecFn, MUTATING_GIT_TIMEOUT_MS } from './service';
 import { type GitRoute, resolveGit } from './which-git';
+import { canonicalWorktreeKey } from './worktree-key';
 import { isValidBranchName } from './worktree-manager';
 
 /** Above this many untracked, non-ignored files the capture keeps what fits and stops deleting new files on rewind. */
@@ -66,6 +67,13 @@ export interface CheckpointRewindResult {
   readonly skippedReasons: Readonly<Record<string, string>>;
   /** The target turn and every later, not-yet-rewound checkpointed turn, oldest first. */
   readonly rewoundTurnIds: readonly string[];
+  /** On success: the checkpoint ids (oldest first) covered by the rewind; pass to `completeRewind`. */
+  readonly downstreamCheckpointIds?: readonly string[];
+  /**
+   * `true` when `deferCompletion` was requested and the restore succeeded: checkpoints are not yet
+   * marked rewound and no event was emitted until `completeRewind` runs.
+   */
+  readonly completionPending?: boolean;
 }
 
 export type SymbolRewindFailure =
@@ -76,7 +84,9 @@ export type SymbolRewindFailure =
   | 'unsupported_span'
   | 'symbol_not_in_checkpoint'
   | 'symbol_not_found'
-  | 'symbol_ambiguous';
+  | 'symbol_ambiguous'
+  /** `DurableChatService` only: the caller's worktree is not the checkpoint's root (or under it). */
+  | 'worktree_mismatch';
 
 export type SymbolRewindResult =
   | {
@@ -143,8 +153,12 @@ export function checkpointRefName(threadId: string, turnId: string): string {
   return `${CHECKPOINT_REF_PREFIX}/${refSegment(threadId)}/${refSegment(turnId)}`;
 }
 
+/**
+ * Host-relative path → `/`-separated. Only the host separator is translated: on POSIX a literal
+ * `\` is a filename character and is preserved (Windows' `sep` is `\` already).
+ */
 function toPosixRel(p: string): string {
-  return p.split(sep).join('/').replaceAll('\\', '/');
+  return p.split(sep).join('/');
 }
 
 const READ_ONLY_COMMANDS = new Set([
@@ -167,7 +181,6 @@ const READ_ONLY_COMMANDS = new Set([
   'which',
   'where',
   'whoami',
-  'env',
   'printenv',
   'date',
   'stat',
@@ -388,23 +401,69 @@ export function isMutatingCommand(commandLine: string): boolean {
   if (/[;&`]|\$\(|\|\||>|<\(/.test(line)) return true;
   for (const stage of line.split('|')) {
     const tokens = stage.trim().split(/\s+/).filter(Boolean);
-    const bin = (tokens[0] ?? '')
-      .replace(/^.*[\\/]/, '')
-      .replace(/\.exe$/i, '')
-      .toLowerCase();
-    if (!bin) return true;
-    if (bin === 'tee' || bin === 'sed' || bin === 'xargs') return true;
-    if (bin === 'git') {
-      if (!isReadOnlyGitTokens(tokens)) return true;
-      continue;
-    }
-    if (bin === 'find') {
-      if (tokens.some((t) => /^-(delete|exec|execdir|ok|okdir|fprint)/.test(t))) return true;
-      continue;
-    }
-    if (!READ_ONLY_COMMANDS.has(bin)) return true;
+    if (isMutatingStage(tokens)) return true;
   }
   return false;
+}
+
+/** `env` options without a value; anything else unrecognized fails closed (mutating). */
+const ENV_FLAGS = new Set(['-i', '--ignore-environment', '-0', '--null', '-v', '--debug', '-']);
+/** `env` options followed by a separate value token. */
+const ENV_FLAGS_WITH_VALUE = new Set(['-u', '--unset', '-C', '--chdir']);
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+function isMutatingStage(tokens: readonly string[], depth = 0): boolean {
+  const bin = (tokens[0] ?? '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/\.exe$/i, '')
+    .toLowerCase();
+  if (!bin) return true;
+  if (bin === 'tee' || bin === 'sed' || bin === 'xargs') return true;
+  if (bin === 'git') return !isReadOnlyGitTokens(tokens);
+  if (bin === 'find') {
+    return tokens.some((t) => /^-(delete|exec|execdir|ok|okdir|fprint)/.test(t));
+  }
+  if (bin === 'env') {
+    // `env [OPTION]... [NAME=VALUE]... [COMMAND [ARG]...]`: classify the program it runs.
+    if (depth > 4) return true;
+    let i = 1;
+    let endOfOptions = false;
+    while (i < tokens.length) {
+      const tok = tokens[i] as string;
+      if (!endOfOptions && tok === '--') {
+        endOfOptions = true;
+        i += 1;
+        continue;
+      }
+      if (!endOfOptions && tok.startsWith('-')) {
+        if (tok === '--help' || tok === '--version') return false;
+        if (ENV_FLAGS.has(tok)) {
+          i += 1;
+          continue;
+        }
+        if (ENV_FLAGS_WITH_VALUE.has(tok)) {
+          if (i + 1 >= tokens.length) return true;
+          i += 2;
+          continue;
+        }
+        if (/^--(?:unset|chdir)=./.test(tok) || /^-[uC]./.test(tok)) {
+          i += 1;
+          continue;
+        }
+        // `-S` / `--split-string`, signal options, bundled flags, …: cannot tell what runs.
+        return true;
+      }
+      if (ENV_ASSIGNMENT.test(tok)) {
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    // Bare `env` (options/assignments only) just prints the environment.
+    if (i >= tokens.length) return false;
+    return isMutatingStage(tokens.slice(i), depth + 1);
+  }
+  return !READ_ONLY_COMMANDS.has(bin);
 }
 
 /**
@@ -425,9 +484,27 @@ export function isMutatingCommand(commandLine: string): boolean {
  * - `rewindToTurn` restores through a temporary `GIT_INDEX_FILE` (`read-tree HEAD` → `add -A|-u`
  *   → drop capture-time untracked paths → `read-tree --reset -u <checkpoint>`), so only paths that
  *   differ are rewritten and the real index is untouched; then capture-time untracked blobs and
- *   first-touch blobs of ignored paths are restored. Every path is re-contained under the root.
- *   The target and all later checkpoints are marked rewound (`checkpoint_rewound` event); an
- *   already-rewound checkpoint is refused.
+ *   first-touch blobs are restored — with a complete untracked capture only for paths that are
+ *   ignored (`git check-ignore --no-index`, fail closed) and absent from the target tree, since a
+ *   non-ignored path missing from both the tree and the untracked set was known absent. Every
+ *   path is re-contained under the root (`resolveExactContainedPath`: POSIX roots split on `/`
+ *   only; a `\` in a Git path under a Windows/WSL-UNC root is `unrepresentable_path`).
+ * - Partial rewinds persist progress (v31 `CheckpointStore` rewind attempt rows) before the first
+ *   write and after every finished path, so a retry — even after a restart — never replays a
+ *   completed write. A retry refuses with `downstream_changed` when a same-worktree checkpoint not
+ *   in the first attempt's downstream set appeared. The target and all later checkpoints are
+ *   marked rewound (`checkpoint_rewound` event) only once every path succeeded; with
+ *   `deferCompletion` the caller marks them via `completeRewind`. An already-rewound checkpoint is
+ *   refused.
+ * - `discardIfUnreleased` deletes a checkpoint (row, blobs, ref) this process created only while
+ *   no mutation was released against it (`capturePreEdit*` without `release: false`,
+ *   `ensureCheckpoint({ release: true })` or `markReleased`) and no capture is in flight; anything
+ *   else keeps it.
+ * - The tree restore never deletes the legacy `TurnCheckpointStore` directories
+ *   (`**\/.usagii/checkpoints/**`, `**\/.uraura/checkpoints/**` are excluded from the temporary
+ *   index), so a mixed rewind can still read legacy snapshots afterwards.
+ * - Same-worktree checks (downstream set) compare `canonicalWorktreeKey`s; `coversPath` tells a
+ *   caller whether a Git snapshot alone restores a path (legacy/shadow merging).
  * - `rewindSymbol` splices exactly one tree-sitter node (function / class / method / component
  *   binding, matched by name and kind) from the pre-turn content into the current file, keeping
  *   every sibling edit and the file's current line endings; ambiguity or absence refuses and
@@ -448,11 +525,12 @@ export class CheckpointManager {
   private readonly maxUntrackedBytes: number;
   private readonly inFlight = new Map<string, Promise<CheckpointRecord | null>>();
   private readonly resolved = new Map<string, CheckpointRecord>();
-  /** Tracks completed tree/blob work for partial rewinds so retries skip already-restored paths. */
-  private readonly partialProgress = new Map<
-    string,
-    { treeRestored: boolean; readonly completedBlobs: Set<string> }
-  >();
+  /** Turns with at least one mutation released against their checkpoint (never discarded). */
+  private readonly released = new Set<string>();
+  /** Turns whose checkpoint row this process inserted (only these may be discarded). */
+  private readonly createdHere = new Set<string>();
+  /** Discards in progress; `ensureCheckpoint` waits for them before capturing again. */
+  private readonly discarding = new Map<string, Promise<boolean>>();
 
   constructor(options: CheckpointManagerOptions) {
     this.store = options.store;
@@ -487,17 +565,38 @@ export class CheckpointManager {
   }
 
   /**
+   * True when a rewind of `record` restores `relPath` (`/`-separated, relative to
+   * `record.worktreeRoot`) from its Git snapshot alone, without a blob: tracked in the shadow
+   * commit, or (complete untracked capture) a non-ignored path. Always `false` for `blobs`
+   * checkpoints and when git fails (callers then fall back to per-file snapshots).
+   */
+  async coversPath(record: CheckpointRecord, relPath: string): Promise<boolean> {
+    try {
+      return await this.coveredBySnapshot(record, relPath);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Takes the turn's single shadow snapshot if it does not exist yet; concurrent and repeated
    * calls share one capture. Never throws: a failed capture is logged and returns `null` so the
-   * mutation still proceeds.
+   * mutation still proceeds. `release: true` marks a mutation as released against the checkpoint
+   * (brokered paths: `fs/write_text_file` via `capturePreEdit*`, a mutating brokered
+   * `terminal/create`), so `discardIfUnreleased` keeps it; native permission requests omit it and
+   * call `markReleased` once the harness is actually allowed to mutate.
    */
   ensureCheckpoint(input: {
     readonly threadId: string;
     readonly turnId: string;
     readonly worktreeRoot: string;
     readonly distro?: string;
+    readonly release?: boolean;
   }): Promise<CheckpointRecord | null> {
     const key = cacheKey(input.threadId, input.turnId);
+    if (input.release) this.released.add(key);
+    const discarding = this.discarding.get(key);
+    if (discarding) return discarding.then(() => this.ensureCheckpoint(input));
     const cached = this.resolved.get(key);
     if (cached) return Promise.resolve(cached);
     const pending = this.inFlight.get(key);
@@ -507,18 +606,79 @@ export class CheckpointManager {
         this.log(`capture failed (${err instanceof Error ? err.name : 'error'})`);
         return null;
       })
-      .then((record) => {
+      .then((captured) => {
         this.inFlight.delete(key);
-        if (record) this.remember(key, record);
-        return record;
+        if (!captured) return null;
+        if (captured.created) this.createdHere.add(key);
+        this.remember(key, captured.record);
+        return captured.record;
       });
     this.inFlight.set(key, run);
     return run;
   }
 
   /**
-   * First-touch pre-edit bytes of one file about to be written (ensures the checkpoint first).
-   * Git roots keep these for ignored paths; non-Git roots rely on them entirely.
+   * Records that a mutation of `(threadId, turnId)` was released (e.g. a native permission was
+   * granted), so its checkpoint is a real baseline and `discardIfUnreleased` keeps it.
+   */
+  markReleased(threadId: string, turnId: string): void {
+    this.released.add(cacheKey(threadId, turnId));
+  }
+
+  /**
+   * Deletes the turn's checkpoint (row, blobs, rewind progress, `refs/usagii-checkpoints/…` ref)
+   * when it was created by this process, no mutation was released against it, no capture or
+   * discard is in flight, and it is not rewound. Used when a native permission request that
+   * triggered the capture is cancelled, so the next mutation captures a fresh baseline. Returns
+   * `true` only when a checkpoint was deleted. Never throws.
+   */
+  discardIfUnreleased(threadId: string, turnId: string): Promise<boolean> {
+    const key = cacheKey(threadId, turnId);
+    if (
+      this.released.has(key) ||
+      this.inFlight.has(key) ||
+      this.discarding.has(key) ||
+      !this.createdHere.has(key)
+    ) {
+      return Promise.resolve(false);
+    }
+    const cached = this.resolved.get(key);
+    this.resolved.delete(key);
+    this.createdHere.delete(key);
+    const run = (async (): Promise<boolean> => {
+      const record = cached ?? (await this.store.getCheckpoint({ threadId, turnId }));
+      if (!record || record.rewoundAt !== null) return false;
+      const deleted = await this.store.deleteCheckpoint({ checkpointId: record.checkpointId });
+      if (deleted && record.gitRef && record.treeOid) {
+        const ctx = await this.gitContext(record.worktreeRoot);
+        if (ctx) {
+          const res = await this.git(ctx.topRoute, [
+            'update-ref',
+            '-d',
+            record.gitRef,
+            record.treeOid,
+          ]);
+          if (res.exitCode !== 0) this.log('update-ref -d failed for a discarded checkpoint');
+        }
+      }
+      return deleted;
+    })()
+      .catch((err: unknown) => {
+        this.log(`discard failed (${err instanceof Error ? err.name : 'error'})`);
+        return false;
+      })
+      .finally(() => {
+        this.discarding.delete(key);
+      });
+    this.discarding.set(key, run);
+    return run;
+  }
+
+  /**
+   * First-touch pre-edit bytes of one file about to be written (ensures the checkpoint first and
+   * marks a mutation released). Git roots keep these for ignored paths; non-Git roots rely on them
+   * entirely. Returns the checkpoint even when the file's bytes were not stored (oversized or
+   * non-regular file); use {@link capturePreEditDetailed} to tell those cases apart.
    */
   async capturePreEdit(input: {
     readonly threadId: string;
@@ -528,12 +688,38 @@ export class CheckpointManager {
     /** Absolute (already contained) path about to be written. */
     readonly filePath: string;
   }): Promise<CheckpointRecord | null> {
-    const record = await this.ensureCheckpoint(input);
-    if (!record) return null;
+    return (await this.capturePreEditDetailed(input)).record;
+  }
+
+  /**
+   * Like {@link capturePreEdit}, but also reports whether the file itself can be restored by a
+   * rewind of this checkpoint. `captured` is `true` when its pre-edit bytes (or its absence) are
+   * stored as a blob, or when the Git snapshot covers it: tracked in the shadow commit, or — with a
+   * complete untracked capture — a non-ignored path the tree restore puts back. `captured: false`
+   * with a `record` means the checkpoint exists but this file was not saved (oversized, not a
+   * regular file, outside the root, ignored and too large, read failure); callers should fall back
+   * to another per-file store. `record: null` means no checkpoint could be taken. `release: false`
+   * (native permission requests not yet answered) stores the blob without marking a mutation
+   * released, so `discardIfUnreleased` can still drop the checkpoint; default `true`.
+   */
+  async capturePreEditDetailed(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly worktreeRoot: string;
+    readonly distro?: string;
+    /** Absolute (already contained) path about to be written. */
+    readonly filePath: string;
+    readonly release?: boolean;
+  }): Promise<{ readonly record: CheckpointRecord | null; readonly captured: boolean }> {
+    const record = await this.ensureCheckpoint({ ...input, release: input.release ?? true });
+    if (!record) return { record: null, captured: false };
     const rel = toPosixRel(relative(record.worktreeRoot, input.filePath));
-    if (!rel || rel.startsWith('../') || rel === '..' || isAbsolute(rel)) return record;
-    if (await this.store.hasBlob({ checkpointId: record.checkpointId, relPath: rel }))
-      return record;
+    if (!rel || rel.startsWith('../') || rel === '..' || isAbsolute(rel)) {
+      return { record, captured: false };
+    }
+    if (await this.store.hasBlob({ checkpointId: record.checkpointId, relPath: rel })) {
+      return { record, captured: true };
+    }
     let st: ReturnType<typeof lstatSync> | null;
     try {
       st = lstatSync(input.filePath);
@@ -543,21 +729,23 @@ export class CheckpointManager {
         st = null;
       } else {
         this.log(`pre-edit stat failed (${code ?? 'error'})`);
-        return null;
+        return { record: null, captured: false };
       }
     }
     let blob: CheckpointBlobInput;
     if (st === null) {
       blob = { relPath: rel, source: 'touched', existed: false, sha256: null, content: null };
     } else {
-      if (!st.isFile() || st.size > CHECKPOINT_TOUCHED_MAX_BYTES) return record;
+      if (!st.isFile() || st.size > CHECKPOINT_TOUCHED_MAX_BYTES) {
+        return { record, captured: await this.coveredBySnapshot(record, rel) };
+      }
       let content: Uint8Array;
       try {
         content = new Uint8Array(readFileSync(input.filePath));
       } catch (err) {
         const code = (err as NodeJS.ErrnoException | null)?.code;
         this.log(`pre-edit read failed (${code ?? 'error'})`);
-        return null;
+        return { record: null, captured: false };
       }
       blob = {
         relPath: rel,
@@ -568,7 +756,7 @@ export class CheckpointManager {
       };
     }
     await this.store.putBlobs({ checkpointId: record.checkpointId, blobs: [blob] });
-    return record;
+    return { record, captured: true };
   }
 
   /** True when the root has uncommitted (staged, unstaged or untracked) changes. */
@@ -586,9 +774,24 @@ export class CheckpointManager {
   /**
    * Full-turn rewind: restores the filesystem to its state before `turnId`'s first mutation and
    * marks that checkpoint and every later same-worktree checkpoint rewound once all paths succeed.
-   * Partial restores stay retryable without re-overwriting already completed paths.
+   *
+   * Progress is durable (`CheckpointStore.beginRewindAttempt` before the first write, then
+   * `markRewindTreeRestored` / `markRewindPathsCompleted` per finished step), so a partial restore
+   * stays retryable — also after a restart — without re-overwriting completed paths. A retry
+   * refuses with `downstream_changed` (writing nothing) when a same-worktree checkpoint that the
+   * first attempt did not cover now exists.
+   *
+   * `deferCompletion: true` performs the restore but does not mark checkpoints rewound or emit
+   * `checkpoint_rewound`; on success the result has `completionPending: true` and
+   * `downstreamCheckpointIds`, which the caller passes to {@link completeRewind} once its other
+   * restores (e.g. the legacy per-file store) succeeded. Until then the progress is kept, so
+   * repeated deferred calls do not rewrite completed paths.
    */
-  async rewindToTurn(threadId: string, turnId: string): Promise<CheckpointRewindResult> {
+  async rewindToTurn(
+    threadId: string,
+    turnId: string,
+    options: { readonly deferCompletion?: boolean } = {},
+  ): Promise<CheckpointRewindResult> {
     const target = await this.store.getCheckpoint({ threadId, turnId });
     if (!target) return refused('no_checkpoint');
     if (target.rewoundAt !== null) return refused('already_rewound');
@@ -597,16 +800,38 @@ export class CheckpointManager {
     const downstream = all
       .slice(startIdx)
       .filter((c) => c.rewoundAt === null && sameWorktreeRoot(c.worktreeRoot, target.worktreeRoot));
-    const touched = await this.earliestTouchedBlobs(downstream);
+    const downstreamIds = downstream.map((c) => c.checkpointId);
 
-    const progress = this.partialProgress.get(target.checkpointId) ?? {
-      treeRestored: false,
-      completedBlobs: new Set<string>(),
+    const prior = await this.store.getRewindProgress({ checkpointId: target.checkpointId });
+    if (prior) {
+      const covered = new Set(prior.downstreamCheckpointIds);
+      if (downstreamIds.some((id) => !covered.has(id))) return refused('downstream_changed');
+    }
+    const touched = await this.earliestTouchedBlobs(downstream);
+    const completed = new Set(prior?.completedPaths ?? []);
+    let attemptOpen = prior !== null;
+    const openAttempt = async (): Promise<void> => {
+      if (attemptOpen) return;
+      await this.store.beginRewindAttempt({
+        checkpointId: target.checkpointId,
+        downstreamCheckpointIds: downstreamIds,
+      });
+      attemptOpen = true;
     };
 
     const restored = new Set<string>();
     const removed = new Set<string>();
     const skippedReasons: Record<string, string> = {};
+    const apply = async (blob: CheckpointBlobRecord): Promise<void> => {
+      if (completed.has(blob.relPath)) return;
+      if (this.applyBlob(target.worktreeRoot, blob, restored, removed, skippedReasons)) {
+        completed.add(blob.relPath);
+        await this.store.markRewindPathsCompleted({
+          checkpointId: target.checkpointId,
+          relPaths: [blob.relPath],
+        });
+      }
+    };
 
     if (target.kind === 'git' && target.treeOid) {
       const ctx = await this.gitContext(target.worktreeRoot);
@@ -615,46 +840,48 @@ export class CheckpointManager {
         (b) => b.source === 'untracked',
       );
       const untrackedPaths = new Set(untracked.map((b) => b.relPath));
-      const ignoredCandidates = [...touched.values()].filter((b) => !untrackedPaths.has(b.relPath));
+      const candidates = [...touched.values()].filter((b) => !untrackedPaths.has(b.relPath));
       const inTree = await this.pathsInTree(
         ctx,
         target.treeOid,
-        ignoredCandidates.map((b) => b.relPath),
+        candidates.map((b) => b.relPath),
       );
       if (inTree === null) return refused('git_failed');
+      let replay = candidates.filter((b) => !inTree.has(b.relPath));
+      if (target.untrackedComplete && replay.length > 0) {
+        // Complete capture: a non-ignored path absent from both the tree and the untracked set did
+        // not exist at the target, and the tree restore already handles it. Replaying a later
+        // first-touch blob would resurrect it, so only ignored paths are replayed.
+        const ignored = await this.ignoredPaths(
+          ctx,
+          replay.map((b) => b.relPath),
+        );
+        if (ignored === null) return refused('git_failed');
+        replay = replay.filter((b) => ignored.has(b.relPath));
+      }
 
-      if (!progress.treeRestored) {
+      if (!(prior?.treeRestored ?? false)) {
+        const fresh = !attemptOpen;
+        await openAttempt();
         const changes = await this.restoreTree(ctx, target, untrackedPaths);
-        if (!changes.ok) return refused(changes.reason);
-        progress.treeRestored = true;
+        if (!changes.ok) {
+          // Refused before checkout: nothing was written, so a fresh attempt leaves no trace.
+          if (fresh) await this.store.clearRewindProgress({ checkpointId: target.checkpointId });
+          return refused(changes.reason);
+        }
+        await this.store.markRewindTreeRestored({ checkpointId: target.checkpointId });
         for (const p of changes.restored) restored.add(p);
         for (const p of changes.removed) removed.add(p);
       }
-      for (const blob of untracked) {
-        if (progress.completedBlobs.has(blob.relPath)) continue;
-        if (this.applyBlob(target.worktreeRoot, blob, restored, removed, skippedReasons)) {
-          progress.completedBlobs.add(blob.relPath);
-        }
-      }
-      for (const blob of ignoredCandidates) {
-        if (inTree.has(blob.relPath)) continue;
-        if (progress.completedBlobs.has(blob.relPath)) continue;
-        if (this.applyBlob(target.worktreeRoot, blob, restored, removed, skippedReasons)) {
-          progress.completedBlobs.add(blob.relPath);
-        }
-      }
+      for (const blob of untracked) await apply(blob);
+      for (const blob of replay) await apply(blob);
     } else {
-      for (const blob of touched.values()) {
-        if (progress.completedBlobs.has(blob.relPath)) continue;
-        if (this.applyBlob(target.worktreeRoot, blob, restored, removed, skippedReasons)) {
-          progress.completedBlobs.add(blob.relPath);
-        }
-      }
+      await openAttempt();
+      for (const blob of touched.values()) await apply(blob);
     }
 
     const skippedFiles = Object.keys(skippedReasons).sort();
     if (skippedFiles.length > 0) {
-      this.partialProgress.set(target.checkpointId, progress);
       return {
         rewound: false,
         restoredFiles: [...restored].sort(),
@@ -665,31 +892,59 @@ export class CheckpointManager {
       };
     }
 
-    this.partialProgress.delete(target.checkpointId);
-    const rewoundTurnIds = downstream.map((c) => c.turnId);
-    await this.store.markRewound({
-      checkpointIds: downstream.map((c) => c.checkpointId),
-      rewoundByTurnId: turnId,
-    });
-    for (const c of downstream) this.resolved.delete(cacheKey(threadId, c.turnId));
     const result: CheckpointRewindResult = {
       rewound: true,
       restoredFiles: [...restored].sort(),
       removedFiles: [...removed].sort(),
       skippedFiles,
       skippedReasons,
-      rewoundTurnIds,
+      rewoundTurnIds: downstream.map((c) => c.turnId),
+      downstreamCheckpointIds: downstreamIds,
     };
+    if (options.deferCompletion) return { ...result, completionPending: true };
+    await this.completeRewind(threadId, turnId, downstreamIds, {
+      restoredCount: result.restoredFiles.length,
+      removedCount: result.removedFiles.length,
+    });
+    return result;
+  }
+
+  /**
+   * Finishes a rewind started with `rewindToTurn(..., { deferCompletion: true })`: marks
+   * `checkpointIds` (its `downstreamCheckpointIds`) rewound by `turnId`, drops the persisted
+   * progress, clears caches and emits one `checkpoint_rewound` event. Idempotent: ids that are
+   * already rewound are skipped, and nothing is emitted when none changed. Returns the turn ids
+   * that were marked, oldest first.
+   */
+  async completeRewind(
+    threadId: string,
+    turnId: string,
+    checkpointIds: readonly string[],
+    counts: { readonly restoredCount?: number; readonly removedCount?: number } = {},
+  ): Promise<{ readonly rewoundTurnIds: readonly string[] }> {
+    const ids = new Set(checkpointIds);
+    const pending = (await this.store.listCheckpoints({ threadId })).filter(
+      (c) => ids.has(c.checkpointId) && c.rewoundAt === null,
+    );
+    if (pending.length === 0) return { rewoundTurnIds: [] };
+    await this.store.markRewound({
+      checkpointIds: pending.map((c) => c.checkpointId),
+      rewoundByTurnId: turnId,
+    });
+    const target = await this.store.getCheckpoint({ threadId, turnId });
+    if (target) await this.store.clearRewindProgress({ checkpointId: target.checkpointId });
+    for (const c of pending) this.resolved.delete(cacheKey(threadId, c.turnId));
+    const rewoundTurnIds = pending.map((c) => c.turnId);
     await this.emit({
       kind: 'checkpoint_rewound',
       threadId,
       turnId,
       mode: 'turn',
       rewoundTurnIds,
-      restoredCount: result.restoredFiles.length,
-      removedCount: result.removedFiles.length,
+      restoredCount: counts.restoredCount ?? 0,
+      removedCount: counts.removedCount ?? 0,
     });
-    return result;
+    return { rewoundTurnIds };
   }
 
   /**
@@ -804,9 +1059,9 @@ export class CheckpointManager {
     readonly turnId: string;
     readonly worktreeRoot: string;
     readonly distro?: string;
-  }): Promise<CheckpointRecord | null> {
+  }): Promise<{ readonly record: CheckpointRecord; readonly created: boolean }> {
     const existing = await this.store.getCheckpoint(input);
-    if (existing) return existing;
+    if (existing) return { record: existing, created: false };
 
     const ctx = await this.gitContext(input.worktreeRoot, input.distro);
     const head = ctx
@@ -885,7 +1140,7 @@ export class CheckpointManager {
       // Lost a race to another capture of the same turn: keep the ref on the stored snapshot.
       await this.git(ctx.topRoute, ['update-ref', record.gitRef, record.treeOid]);
     }
-    return record;
+    return { record, created };
   }
 
   private async captureUntracked(
@@ -1026,7 +1281,15 @@ export class CheckpointManager {
       await this.mustGit(ctx.topRoute, head ? ['read-tree', head] : ['read-tree', '--empty'], env);
       await this.mustGit(
         ctx.topRoute,
-        ['add', target.untrackedComplete ? '-A' : '-u', '--', '.'],
+        [
+          'add',
+          target.untrackedComplete ? '-A' : '-u',
+          '--',
+          '.',
+          // The legacy `TurnCheckpointStore` keeps its snapshots inside the worktree: never let
+          // the restore delete them (a mixed rewind still reads them after this step).
+          ...LEGACY_CHECKPOINT_STORE_EXCLUDES,
+        ],
         env,
       );
       if (target.untrackedComplete && captureUntracked.size > 0) {
@@ -1160,6 +1423,40 @@ export class CheckpointManager {
     return null;
   }
 
+  /**
+   * Subset of `paths` matched by ignore rules (`git check-ignore --no-index`, so tracked paths are
+   * judged by the rules too); `null` when git fails, so callers fail closed.
+   */
+  private async ignoredPaths(
+    ctx: GitContext,
+    paths: readonly string[],
+  ): Promise<Set<string> | null> {
+    if (paths.length === 0) return new Set();
+    const res = await this.git(ctx.topRoute, ['check-ignore', '--no-index', '-z', '--stdin'], {
+      env: READ_ENV,
+      stdin: `${paths.join('\0')}\0`,
+    });
+    // Exit 1 means "none ignored"; anything other than 0/1 is an error.
+    if (res.exitCode !== 0 && res.exitCode !== 1) return null;
+    return new Set(res.stdout.split('\0').filter(Boolean));
+  }
+
+  /**
+   * True when a Git checkpoint's tree restore covers `rel` without a blob: tracked in the shadow
+   * commit, or (complete untracked capture) a non-ignored path the restore deletes/keeps exact.
+   */
+  private async coveredBySnapshot(record: CheckpointRecord, rel: string): Promise<boolean> {
+    if (record.kind !== 'git' || !record.treeOid) return false;
+    const ctx = await this.gitContext(record.worktreeRoot);
+    if (!ctx) return false;
+    const inTree = await this.pathsInTree(ctx, record.treeOid, [rel]);
+    if (inTree === null) return false;
+    if (inTree.has(rel)) return true;
+    if (!record.untrackedComplete) return false;
+    const ignored = await this.ignoredPaths(ctx, [rel]);
+    return ignored !== null && !ignored.has(rel);
+  }
+
   private async pathsInTree(
     ctx: GitContext,
     tree: string,
@@ -1244,12 +1541,15 @@ function cacheKey(threadId: string, turnId: string): string {
   return `${threadId}\u0000${turnId}`;
 }
 
+/** Pathspecs keeping `.usagii/checkpoints` / `.uraura/checkpoints` (any depth) out of a restore. */
+const LEGACY_CHECKPOINT_STORE_EXCLUDES = [
+  ':(exclude,glob)**/.usagii/checkpoints/**',
+  ':(exclude,glob)**/.uraura/checkpoints/**',
+] as const;
+
+/** Same canonical root (`canonicalWorktreeKey`), so `\\?\C:\repo` and `C:\repo` agree. */
 function sameWorktreeRoot(a: string, b: string): boolean {
-  const norm = (p: string): string => {
-    const slash = p.replaceAll('\\', '/').replace(/\/+$/, '');
-    return /^[A-Za-z]:/.test(slash) ? slash.toLowerCase() : slash;
-  };
-  return norm(a) === norm(b);
+  return canonicalWorktreeKey(a) === canonicalWorktreeKey(b);
 }
 
 /**
@@ -1269,12 +1569,18 @@ function resolveExactContainedPath(
   if (relPath.startsWith('/') || relPath.startsWith('\\') || /^[A-Za-z]:/.test(relPath)) {
     throw new Error('invalid_path');
   }
-  const segments = relPath.split(/[\\/]/);
+  const rootClass = classifyPath(worktreeRoot);
+  if (rootClass.kind === 'unc') throw new Error('invalid_path');
+  if (rootClass.kind !== 'posix' && relPath.includes('\\')) {
+    // Git paths are `/`-separated; a literal `\` is a filename character that Windows (native or
+    // through the WSL UNC share) would read as a separator, aliasing another path.
+    throw new Error('unrepresentable_path');
+  }
+  // POSIX roots split on `/` only, preserving a literal `\` inside a filename.
+  const segments = relPath.split('/');
   if (segments.some((s) => s === '' || s === '.' || s === '..' || s.includes(':'))) {
     throw new Error('invalid_path');
   }
-  const rootClass = classifyPath(worktreeRoot);
-  if (rootClass.kind === 'unc') throw new Error('invalid_path');
   if (rootClass.kind === 'windows' && segments.some((s) => /[. ]$/.test(s))) {
     // Native Windows NTFS strips trailing spaces/dots; refuse rather than aliasing another file.
     throw new Error('unrepresentable_path');

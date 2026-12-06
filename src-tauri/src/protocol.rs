@@ -741,7 +741,10 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
             Ok(())
         }
         "turn.rewind.symbol" => {
-            require_only(obj, &["threadId", "turnId", "filePath", "symbolName", "kind"])?;
+            require_only(
+                obj,
+                &["threadId", "turnId", "filePath", "symbolName", "kind", "worktreePath"],
+            )?;
             require_uuid(obj, "threadId")?;
             require_uuid(obj, "turnId")?;
             if !bounded_text(obj.get("filePath"), 1, 1024)
@@ -751,6 +754,11 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
             }
             if let Some(kind) = obj.get("kind") {
                 if !bounded_text(Some(kind), 1, 64) {
+                    return Err(durable_rejected());
+                }
+            }
+            if let Some(worktree_path) = obj.get("worktreePath") {
+                if !bounded_chars(Some(worktree_path), 1, 4096) {
                     return Err(durable_rejected());
                 }
             }
@@ -2644,6 +2652,33 @@ mod tests {
                 &format!(r#"{{"threadId":"{t}","itemId":"{}"}}"#, "i".repeat(129)),
             );
             rejects(kind, &format!(r#"{{"threadId":"nope","itemId":"q-1"}}"#));
+        }
+    }
+
+    #[test]
+    fn symbol_rewind_request_accepts_bounded_worktree_path() {
+        let t = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let u = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let base = format!(
+            r#""threadId":"{t}","turnId":"{u}","filePath":"src/a.ts","symbolName":"foo""#
+        );
+        accepts("turn.rewind.symbol", &format!("{{{base}}}"));
+        accepts(
+            "turn.rewind.symbol",
+            &format!(r#"{{{base},"kind":"function","worktreePath":"C:/repo/wt"}}"#),
+        );
+        accepts(
+            "turn.rewind.symbol",
+            &format!(r#"{{{base},"worktreePath":"{}"}}"#, "w".repeat(4096)),
+        );
+        for bad in [
+            r#""worktreePath":"""#.to_string(),
+            r#""worktreePath":"   ""#.to_string(),
+            r#""worktreePath":null"#.to_string(),
+            format!(r#""worktreePath":"{}""#, "w".repeat(4097)),
+            r#""cwd":"C:/repo""#.to_string(),
+        ] {
+            rejects("turn.rewind.symbol", &format!("{{{base},{bad}}}"));
         }
     }
 

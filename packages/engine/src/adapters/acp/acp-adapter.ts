@@ -12,7 +12,11 @@ import {
   killAndReapProcess,
   type ProcessTreeGuard,
 } from '../../acp/transport/process-tree';
-import { WorktreeBroker, WorktreeBrokerError } from '../../acp/worktree-broker';
+import {
+  resolveContainedPath,
+  WorktreeBroker,
+  WorktreeBrokerError,
+} from '../../acp/worktree-broker';
 import { type ProfileCliHomeOptions, sanitizeChildEnv } from '../../process/env-sanitizer';
 import type { ManagedChildHandle, ProcessRunner } from '../../process/process-runner';
 import type { SessionReadHashTracker } from '../../tools/read-hashes';
@@ -67,6 +71,15 @@ import {
  *   `ApprovalPolicyEngine` (emitting
  *   `InlineBlockRegistry`-compatible `approval_requested`/`approval_resolved` events) and enforces
  *   strict `WorktreeBroker` path containment on all `fs/*` and `terminal/*` callbacks.
+ * - An approved native permission runs `onBeforeApprovedPermission`, then re-checks stop/abort:
+ *   a cancelled reply calls `onApprovedPermissionCancelled`, a selected reply calls
+ *   `onApprovedPermissionReleased` first (both awaited, errors swallowed). The call carries the
+ *   worktree-contained files the request names (`paths`, from `locations` / `rawInput`) if any.
+ * - `fs/write_text_file` passes its RPC `signal` to `WorktreeBroker.writeTextFile`, so a write
+ *   still awaiting `onBeforeWrite` when the turn stops is never performed.
+ * - `requestStop()`, `dispose()` and every process teardown call `WorktreeBroker.disposeAll()`
+ *   (and close the peer, aborting in-flight callback signals), so an approved `terminal/create`
+ *   still awaiting approval or `onBeforeTerminal` never spawns after a stop.
  * - Scrubs provider API keys via `sanitizeChildEnv` (`OfficialBinaryRoute`) and binds child
  *   processes via `ProcessRunner` / Win32 Job Objects for `<250ms` p95 tree termination.
  * @consumers `DurableChatService`, `HarnessRegistry`, `SubagentOrchestrator`, `acp/adapter.ts`
@@ -205,13 +218,68 @@ export interface AcpAdapterOptions {
    * Called after a native `session/request_permission` is approved with an allow option and
    * immediately before returning that option to the harness.
    */
-  readonly onBeforeApprovedPermission?: (call: {
-    readonly callId: string;
-    readonly name: string;
-    readonly title: string;
-    readonly kind: string;
-    readonly turnId: string;
-  }) => Promise<void> | void;
+  readonly onBeforeApprovedPermission?: (call: AcpApprovedPermissionCall) => Promise<void> | void;
+  /**
+   * Called (awaited, errors swallowed) when a native permission request ends `cancelled` after
+   * `onBeforeApprovedPermission` ran (stop requested or the harness cancelled while the hook was
+   * awaiting), so the caller can discard whatever the hook prepared (e.g. a turn checkpoint).
+   */
+  readonly onApprovedPermissionCancelled?: (
+    call: AcpApprovedPermissionCall,
+  ) => Promise<void> | void;
+  /**
+   * Called (awaited, errors swallowed) right before an approved allow option is returned to the
+   * harness, after `onBeforeApprovedPermission` ran and the stop/cancel guard passed.
+   */
+  readonly onApprovedPermissionReleased?: (call: AcpApprovedPermissionCall) => Promise<void> | void;
+}
+
+/** Native `session/request_permission` call passed to the approved-permission hooks. */
+export interface AcpApprovedPermissionCall {
+  readonly callId: string;
+  readonly name: string;
+  readonly title: string;
+  readonly kind: string;
+  readonly turnId: string;
+  /**
+   * Absolute files the tool call names (`toolCall.locations[].path`, `rawInput.path` /
+   * `file_path` / `filePath` / `paths`), each contained in the worktree via `resolveContainedPath`
+   * (uncontained ones are dropped). Absent when the harness names none.
+   */
+  readonly paths?: readonly string[];
+}
+
+const MAX_PERMISSION_PATHS = 32;
+
+/** Contained absolute paths a native permission request names (see `AcpApprovedPermissionCall`). */
+export function containedPermissionPaths(worktreeRoot: string, toolCall: unknown): string[] {
+  if (typeof toolCall !== 'object' || toolCall === null) return [];
+  const call = toolCall as Record<string, unknown>;
+  const raw: unknown[] = [];
+  if (Array.isArray(call.locations)) {
+    for (const loc of call.locations) {
+      raw.push(typeof loc === 'object' && loc !== null ? (loc as { path?: unknown }).path : loc);
+    }
+  }
+  const input =
+    typeof call.rawInput === 'object' && call.rawInput !== null
+      ? (call.rawInput as Record<string, unknown>)
+      : {};
+  for (const key of ['path', 'file_path', 'filePath', 'paths']) {
+    const value = input[key];
+    raw.push(...(Array.isArray(value) ? value : [value]));
+  }
+  const out = new Set<string>();
+  for (const candidate of raw) {
+    if (typeof candidate !== 'string' || candidate.trim().length === 0) continue;
+    if (out.size >= MAX_PERMISSION_PATHS) break;
+    try {
+      out.add(resolveContainedPath(worktreeRoot, candidate, { forWrite: true }));
+    } catch {
+      // Outside the worktree (or invalid): not something a worktree checkpoint can restore.
+    }
+  }
+  return [...out];
 }
 
 class AsyncEventQueue<T> {
@@ -889,6 +957,18 @@ export class AcpAdapter implements AdapterContract {
     }
   }
 
+  /** Runs an approved-permission lifecycle callback; its failure never changes the RPC reply. */
+  private async notifyApprovedPermission(
+    hook: 'onApprovedPermissionCancelled' | 'onApprovedPermissionReleased',
+    call: AcpApprovedPermissionCall,
+  ): Promise<void> {
+    try {
+      await this.options[hook]?.(call);
+    } catch {
+      // Swallowed: cleanup/release bookkeeping must not turn a decided permission into an error.
+    }
+  }
+
   /**
    * Shows harness-native questions on the premade cards: synthesizes a flat form elicitation
    * (`questionsToElicitation`) and runs it through `onElicitation` (same coordinator path as
@@ -1130,16 +1210,26 @@ export class AcpAdapter implements AdapterContract {
       if (this.stopRequested || signal.aborted) {
         return { outcome: { outcome: 'cancelled' } };
       }
-      await this.options.onBeforeApprovedPermission?.({
+      const affectedPaths = containedPermissionPaths(
+        this.options.worktreeRoot,
+        parsed.data.toolCall,
+      );
+      const approvedCall: AcpApprovedPermissionCall = {
         callId: toolCallId,
         name: toolKey,
         title,
         kind: toolKind,
         turnId: this.activeTurnId || 'turn-init',
-      });
+        ...(affectedPaths.length > 0 ? { paths: affectedPaths } : {}),
+      };
+      await this.options.onBeforeApprovedPermission?.(approvedCall);
       if (this.stopRequested || signal.aborted) {
+        if (this.options.onBeforeApprovedPermission) {
+          await this.notifyApprovedPermission('onApprovedPermissionCancelled', approvedCall);
+        }
         return { outcome: { outcome: 'cancelled' } };
       }
+      await this.notifyApprovedPermission('onApprovedPermissionReleased', approvedCall);
       return { outcome: { outcome: 'selected', optionId: matched.optionId } };
     }
 
@@ -1154,7 +1244,7 @@ export class AcpAdapter implements AdapterContract {
       if (method === 'fs/write_text_file') {
         const parsed = fsWriteSchema.safeParse(params);
         if (!parsed.success) throw new AcpRpcError(-32602, 'Invalid fs/write_text_file params');
-        const res = await this.broker.writeTextFile(parsed.data);
+        const res = await this.broker.writeTextFile(parsed.data, { signal });
         this.options.onFileTouch?.(parsed.data.path);
         return res;
       }

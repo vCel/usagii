@@ -22,7 +22,9 @@ import { resolveContainedPath } from '../acp/worktree-broker';
  * - Never mutates Git history or unrelated dirty working-tree files.
  * - Rewinding a turn-created file that has since become a directory never deletes the directory: it is reported in `skippedFiles` (reason `now_a_directory` in `skippedReasons`). Parent directories a turn created are not pruned (the manifest does not record them).
  * - Capture covers brokered ACP `fs/write_text_file` only (via `AcpAdapterOptions.onBeforeWrite` → `WorktreeBroker.onBeforeWrite`); writes a harness makes directly on disk are not observed.
- * - Legacy fallback since migration v30: `CheckpointManager` (`turn_checkpoints`) captures first; this store captures only when that fails, and rewinds only turns without a shadow checkpoint.
+ * - Legacy fallback since migration v30: `CheckpointManager` (`turn_checkpoints`) captures first; this store captures a file only when that fails (`capturePreEditDetailed` returns no record or `captured: false`), also when a shadow row for the turn exists.
+ * - Snapshots are always read and restored under the root they were captured in (a thread's bound root, which may be a subdirectory of the Git top-level the shadow checkpoint records); `DurableChatService` maps them into the shadow root's coordinates and picks the earliest snapshot per path across both stores before restoring.
+ * - Restoring a path whose current bytes already match the snapshot does not rewrite it, so a retried rewind never rewrites a finished path.
  * @consumers `DurableChatService` (fallback `onBeforeWrite` capture, `rewindThreadFromTurn` for pre-v30 turns, `listCheckpointTurnIds`), `packages/engine/test/turn-checkpoint-store.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
  */
 
@@ -74,6 +76,16 @@ const CHECKPOINT_DIR_SEGMENTS = ['.usagii', '.uraura'] as const;
 
 function sha256Hex(bytes: Uint8Array): string {
   return new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
+}
+
+/** True when `path` is a regular file whose bytes hash to `sha256`. */
+function isRegularFileWithDigest(path: string, sha256: string): boolean {
+  try {
+    if (!lstatSync(path).isFile()) return false;
+    return sha256Hex(readFileSync(path)) === sha256;
+  } catch {
+    return false;
+  }
 }
 
 function writeAtomic(targetPath: string, data: string | Uint8Array): void {
@@ -181,7 +193,9 @@ export class TurnCheckpointStore {
             skip(snap.relativePath, 'missing_blob: snapshot blob is missing or corrupt');
             continue;
           }
-          writeAtomic(safePath, bytes);
+          // Already at the snapshot (e.g. restored by an earlier, partially failed attempt): no
+          // rewrite, so a retry never touches a finished path.
+          if (!isRegularFileWithDigest(safePath, snap.sha256)) writeAtomic(safePath, bytes);
           restoredFiles.push(snap.relativePath);
         } else if (existsSync(safePath)) {
           // A turn-created file that is now a directory is left alone: removing it would delete

@@ -1,9 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { fireEvent, render } from '@solidjs/testing-library';
-import type { DiffLineComment, GitDiffFile } from '@usagii/shared';
+import { type DiffLineComment, diffLineCommentBatchSchema, type GitDiffFile } from '@usagii/shared';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
 import { DiffCommentBar, formatDiffCommentBatch } from '../src/features/diff/DiffCommentBar';
-import { DiffWalkthroughPane, extractDiffSymbols } from '../src/features/diff/DiffWalkthroughPane';
+import {
+  DiffWalkthroughPane,
+  extractDiffSymbols,
+  toDiffLineComments,
+  toEngineSymbolKind,
+} from '../src/features/diff/DiffWalkthroughPane';
 import { createI18n } from '../src/i18n/catalog';
 import { StickyActionBar } from '../src/primitives/form/StickyActionBar';
 import { StickySaveBar } from '../src/primitives/form/StickySaveBar';
@@ -167,6 +172,67 @@ describe('DiffCommentBar', () => {
     fireEvent.click(getByRole('button', { name: 'Clear' }));
     expect(cleared).toBe(1);
   });
+
+  test('ignores Ctrl+Enter while an IME composition is active', () => {
+    const sent: DiffLineComment[][] = [];
+    const comments: readonly DiffLineComment[] = [
+      { filePath: 'src/app.ts', lineNumber: 3, side: 'additions', body: '変数名を修正' },
+    ];
+    render(() => (
+      <PrimitiveI18nProvider i18n={i18n}>
+        <DiffCommentBar
+          comments={comments}
+          onSend={(batch) => {
+            sent.push([...batch]);
+          }}
+          onClear={() => undefined}
+        />
+      </PrimitiveI18nProvider>
+    ));
+
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true, isComposing: true });
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true, isComposing: true });
+    expect(sent).toHaveLength(0);
+
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+    expect(sent).toHaveLength(1);
+  });
+
+  test('pane-stored comments (with ids) are projected so Send is enabled', () => {
+    const stored = [
+      {
+        id: 'diff-c-1',
+        filePath: 'src/app.ts',
+        lineNumber: 7,
+        side: 'deletions' as const,
+        body: 'Keep this guard',
+      },
+    ];
+    const projected = toDiffLineComments(stored);
+    expect(projected).toEqual([
+      { filePath: 'src/app.ts', lineNumber: 7, side: 'deletions', body: 'Keep this guard' },
+    ]);
+    // The raw stored shape fails the strict batch schema; the projection passes.
+    expect(diffLineCommentBatchSchema.safeParse(stored).success).toBe(false);
+    expect(diffLineCommentBatchSchema.safeParse(projected).success).toBe(true);
+
+    const sent: DiffLineComment[][] = [];
+    const { getByRole } = render(() => (
+      <PrimitiveI18nProvider i18n={i18n}>
+        <DiffCommentBar
+          comments={projected}
+          onSend={(batch) => {
+            sent.push([...batch]);
+          }}
+          onClear={() => undefined}
+        />
+      </PrimitiveI18nProvider>
+    ));
+    const send = getByRole('button', { name: /Send/ }) as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+    fireEvent.click(send);
+    expect(sent).toEqual([[...projected]]);
+  });
 });
 
 describe('DiffWalkthroughPane', () => {
@@ -183,7 +249,7 @@ describe('DiffWalkthroughPane', () => {
 
     const revertedHunks: string[] = [];
     const askedRefs: string[] = [];
-    const revertedSymbols: string[] = [];
+    const revertedSymbols: Array<{ symbolName: string; kind?: string }> = [];
 
     const { getByRole, container } = render(() => (
       <PrimitiveI18nProvider i18n={i18n}>
@@ -196,8 +262,8 @@ describe('DiffWalkthroughPane', () => {
           onAskFix={(ref) => {
             askedRefs.push(ref);
           }}
-          onRevertSymbol={({ symbolName }) => {
-            revertedSymbols.push(symbolName);
+          onRevertSymbol={({ symbolName, kind }) => {
+            revertedSymbols.push({ symbolName, kind });
           }}
         />
       </PrimitiveI18nProvider>
@@ -218,6 +284,14 @@ describe('DiffWalkthroughPane', () => {
     // Icon-only Revert Changes button opens GlassPopover and invokes onRevertSymbol
     fireEvent.click(getByRole('button', { name: 'Revert Changes' }));
     fireEvent.click(getByRole('button', { name: /rewindSymbol/ }));
-    expect(revertedSymbols).toEqual(['rewindSymbol']);
+    // Display kind `fn` is forwarded as the engine outline kind `function`.
+    expect(revertedSymbols).toEqual([{ symbolName: 'rewindSymbol', kind: 'function' }]);
+  });
+
+  test('maps display symbol kinds to engine outline kinds', () => {
+    expect(toEngineSymbolKind('fn')).toBe('function');
+    expect(toEngineSymbolKind('component')).toBe('function_binding');
+    expect(toEngineSymbolKind('class')).toBe('class');
+    expect(toEngineSymbolKind('method')).toBe('method');
   });
 });

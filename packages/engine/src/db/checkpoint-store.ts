@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import type { CheckpointKind } from '@usagii/shared';
 import { DbError } from './errors';
+import { m0031CheckpointRewindProgress } from './migrations/0031-checkpoint-rewind-progress';
 import type { SqliteWorkerClient } from './worker-client';
 
 /** One `turn_checkpoints` row (engine-local: carries the absolute `worktreeRoot`). */
@@ -49,6 +50,17 @@ export interface InsertCheckpointInput {
   readonly blobs: readonly CheckpointBlobInput[];
 }
 
+/** Durable state of a started, not-yet-completed rewind of one target checkpoint (v31). */
+export interface RewindProgressRecord {
+  readonly checkpointId: string;
+  /** Checkpoint ids (target + later same-worktree, not-yet-rewound) the first attempt covered. */
+  readonly downstreamCheckpointIds: readonly string[];
+  readonly treeRestored: boolean;
+  /** Paths whose blob restore/removal finished, sorted. */
+  readonly completedPaths: readonly string[];
+  readonly startedAt: number;
+}
+
 /** Synchronous SQLite store for `turn_checkpoints` / `checkpoint_file_blobs` (runs in the worker). */
 export interface CheckpointStore {
   getCheckpoint(input: {
@@ -73,6 +85,27 @@ export interface CheckpointStore {
     readonly checkpointIds: readonly string[];
     readonly rewoundByTurnId: string;
   }): number;
+  /** The persisted partial-rewind state of `checkpointId`, or `null` when no attempt is open. */
+  getRewindProgress(input: { readonly checkpointId: string }): RewindProgressRecord | null;
+  /**
+   * Opens a rewind attempt (before its first write). An existing attempt wins and is returned
+   * unchanged, so the recorded downstream set is always the first attempt's.
+   */
+  beginRewindAttempt(input: {
+    readonly checkpointId: string;
+    readonly downstreamCheckpointIds: readonly string[];
+  }): RewindProgressRecord;
+  /** Records that the Git tree restore of the open attempt finished. */
+  markRewindTreeRestored(input: { readonly checkpointId: string }): number;
+  /** Records finished blob paths of the open attempt; returns how many were new. */
+  markRewindPathsCompleted(input: {
+    readonly checkpointId: string;
+    readonly relPaths: readonly string[];
+  }): number;
+  /** Drops the attempt and its path progress; returns 1 when an attempt existed. */
+  clearRewindProgress(input: { readonly checkpointId: string }): number;
+  /** Deletes the checkpoint row, its blobs and any rewind progress; `true` when a row existed. */
+  deleteCheckpoint(input: { readonly checkpointId: string }): boolean;
 }
 
 /** Promise view of {@link CheckpointStore}, used by `CheckpointManager`. */
@@ -154,10 +187,24 @@ function validateBlob(blob: CheckpointBlobInput): void {
  *   exactly when `existed` is true.
  * - Ordering is `created_at, rowid` (insertion order breaks ties). No method returns file content
  *   except `listBlobs`, which only the engine-local `CheckpointManager` calls.
+ * - Partial-rewind progress (v31 `checkpoint_rewind_attempts` / `checkpoint_rewind_progress`) is
+ *   durable: `beginRewindAttempt` keeps the first attempt's downstream set (`INSERT OR IGNORE`),
+ *   `markRewindPathsCompleted` only records paths while an attempt is open, and `markRewound` /
+ *   `clearRewindProgress` / `deleteCheckpoint` drop it in the same transaction.
+ * - `deleteCheckpoint` removes the row, its blobs and its progress atomically (used only to discard
+ *   a checkpoint no mutation was released against).
  * @consumers `sqlite-worker.ts` (`checkpointOp`), `createWorkerCheckpointStore`,
  *   `CheckpointManager`, `packages/engine/test/checkpoints-worktrees.test.ts`
  */
 export function createCheckpointStore(db: Database, now: () => number = Date.now): CheckpointStore {
+  // Worker databases are fully migrated before the store is built. In-memory doubles created from
+  // the v30 DDL alone (e.g. `DurableChatService`'s fallback) get the idempotent v31 tables here.
+  const hasProgressTables = db
+    .query<{ one: number }, []>(
+      "SELECT 1 AS one FROM sqlite_master WHERE type = 'table' AND name = 'checkpoint_rewind_progress'",
+    )
+    .get();
+  if (!hasProgressTables) m0031CheckpointRewindProgress.up(db);
   const byTurn = db.query<CheckpointRow, [string, string]>(
     `${SELECT_CHECKPOINT} WHERE c.thread_id = ?1 AND c.turn_id = ?2`,
   );
@@ -202,6 +249,65 @@ FROM checkpoint_file_blobs WHERE checkpoint_id = ?1 ORDER BY rel_path`,
     `UPDATE turn_checkpoints SET rewound_at = ?1, rewound_by_turn_id = ?2
 WHERE checkpoint_id = ?3 AND rewound_at IS NULL`,
   );
+  const attemptStmt = db.query<
+    { downstream_json: string; tree_restored: number; started_at: number },
+    [string]
+  >(
+    `SELECT downstream_json, tree_restored, started_at FROM checkpoint_rewind_attempts
+WHERE checkpoint_id = ?1`,
+  );
+  const progressPathsStmt = db.query<{ rel_path: string }, [string]>(
+    'SELECT rel_path FROM checkpoint_rewind_progress WHERE checkpoint_id = ?1 ORDER BY rel_path',
+  );
+  const insertAttemptStmt = db.query<never, [string, string, number]>(
+    `INSERT OR IGNORE INTO checkpoint_rewind_attempts (checkpoint_id, downstream_json, tree_restored,
+  started_at, updated_at) VALUES (?1, ?2, 0, ?3, ?3)`,
+  );
+  const treeRestoredStmt = db.query<never, [number, string]>(
+    `UPDATE checkpoint_rewind_attempts SET tree_restored = 1, updated_at = ?1
+WHERE checkpoint_id = ?2`,
+  );
+  const insertProgressStmt = db.query<never, [string, string, number]>(
+    `INSERT OR IGNORE INTO checkpoint_rewind_progress (checkpoint_id, rel_path, completed_at)
+SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attempts WHERE checkpoint_id = ?1)`,
+  );
+  const deleteProgressStmt = db.query<never, [string]>(
+    'DELETE FROM checkpoint_rewind_progress WHERE checkpoint_id = ?1',
+  );
+  const deleteAttemptStmt = db.query<never, [string]>(
+    'DELETE FROM checkpoint_rewind_attempts WHERE checkpoint_id = ?1',
+  );
+  const deleteBlobsStmt = db.query<never, [string]>(
+    'DELETE FROM checkpoint_file_blobs WHERE checkpoint_id = ?1',
+  );
+  const deleteCheckpointStmt = db.query<never, [string]>(
+    'DELETE FROM turn_checkpoints WHERE checkpoint_id = ?1',
+  );
+
+  const readProgress = (checkpointId: string): RewindProgressRecord | null => {
+    const row = attemptStmt.get(checkpointId);
+    if (!row) return null;
+    let downstream: unknown;
+    try {
+      downstream = JSON.parse(row.downstream_json);
+    } catch {
+      throw new DbError('malformed', 'invalid rewind attempt downstream set');
+    }
+    if (!Array.isArray(downstream) || !downstream.every((d) => typeof d === 'string')) {
+      throw new DbError('malformed', 'invalid rewind attempt downstream set');
+    }
+    return {
+      checkpointId,
+      downstreamCheckpointIds: downstream as string[],
+      treeRestored: row.tree_restored === 1,
+      completedPaths: progressPathsStmt.all(checkpointId).map((r) => r.rel_path),
+      startedAt: row.started_at,
+    };
+  };
+  const clearProgress = (checkpointId: string): number => {
+    deleteProgressStmt.run(checkpointId);
+    return deleteAttemptStmt.run(checkpointId).changes;
+  };
 
   const writeBlobs = (checkpointId: string, blobs: readonly CheckpointBlobInput[]): number => {
     const at = now();
@@ -273,8 +379,48 @@ WHERE checkpoint_id = ?3 AND rewound_at IS NULL`,
       const at = now();
       return db.transaction(() => {
         let changed = 0;
-        for (const id of checkpointIds) changed += markStmt.run(at, rewoundByTurnId, id).changes;
+        for (const id of checkpointIds) {
+          changed += markStmt.run(at, rewoundByTurnId, id).changes;
+          clearProgress(id);
+        }
         return changed;
+      })();
+    },
+    getRewindProgress({ checkpointId }) {
+      return readProgress(checkpointId);
+    },
+    beginRewindAttempt({ checkpointId, downstreamCheckpointIds }) {
+      return db.transaction(() => {
+        insertAttemptStmt.run(checkpointId, JSON.stringify([...downstreamCheckpointIds]), now());
+        const progress = readProgress(checkpointId);
+        if (!progress) throw new DbError('malformed', 'rewind attempt insert failed');
+        return progress;
+      })();
+    },
+    markRewindTreeRestored({ checkpointId }) {
+      return treeRestoredStmt.run(now(), checkpointId).changes;
+    },
+    markRewindPathsCompleted({ checkpointId, relPaths }) {
+      const at = now();
+      return db.transaction(() => {
+        let added = 0;
+        for (const rel of relPaths) {
+          if (!rel || rel.length > 4096) {
+            throw new DbError('malformed', 'invalid rewind progress path');
+          }
+          added += insertProgressStmt.run(checkpointId, rel, at).changes;
+        }
+        return added;
+      })();
+    },
+    clearRewindProgress({ checkpointId }) {
+      return db.transaction(() => clearProgress(checkpointId))();
+    },
+    deleteCheckpoint({ checkpointId }) {
+      return db.transaction(() => {
+        clearProgress(checkpointId);
+        deleteBlobsStmt.run(checkpointId);
+        return deleteCheckpointStmt.run(checkpointId).changes === 1;
       })();
     },
   };
@@ -288,6 +434,12 @@ const CHECKPOINT_METHODS: readonly (keyof CheckpointStore)[] = [
   'listBlobs',
   'listCheckpoints',
   'markRewound',
+  'getRewindProgress',
+  'beginRewindAttempt',
+  'markRewindTreeRestored',
+  'markRewindPathsCompleted',
+  'clearRewindProgress',
+  'deleteCheckpoint',
 ];
 
 /** True when `method` is a {@link CheckpointStore} method the worker may dispatch. */

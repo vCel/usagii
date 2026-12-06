@@ -20,6 +20,7 @@ import { type GitRoute, resolveGit, toProcessArgv } from './which-git';
  * - Rolls back (`worktree remove --force` + `branch -D`) if `bindThread` throws after creation.
  * - `createWorktree({ detach: true })` checks out a detached HEAD (no branch) for isolated runs.
  * - `removeWorktree` only removes linked worktrees listed by `git worktree list` (never the main one) and never runs `worktree prune`, which can delete a concurrent `worktree add`'s folder.
+ * - `removeWorktree({ deleteBranch })` validates the branch name and checks `refs/heads/<branch>` exists before `worktree remove`, so a bad or missing branch is rejected (`invalid_worktree`) with nothing removed; the branch is deleted after the worktree.
  * - `pollStatusSafe` is single-flight per path, skips while `index.lock` exists, reads with `--no-optional-locks` / `GIT_OPTIONAL_LOCKS=0` (no index refresh writes) and never fetches or touches `FETCH_HEAD`.
  * @consumers `WorkspaceService`, Chat composer `+ Worktree` toggle, Subagent `isolated-worktree` runs, Multi-Run + Fusion, `packages/engine/test/worktree-manager.test.ts`, `packages/engine/test/checkpoints-worktrees.test.ts`
  */
@@ -286,6 +287,10 @@ export class WorktreeManager {
    * which can delete the folder of a concurrent `worktree add`.
    */
   async removeWorktree(input: RemoveWorktreeInput): Promise<void> {
+    // Reject a bad branch before anything changes, never after the worktree is already gone.
+    if (input.deleteBranch !== undefined && !isValidBranchName(input.deleteBranch)) {
+      throw new GitServiceError('invalid_worktree');
+    }
     const route = this.route(input.repoPath, input.distro);
     const baseArgv = toProcessArgv(route);
     let target = input.worktreePath;
@@ -316,6 +321,16 @@ export class WorktreeManager {
     const idx = paths.findIndex((p) => samePath(p, target, route.env === 'wsl'));
     // Index 0 is always the main worktree.
     if (idx <= 0) throw new GitServiceError('invalid_worktree');
+    if (input.deleteBranch !== undefined) {
+      const exists = await this.execGit([
+        ...baseArgv,
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `refs/heads/${input.deleteBranch}`,
+      ]);
+      if (exists.exitCode !== 0) throw new GitServiceError('invalid_worktree');
+    }
     const res = await this.execGit(
       [
         ...baseArgv,
@@ -328,7 +343,6 @@ export class WorktreeManager {
     );
     if (res.exitCode !== 0) throw new GitServiceError('git_failed');
     if (input.deleteBranch !== undefined) {
-      if (!isValidBranchName(input.deleteBranch)) throw new GitServiceError('invalid_worktree');
       const del = await this.execGit([...baseArgv, 'branch', '-D', input.deleteBranch]);
       if (del.exitCode !== 0) throw new GitServiceError('git_failed');
     }

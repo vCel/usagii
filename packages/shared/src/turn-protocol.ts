@@ -696,6 +696,7 @@ const symbolRewindFailureSchema = z.enum([
   'symbol_not_in_checkpoint',
   'symbol_not_found',
   'symbol_ambiguous',
+  'worktree_mismatch',
 ]);
 
 const turnRewindSymbol = durableEnvelope(
@@ -706,6 +707,11 @@ const turnRewindSymbol = durableEnvelope(
     filePath: relativeWorktreePath,
     symbolName: utf8Bytes(1, 256).refine(nonWhitespace, REFINE_MSG),
     kind: utf8Bytes(1, 64).refine(nonWhitespace, REFINE_MSG).optional(),
+    /**
+     * Absolute worktree the caller's diff was read from (1–4096 chars). The engine rejects with
+     * `reason: 'worktree_mismatch'` when it differs from the thread's bound worktree.
+     */
+    worktreePath: z.string().min(1).max(4096).refine(nonWhitespace, REFINE_MSG).optional(),
   }),
 );
 
