@@ -33,3 +33,14 @@
 6. **Explicit UI Consent & Impeccable-First Mocking Gate:**
    - Never add, remove, or change user-facing UI controls, layout chrome, or interaction flows without explicit user permission.
    - Always produce an interactive Impeccable mockup for any UI redesign before implementing production code.
+
+7. **Fast Verification Loop (Agents & Humans):**
+   - **While editing**, run only what covers your change:
+     - one test file: `bun test ./path/to/file.test.ts` (the leading `./` makes it a path, not a name filter);
+     - tests affected by your uncommitted changes: `bun run test:changed`;
+     - lint/format the files you touched: `bunx biome check --write <files>`;
+     - typecheck: `bunx tsc -b` (incremental through `composite` build info).
+   - Never run bare `bun test` or `bun x biome`. Use the scripts or the forms above. `bun run test` is the parallel default suite (`--parallel=6 --no-isolate`, ~1 min).
+   - **Integration tests** are files that start real processes (`git.exe`, `wsl.exe`, ConPTY, compiled exes, engine child processes) or take >2s. Name them `*.integration.test.ts`. The default suite ignores them (`bunfig.toml` `pathIgnorePatterns`). They run serially through `bun run test:integration` (`bunfig.integration.toml`), because they fail under `--parallel` (timeouts, SQLite and temp-dir contention). Run one directly with `bun test --config=./bunfig.integration.toml ./path/to/file.integration.test.ts`.
+   - Do not enable `concurrentTestGlob`: running tests inside one file concurrently breaks the shared-fixture suites.
+   - **Final gate only:** `bun run verify` (UI token + motion boundary checks, oxlint, biome, `tsc -b`, default suite, integration suite). `bun run verify:changed` is the quick pre-commit pass (biome `--write` + `test:changed`).
