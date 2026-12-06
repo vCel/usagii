@@ -33,3 +33,15 @@
 6. **Explicit UI Consent & Impeccable-First Mocking Gate:**
    - Never add, remove, or change user-facing UI controls, layout chrome, or interaction flows without explicit user permission.
    - Always produce an interactive Impeccable mockup for any UI redesign before implementing production code.
+
+7. **Fast Verification Loop (Agents & Humans):**
+   - **While editing**, run only what covers your change:
+     - one test file: `bun test ./path/to/file.test.ts` (the leading `./` makes it a path, not a name filter);
+     - tests affected by your uncommitted changes: `bun run test:changed` (core + UI) and `bun run test:integration:changed` (integration suite; `test:changed` skips `*.integration.test.ts`, so an edit to an integration test only runs through this one);
+     - `test:changed` follows imports, so a CSS-only edit (e.g. `packages/ui/src/styles/index.css`) does not select `composer-responsive.test.tsx` or `ui-primitive-alignment.test.tsx`, which read the stylesheet as text. Run those two by path, or rely on `bun run verify`;
+     - lint/format the files you touched: `bunx biome check --write <files>`;
+     - typecheck: `bunx tsc -b` (incremental through `composite` build info).
+   - Never run bare `bun test` or `bun x biome`. Use the scripts or the forms above. `bun run test` is the default suite, ~100 s: `test:core` (engine, shared, tests, scripts; `--parallel=6 --no-isolate`, shared globals) and then `test:ui` (`packages/ui`; `--parallel=6 --isolate`). UI files stay isolated because they share one happy-dom `document`, so a UI test that fails midway or appends to `<body>` leaves DOM that breaks unrelated files on the same worker (observed: one failing test cascaded into 20 `thinking-block` failures). Never put UI tests behind `--no-isolate`.
+   - **Integration tests** are files that start real processes (`git.exe`, `wsl.exe`, ConPTY, compiled exes, engine child processes) or take >2s. Name them `*.integration.test.ts`. The default suite ignores them (`bunfig.toml` `pathIgnorePatterns`). They run serially, one fresh global per file, through `bun run test:integration` (`bunfig.integration.toml`, `--isolate`), because they fail under `--parallel` (timeouts, SQLite and temp-dir contention). A test that replaces modules process-wide with `mock.module` (today only `fake-adapter`) also belongs there, never in the shared-global default suite. Run one directly with `bun test --config=./bunfig.integration.toml --isolate ./path/to/file.integration.test.ts`.
+   - Do not enable `concurrentTestGlob`: running tests inside one file concurrently breaks the shared-fixture suites.
+   - **Final gate only:** `bun run verify` (UI token + motion boundary checks, oxlint, biome, `tsc -b`, then `bun run test:all`, which runs the default and integration suites and reports a failure from either, so one cannot hide the other). `bun run verify:changed` is the quick pre-commit pass: `biome check --write` on only the files changed since `HEAD` (staged, unstaged, untracked), then `test:changed` and `test:integration:changed`.
