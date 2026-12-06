@@ -1,5 +1,6 @@
 {
   "name": "usagii",
+  "version": "0.1.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -24,6 +25,8 @@
     "test:all": "bun run scripts/run-all.ts test test:integration",
     "check:ui-tokens": "bun run scripts/check-ui-tokens.ts",
     "check:motion-boundaries": "bun run scripts/check-motion-boundaries.ts",
+    "version:check": "bun run scripts/version.ts check",
+    "version:bump": "bun run scripts/version.ts bump",
     "verify:changed": "bun run scripts/verify-changed.ts",
     "verify": "bun run check:ui-tokens && bun run check:motion-boundaries && oxlint --type-aware && bunx biome check . && tsc -b && bun run test:all",
     "build:engine": "bun scripts/build-engine.ts"
