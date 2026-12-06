@@ -138,8 +138,47 @@ function findSymbolName(node: SyntaxNode): string | null {
   return null;
 }
 
-function walkTreeSymbols(node: SyntaxNode, out: SymbolRange[], depth = 0): void {
-  if (TARGET_NODE_TYPES.has(node.type)) {
+const BINDING_DECLARATION_TYPES = new Set<string>(['lexical_declaration', 'variable_declaration']);
+const FUNCTION_VALUE_TYPES = new Set<string>([
+  'arrow_function',
+  'function_expression',
+  'function',
+  'class',
+]);
+
+/** `const Foo = () => …`, `const Bar = memo(function () { … })`: the bound name, else null. */
+function findFunctionBindingName(node: SyntaxNode): string | null {
+  if (!BINDING_DECLARATION_TYPES.has(node.type)) return null;
+  const declarators = node.namedChildren.filter((c) => c.type === 'variable_declarator');
+  if (declarators.length !== 1) return null;
+  const declarator = declarators[0];
+  const name = declarator?.childForFieldName('name');
+  const value = declarator?.childForFieldName('value');
+  if (name?.type !== 'identifier' || !value) return null;
+  if (FUNCTION_VALUE_TYPES.has(value.type)) return name.text.trim();
+  if (value.type === 'call_expression') {
+    const args = value.childForFieldName('arguments');
+    if (args?.namedChildren.some((a) => FUNCTION_VALUE_TYPES.has(a.type))) return name.text.trim();
+  }
+  return null;
+}
+
+function walkTreeSymbols(
+  node: SyntaxNode,
+  out: SymbolRange[],
+  depth = 0,
+  includeBindings = false,
+): void {
+  const binding = includeBindings ? findFunctionBindingName(node) : null;
+  if (binding) {
+    out.push({
+      name: binding,
+      kind: 'function_binding',
+      startLine: node.startPosition.row + 1,
+      endLine: Math.max(node.startPosition.row + 1, node.endPosition.row + 1),
+      signature: node.text.split('\n', 1)[0]?.split('{', 1)[0]?.trim().slice(0, 160),
+    });
+  } else if (TARGET_NODE_TYPES.has(node.type)) {
     const name = findSymbolName(node);
     if (name) {
       out.push({
@@ -153,7 +192,7 @@ function walkTreeSymbols(node: SyntaxNode, out: SymbolRange[], depth = 0): void 
   }
   if (depth >= 4) return;
   for (const child of node.namedChildren) {
-    walkTreeSymbols(child, out, depth + 1);
+    walkTreeSymbols(child, out, depth + 1, includeBindings);
   }
 }
 
@@ -281,9 +320,16 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
   return symbols;
 }
 
+/**
+ * Tree-sitter outline of `content` (regex/line fallback when the grammar is missing).
+ * `includeFunctionBindings` also reports `const Foo = () => …` style bindings (kind
+ * `function_binding`), used by AST-scoped symbol rollback for components; off by default so the
+ * working-set outline is unchanged.
+ */
 export async function extractFileOutline(
   filePath: string,
   content: string,
+  options: { readonly includeFunctionBindings?: boolean } = {},
 ): Promise<SymbolRange[]> {
   const ext = extname(filePath).toLowerCase();
   const grammar = EXT_TO_GRAMMAR[ext];
@@ -305,7 +351,7 @@ export async function extractFileOutline(
       }
       try {
         const out: SymbolRange[] = [];
-        walkTreeSymbols(tree.rootNode, out);
+        walkTreeSymbols(tree.rootNode, out, 0, options.includeFunctionBindings === true);
         return out.length > 0 ? out : extractOutlineFallback(filePath, content);
       } finally {
         tree.delete();

@@ -22,7 +22,8 @@ import { resolveContainedPath } from '../acp/worktree-broker';
  * - Never mutates Git history or unrelated dirty working-tree files.
  * - Rewinding a turn-created file that has since become a directory never deletes the directory: it is reported in `skippedFiles` (reason `now_a_directory` in `skippedReasons`). Parent directories a turn created are not pruned (the manifest does not record them).
  * - Capture covers brokered ACP `fs/write_text_file` only (via `AcpAdapterOptions.onBeforeWrite` → `WorktreeBroker.onBeforeWrite`); writes a harness makes directly on disk are not observed.
- * @consumers `DurableChatService` (ACP `onBeforeWrite` capture, `rewindThreadFromTurn`), `packages/engine/test/turn-checkpoint-store.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
+ * - Legacy fallback since migration v30: `CheckpointManager` (`turn_checkpoints`) captures first; this store captures only when that fails, and rewinds only turns without a shadow checkpoint.
+ * @consumers `DurableChatService` (fallback `onBeforeWrite` capture, `rewindThreadFromTurn` for pre-v30 turns, `listCheckpointTurnIds`), `packages/engine/test/turn-checkpoint-store.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
  */
 
 export interface PreEditFileSnapshot {

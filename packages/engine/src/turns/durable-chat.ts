@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readdir, realpath } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -84,8 +85,15 @@ import { type AcpMcpServerEntry, gateMcpServersForTurn } from '../context/mcp-ga
 import type { ContextChatDelegate } from '../context/service';
 import { inferProviderFamily, TokenCounter } from '../context/tokenizer';
 import type { StoredHandoffPacket, WorktreeBinding } from '../db/acp-store';
+import {
+  type AsyncCheckpointStore,
+  asAsyncCheckpointStore,
+  createCheckpointStore,
+  createWorkerCheckpointStore,
+} from '../db/checkpoint-store';
 import type { CompactionCheckpointRecord } from '../db/context-store';
 import { DbError } from '../db/errors';
+import { m0030TurnCheckpoints } from '../db/migrations/0030-turn-checkpoints';
 import {
   createWorkerSubagentStore,
   SubagentClaimPathError,
@@ -111,6 +119,12 @@ import {
   type resolveTurnGenUiBundle,
   resolveTurnGenUiRouting,
 } from '../genui';
+import {
+  CheckpointManager,
+  type CheckpointManagerEvent,
+  isMutatingCommand,
+  type SymbolRewindResult,
+} from '../git/checkpoint-manager';
 import type { GitExecFn } from '../git/service';
 import {
   HeadlessPromptError,
@@ -331,6 +345,11 @@ export interface DurableChatOptions {
   readonly harnessPool?: HarnessPool;
   /** Optional git executor test seam forwarded to `HandoffCompiler.compile` (D1). */
   readonly handoffGitExec?: GitExecFn;
+  /**
+   * Optional per-turn shadow checkpoint manager. Defaults to one over the worker's `checkpointOp`
+   * (or an in-memory store for worker doubles without it), journaling into the `EventStore`.
+   */
+  readonly checkpointManager?: CheckpointManager;
   /** Optional shared `SubagentOrchestrator` (constructed in `main.ts` over `createWorkerSubagentStore`). */
   readonly subagentOrchestrator?: SubagentOrchestrator;
   /**
@@ -373,6 +392,7 @@ export interface DurableChatOptions {
     readonly onResumeFallback?: AcpAdapterOptions['onResumeFallback'];
     readonly onFileTouch?: (filePath: string) => void;
     readonly onBeforeWrite?: AcpAdapterOptions['onBeforeWrite'];
+    readonly onBeforeTerminal?: AcpAdapterOptions['onBeforeTerminal'];
     readonly interceptToolCall?: AcpAdapterOptions['interceptToolCall'];
     readonly onElicitation?: AcpAdapterOptions['onElicitation'];
     readonly mcpServers?: readonly AcpMcpServerEntry[];
@@ -954,7 +974,9 @@ export class DurableChatService implements ContextChatDelegate {
     delete: (itemId) => this.threadOpQuiet('deleteQueuedFollowup', { itemId }),
     clear: (threadId) => this.threadOpQuiet('clearQueuedFollowups', { threadId }),
   });
+  /** Legacy per-file `.usagii/checkpoints` store: rewind fallback for pre-v30 turns and failed captures. */
   private readonly checkpointStore = new TurnCheckpointStore();
+  private readonly checkpointManager: CheckpointManager;
   private extensionHost = new ExtensionHost();
   private readonly acpSessionIds = new Map<string, string>();
   /** Per-harness last known real ACP session id keyed by `threadId + '\u0000' + buildHarnessKey(...)` (D2). */
@@ -1050,6 +1072,12 @@ export class DurableChatService implements ContextChatDelegate {
     });
     this.harnessPool = options.harnessPool ?? new HarnessPool({ maxWarm: 2 });
     this.handoffGitExec = options.handoffGitExec;
+    this.checkpointManager =
+      options.checkpointManager ??
+      new CheckpointManager({
+        store: this.defaultCheckpointStore(),
+        onEvent: (event) => this.journalCheckpointEvent(event),
+      });
     this.recallHistoryRegistry = new RecallHistoryRegistry();
     this.readHashTracker = new SessionReadHashTracker();
     this.subagentBridgePipeName = options.subagentBridgePipeName;
@@ -1391,11 +1419,128 @@ export class DurableChatService implements ContextChatDelegate {
     return this.checkpointStore;
   }
 
-  /** Returns true when `(threadId, turnId)` has a recorded pre-edit file checkpoint. */
+  /** The per-turn shadow checkpoint manager (`turn_checkpoints`). */
+  getCheckpointManager(): CheckpointManager {
+    return this.checkpointManager;
+  }
+
+  /**
+   * Returns true when `(threadId, turnId)` has a shadow checkpoint captured by this process or a
+   * legacy pre-edit file checkpoint. `listCheckpointTurnIds` is the durable (cross-restart) view.
+   */
   hasTurnCheckpoint(threadId: string, turnId: string, worktreeRoot?: string): boolean {
+    if (this.checkpointManager.hasResolvedCheckpoint(threadId, turnId)) return true;
     const root = worktreeRoot ?? this.defaultWorktreeRoot;
     if (!root) return false;
     return this.checkpointStore.hasTurnCheckpoint(threadId, turnId, root);
+  }
+
+  private defaultCheckpointStore(): AsyncCheckpointStore {
+    if (typeof (this.worker as { checkpointOp?: unknown }).checkpointOp === 'function') {
+      return createWorkerCheckpointStore(this.worker);
+    }
+    // Worker doubles without SQLite checkpoint support: keep checkpoints in memory for the session.
+    const db = new Database(':memory:', { strict: true });
+    db.run('PRAGMA foreign_keys = ON');
+    m0030TurnCheckpoints.up(db);
+    return asAsyncCheckpointStore(createCheckpointStore(db));
+  }
+
+  /** Journals checkpoint lifecycle events into the thread's `EventStore` (`event_log`). */
+  private async journalCheckpointEvent(event: CheckpointManagerEvent): Promise<void> {
+    const id = randomUUID();
+    const { kind, threadId, turnId, ...rest } = event;
+    await this.worker.acpOp('appendAcpEvent', {
+      principalId: this.principalId,
+      threadId,
+      turnId,
+      presetId: 'builder',
+      kind: kind === 'checkpoint_created' ? 'checkpoint.created' : 'checkpoint.rewound',
+      eventId: id,
+      // One `checkpoint.created` per turn even if a capture is retried after a restart.
+      idempotencyKey: kind === 'checkpoint_created' ? `ckpt:${turnId}`.slice(0, 64) : id,
+      payload: { ...rest },
+    });
+  }
+
+  /**
+   * Snapshot hooks for one ACP turn: the turn's single shadow checkpoint is taken at the first
+   * brokered write, mutating terminal command, or native edit/execute permission request. A
+   * capture failure never blocks the mutation; brokered writes then fall back to the legacy
+   * per-file store.
+   */
+  private buildCheckpointHooks(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly worktreeRoot: string;
+    readonly distro?: string;
+  }): {
+    readonly ensure: () => Promise<void>;
+    readonly onBeforeWrite: (safePath: string) => Promise<void>;
+    readonly onBeforeTerminal: (commandLine: string) => Promise<void>;
+  } {
+    const base = {
+      threadId: input.threadId,
+      turnId: input.turnId,
+      worktreeRoot: input.worktreeRoot,
+      ...(input.distro ? { distro: input.distro } : {}),
+    };
+    return {
+      ensure: async () => {
+        await this.checkpointManager.ensureCheckpoint(base);
+      },
+      onBeforeWrite: async (safePath) => {
+        const record = await this.checkpointManager
+          .capturePreEdit({ ...base, filePath: safePath })
+          .catch(() => null);
+        if (record) return;
+        try {
+          this.checkpointStore.capturePreEdit({ ...base, filePath: safePath });
+        } catch {
+          // Best effort: the write proceeds; rewind will report the file as not captured.
+        }
+      },
+      onBeforeTerminal: async (commandLine) => {
+        if (isMutatingCommand(commandLine)) await this.checkpointManager.ensureCheckpoint(base);
+      },
+    };
+  }
+
+  /** True when a native (non-brokered) tool call is about to edit files or run a mutating command. */
+  private static isMutatingToolCall(call: {
+    readonly name: string;
+    readonly arguments: Record<string, unknown>;
+  }): boolean {
+    const kind = typeof call.arguments.kind === 'string' ? call.arguments.kind : '';
+    // Brokered writes/commands are snapshotted by the broker hooks themselves.
+    if (kind === 'fs.write' || kind === 'terminal.exec') return false;
+    if (kind === 'edit' || kind === 'delete' || kind === 'move') return true;
+    if (kind === 'execute') {
+      const title = typeof call.arguments.title === 'string' ? call.arguments.title : '';
+      const quoted = /`([^`]+)`/.exec(title)?.[1];
+      return isMutatingCommand(quoted ?? title);
+    }
+    return isFileWriteTool(call.name);
+  }
+
+  /** AST-scoped rollback of one symbol to its state before `turnId` (Diff Walkthrough action). */
+  async rewindThreadSymbol(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly filePath: string;
+    readonly symbolName: string;
+    readonly kind?: string;
+  }): Promise<SymbolRewindResult> {
+    if (this.isTurnActive(input.threadId)) {
+      throw new DurableChatError('thread_busy');
+    }
+    return this.checkpointManager.rewindSymbol(
+      input.threadId,
+      input.turnId,
+      input.filePath,
+      input.symbolName,
+      input.kind ? { kind: input.kind } : {},
+    );
   }
 
   /** Rewinds pre-edit file snapshots for `(threadId, turnId)` without mutating Git history. */
@@ -1454,10 +1599,29 @@ export class DurableChatService implements ContextChatDelegate {
       .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
       .catch(() => null);
     // A turn may have started during the worker round trip (send, idle-open resume, turn-end
-    // dispatch). The restore below is synchronous, so re-checking here closes the race.
+    // dispatch), so re-check before touching any file.
     if (this.isTurnActive(input.threadId)) {
       throw new DurableChatError('thread_busy');
     }
+    const shadow = await this.checkpointManager
+      .getCheckpoint(input.threadId, input.turnId)
+      .catch(() => null);
+    if (shadow) {
+      if (this.isTurnActive(input.threadId)) {
+        throw new DurableChatError('thread_busy');
+      }
+      const result = await this.checkpointManager.rewindToTurn(input.threadId, input.turnId);
+      return {
+        rewound: result.rewound,
+        restoredFiles: result.restoredFiles,
+        removedFiles: result.removedFiles,
+        skippedFiles: result.skippedFiles,
+        skippedReasons: result.skippedReasons,
+        scope: input.scope ?? 'code',
+        turnsIncluded: result.rewoundTurnIds.length,
+      };
+    }
+    // Turns captured before shadow checkpoints (or whose capture failed) use the legacy store.
     return this.rewindFromTurn({
       threadId: input.threadId,
       turnId: input.turnId,
@@ -1476,12 +1640,16 @@ export class DurableChatService implements ContextChatDelegate {
       .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId })
       .catch(() => null);
     const root = binding?.rootPath ?? this.defaultWorktreeRoot;
-    if (!root) return [];
-    const ids = this.checkpointStore
-      .listTurnCheckpoints(threadId, root)
-      .filter((m) => Object.keys(m.files).length > 0)
-      .map((m) => m.turnId)
-      .filter((id) => UUID_LIKE.test(id));
+    const legacy = root
+      ? this.checkpointStore
+          .listTurnCheckpoints(threadId, root)
+          .filter((m) => Object.keys(m.files).length > 0)
+          .map((m) => m.turnId)
+      : [];
+    const shadow = (await this.checkpointManager.listCheckpoints(threadId).catch(() => []))
+      .filter((c) => c.rewoundAt === null)
+      .map((c) => c.turnId);
+    const ids = [...new Set([...legacy, ...shadow])].filter((id) => UUID_LIKE.test(id));
     return ids.slice(-CHECKPOINT_TURN_LIST_CAP);
   }
 
@@ -4799,23 +4967,30 @@ export class DurableChatService implements ContextChatDelegate {
       // `/rewind`: capture first-touch pre-edit bytes for every brokered write of this turn. Only
       // for a real worktree (never the tmpdir fallback). A capture failure must not block the edit.
       const rewindRoot = input.worktreeRoot ?? this.defaultWorktreeRoot;
-      const onBeforeWrite = rewindRoot
-        ? (safePath: string): void => {
-            try {
-              this.checkpointStore.capturePreEdit({
-                threadId: input.threadId,
-                turnId: input.turnId,
-                worktreeRoot: rewindRoot,
-                filePath: safePath,
-              });
-            } catch {
-              // Best effort: the write proceeds; rewind will report the file as not captured.
-            }
-          }
+      const checkpointHooks = rewindRoot
+        ? this.buildCheckpointHooks({
+            threadId: input.threadId,
+            turnId: input.turnId,
+            worktreeRoot: rewindRoot,
+            ...(input.distro ? { distro: input.distro } : {}),
+          })
+        : undefined;
+      const onBeforeWrite = checkpointHooks
+        ? (safePath: string): Promise<void> => checkpointHooks.onBeforeWrite(safePath)
+        : undefined;
+      const onBeforeTerminal = checkpointHooks
+        ? (commandLine: string): Promise<void> => checkpointHooks.onBeforeTerminal(commandLine)
         : undefined;
       const interceptToolCall: NonNullable<AcpAdapterOptions['interceptToolCall']> = async (
         call,
-      ) => ({ blocked: (await this.applyToolCallHooks(call)).blocked });
+      ) => {
+        const { blocked } = await this.applyToolCallHooks(call);
+        // Native harness edits/commands never pass the broker: snapshot before they are approved.
+        if (!blocked && checkpointHooks && DurableChatService.isMutatingToolCall(call)) {
+          await checkpointHooks.ensure();
+        }
+        return { blocked };
+      };
       acpSessionKey = JSON.stringify([
         input.threadId,
         input.launch.manifest.harnessId,
@@ -4889,6 +5064,7 @@ export class DurableChatService implements ContextChatDelegate {
             ...(onResumeFallback ? { onResumeFallback } : {}),
             onFileTouch,
             ...(onBeforeWrite ? { onBeforeWrite } : {}),
+            ...(onBeforeTerminal ? { onBeforeTerminal } : {}),
             interceptToolCall,
             onElicitation,
             ...(effectiveMcpServers ? { mcpServers: effectiveMcpServers } : {}),
@@ -4907,6 +5083,7 @@ export class DurableChatService implements ContextChatDelegate {
             ...(onResumeFallback ? { onResumeFallback } : {}),
             onFileTouch,
             ...(onBeforeWrite ? { onBeforeWrite } : {}),
+            ...(onBeforeTerminal ? { onBeforeTerminal } : {}),
             interceptToolCall,
             readHashTracker: this.readHashTracker,
             collapsePassingChecks: true,

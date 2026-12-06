@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, win32 } from 'node:path';
+import { applyLineEnding, preferredLineEnding } from '../git/line-endings';
 import { collapsePassingCheckOutput } from '../tools/output-collapser';
 import type { SessionReadHashTracker } from '../tools/read-hashes';
 import { classifyPath } from '../wsl/paths';
@@ -217,6 +218,13 @@ export interface WorktreeBrokerOptions {
     detail?: string,
   ) => Promise<boolean>;
   readonly onBeforeWrite?: (safePath: string) => Promise<void> | void;
+  /**
+   * Called after a `terminal/create` is approved and before it spawns, with the command line.
+   * `CheckpointManager` uses it to snapshot the turn before a mutating command runs.
+   */
+  readonly onBeforeTerminal?: (commandLine: string) => Promise<void> | void;
+  /** Keep existing CRLF/LF (else `.editorconfig`) on `fs/write_text_file`. Default true. */
+  readonly preserveLineEndings?: boolean;
   readonly fs?: WorktreeFsPort;
   readonly spawnImpl?: typeof spawn;
   readonly baseEnv?: Readonly<Record<string, string | undefined>>;
@@ -250,11 +258,21 @@ const DEFAULT_MAX_ACTIVE_TERMINALS = 4;
 /**
  * Worktree-scoped `fs/*` and `terminal/*` broker enforcing containment, symlink
  * canonicalization, mutation approval gates, and size bounds without leaking paths.
+ * @primitive WorktreeBroker
+ * @invariants
+ * - Every path is contained in `worktreeRoot` (`resolveContainedPath`); `.git` writes are denied.
+ * - Every mutation passes `authorizeMutation`; `onBeforeWrite(safePath)` runs after approval and
+ *   before the write, `onBeforeTerminal(commandLine)` after approval and before the spawn.
+ * - `writeTextFile` keeps the file's dominant CRLF/LF style, else `.editorconfig` `end_of_line`,
+ *   else writes the content as sent (`preserveLineEndings`, default true).
+ * @consumers `AcpAdapter`, `CheckpointManager` (via `DurableChatService` hooks), `TurnCheckpointStore`
  */
 export class WorktreeBroker {
   private readonly worktreeRoot: string;
   private readonly authorizeMutation: WorktreeBrokerOptions['authorizeMutation'];
   private readonly onBeforeWrite?: WorktreeBrokerOptions['onBeforeWrite'];
+  private readonly onBeforeTerminal?: WorktreeBrokerOptions['onBeforeTerminal'];
+  private readonly preserveLineEndings: boolean;
   private readonly fsPort: WorktreeFsPort;
   private readonly spawnImpl: typeof spawn;
   private readonly baseEnv: Readonly<Record<string, string | undefined>>;
@@ -282,6 +300,8 @@ export class WorktreeBroker {
     this.worktreeRoot = options.worktreeRoot;
     this.authorizeMutation = options.authorizeMutation;
     this.onBeforeWrite = options.onBeforeWrite;
+    this.onBeforeTerminal = options.onBeforeTerminal;
+    this.preserveLineEndings = options.preserveLineEndings ?? true;
     this.fsPort = options.fs ?? DEFAULT_FS;
     this.spawnImpl = options.spawnImpl ?? spawn;
     this.baseEnv = options.baseEnv ?? {};
@@ -384,8 +404,38 @@ export class WorktreeBroker {
     if (!this.fsPort.existsSync(parent)) {
       this.fsPort.mkdirSync(parent, { recursive: true });
     }
-    this.fsPort.writeFileSync(safePath, input.content, 'utf8');
+    this.fsPort.writeFileSync(
+      safePath,
+      this.withPreservedLineEndings(rootReal, safePath, input.content),
+      'utf8',
+    );
     return {};
+  }
+
+  /**
+   * Keeps the file's existing CRLF/LF style (else `.editorconfig` `end_of_line`) so an agent that
+   * sends LF never flips a CRLF file wholesale. Mixed or unknown styles are written as sent.
+   */
+  private withPreservedLineEndings(rootReal: string, safePath: string, content: string): string {
+    if (!this.preserveLineEndings || !content.includes('\n')) return content;
+    let existing: string | null = null;
+    try {
+      if (
+        this.fsPort.existsSync(safePath) &&
+        this.fsPort.statSync(safePath).size <= this.maxFileBytes
+      ) {
+        existing = this.fsPort.readFileSync(safePath, 'utf8');
+      }
+    } catch {
+      existing = null;
+    }
+    const eol = preferredLineEnding({
+      rootDir: rootReal,
+      absPath: safePath,
+      existing,
+      fs: this.fsPort,
+    });
+    return eol ? applyLineEnding(content, eol) : content;
   }
 
   async terminalCreate(input: {
@@ -415,6 +465,7 @@ export class WorktreeBroker {
       if (!allowed) {
         throw new WorktreeBrokerError('approval_denied');
       }
+      await this.onBeforeTerminal?.(commandLine);
 
       const spec = buildWorktreeSpawnSpec({
         worktreeRoot: targetCwd,

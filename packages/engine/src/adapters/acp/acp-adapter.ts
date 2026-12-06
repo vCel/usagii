@@ -175,6 +175,8 @@ export interface AcpAdapterOptions {
   readonly maxFileBytes?: number;
   readonly onFileTouch?: (filePath: string) => void;
   readonly onBeforeWrite?: (safePath: string, turnId: string) => void | Promise<void>;
+  /** Approved `terminal/create` about to spawn (command line); used for per-turn checkpoints. */
+  readonly onBeforeTerminal?: (commandLine: string, turnId: string) => void | Promise<void>;
   readonly interceptToolCall?: (input: {
     readonly callId: string;
     readonly name: string;
@@ -327,6 +329,12 @@ export class AcpAdapter implements AdapterContract {
         ? {
             onBeforeWrite: (safePath: string) =>
               options.onBeforeWrite?.(safePath, this.activeTurnId || 'turn-init'),
+          }
+        : {}),
+      ...(options.onBeforeTerminal
+        ? {
+            onBeforeTerminal: (commandLine: string) =>
+              options.onBeforeTerminal?.(commandLine, this.activeTurnId || 'turn-init'),
           }
         : {}),
       authorizeMutation: async (kind, toolKey, detail) => {

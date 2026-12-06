@@ -19,6 +19,8 @@ export interface AppendAcpEventInput {
     | 'handoff_event'
     | 'context_compacted'
     | 'diff.hunk_reverted'
+    | 'checkpoint.created'
+    | 'checkpoint.rewound'
     | 'acp.unknown'
     | 'ui.spec_patch'
     | 'ui.action_result';

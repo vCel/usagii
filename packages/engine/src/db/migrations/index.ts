@@ -28,6 +28,7 @@ import { m0026SubagentEnabled } from './0026-subagent-enabled';
 import { m0027UsageRailSettings } from './0027-usage-rail-settings';
 import { m0028LegacyThemeIds } from './0028-legacy-theme-ids';
 import { m0029DropDirectBindings } from './0029-drop-direct-bindings';
+import { m0030TurnCheckpoints } from './0030-turn-checkpoints';
 
 /** Every migration, in order. Append only; never edit a shipped migration. */
 export const MIGRATIONS: readonly Migration[] = [
@@ -60,4 +61,5 @@ export const MIGRATIONS: readonly Migration[] = [
   m0027UsageRailSettings,
   m0028LegacyThemeIds,
   m0029DropDirectBindings,
+  m0030TurnCheckpoints,
 ];
