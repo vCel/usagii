@@ -20,6 +20,7 @@ import {
   inferSubagentRoleKind,
   isRelativeWorktreePath,
   isSubagentInheritHarnessId,
+  isSubagentProfileEnabled,
   type JsonPatchOp,
   type McpServerRecord,
   type Message,
@@ -3322,7 +3323,7 @@ export class DurableChatService implements ContextChatDelegate {
 
   /**
    * User `/spawn:<role> <prompt>` dispatch (`subagent.dispatch`). Refused unless `enableSubagents`
-   * (or the dev override) is on, the profile exists, and the thread is not a WSL thread. The parent
+   * (or the dev override) is on, the profile exists and is enabled, and the thread is not a WSL thread. The parent
    * identity (harness for `'inherit'` roles, permission, preset, skills) comes from the thread's
    * latest turn. Write roles claim the whole repository (its top-level entries, <= 64) so they never
    * race another writer, and ask for approval in the thread through a per-thread dispatch engine
@@ -3346,6 +3347,9 @@ export class DurableChatService implements ContextChatDelegate {
     if (!gate.enabled) return refused('subagents_disabled', 'Subagents are disabled in Settings.');
     const profile = await this.resolveSubagentProfile(input.profileId);
     if (!profile) return refused('unknown_profile', `Unknown subagent profile: ${input.profileId}`);
+    if (!isSubagentProfileEnabled(profile)) {
+      return refused('profile_disabled', await this.disabledProfileSummary(profile));
+    }
     const binding = await this.worker
       .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
       .catch(() => null);
@@ -3490,6 +3494,22 @@ export class DurableChatService implements ContextChatDelegate {
     }
   }
 
+  /**
+   * Refusal text for a profile switched off in Settings (`enabled: false`). Lists the profiles that
+   * are still enabled so a parent model can pick another role instead of retrying the same one.
+   */
+  private async disabledProfileSummary(profile: SubagentProfile): Promise<string> {
+    const state = await this.subagentOrchestrator.getSettings().catch(() => null);
+    const enabledIds = (state?.settings.profiles ?? [])
+      .filter(isSubagentProfileEnabled)
+      .map((p) => p.id);
+    const alternatives =
+      enabledIds.length > 0
+        ? ` Enabled profiles: ${enabledIds.join(', ')}.`
+        : ' No subagent profiles are enabled.';
+    return `Subagent profile "${profile.id}" is disabled in Settings.${alternatives}`;
+  }
+
   /** Resolves a profile id: saved profile, else a built-in default only while nothing was ever saved. */
   private async resolveSubagentProfile(profileId: string): Promise<SubagentProfile | undefined> {
     const storedProfile = await this.subagentOrchestrator
@@ -3533,6 +3553,15 @@ export class DurableChatService implements ContextChatDelegate {
         status: 'refused',
         errorCode: 'unknown_profile',
         summary: `Unknown subagent profile: ${input.profileId}`,
+      };
+    }
+    // A profile switched off in Settings stays saved but never runs (MCP spawn or `/spawn:`).
+    if (!isSubagentProfileEnabled(profile)) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'profile_disabled',
+        summary: await this.disabledProfileSummary(profile),
       };
     }
 

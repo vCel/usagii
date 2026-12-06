@@ -439,8 +439,8 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       /spawn_subagent|usagii-subagents|mcp-spawn-bridge/,
     );
 
-    // Default settings are off; legacy `enabled` input still reads as the new key.
-    expect(DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.enableSubagents).toBe(false);
+    // Default settings are on; legacy `enabled` input still reads as the new key.
+    expect(DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.enableSubagents).toBe(true);
     const legacy = subagentOrchestrationSettingsSchema.parse({
       enabled: true,
       maxConcurrency: 4,
@@ -452,6 +452,16 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     // On (setting or the silent dev override) => exactly one bridge entry with the live cap.
     expect(resolveSubagentsEnabled({ enableSubagents: false }, true)).toBe(true);
     expect(resolveSubagentsEnabled(null, false)).toBe(false);
+    // Every profile switched off => no bridge (a spawn could only be refused); one on is enough.
+    const allOff = DEFAULT_SUBAGENT_PROFILES.map((p) => ({ ...p, enabled: false }));
+    expect(resolveSubagentsEnabled({ enableSubagents: true, profiles: allOff }, false)).toBe(false);
+    expect(resolveSubagentsEnabled({ enableSubagents: true, profiles: allOff }, true)).toBe(true);
+    expect(
+      resolveSubagentsEnabled(
+        { enableSubagents: true, profiles: [...allOff.slice(1), getDefaultProfile('explore')] },
+        false,
+      ),
+    ).toBe(true);
     expect(readSubagentsEnvOverride({ USAGII_SUBAGENTS: '1' })).toBe(true);
     expect(readSubagentsEnvOverride({ USAGII_SUBAGENTS: 'true' })).toBe(false);
     expect(readSubagentsEnvOverride({ URAURA_SUBAGENTS: '1' })).toBe(true);
@@ -648,6 +658,20 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       'docs-explorer',
     ]);
     expect(merged.profiles.find((p) => p.id === 'reviewer')?.allowedTools).toEqual(['read_file']);
+    // The on/off switch belongs to the user: a re-import keeps it, and an incoming flag is dropped.
+    const keptOff = importRepoAgents([{ ...tampered, enabled: true }], {
+      ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+      profiles: [
+        ...DEFAULT_SUBAGENT_PROFILES,
+        { ...getDefaultProfile('review'), id: 'reviewer', enabled: false },
+      ],
+    });
+    expect(keptOff.profiles.find((p) => p.id === 'reviewer')?.enabled).toBe(false);
+    const fresh = importRepoAgents(
+      [{ ...(docs?.profile as SubagentProfile), enabled: false }],
+      DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+    );
+    expect(fresh.profiles.find((p) => p.id === 'docs-explorer')).not.toHaveProperty('enabled');
     const many = Array.from({ length: 13 }, (_, i) => ({
       ...getDefaultProfile('explore'),
       id: `extra-${i}`,

@@ -169,8 +169,8 @@ describe('UI subagent settings over IPC + one-time localStorage import (R11, AC6
         const synced = await store.syncFromEngine();
         expect(setCalls).toHaveLength(1);
         expect(setCalls[0]).not.toHaveProperty('allowSwarm');
-        // allowSwarm never meant "subagents on": the import stays opt-in.
-        expect(synced.enableSubagents).toBe(false);
+        // allowSwarm is dropped; a payload without an explicit switch takes the default (on).
+        expect(synced.enableSubagents).toBe(true);
         expect(synced.maxConcurrency).toBe(4);
         expect(synced.profiles.find((p) => p.id === 'verify')?.modelId).toBe('legacy-verify-model');
       } finally {
@@ -179,7 +179,7 @@ describe('UI subagent settings over IPC + one-time localStorage import (R11, AC6
     });
   });
 
-  test('without IPC, loads a legacy payload with a clamped cap and enabled=false', () => {
+  test('without IPC, loads a legacy payload with a clamped cap and the default enabled=true', () => {
     const storage = createMemoryStorage({
       'usagii.subagents.settings.v1': JSON.stringify({
         allowSwarm: true,
@@ -189,19 +189,21 @@ describe('UI subagent settings over IPC + one-time localStorage import (R11, AC6
     });
     createRoot((dispose) => {
       const store = createSubagentSettings(storage);
-      expect(store.settings().enableSubagents).toBe(false);
+      expect(store.settings().enableSubagents).toBe(true);
       expect(store.settings().maxConcurrency).toBe(1);
       expect(store.settings()).not.toHaveProperty('allowSwarm');
       dispose();
     });
   });
 
-  test('defaults to enabled=false and maxConcurrency=4; setMaxConcurrency clamps to 1..4', () => {
+  test('defaults to enabled=true and maxConcurrency=4; setMaxConcurrency clamps to 1..4', () => {
     const storage = createMemoryStorage();
     createRoot((dispose) => {
       const store = createSubagentSettings(storage);
-      expect(store.settings().enableSubagents).toBe(false);
+      expect(store.settings().enableSubagents).toBe(true);
       expect(store.settings().maxConcurrency).toBe(4);
+      expect(store.setEnabled(false)).toBe('saved');
+      expect(store.settings().enableSubagents).toBe(false);
       expect(store.setEnabled(true)).toBe('saved');
       expect(store.settings().enableSubagents).toBe(true);
       expect(store.setMaxConcurrency(0)).toBe('saved');
@@ -211,6 +213,24 @@ describe('UI subagent settings over IPC + one-time localStorage import (R11, AC6
       const reloaded = createSubagentSettings(storage);
       expect(reloaded.settings().enableSubagents).toBe(true);
       expect(reloaded.settings().maxConcurrency).toBe(4);
+      dispose();
+    });
+  });
+
+  test('updateProfile switches one profile off and back on (absent = on)', () => {
+    const storage = createMemoryStorage();
+    createRoot((dispose) => {
+      const store = createSubagentSettings(storage);
+      expect(store.updateProfile('review', { enabled: false })).toBe('saved');
+      expect(store.settings().profiles.find((p) => p.id === 'review')?.enabled).toBe(false);
+      expect(store.settings().profiles.find((p) => p.id === 'explore')?.enabled).toBeUndefined();
+      const reloaded = createSubagentSettings(storage);
+      expect(reloaded.settings().profiles.find((p) => p.id === 'review')?.enabled).toBe(false);
+      expect(store.updateProfile('review', { enabled: undefined })).toBe('saved');
+      const stored = JSON.parse(storage.getItem('usagii.subagents.settings.v1') ?? '{}') as {
+        profiles: Array<Record<string, unknown>>;
+      };
+      expect(stored.profiles.find((p) => p.id === 'review')).not.toHaveProperty('enabled');
       dispose();
     });
   });

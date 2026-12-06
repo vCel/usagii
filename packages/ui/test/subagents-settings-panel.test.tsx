@@ -49,8 +49,9 @@ describe('Settings -> Subagents panel', () => {
     expect(container.querySelector('[data-subagent-overview="true"]')).toBeTruthy();
     expect(getByText('Subagents')).toBeTruthy();
     expect(queryByText('Allow Swarm')).toBeNull();
+    // On by default.
     expect(getByRole('switch', { name: 'Enable Subagents' }).getAttribute('aria-checked')).toBe(
-      'false',
+      'true',
     );
     expect(getByRole('group', { name: 'Max Parallel Workers' })).toBeTruthy();
     expect(getByRole('tab', { name: /Overview/ })).toBeTruthy();
@@ -178,7 +179,7 @@ describe('Settings -> Subagents panel', () => {
     const { getByRole } = render(() => <SubagentsSettingsPanel store={store} locale="en" />);
 
     fireEvent.click(getByRole('switch', { name: 'Enable Subagents' }));
-    expect(store.settings().enableSubagents).toBe(false);
+    expect(store.settings().enableSubagents).toBe(true);
     expect(getByRole('alert').textContent).toContain('Couldn’t save subagent settings');
   });
 
@@ -194,9 +195,7 @@ describe('Settings -> Subagents panel', () => {
     // Built-in roles cannot be deleted.
     expect(queryByRole('button', { name: 'Delete' })).toBeNull();
 
-    // Enable subagents, then select Review.
-    fireEvent.click(getByRole('tab', { name: /Overview/ }));
-    fireEvent.click(getByRole('switch', { name: 'Enable Subagents' }));
+    // Subagents are on by default; select Review.
     fireEvent.click(getByRole('tab', { name: 'Review' }));
     expect(getByRole('region', { name: 'Review' })).toBeTruthy();
 
@@ -215,6 +214,34 @@ describe('Settings -> Subagents panel', () => {
       'git_log',
     );
     expect(container.querySelector('[data-subagent-role-editor="review"]')).toBe(editorBefore);
+  });
+
+  test('each role has an Enabled switch (on by default) that turns that one role off and back on', () => {
+    const store = createSubagentSettings(makeMemoryStorage());
+    const { container, getByRole } = render(() => (
+      <SubagentsSettingsPanel store={store} locale="en" />
+    ));
+    fireEvent.click(getByRole('tab', { name: 'Review' }));
+    expect(
+      container.querySelector('[data-setting-id="subagents.profile.review.enabled"]'),
+    ).not.toBeNull();
+    const roleSwitch = getByRole('switch', { name: 'Enabled' });
+    expect(roleSwitch.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(roleSwitch);
+    expect(store.settings().profiles.find((p) => p.id === 'review')?.enabled).toBe(false);
+    expect(store.settings().profiles.find((p) => p.id === 'explore')?.enabled).toBeUndefined();
+    expect(roleSwitch.getAttribute('aria-checked')).toBe('false');
+    // The list rail marks the switched-off role.
+    expect(getByRole('tab', { name: /Review/ }).textContent).toContain('Off');
+    // The rest of the role stays editable while it is off.
+    expect(
+      (container.querySelector('#subagent-profile-name-review') as HTMLInputElement).disabled,
+    ).toBe(false);
+
+    fireEvent.click(roleSwitch);
+    expect(store.settings().profiles.find((p) => p.id === 'review')?.enabled).toBeUndefined();
+    expect(roleSwitch.getAttribute('aria-checked')).toBe('true');
   });
 
   test('Google Antigravity is supported and a role locked to agy normalizes and displays it', () => {

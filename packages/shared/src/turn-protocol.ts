@@ -918,7 +918,7 @@ const subagentsSettingsResult = durableEnvelope(
  * - Sent by the composer for `/spawn:<role> <prompt>` (parsed by `parseSpawnSlashCommand`). Unlike
  *   `subagent.spawn` (bridge-token only, webview-forbidden) it carries no token: the user is the
  *   caller. The engine refuses it with `subagents_disabled` unless `enableSubagents` (or the dev
- *   override) is on, refuses unknown profiles, and runs write roles only after the user approves
+ *   override) is on, refuses unknown profiles and profiles switched off (`profile_disabled`), and runs write roles only after the user approves
  *   in the thread. It returns as soon as the run started (`status: 'started'`); progress arrives
  *   as `subagent.update` pushes. Depth is 1: the child never receives the spawn bridge.
  * - Mirrored by `validate_durable_request` in `src-tauri/src/protocol.rs`.

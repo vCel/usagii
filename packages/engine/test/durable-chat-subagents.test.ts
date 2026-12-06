@@ -112,10 +112,11 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
     readonly childHold?: Deferred<void>;
     readonly withPipeServer?: boolean;
     /**
-     * Persisted `enableSubagents` setting, saved at setup. Defaults to `true` (the engine default is off;
-     * see the gating test). `false` leaves settings unsaved (pristine, `isDefault: true`).
+     * Persisted `enableSubagents` setting, saved at setup. Defaults to `true` (also the engine
+     * default). `false` saves an explicit off; `'pristine'` leaves settings unsaved
+     * (`isDefault: true`, which reads as on).
      */
-    readonly subagentsEnabled?: boolean;
+    readonly subagentsEnabled?: boolean | 'pristine';
     /** Dev-only `USAGII_SUBAGENTS=1` force-on override. Defaults to `false`. */
     readonly envOverride?: boolean;
     /** Real git repo root: uses the built-in git worktree lifecycle instead of the fake seam. */
@@ -153,10 +154,10 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
       ...(options?.hookExecutor ? { hookExecutor: options.hookExecutor } : {}),
     });
     await orchestrator.startupMaintenance();
-    if (options?.subagentsEnabled !== false) {
+    if (options?.subagentsEnabled !== 'pristine') {
       await orchestrator.saveSettings({
         ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
-        enableSubagents: true,
+        enableSubagents: options?.subagentsEnabled !== false,
       });
     }
 
@@ -849,7 +850,7 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
     await parent.finishParent();
   });
 
-  test('bridge gating: persisted enabled=false (default) => no token, no MCP entry', async () => {
+  test('bridge gating: persisted enabled=false => no token, no MCP entry', async () => {
     const off = await setup({ subagentsEnabled: false });
     const offParent = await off.launchParent('full');
     expect(offParent.parentLaunch).toBeDefined();
@@ -933,6 +934,29 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
     expect(res.status).toBe('refused');
     expect(res.errorCode).toBe('subagents_disabled');
     expect(launches.length).toBe(launchesBefore);
+    await parent.finishParent();
+  });
+
+  test('bridge gating: pristine settings (never saved) are on by default', async () => {
+    const pristine = await setup({ subagentsEnabled: 'pristine' });
+    const parent = await pristine.launchParent('full');
+    expect(parent.bridgeEntry).toBeDefined();
+    await parent.finishParent();
+  });
+
+  test('bridge gating: every profile switched off => no spawn MCP entry', async () => {
+    const { chat, launchParent } = await setup();
+    await chat.handleCommand(
+      cmd('subagents.settings.set', {
+        settings: {
+          ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+          enableSubagents: true,
+          profiles: DEFAULT_SUBAGENT_PROFILES.map((p) => ({ ...p, enabled: false })),
+        },
+      }),
+    );
+    const parent = await launchParent('full');
+    expect(parent.bridgeEntry).toBeUndefined();
     await parent.finishParent();
   });
 
@@ -1090,7 +1114,10 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
 
   test('profiles: defaults only until settings are saved, then unknown/removed profiles are refused', async () => {
     // Pristine settings (isDefault: true) with the dev override, so built-in defaults apply.
-    const { chat, startParentTurn } = await setup({ subagentsEnabled: false, envOverride: true });
+    const { chat, startParentTurn } = await setup({
+      subagentsEnabled: 'pristine',
+      envOverride: true,
+    });
     const parent = await startParentTurn('full');
     const spawn = async (profileId: string) =>
       payloadOf(
@@ -1116,6 +1143,37 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
     expect(removed.ok).toBe(false);
     expect(removed.status).toBe('refused');
     expect(removed.errorCode).toBe('unknown_profile');
+    expect((await spawn('explore')).ok).toBe(true);
+    await parent.finishParent();
+  });
+
+  test('a profile switched off in Settings is refused with profile_disabled and lists enabled roles', async () => {
+    const { chat, startParentTurn } = await setup();
+    const parent = await startParentTurn('full');
+    const spawn = async (profileId: string) =>
+      payloadOf(
+        await chat.handleCommand(
+          cmd('subagent.spawn', { token: parent.token, profileId, task: 'Look around' }),
+        ),
+        'subagent.spawn.result',
+      );
+    await chat.handleCommand(
+      cmd('subagents.settings.set', {
+        settings: {
+          enableSubagents: true,
+          maxConcurrency: 2,
+          profiles: DEFAULT_SUBAGENT_PROFILES.map((p) =>
+            p.id === 'verify' ? { ...p, enabled: false } : p,
+          ),
+        },
+      }),
+    );
+    const disabled = await spawn('verify');
+    expect(disabled.ok).toBe(false);
+    expect(disabled.status).toBe('refused');
+    expect(disabled.errorCode).toBe('profile_disabled');
+    expect(disabled.summary).toContain('explore');
+    expect(disabled.summary).not.toMatch(/Enabled profiles:[^.]*verify/);
     expect((await spawn('explore')).ok).toBe(true);
     await parent.finishParent();
   });

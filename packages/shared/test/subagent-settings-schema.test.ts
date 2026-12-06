@@ -3,6 +3,7 @@ import {
   DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
   DEFAULT_SUBAGENT_PROFILES,
   isSubagentInheritHarnessId,
+  isSubagentProfileEnabled,
   normalizeSubagentHarnessId,
   SUBAGENT_INHERIT_HARNESS_ID,
   SUBAGENT_MAX_SWARM_CONCURRENCY,
@@ -68,13 +69,13 @@ describe('subagentOrchestrationSettingsSchema profile id uniqueness', () => {
 describe('subagentOrchestrationSettingsSchema enableSubagents + maxConcurrency', () => {
   const profiles = [...DEFAULT_SUBAGENT_PROFILES];
 
-  test('defaults: disabled, maxConcurrency 4', () => {
-    expect(DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.enableSubagents).toBe(false);
+  test('defaults: enabled, maxConcurrency 4', () => {
+    expect(DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.enableSubagents).toBe(true);
     expect(DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.maxConcurrency).toBe(4);
     expect(SUBAGENT_MIN_SWARM_CONCURRENCY).toBe(1);
     expect(SUBAGENT_MAX_SWARM_CONCURRENCY).toBe(4);
     const parsed = subagentOrchestrationSettingsSchema.parse({ profiles });
-    expect(parsed.enableSubagents).toBe(false);
+    expect(parsed.enableSubagents).toBe(true);
     expect(parsed.maxConcurrency).toBe(4);
   });
 
@@ -136,5 +137,24 @@ describe('subagentOrchestrationSettingsSchema enableSubagents + maxConcurrency',
     });
     expect(both.enableSubagents).toBe(true);
     expect(Object.hasOwn(both, 'enabled')).toBe(false);
+  });
+});
+
+describe('per-profile enabled switch', () => {
+  const first = DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles[0];
+  if (!first) throw new Error('missing default profile');
+  const base = first;
+
+  test('absent or true means enabled; only an explicit false disables', () => {
+    expect(isSubagentProfileEnabled(base)).toBe(true);
+    expect('enabled' in base).toBe(false);
+    expect(isSubagentProfileEnabled({ enabled: true })).toBe(true);
+    expect(isSubagentProfileEnabled({ enabled: false })).toBe(false);
+  });
+
+  test('the schema accepts a boolean and rejects anything else', () => {
+    expect(subagentProfileSchema.parse({ ...base, enabled: false }).enabled).toBe(false);
+    expect(subagentProfileSchema.safeParse({ ...base, enabled: 'no' }).success).toBe(false);
+    expect(subagentProfileSchema.safeParse({ ...base, enabled: 0 }).success).toBe(false);
   });
 });
