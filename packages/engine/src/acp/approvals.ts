@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { ApprovalDecision } from '@usagii/shared';
+import type { ApprovalDecision, ToolPermissionRule } from '@usagii/shared';
+import {
+  evaluatePermissionRules,
+  isMutatingPermissionTool,
+  type PermissionRuleVerdict,
+  type PermissionToolCall,
+} from '../security/permission-rules';
 
 export type ApprovalMode = 'deny' | 'ask' | 'allow';
 
@@ -13,6 +19,15 @@ export interface PendingApprovalRecord {
   readonly title: string;
   readonly toolKind: string;
 }
+
+/**
+ * One approval request. `permissionCall` (tool name + primary argument) opts the request into the
+ * declarative rule gate; without it only the mode/grant policy applies.
+ */
+export type ApprovalRequestInput = Omit<PendingApprovalRecord, 'requestId'> & {
+  readonly requestId?: string;
+  readonly permissionCall?: PermissionToolCall;
+};
 
 export interface ApprovalResolution {
   readonly decision: ApprovalDecision;
@@ -38,11 +53,25 @@ export interface ApprovalPolicyOptions {
   readonly timeoutMs?: number;
   readonly initialThreadGrants?: ReadonlySet<string>;
   readonly observer?: ApprovalObserver;
+  /** Declarative user/project tool rules evaluated ahead of the mode/grant policy. */
+  readonly rules?: readonly ToolPermissionRule[];
 }
 
 /**
- * Engine-owned Deny/Ask/Allow policy and single-resolution latch for ACP
- * `session/request_permission` and worktree mutation authorization (R8).
+ * @primitive ApprovalPolicyEngine
+ * @invariants
+ * - Engine-owned Deny/Ask/Allow policy and single-resolution latch for ACP
+ *   `session/request_permission` and worktree mutation authorization (R8).
+ * - Declarative rule gate (requests carrying `permissionCall`), in this order:
+ *   1. a matching `deny` rule rejects (`rule_deny`) — never overridden by `allow` or Full Auto;
+ *   2. a `read_only` turn (`defaultMode: 'deny'`) rejects every mutating call (`policy_deny`)
+ *      whatever the rules say; non-mutating calls (Read/Search/WebFetch) may still `ask`/`allow`;
+ *   3. a matching `ask` rule always opens an interactive card, ignoring Full Auto and thread grants;
+ *   4. a matching `allow` rule auto-allows (`rule_allow`);
+ *   5. otherwise the existing thread-grant / mode policy applies unchanged.
+ * - Ids resolve exactly once; unknown/stale ids fail closed.
+ * @consumers `AcpAdapter`, `WorktreeBroker` (via `AcpAdapter`), `SubagentApprovalScope`,
+ *   `DurableChatService`, `packages/engine/test/permission-rules.test.ts`
  */
 export class ApprovalPolicyEngine {
   private readonly defaultMode: ApprovalMode;
@@ -51,9 +80,11 @@ export class ApprovalPolicyEngine {
   private readonly pending = new Map<string, InternalPending>();
   private readonly retiredIds = new Set<string>();
   private readonly observer: ApprovalObserver | undefined;
+  private readonly rules: readonly ToolPermissionRule[];
 
   constructor(options: ApprovalPolicyOptions = {}) {
     this.observer = options.observer;
+    this.rules = options.rules ?? [];
     this.defaultMode = options.defaultMode ?? 'ask';
     this.timeoutMs = options.timeoutMs ?? 120_000;
     this.threadToolGrants = new Set(options.initialThreadGrants ?? []);
@@ -69,6 +100,16 @@ export class ApprovalPolicyEngine {
     }
   }
 
+  /** True when this engine forbids every mutating call (a `read_only` turn). */
+  get isReadOnly(): boolean {
+    return this.defaultMode === 'deny';
+  }
+
+  /** Evaluates the declarative rules only (no mode/grant policy). */
+  evaluateRules(call: PermissionToolCall): PermissionRuleVerdict {
+    return evaluatePermissionRules(this.rules, call);
+  }
+
   listPending(threadId?: string): PendingApprovalRecord[] {
     const out: PendingApprovalRecord[] = [];
     for (const entry of this.pending.values()) {
@@ -81,7 +122,7 @@ export class ApprovalPolicyEngine {
 
   /** Evaluates non-interactive policy or pauses cleanly on an engine-correlated pending request. */
   requestApproval(
-    input: Omit<PendingApprovalRecord, 'requestId'> & { readonly requestId?: string },
+    input: ApprovalRequestInput,
     callbacks?: {
       readonly onRequested?: (record: PendingApprovalRecord) => void;
       readonly onResolved?: (requestId: string, resolution: ApprovalResolution) => void;
@@ -96,18 +137,29 @@ export class ApprovalPolicyEngine {
       });
     }
 
-    if (this.defaultMode === 'deny') {
-      const res: ApprovalResolution = {
-        decision: 'reject_once',
-        optionId: null,
-        reason: 'policy_deny',
-      };
+    const autoResolve = (res: ApprovalResolution): Promise<ApprovalResolution> => {
       this.retiredIds.add(requestId);
       callbacks?.onResolved?.(requestId, res);
       return Promise.resolve(res);
+    };
+    const call = input.permissionCall;
+    const verdict = call ? this.evaluateRules(call) : null;
+    const mutating = call ? isMutatingPermissionTool(call.toolName) : true;
+
+    if (verdict?.decision === 'deny') {
+      return autoResolve({ decision: 'reject_once', optionId: null, reason: 'rule_deny' });
     }
 
-    if (this.threadToolGrants.has(input.toolKey) || this.defaultMode === 'allow') {
+    if (this.defaultMode === 'deny' && (mutating || !verdict?.decision)) {
+      return autoResolve({ decision: 'reject_once', optionId: null, reason: 'policy_deny' });
+    }
+
+    if (verdict?.decision === 'allow') {
+      return autoResolve({ decision: 'allow_once', optionId: 'allow_once', reason: 'rule_allow' });
+    }
+
+    const forceAsk = verdict?.decision === 'ask';
+    if (!forceAsk && (this.threadToolGrants.has(input.toolKey) || this.defaultMode === 'allow')) {
       const res: ApprovalResolution = {
         decision: 'allow_once',
         optionId: 'allow_once',

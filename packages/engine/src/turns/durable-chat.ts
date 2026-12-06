@@ -5,6 +5,8 @@ import { basename, isAbsolute, join, relative } from 'node:path';
 import {
   AGENT_EVENT_VERSION,
   type ApprovalDecision,
+  AUTO_VERIFY_ROW_KIND,
+  type AutoVerifyResultPayload,
   buildHarnessTurnArgs,
   CHECKPOINT_TURN_LIST_CAP,
   type ChecklistItem,
@@ -41,6 +43,7 @@ import {
   type SwitchPreflight,
   type SwitchReplayMode,
   type ThreadFilter,
+  type ToolPermissionRule,
   type UiCapabilityTier,
   type UiRenderMode,
   type UiSpecPatch,
@@ -54,6 +57,7 @@ import {
 import {
   type ApprovalMode,
   ApprovalPolicyEngine,
+  type ApprovalRequestInput,
   type ApprovalResolution,
   type PendingApprovalRecord,
 } from '../acp/approvals';
@@ -87,6 +91,11 @@ import type { StoredHandoffPacket, WorktreeBinding } from '../db/acp-store';
 import type { CompactionCheckpointRecord } from '../db/context-store';
 import { DbError } from '../db/errors';
 import {
+  type AsyncProjectSettingsStore,
+  createMemoryProjectSettingsStore,
+  createWorkerProjectSettingsStore,
+} from '../db/project-settings-store';
+import {
   createWorkerSubagentStore,
   SubagentClaimPathError,
   SubagentFileClaimConflictError,
@@ -112,6 +121,7 @@ import {
   resolveTurnGenUiRouting,
 } from '../genui';
 import type { GitExecFn } from '../git/service';
+import { AutoVerifyRunner, createProcessRunnerExec } from '../orchestrator/auto-verify';
 import {
   HeadlessPromptError,
   runHeadlessPrompt,
@@ -151,6 +161,11 @@ import {
 import type { ProcessRunner } from '../process/process-runner';
 import { buildEndpointLaunch, isLocalEndpoint } from '../providers/endpoint';
 import { OPENROUTER_PROVIDER_ID, ProviderKeyStore } from '../providers/key-store';
+import {
+  loadPermissionRules,
+  type PermissionRuleVerdict,
+  type PermissionToolCall,
+} from '../security/permission-rules';
 import { SessionReadHashTracker } from '../tools/read-hashes';
 import {
   RECALL_THREAD_HISTORY_TOOL_NAME,
@@ -338,6 +353,17 @@ export interface DurableChatOptions {
    * when the worker exposes it, else an in-memory copy (test doubles without SQLite).
    */
   readonly usageRailStore?: AsyncUsageRailStore;
+  /**
+   * Optional per-project settings store (`project.settings.*`, `Stop` Auto-Verify config). Defaults
+   * to the worker's `projectSettingsOp` when exposed, else an in-memory copy (test doubles).
+   */
+  readonly projectSettingsStore?: AsyncProjectSettingsStore;
+  /** Test seam: the `Stop` Auto-Verify runner (defaults to a `ProcessRunner`-backed runner). */
+  readonly autoVerifyRunner?: AutoVerifyRunner;
+  /** Test seam: loads declarative tool permission rules for a turn (defaults to `loadPermissionRules`). */
+  readonly permissionRulesLoader?: (input: {
+    readonly worktreeRoot: string | null;
+  }) => readonly ToolPermissionRule[];
   /** Engine named pipe path exposed to the `--mcp-spawn-bridge` stdio MCP server on ACP turns (R7). */
   readonly subagentBridgePipeName?: string;
   /**
@@ -460,8 +486,16 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
     return this.parent.listPending(threadId).filter((r) => this.ownRequestIds.has(r.requestId));
   }
 
+  override get isReadOnly(): boolean {
+    return this.parent.isReadOnly;
+  }
+
+  override evaluateRules(call: PermissionToolCall): PermissionRuleVerdict {
+    return this.parent.evaluateRules(call);
+  }
+
   override requestApproval(
-    input: Omit<PendingApprovalRecord, 'requestId'> & { readonly requestId?: string },
+    input: ApprovalRequestInput,
     callbacks?: {
       readonly onRequested?: (record: PendingApprovalRecord) => void;
       readonly onResolved?: (requestId: string, resolution: ApprovalResolution) => void;
@@ -483,7 +517,7 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
   }
 
   private forwardToParent(
-    input: Omit<PendingApprovalRecord, 'requestId'> & { readonly requestId?: string },
+    input: ApprovalRequestInput,
     callbacks?: {
       readonly onRequested?: (record: PendingApprovalRecord) => void;
       readonly onResolved?: (requestId: string, resolution: ApprovalResolution) => void;
@@ -502,6 +536,7 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
         toolKey: input.toolKey,
         title: `Subagent: ${input.title}`,
         toolKind: input.toolKind,
+        ...(input.permissionCall ? { permissionCall: input.permissionCall } : {}),
       },
       {
         onRequested: (record) => callbacks?.onRequested?.(record),
@@ -599,6 +634,9 @@ interface SubagentSpawnOutcome {
   readonly returnTokens?: number;
 }
 
+/** ACP tool kinds that change files on disk (Auto-Verify mutation tracking). */
+const MUTATING_TOOL_KINDS: ReadonlySet<string> = new Set(['edit', 'delete', 'move']);
+
 interface ActiveTurnState {
   readonly threadId: string;
   readonly turnId: string;
@@ -627,6 +665,10 @@ interface ActiveTurnState {
   thoughtTailBytes: Uint8Array;
   /** Aborted on stop/switch/shutdown and when the turn ends: cancels GenUI MCP calls and cards. */
   readonly abortController: AbortController;
+  /** Aborted on stop/switch/shutdown only: cancels a running `Stop` Auto-Verify command. */
+  readonly verifyAbort: AbortController;
+  /** True once this turn wrote workspace files (brokered write or a completed edit/delete/move tool). */
+  didMutateFiles: boolean;
 }
 
 /**
@@ -792,6 +834,8 @@ export type DurableInboundMessage = Extract<
       | 'subagents.repoAgents.import'
       | 'usage.settings.get'
       | 'usage.settings.set'
+      | 'project.settings.get'
+      | 'project.settings.set'
       | 'ui_interaction_submit'
       | 'genui.bridge.call';
   }
@@ -842,6 +886,8 @@ export const DURABLE_INBOUND_TYPES = new Set<string>([
   'subagents.repoAgents.import',
   'usage.settings.get',
   'usage.settings.set',
+  'project.settings.get',
+  'project.settings.set',
   'genui.bridge.call',
 ]);
 
@@ -971,6 +1017,11 @@ export class DurableChatService implements ContextChatDelegate {
   private readonly compactor: BackgroundCompactor;
   private readonly subagentOrchestrator: SubagentOrchestrator;
   private readonly usageRailStore: AsyncUsageRailStore;
+  private readonly projectSettingsStore: AsyncProjectSettingsStore;
+  private readonly autoVerifyRunner: AutoVerifyRunner;
+  private readonly permissionRulesLoader: NonNullable<DurableChatOptions['permissionRulesLoader']>;
+  /** `thread.send` command ids issued for Auto-Verify self-heal turns → their 1-based verify attempt. */
+  private readonly selfHealAttempts = new Map<string, number>();
   private readonly subagentBridgePipeName: string | undefined;
   /** Dev-only force-on (`USAGII_SUBAGENTS=1`); the persisted `enableSubagents` setting gates otherwise. */
   private readonly subagentBridgeEnvOverride: boolean;
@@ -1070,6 +1121,19 @@ export class DurableChatService implements ContextChatDelegate {
       (typeof (this.worker as { usageRailOp?: unknown }).usageRailOp === 'function'
         ? createWorkerUsageRailStore(this.worker)
         : createMemoryUsageRailStore());
+    this.projectSettingsStore =
+      options.projectSettingsStore ??
+      (typeof (this.worker as { projectSettingsOp?: unknown }).projectSettingsOp === 'function'
+        ? createWorkerProjectSettingsStore(this.worker)
+        : createMemoryProjectSettingsStore());
+    this.autoVerifyRunner =
+      options.autoVerifyRunner ??
+      new AutoVerifyRunner({
+        exec: createProcessRunnerExec(options.processRunner, options.acpBaseEnv ?? process.env),
+      });
+    this.permissionRulesLoader =
+      options.permissionRulesLoader ??
+      ((i) => loadPermissionRules({ worktreeRoot: i.worktreeRoot }));
     this.handoffCompiler = new HandoffCompiler({
       astLedger: this.astLedger,
       localCache: this.localCache,
@@ -1290,6 +1354,121 @@ export class DurableChatService implements ContextChatDelegate {
   }
 
   /** Sends the next queued follow-up for `threadId` as a fresh `thread.send` (hooks re-run). */
+  /** Declarative tool rules for one turn; a loader failure yields no rules (mode policy only). */
+  private loadTurnPermissionRules(worktreeRoot: string | null): readonly ToolPermissionRule[] {
+    try {
+      return this.permissionRulesLoader({ worktreeRoot });
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * `Stop` Auto-Verify completion gate for one finished turn. Appends `auto_verify.result` receipts
+   * (`running`, then `passed` / `failed`) to the turn and returns whether the turn must settle as
+   * `needs_review` (retries exhausted) and the self-heal prompt to send (if any).
+   */
+  private async runAutoVerifyGate(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly presetId: PresetId;
+    readonly worktreeRoot: string | null;
+    readonly distro?: string;
+    readonly attempt: number;
+    readonly canSelfHeal: boolean;
+    readonly didMutateFiles: boolean;
+    readonly signal: AbortSignal;
+  }): Promise<{ readonly needsReview: boolean; readonly healPrompt: string | null }> {
+    const none = { needsReview: false, healPrompt: null } as const;
+    if (!input.worktreeRoot || !input.didMutateFiles) return none;
+    const { autoVerify } = await this.projectSettingsStore.getSettings(input.worktreeRoot);
+    if (!AutoVerifyRunner.shouldRun(autoVerify, input.didMutateFiles)) return none;
+    const append = (payload: AutoVerifyResultPayload): Promise<unknown> => {
+      const idKey = `av:${input.turnId.slice(0, 36)}:${payload.attempt}:${payload.status}`;
+      return this.worker
+        .acpOp('appendAcpEvent', {
+          principalId: this.principalId,
+          threadId: input.threadId,
+          turnId: input.turnId,
+          presetId: input.presetId,
+          kind: AUTO_VERIFY_ROW_KIND,
+          eventId: `ev-${idKey}`,
+          idempotencyKey: idKey,
+          payload,
+        })
+        .catch(() => undefined);
+    };
+    const command = autoVerify.command.trim().slice(0, 1024);
+    await append({
+      status: 'running',
+      passed: false,
+      attempt: input.attempt,
+      maxRetries: autoVerify.maxRetries,
+      command,
+      summary: `Verifying: ${command}`.slice(0, 512),
+    });
+    const outcome = await this.autoVerifyRunner.run({
+      config: autoVerify,
+      didMutateFiles: input.didMutateFiles,
+      attempt: input.attempt,
+      worktreeRoot: input.worktreeRoot,
+      ...(input.distro ? { distro: input.distro } : {}),
+      signal: input.signal,
+    });
+    if (outcome.status === 'skipped') {
+      await append({
+        status: 'skipped',
+        passed: false,
+        attempt: input.attempt,
+        maxRetries: autoVerify.maxRetries,
+        command,
+        summary: 'Verification cancelled',
+      });
+      return none;
+    }
+    const canRetry = input.canSelfHeal && outcome.healPrompt !== undefined;
+    const payload: AutoVerifyResultPayload =
+      outcome.status === 'failed' && !canRetry
+        ? { ...outcome.payload, willRetry: false }
+        : outcome.payload;
+    await append(payload);
+    if (outcome.status === 'passed') return none;
+    return canRetry
+      ? { needsReview: false, healPrompt: outcome.healPrompt ?? null }
+      : { needsReview: true, healPrompt: null };
+  }
+
+  /** Sends an Auto-Verify self-heal follow-up as a fresh `thread.send` with the original controls. */
+  private dispatchSelfHealTurn(
+    threadId: string,
+    context: NonNullable<Parameters<DurableChatService['launchTurnExecution']>[0]['autoVerify']>,
+    prompt: string,
+  ): void {
+    const id = randomUUID();
+    this.selfHealAttempts.set(id, context.attempt + 1);
+    void this.handleCommand({
+      v: PROTOCOL_VERSION,
+      id,
+      type: 'thread.send',
+      payload: {
+        ...context.sendPayload,
+        prompt,
+        // The user's original parts (images, refs) belong to the original turn only.
+        parts: undefined,
+        queueMode: undefined,
+      },
+    })
+      .then((reply) => {
+        this.selfHealAttempts.delete(id);
+        // A refused self-heal send must not strand the user's queued follow-ups.
+        if (reply.type === 'error') this.dispatchNextQueuedTurn(threadId);
+      })
+      .catch(() => {
+        this.selfHealAttempts.delete(id);
+        this.dispatchNextQueuedTurn(threadId);
+      });
+  }
+
   private dispatchNextQueuedTurn(threadId: string): void {
     const queued = this.turnQueue.shiftQueuedTurn(threadId);
     const queuedPayload = queued?.metadata?.payload as
@@ -1649,6 +1828,7 @@ export class DurableChatService implements ContextChatDelegate {
     for (const active of entries) {
       active.stopRequested = true;
       active.abortController.abort();
+      active.verifyAbort.abort();
       this.genUiCoordinator.abortTurn(active.threadId, active.turnId);
       active.approvals?.cancelAllPending('shutdown');
     }
@@ -1670,6 +1850,7 @@ export class DurableChatService implements ContextChatDelegate {
     if (!active || active.finished) return false;
     active.stopRequested = true;
     active.abortController.abort();
+    active.verifyAbort.abort();
     this.genUiCoordinator.abortTurn(active.threadId, active.turnId);
     active.approvals?.cancelAllPending('stop');
     void active.adapter.requestStop().catch(() => undefined);
@@ -1900,6 +2081,8 @@ export class DurableChatService implements ContextChatDelegate {
           prompt,
           parts,
         });
+        const autoVerifyAttempt = this.selfHealAttempts.get(msg.id) ?? 1;
+        this.selfHealAttempts.delete(msg.id);
         this.launchTurnExecution({
           threadId,
           turnId: started.turnId,
@@ -1910,6 +2093,7 @@ export class DurableChatService implements ContextChatDelegate {
           committedSeq: started.receipt.lastSeq,
           activeSkillPaths: msg.payload.activeSkillPaths,
           controls,
+          autoVerify: { attempt: autoVerifyAttempt, sendPayload: msg.payload },
           ...prepared,
         });
         return {
@@ -1933,6 +2117,7 @@ export class DurableChatService implements ContextChatDelegate {
         }
         active.stopRequested = true;
         active.abortController.abort();
+        active.verifyAbort.abort();
         this.genUiCoordinator.abortTurn(threadId, turnId);
         await active.adapter.requestStop();
         await active.done;
@@ -2510,6 +2695,7 @@ export class DurableChatService implements ContextChatDelegate {
             sourceHarnessId = active.harnessId;
             active.stopRequested = true;
             active.abortController.abort();
+            active.verifyAbort.abort();
             active.approvals?.cancelAllPending('switch');
             await active.adapter.requestStop().catch(() => undefined);
             await active.done.catch(() => undefined);
@@ -3116,6 +3302,33 @@ export class DurableChatService implements ContextChatDelegate {
           id: msg.id,
           type: 'usage.settings.result',
           payload: { settings, isDefault: false },
+        };
+      }
+
+      case 'project.settings.get': {
+        const state = await this.projectSettingsStore.getSettings(msg.payload.rootPath);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'project.settings.result',
+          payload: {
+            rootPath: state.rootPath,
+            autoVerify: state.autoVerify,
+            isDefault: state.isDefault,
+          },
+        };
+      }
+
+      case 'project.settings.set': {
+        const state = await this.projectSettingsStore.saveSettings(
+          msg.payload.rootPath,
+          msg.payload.autoVerify,
+        );
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'project.settings.result',
+          payload: { rootPath: state.rootPath, autoVerify: state.autoVerify, isDefault: false },
         };
       }
     }
@@ -4671,6 +4884,18 @@ export class DurableChatService implements ContextChatDelegate {
     readonly mcpServers?: readonly AcpMcpServerEntry[];
     /** Resolved per turn by `prepareTurnLaunch`; absent/`enabled: false` => no spawn bridge. */
     readonly subagentGate?: { readonly enabled: boolean; readonly maxParallel: number };
+    /**
+     * `Stop` Auto-Verify context: the 1-based verification attempt this turn will run (1 = user
+     * turn, `n + 1` = self-heal turn `n`) and the original `thread.send` payload a self-heal turn
+     * reuses. Absent (retries, subagents) → the gate still runs at attempt 1 but cannot self-heal.
+     */
+    readonly autoVerify?: {
+      readonly attempt: number;
+      readonly sendPayload: Extract<
+        DurableInboundMessage,
+        { readonly type: 'thread.send' }
+      >['payload'];
+    };
   }): void {
     let approvals: ApprovalPolicyEngine | undefined;
     let adapter: AdapterContract;
@@ -4683,6 +4908,14 @@ export class DurableChatService implements ContextChatDelegate {
     const turnAbort = new AbortController();
     /** Bound to the turn's `ui_spec_patch` pipeline once it exists (see `enqueueGenUiPatch`). */
     const genUiSink: GenUiTurnSink = {};
+    /** `Stop` Auto-Verify mutation tracking; set before `active` exists, copied onto it. */
+    const mutation = { didMutate: false };
+    const markMutated = (): void => {
+      mutation.didMutate = true;
+      const current = this.activeTurns.get(input.threadId);
+      if (current?.turnId === input.turnId) current.didMutateFiles = true;
+    };
+    const mutatingToolCalls = new Set<string>();
 
     // GenUI tier routing is resolved before the adapter is built: on ACP a `guided-tools` turn only
     // keeps its semantic tools when they can be delivered through the `usagii-subagents` MCP bridge.
@@ -4716,6 +4949,7 @@ export class DurableChatService implements ContextChatDelegate {
         defaultMode: approvalModeForPermission(controls?.permission, this.approvalMode),
         timeoutMs: this.approvalTimeoutMs,
         initialThreadGrants: new Set(input.grants ?? []),
+        rules: this.loadTurnPermissionRules(input.worktreeRoot ?? this.defaultWorktreeRoot ?? null),
         observer: {
           onPending: (record) =>
             this.notifyLifecycle((l) => l.onApprovalPending?.(record.threadId, record.requestId)),
@@ -4801,6 +5035,7 @@ export class DurableChatService implements ContextChatDelegate {
       const rewindRoot = input.worktreeRoot ?? this.defaultWorktreeRoot;
       const onBeforeWrite = rewindRoot
         ? (safePath: string): void => {
+            markMutated();
             try {
               this.checkpointStore.capturePreEdit({
                 threadId: input.threadId,
@@ -4812,7 +5047,7 @@ export class DurableChatService implements ContextChatDelegate {
               // Best effort: the write proceeds; rewind will report the file as not captured.
             }
           }
-        : undefined;
+        : (): void => markMutated();
       const interceptToolCall: NonNullable<AcpAdapterOptions['interceptToolCall']> = async (
         call,
       ) => ({ blocked: (await this.applyToolCallHooks(call)).blocked });
@@ -4888,7 +5123,7 @@ export class DurableChatService implements ContextChatDelegate {
             ...(resumeSessionId ? { resumeSessionId } : {}),
             ...(onResumeFallback ? { onResumeFallback } : {}),
             onFileTouch,
-            ...(onBeforeWrite ? { onBeforeWrite } : {}),
+            onBeforeWrite,
             interceptToolCall,
             onElicitation,
             ...(effectiveMcpServers ? { mcpServers: effectiveMcpServers } : {}),
@@ -4906,7 +5141,7 @@ export class DurableChatService implements ContextChatDelegate {
             ...(resumeSessionId ? { resumeSessionId } : {}),
             ...(onResumeFallback ? { onResumeFallback } : {}),
             onFileTouch,
-            ...(onBeforeWrite ? { onBeforeWrite } : {}),
+            onBeforeWrite,
             interceptToolCall,
             readHashTracker: this.readHashTracker,
             collapsePassingChecks: true,
@@ -4946,6 +5181,8 @@ export class DurableChatService implements ContextChatDelegate {
       thoughtTailStartByte: 0,
       thoughtTailBytes: new Uint8Array(0),
       abortController: turnAbort,
+      verifyAbort: new AbortController(),
+      didMutateFiles: mutation.didMutate,
     };
     this.activeTurns.set(input.threadId, active);
     this.notifyLifecycle((l) => l.onTurnStarted?.(input.threadId, input.turnId));
@@ -5403,6 +5640,10 @@ export class DurableChatService implements ContextChatDelegate {
           } else if (ev.kind === 'thought' && ev.text.length > 0) {
             pushThoughtText(ev.text);
           } else if (ev.kind === 'tool_call') {
+            if (MUTATING_TOOL_KINDS.has(ev.toolKind)) {
+              mutatingToolCalls.add(ev.toolCallId);
+              if (ev.status === 'completed') markMutated();
+            }
             void this.astLedger.recordToolEvent({
               threadId: input.threadId,
               title: ev.title,
@@ -5433,6 +5674,7 @@ export class DurableChatService implements ContextChatDelegate {
               },
             });
           } else if (ev.kind === 'tool_call_update') {
+            if (ev.status === 'completed' && mutatingToolCalls.has(ev.toolCallId)) markMutated();
             void this.astLedger.recordToolEvent({
               threadId: input.threadId,
               summary: ev.summary,
@@ -5666,6 +5908,24 @@ export class DurableChatService implements ContextChatDelegate {
         if (pendingGenUiPersists.length > 0) {
           await Promise.allSettled(pendingGenUiPersists);
         }
+
+        // `Stop` Auto-Verify completion gate: only for a cleanly completed turn that wrote files.
+        let selfHealPrompt: string | null = null;
+        if (endStatus === 'completed' && !active.stopRequested && !hadAcpFailure) {
+          const gate = await this.runAutoVerifyGate({
+            threadId: input.threadId,
+            turnId: input.turnId,
+            presetId: input.presetId,
+            worktreeRoot: input.worktreeRoot ?? this.defaultWorktreeRoot ?? null,
+            distro: input.distro,
+            attempt: input.autoVerify?.attempt ?? 1,
+            canSelfHeal: input.autoVerify !== undefined,
+            didMutateFiles: active.didMutateFiles,
+            signal: active.verifyAbort.signal,
+          }).catch(() => ({ needsReview: false, healPrompt: null }));
+          if (gate.needsReview && !active.stopRequested) needsReview = true;
+          if (!active.stopRequested) selfHealPrompt = gate.healPrompt;
+        }
         const fullText = Buffer.concat(active.chunks, active.totalBytes).toString('utf8');
         if (fullText.trim().length > 0) {
           await this.worker
@@ -5750,8 +6010,14 @@ export class DurableChatService implements ContextChatDelegate {
           // Steer notes that never reached a tool boundary belong to *this* turn: turn them into
           // front-of-queue follow-ups instead of letting them leak into a later, unrelated turn.
           this.turnQueue.requeueSteerNotes(input.threadId);
-          // Queued means "send when idle": a failed turn does not cancel the user's follow-ups.
-          this.dispatchNextQueuedTurn(input.threadId);
+          if (selfHealPrompt && input.autoVerify) {
+            // Auto-Verify self-heal goes ahead of the user's queued follow-ups (it finishes the
+            // same task); those dispatch when the self-heal turn ends.
+            this.dispatchSelfHealTurn(input.threadId, input.autoVerify, selfHealPrompt);
+          } else {
+            // Queued means "send when idle": a failed turn does not cancel the user's follow-ups.
+            this.dispatchNextQueuedTurn(input.threadId);
+          }
         }
       }
     })();

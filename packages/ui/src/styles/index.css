@@ -9648,6 +9648,82 @@ span.ura-thinking-detail {
   background: color-mix(in srgb, var(--ura-safety-warning-fg) 10%, transparent);
 }
 
+/* `Stop` Auto-Verify timeline receipt: one-line 9999px status pill (vector glyphs, no status dots). */
+.ura-auto-verify-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ura-space-1_5);
+  max-width: 100%;
+  min-width: 0;
+  align-self: flex-start;
+  padding: var(--ura-space-1) var(--ura-space-3) var(--ura-space-1) var(--ura-space-1_5);
+  border: 1px solid var(--ura-border-subtle);
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-element-fill-rest);
+  color: var(--ura-fg-secondary);
+  font-size: var(--ura-type-caption);
+  font-weight: var(--ura-label-weight);
+  line-height: 1.25;
+  animation: uraAutoVerifyIn var(--ura-motion-base) var(--ura-ease-expo-out) both;
+}
+
+.ura-auto-verify-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--ura-fg-muted);
+}
+
+.ura-auto-verify-pill[data-status="passed"] .ura-auto-verify-icon {
+  color: var(--ura-status-success-fg);
+}
+
+.ura-auto-verify-pill[data-status="failed"] {
+  border-color: var(--ura-safety-error-border);
+  background: var(--ura-safety-error-bg);
+  color: var(--ura-safety-error-fg);
+}
+
+.ura-auto-verify-pill[data-status="failed"] .ura-auto-verify-icon {
+  color: var(--ura-safety-error-fg);
+}
+
+.ura-auto-verify-label {
+  flex-shrink: 0;
+  color: inherit;
+}
+
+.ura-auto-verify-detail {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--ura-fg-muted);
+  font-size: var(--ura-chat-detail-size);
+  mask-image: linear-gradient(to right, black calc(100% - var(--ura-space-6)), transparent);
+}
+
+.ura-auto-verify-pill[data-status="failed"] .ura-auto-verify-detail {
+  color: inherit;
+}
+
+.ura-auto-verify-attempt {
+  flex-shrink: 0;
+  font-size: var(--ura-chat-detail-size);
+  color: var(--ura-fg-muted);
+}
+
+@keyframes uraAutoVerifyIn {
+  from {
+    opacity: 0;
+    transform: translateY(var(--ura-space-1));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .ura-genui-streaming-skeleton {
   height: 36px;
   border-radius: var(--ura-space-2);

@@ -12,7 +12,7 @@ use std::fmt;
 pub const PROTOCOL_VERSION: i64 = 1;
 
 /// Every v1 message type; must equal `MESSAGE_TYPES` in `packages/shared/src/protocol.ts`.
-pub const MESSAGE_TYPES: [&str; 236] = [
+pub const MESSAGE_TYPES: [&str; 239] = [
     "hello",
     "hello.ack",
     "engine.status.get",
@@ -249,6 +249,9 @@ pub const MESSAGE_TYPES: [&str; 236] = [
     "usage.settings.get",
     "usage.settings.set",
     "usage.settings.result",
+    "project.settings.get",
+    "project.settings.set",
+    "project.settings.result",
 ];
 
 const MAX_ID_CHARS: usize = 64;
@@ -836,6 +839,14 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
             Ok(())
         }
         "usage.settings.set" => validate_usage_settings_set(obj),
+        "project.settings.get" => {
+            require_only(obj, &["rootPath"])?;
+            if !bounded_text(obj.get("rootPath"), 1, 1024) {
+                return Err(durable_rejected());
+            }
+            Ok(())
+        }
+        "project.settings.set" => validate_project_settings_set(obj),
         "turn.stop" | "turn.retry" | "turn.display.get" => {
             if kind == "turn.display.get" {
                 require_only(obj, &["threadId", "turnId", "afterByte"])?;
@@ -1817,9 +1828,50 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
         | "subagents.settings.result"
         | "subagent.dispatch.result"
         | "subagents.repoAgents.scan.result"
-        | "usage.settings.result" => Ok(()),
+        | "usage.settings.result"
+        | "project.settings.result" => Ok(()),
         _ => Err(durable_rejected()),
     }
+}
+
+/// Mirror of the TS `project.settings.set` payload: strict `{ rootPath, autoVerify }` where
+/// `autoVerify` is the strict `AutoVerifyConfigSchema` (`enabled: bool`, single-line `command` of at
+/// most 1024 chars, `maxRetries` 0..=5, `timeoutMs` 5_000..=1_800_000).
+fn validate_project_settings_set(
+    obj: &serde_json::Map<String, Value>,
+) -> Result<(), ProtocolError> {
+    require_only(obj, &["rootPath", "autoVerify"])?;
+    if !bounded_text(obj.get("rootPath"), 1, 1024) {
+        return Err(durable_rejected());
+    }
+    let cfg = obj
+        .get("autoVerify")
+        .and_then(Value::as_object)
+        .ok_or_else(durable_rejected)?;
+    require_only(cfg, &["enabled", "command", "maxRetries", "timeoutMs"])?;
+    if !cfg.get("enabled").is_some_and(Value::is_boolean) {
+        return Err(durable_rejected());
+    }
+    let command = cfg
+        .get("command")
+        .and_then(Value::as_str)
+        .ok_or_else(durable_rejected)?;
+    if command.chars().count() > 1024
+        || command.contains('\r')
+        || command.contains('\n')
+        || command.contains('\0')
+    {
+        return Err(durable_rejected());
+    }
+    match as_nonnegative_int(cfg.get("maxRetries")) {
+        Some(n) if n <= 5 => {}
+        _ => return Err(durable_rejected()),
+    }
+    match as_nonnegative_int(cfg.get("timeoutMs")) {
+        Some(n) if (5_000..=1_800_000).contains(&n) => {}
+        _ => return Err(durable_rejected()),
+    }
+    Ok(())
 }
 
 /// Mirror of the TS `usageRailSettingsSchema`: strict `{ version?: 1, order?: string[], hidden?: string[] }`
@@ -3147,6 +3199,35 @@ mod tests {
     }
 
     #[test]
+    fn project_settings_frames_mirror_ts_schema() {
+        accepts("project.settings.get", r#"{"rootPath":"C:\\repo"}"#);
+        rejects("project.settings.get", r#"{"rootPath":"   "}"#);
+        rejects("project.settings.get", r#"{}"#);
+        let ok = r#"{"rootPath":"/home/u/repo","autoVerify":{"enabled":true,"command":"bun test","maxRetries":2,"timeoutMs":300000}}"#;
+        accepts("project.settings.set", ok);
+        rejects(
+            "project.settings.set",
+            r#"{"rootPath":"/r","autoVerify":{"enabled":true,"command":"bun test","maxRetries":6,"timeoutMs":300000}}"#,
+        );
+        rejects(
+            "project.settings.set",
+            r#"{"rootPath":"/r","autoVerify":{"enabled":true,"command":"a\nb","maxRetries":2,"timeoutMs":300000}}"#,
+        );
+        rejects(
+            "project.settings.set",
+            r#"{"rootPath":"/r","autoVerify":{"enabled":true,"command":"x","maxRetries":2,"timeoutMs":10}}"#,
+        );
+        rejects(
+            "project.settings.set",
+            r#"{"rootPath":"/r","autoVerify":{"enabled":"yes","command":"x","maxRetries":2,"timeoutMs":300000}}"#,
+        );
+        rejects(
+            "project.settings.set",
+            r#"{"rootPath":"/r","autoVerify":{"enabled":true,"command":"x","maxRetries":2,"timeoutMs":300000,"extra":1}}"#,
+        );
+    }
+
+    #[test]
     fn usage_settings_frames_mirror_ts_schema() {
         accepts("usage.settings.get", r#"{}"#);
         rejects("usage.settings.get", r#"{"extra":1}"#);
@@ -3327,7 +3408,7 @@ mod tests {
         // Wire parity is unchanged: the type remains known at the envelope level, and the
         // engine's reply stays accepted.
         assert!(MESSAGE_TYPES.contains(&"subagent.spawn"));
-        assert_eq!(MESSAGE_TYPES.len(), 236);
+        assert_eq!(MESSAGE_TYPES.len(), 239);
         accepts("subagent.spawn.result", r#"{}"#);
         assert!(!is_webview_forbidden_request("subagent.spawn.result"));
         for kind in WEBVIEW_FORBIDDEN_REQUEST_TYPES {

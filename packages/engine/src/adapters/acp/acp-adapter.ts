@@ -15,6 +15,7 @@ import {
 import { WorktreeBroker, WorktreeBrokerError } from '../../acp/worktree-broker';
 import { type ProfileCliHomeOptions, sanitizeChildEnv } from '../../process/env-sanitizer';
 import type { ManagedChildHandle, ProcessRunner } from '../../process/process-runner';
+import { permissionCallFromAcpToolCall } from '../../security/permission-rules';
 import type { SessionReadHashTracker } from '../../tools/read-hashes';
 import type {
   AdapterCapabilities,
@@ -329,7 +330,8 @@ export class AcpAdapter implements AdapterContract {
               options.onBeforeWrite?.(safePath, this.activeTurnId || 'turn-init'),
           }
         : {}),
-      authorizeMutation: async (kind, toolKey, detail) => {
+      authorizeRead: (relPath) => this.authorizeRuleGatedRead(relPath),
+      authorizeMutation: async (kind, toolKey, detail, subject) => {
         if (this.options.interceptToolCall) {
           const gate = await this.options.interceptToolCall({
             callId: `${kind}:${toolKey}`,
@@ -349,6 +351,11 @@ export class AcpAdapter implements AdapterContract {
               detail ? `: ${detail}` : ''
             }`,
             toolKind: kind === 'fs.write' ? 'edit' : 'execute',
+            permissionCall: {
+              toolName: toolKey,
+              argument: subject ?? detail ?? null,
+              worktreeRoot: options.worktreeRoot,
+            },
           },
           {
             onRequested: (rec) => {
@@ -375,6 +382,56 @@ export class AcpAdapter implements AdapterContract {
         return res.decision === 'allow_once' || res.decision === 'allow_tool_in_thread';
       },
     });
+  }
+
+  /**
+   * `fs/read_text_file` rule gate: a matching `deny` rule refuses the read, an `ask` rule opens the
+   * approval card (allowed even in a `read_only` turn, since reading is permitted there), and
+   * anything else keeps reads ungated as before.
+   */
+  private async authorizeRuleGatedRead(relPath: string): Promise<boolean> {
+    const call = {
+      toolName: 'fs/read_text_file',
+      argument: relPath,
+      worktreeRoot: this.options.worktreeRoot,
+    } as const;
+    const verdict = this.options.approvals.evaluateRules(call);
+    if (verdict.decision === 'deny') return false;
+    if (verdict.decision !== 'ask') return true;
+    const res = await this.options.approvals.requestApproval(
+      {
+        threadId: this.options.threadId,
+        turnId: this.activeTurnId || 'turn-init',
+        sessionId: this.activeSessionId ?? 'acp-session',
+        toolCallId: `fs.read:fs/read_text_file`,
+        toolKey: 'fs/read_text_file',
+        title: `Read worktree file: ${relPath.slice(0, 480)}`,
+        toolKind: 'read',
+        permissionCall: call,
+      },
+      {
+        onRequested: (rec) => {
+          this.eventQueue?.push({
+            kind: 'approval_requested',
+            requestId: rec.requestId,
+            sessionId: rec.sessionId,
+            toolCallId: rec.toolCallId,
+            toolKey: rec.toolKey,
+            title: rec.title,
+            toolKind: rec.toolKind,
+          });
+        },
+        onResolved: (requestId, resolution) => {
+          this.eventQueue?.push({
+            kind: 'approval_resolved',
+            requestId,
+            decision: resolution.decision,
+            reason: resolution.reason,
+          });
+        },
+      },
+    );
+    return res.decision === 'allow_once' || res.decision === 'allow_tool_in_thread';
   }
 
   get sessionId(): string | undefined {
@@ -1067,6 +1124,10 @@ export class AcpAdapter implements AdapterContract {
           toolKey,
           title,
           toolKind,
+          permissionCall: permissionCallFromAcpToolCall(
+            parsed.data.toolCall as Parameters<typeof permissionCallFromAcpToolCall>[0],
+            this.options.worktreeRoot,
+          ),
         },
         {
           onRequested: (rec) => {
@@ -1093,7 +1154,12 @@ export class AcpAdapter implements AdapterContract {
 
       if (resolution.decision === 'reject_once') {
         const rejectOpt = parsed.data.options?.find((o) => o.kind === 'reject_once');
-        if (rejectOpt && resolution.reason === 'user_decision') {
+        // A declarative `deny` rule is a definitive refusal, like the user's: answer with the
+        // reject option so the agent sees "rejected", not a cancelled turn.
+        if (
+          rejectOpt &&
+          (resolution.reason === 'user_decision' || resolution.reason === 'rule_deny')
+        ) {
           return { outcome: { outcome: 'selected', optionId: rejectOpt.optionId } };
         }
         return { outcome: { outcome: 'cancelled' } };

@@ -1443,4 +1443,33 @@ export const JA_CATALOG = {
   'subagents.sideChat.retryPrompt': '{name} サブエージェントタスクを再試行してください。',
   'subagents.sideChat.abortFailed':
     'サブエージェントを停止できませんでした。もう一度お試しください。',
+  'shell.settings.project': 'プロジェクト',
+  'settings.description.project':
+    'エージェントがファイルを編集した後に実行するプロジェクトごとのチェック',
+  'settings.project.noProject': '設定するにはプロジェクトを開いてください。',
+  'settings.project.autoVerify.heading': '自動検証',
+  'settings.project.autoVerify.enabled': '編集後に検証',
+  'settings.project.autoVerify.enabledDesc':
+    'ターンでファイルが変更されたらチェックコマンドを実行します。失敗した場合は、ターンが終わる前にエージェントが修正します。',
+  'settings.project.autoVerify.command': 'チェックコマンド',
+  'settings.project.autoVerify.commandDesc':
+    'プロジェクトの環境（WSL または Windows）で実行されます。例: bunx tsc --noEmit、bun test。',
+  'settings.project.autoVerify.commandRequired':
+    '自動検証を有効にするにはコマンドを入力してください。',
+  'settings.project.autoVerify.commandInvalid':
+    '1024 文字以内の 1 行のコマンドを入力してください。',
+  'settings.project.autoVerify.maxRetries': '自己修復の試行回数',
+  'settings.project.autoVerify.maxRetriesDesc':
+    'チェックが失敗したとき、レビューが必要になる前にエージェントが修正を試みる回数。',
+  'settings.project.autoVerify.timeout': 'タイムアウト',
+  'settings.project.autoVerify.timeoutUnit': '分',
+  'settings.project.autoVerify.save': '保存',
+  'settings.project.autoVerify.saveFailed':
+    'プロジェクト設定を保存できませんでした。もう一度お試しください。',
+  'settings.project.autoVerify.loadFailed': 'プロジェクト設定を読み込めませんでした。',
+  'chat.autoVerify.running': '検証中',
+  'chat.autoVerify.passed': 'チェック成功',
+  'chat.autoVerify.failed': 'チェック失敗',
+  'chat.autoVerify.skipped': '検証はキャンセルされました',
+  'chat.autoVerify.attempt': '試行 {attempt}',
 } as const satisfies Record<CatalogKey, string>;

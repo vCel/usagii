@@ -373,6 +373,15 @@ export interface UsageSettingsIpc {
   ): Promise<PayloadOf<'usage.settings.result'>>;
 }
 
+/** Per-project settings (`project.settings.*`, SQLite v30): the `Stop` Auto-Verify gate config. */
+export interface ProjectSettingsIpc {
+  getProjectSettings(rootPath: string): Promise<PayloadOf<'project.settings.result'>>;
+  setProjectSettings(
+    rootPath: string,
+    autoVerify: PayloadOf<'project.settings.set'>['autoVerify'],
+  ): Promise<PayloadOf<'project.settings.result'>>;
+}
+
 export interface EngineIpc
   extends AppearanceSessionIpc,
     ChatSessionIpc,
@@ -386,7 +395,8 @@ export interface EngineIpc
     OptionalToolsSessionIpc,
     SubagentSessionIpc,
     SubagentDispatchIpc,
-    UsageSettingsIpc {
+    UsageSettingsIpc,
+    ProjectSettingsIpc {
   deleteTheme(themeId: string): Promise<PayloadOf<'appearance.state'>>;
   attach(): Promise<AttachedInfo>;
   detach(): Promise<void>;
@@ -1224,6 +1234,17 @@ export function createEngineIpc(invoke: InvokeFn, listen?: ListenFn): EngineIpc 
       settings: PayloadOf<'usage.settings.set'>['settings'],
     ): Promise<PayloadOf<'usage.settings.result'>> {
       return request('usage.settings.set', { settings }, 'usage.settings.result');
+    },
+
+    getProjectSettings(rootPath: string): Promise<PayloadOf<'project.settings.result'>> {
+      return request('project.settings.get', { rootPath }, 'project.settings.result');
+    },
+
+    setProjectSettings(
+      rootPath: string,
+      autoVerify: PayloadOf<'project.settings.set'>['autoVerify'],
+    ): Promise<PayloadOf<'project.settings.result'>> {
+      return request('project.settings.set', { rootPath, autoVerify }, 'project.settings.result');
     },
 
     subscribeSubagent(listener: (payload: PayloadOf<'subagent.update'>) => void): () => void {

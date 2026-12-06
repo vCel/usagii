@@ -153,7 +153,7 @@ describe('SqliteWorkerClient appearance operations', () => {
       });
       expect<OpenedInWorker>(opened).toEqual({
         journalMode: 'wal',
-        schemaVersion: 29,
+        schemaVersion: 30,
       });
     });
   }, 15_000);
@@ -213,7 +213,7 @@ describe('SqliteWorkerClient appearance operations', () => {
   test('v5 migration preserves appearance sentinels alongside durable projections', async () => {
     await withWorkerClient(async (worker) => {
       const opened = await worker.open(join(dir, 'v4-sentinel.db'));
-      expect<OpenedInWorker>(opened).toEqual({ journalMode: 'wal', schemaVersion: 29 });
+      expect<OpenedInWorker>(opened).toEqual({ journalMode: 'wal', schemaVersion: 30 });
       const snapshot = makeDarkSnapshot();
       const selectedSettings: AppearanceSettings = {
         ...DEFAULT_APPEARANCE_SETTINGS,

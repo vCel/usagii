@@ -345,6 +345,15 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     options: z.array(inlineQuestionOptionSchema).max(12),
     allowFreeText: z.boolean().default(true),
   }),
+  z.strictObject({
+    v: z.literal(AGENT_EVENT_VERSION),
+    kind: z.literal('auto_verify_result'),
+    turnId: nonEmptyId,
+    passed: z.boolean(),
+    attempt: z.int().min(0).max(6),
+    summary: z.string().max(512),
+    diagnostics: z.string().max(8192).optional(),
+  }),
 ]);
 
 /** Normalized downstream execution event union. */

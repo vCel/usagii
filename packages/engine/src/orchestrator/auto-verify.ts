@@ -1,0 +1,260 @@
+import {
+  type AutoVerifyConfig,
+  type AutoVerifyResultPayload,
+  isAutoVerifyActive,
+} from '@usagii/shared';
+import { ProcessRunner } from '../process/process-runner';
+import { collapsePassingCheckOutput, stripAnsiSafe } from '../tools/output-collapser';
+
+/**
+ * @primitive AutoVerifyRunner (`Stop` Auto-Verify completion gate)
+ * @invariants
+ * - Runs ONLY when `isAutoVerifyActive(config)` (enabled + non-blank command) AND the turn
+ *   mutated workspace files; otherwise returns `{ status: 'skipped' }` without spawning anything
+ *   and without a timeline receipt.
+ * - Executes `config.command` in the workspace's owning environment through `ProcessRunner`
+ *   (`wsl.exe -d <distro> --cd <linuxPath> -- sh -lc <command>` for WSL roots, `cmd.exe /d /s /c`
+ *   for Windows roots), bounded by `config.timeoutMs` and the turn's abort signal; the child tree
+ *   is killed on timeout/abort. Output is capped at `MAX_CAPTURE_BYTES` (head kept).
+ * - Exit `0` collapses to a 1-line receipt (`collapsePassingCheckOutput`). Non-zero / timeout keeps
+ *   ANSI-stripped diagnostics truncated to `MAX_DIAGNOSTIC_CHARS` (head + tail around a marker).
+ * - `attempt` is 1-based: attempt 1 verifies the user's turn; attempt `n + 1` verifies self-heal
+ *   turn `n`. `willRetry` is true while `attempt <= config.maxRetries`; the caller then feeds
+ *   `healPrompt` back into the active harness. Once retries are exhausted the caller settles the
+ *   turn as `needs_review`.
+ * - Never throws for command failures: spawn errors become a failed attempt with a fixed summary.
+ * @consumers `DurableChatService` (turn completion), `packages/engine/test/auto-verify.test.ts`
+ */
+
+/** Hard cap on captured stdout+stderr bytes per verification run. */
+export const MAX_CAPTURE_BYTES = 256 * 1024;
+/** Diagnostics fed back to the harness / stored on the receipt. */
+export const MAX_DIAGNOSTIC_CHARS = 6_000;
+
+export interface AutoVerifyExecInput {
+  readonly command: string;
+  readonly worktreeRoot: string;
+  readonly distro?: string;
+  readonly timeoutMs: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface AutoVerifyExecResult {
+  readonly exitCode: number | null;
+  readonly output: string;
+  readonly timedOut: boolean;
+}
+
+/** Injectable process boundary (tests pass a fake). */
+export type AutoVerifyExec = (input: AutoVerifyExecInput) => Promise<AutoVerifyExecResult>;
+
+export interface AutoVerifyRunInput {
+  readonly config: AutoVerifyConfig | null | undefined;
+  readonly didMutateFiles: boolean;
+  /** 1-based verification attempt (1 = the user's turn). */
+  readonly attempt: number;
+  readonly worktreeRoot: string;
+  readonly distro?: string;
+  readonly signal?: AbortSignal;
+}
+
+export type AutoVerifyOutcome =
+  | { readonly status: 'skipped'; readonly reason: 'disabled' | 'no_mutation' | 'aborted' }
+  | {
+      readonly status: 'passed' | 'failed';
+      readonly payload: AutoVerifyResultPayload;
+      /** Present when a self-heal turn should be sent. */
+      readonly healPrompt?: string;
+    };
+
+function truncateMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const head = Math.floor(max * 0.35);
+  const tail = max - head - 40;
+  return `${text.slice(0, head)}\n… [${text.length - head - tail} chars truncated] …\n${text.slice(-tail)}`;
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function formatDuration(ms: number): string {
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+/** The self-heal follow-up prompt fed into the active harness after a failed verification. */
+export function buildSelfHealPrompt(input: {
+  readonly command: string;
+  readonly exitCode: number | null;
+  readonly timedOut: boolean;
+  readonly diagnostics: string;
+  readonly attempt: number;
+  readonly maxRetries: number;
+}): string {
+  const status = input.timedOut ? 'timed out' : `exited with code ${input.exitCode ?? 'unknown'}`;
+  return [
+    `[Auto-Verify] The project's verification command \`${input.command}\` ${status} after your changes (self-heal attempt ${input.attempt} of ${input.maxRetries}).`,
+    'Fix the failures below with minimal, targeted edits. Do not disable, skip or delete tests or checks to make them pass.',
+    '',
+    '```text',
+    input.diagnostics,
+    '```',
+  ].join('\n');
+}
+
+/** Default exec: `ProcessRunner` in the workspace's owning environment. */
+export function createProcessRunnerExec(
+  runner: ProcessRunner = new ProcessRunner(),
+  baseEnv: Readonly<Record<string, string | undefined>> = process.env,
+): AutoVerifyExec {
+  return ({ command, worktreeRoot, distro, timeoutMs, signal }) =>
+    new Promise<AutoVerifyExecResult>((resolve) => {
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(baseEnv)) if (typeof v === 'string') env[k] = v;
+      // Drive-letter roots run natively (`buildWorktreeSpawnSpec` ignores `distro` for them).
+      const isWindowsRoot = /^[A-Za-z]:[\\/]/.test(worktreeRoot);
+      const handle = runner.spawnManaged({
+        worktreeRoot,
+        command: isWindowsRoot ? env.ComSpec || 'cmd.exe' : 'sh',
+        args: isWindowsRoot ? ['/d', '/s', '/c', command] : ['-lc', command],
+        env,
+        ...(distro ? { distro } : {}),
+        label: 'auto-verify',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const proc = handle.process;
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      let timedOut = false;
+      let settled = false;
+      const onData = (chunk: Buffer): void => {
+        if (bytes >= MAX_CAPTURE_BYTES) return;
+        const room = MAX_CAPTURE_BYTES - bytes;
+        const slice = chunk.length > room ? chunk.subarray(0, room) : chunk;
+        chunks.push(slice);
+        bytes += slice.length;
+      };
+      proc.stdout?.on('data', onData);
+      proc.stderr?.on('data', onData);
+      const stop = (): void => {
+        void handle.requestStop().catch(() => undefined);
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        stop();
+      }, timeoutMs);
+      signal?.addEventListener('abort', stop, { once: true });
+      const finish = (exitCode: number | null, extra = ''): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', stop);
+        resolve({
+          exitCode,
+          output: Buffer.concat(chunks).toString('utf8') + extra,
+          timedOut,
+        });
+      };
+      proc.once('error', () => finish(null, '\n[auto-verify] failed to start the command'));
+      proc.once('close', (code) => finish(timedOut ? null : code));
+    });
+}
+
+export class AutoVerifyRunner {
+  private readonly exec: AutoVerifyExec;
+  private readonly now: () => number;
+
+  constructor(options: { readonly exec?: AutoVerifyExec; readonly now?: () => number } = {}) {
+    this.exec = options.exec ?? createProcessRunnerExec();
+    this.now = options.now ?? Date.now;
+  }
+
+  /** True when {@link run} would execute the command for this turn. */
+  static shouldRun(config: AutoVerifyConfig | null | undefined, didMutateFiles: boolean): boolean {
+    return isAutoVerifyActive(config) && didMutateFiles;
+  }
+
+  async run(input: AutoVerifyRunInput): Promise<AutoVerifyOutcome> {
+    const config = input.config;
+    if (!config || !isAutoVerifyActive(config)) return { status: 'skipped', reason: 'disabled' };
+    if (!input.didMutateFiles) return { status: 'skipped', reason: 'no_mutation' };
+    if (input.signal?.aborted) return { status: 'skipped', reason: 'aborted' };
+
+    const command = config.command.trim();
+    const started = this.now();
+    let result: AutoVerifyExecResult;
+    try {
+      result = await this.exec({
+        command,
+        worktreeRoot: input.worktreeRoot,
+        ...(input.distro ? { distro: input.distro } : {}),
+        timeoutMs: config.timeoutMs,
+        ...(input.signal ? { signal: input.signal } : {}),
+      });
+    } catch {
+      result = {
+        exitCode: null,
+        output: '[auto-verify] failed to start the command',
+        timedOut: false,
+      };
+    }
+    if (input.signal?.aborted) return { status: 'skipped', reason: 'aborted' };
+    const durationMs = Math.max(0, this.now() - started);
+    const base = {
+      attempt: input.attempt,
+      maxRetries: config.maxRetries,
+      command: clip(command, 1024),
+      exitCode: result.exitCode,
+      durationMs,
+    } as const;
+
+    if (result.exitCode === 0 && !result.timedOut) {
+      const collapsed = collapsePassingCheckOutput({ command, exitCode: 0, output: result.output });
+      const receipt = collapsed.collapsed
+        ? collapsed.output
+        : `[check passed (exit 0): ${command} — ${formatDuration(durationMs)}]`;
+      return {
+        status: 'passed',
+        payload: {
+          ...base,
+          status: 'passed',
+          passed: true,
+          summary: clip(receipt.replace(/\s+/g, ' ').trim(), 512),
+        },
+      };
+    }
+
+    const diagnostics = truncateMiddle(stripAnsiSafe(result.output).trim(), MAX_DIAGNOSTIC_CHARS);
+    const willRetry = input.attempt <= config.maxRetries;
+    const why = result.timedOut
+      ? `timed out after ${formatDuration(config.timeoutMs)}`
+      : `exit ${result.exitCode ?? 'unknown'}`;
+    const summary = clip(
+      `${command} failed (${why})${willRetry ? ` — self-heal ${input.attempt}/${config.maxRetries}` : ' — needs review'}`,
+      512,
+    );
+    return {
+      status: 'failed',
+      payload: {
+        ...base,
+        status: 'failed',
+        passed: false,
+        summary,
+        ...(diagnostics ? { diagnostics } : {}),
+        willRetry,
+      },
+      ...(willRetry
+        ? {
+            healPrompt: buildSelfHealPrompt({
+              command,
+              exitCode: result.exitCode,
+              timedOut: result.timedOut,
+              diagnostics: diagnostics || '(no output)',
+              attempt: input.attempt,
+              maxRetries: config.maxRetries,
+            }),
+          }
+        : {}),
+    };
+  }
+}

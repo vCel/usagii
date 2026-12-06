@@ -209,13 +209,21 @@ export interface WorktreeBrokerOptions {
   readonly worktreeRoot: string;
   /**
    * Approval gate. `toolKey` is the stable grant key (`fs/write_text_file`, `terminal/create`);
-   * `detail` is the worktree-relative path or the command line, for display in the prompt.
+   * `detail` is the worktree-relative path or the command line, clipped for display in the prompt;
+   * `subject` is the same value unclipped, for declarative permission rule matching.
    */
   readonly authorizeMutation: (
     kind: MutationKind,
     toolKey: string,
     detail?: string,
+    subject?: string,
   ) => Promise<boolean>;
+  /**
+   * Optional read gate (declarative `Read(...)` rules), called with the contained,
+   * worktree-relative path before any byte is read. `false` → `approval_denied`. Absent → reads
+   * stay ungated (the historical behaviour).
+   */
+  readonly authorizeRead?: (relPath: string) => Promise<boolean>;
   readonly onBeforeWrite?: (safePath: string) => Promise<void> | void;
   readonly fs?: WorktreeFsPort;
   readonly spawnImpl?: typeof spawn;
@@ -254,6 +262,7 @@ const DEFAULT_MAX_ACTIVE_TERMINALS = 4;
 export class WorktreeBroker {
   private readonly worktreeRoot: string;
   private readonly authorizeMutation: WorktreeBrokerOptions['authorizeMutation'];
+  private readonly authorizeRead?: WorktreeBrokerOptions['authorizeRead'];
   private readonly onBeforeWrite?: WorktreeBrokerOptions['onBeforeWrite'];
   private readonly fsPort: WorktreeFsPort;
   private readonly spawnImpl: typeof spawn;
@@ -281,6 +290,7 @@ export class WorktreeBroker {
   constructor(options: WorktreeBrokerOptions) {
     this.worktreeRoot = options.worktreeRoot;
     this.authorizeMutation = options.authorizeMutation;
+    this.authorizeRead = options.authorizeRead;
     this.onBeforeWrite = options.onBeforeWrite;
     this.fsPort = options.fs ?? DEFAULT_FS;
     this.spawnImpl = options.spawnImpl ?? spawn;
@@ -309,6 +319,15 @@ export class WorktreeBroker {
     }
     if (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit < 0)) {
       throw new WorktreeBrokerError('invalid_argument');
+    }
+    if (this.authorizeRead) {
+      const { rootReal, isWinStyle } = this.rootInfo();
+      const relPath = isWinStyle
+        ? win32.relative(rootReal, safePath)
+        : relative(rootReal, safePath);
+      if (!(await this.authorizeRead(relPath || input.path))) {
+        throw new WorktreeBrokerError('approval_denied');
+      }
     }
     const stat = this.fsPort.statSync(safePath);
     if (stat.size > this.maxFileBytes) {
@@ -375,6 +394,7 @@ export class WorktreeBroker {
       'fs.write',
       'fs/write_text_file',
       clipDetail(relPath),
+      relPath,
     );
     if (!allowed) {
       throw new WorktreeBrokerError('approval_denied');
@@ -411,6 +431,7 @@ export class WorktreeBroker {
         'terminal.exec',
         'terminal/create',
         clipDetail(commandLine),
+        commandLine,
       );
       if (!allowed) {
         throw new WorktreeBrokerError('approval_denied');
