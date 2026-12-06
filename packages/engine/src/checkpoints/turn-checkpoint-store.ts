@@ -25,7 +25,7 @@ import { resolveContainedPath } from '../acp/worktree-broker';
  * - Legacy fallback since migration v30: `CheckpointManager` (`turn_checkpoints`) captures first; this store captures a file only when that fails (`capturePreEditDetailed` returns no record or `captured: false`), also when a shadow row for the turn exists.
  * - Snapshots are always read and restored under the root they were captured in (a thread's bound root, which may be a subdirectory of the Git top-level the shadow checkpoint records); `DurableChatService` maps them into the shadow root's coordinates and picks the earliest snapshot per path across both stores before restoring.
  * - Restoring a path whose current bytes already match the snapshot does not rewrite it.
- * - `rewindFromTurn` persists its progress (`<base>/rewinds/<threadId>.json`: target turn + restored paths) before the first restore and after every finished path, and deletes it once every path succeeded, so a retry — also after a restart — never rewrites a path an earlier attempt restored (even if the user changed it since). An unfinished attempt for another target turn (or an unreadable progress file) refuses with `skippedReasons._` = `conflicting_rewind_attempt` (`rewind_progress_unreadable`) before any write. Mixed shadow + legacy rewinds keep their legacy progress with the shadow attempt instead (`CheckpointStore`).
+ * - `rewindFromTurn` persists its progress (`<base>/rewinds/<threadId>.json`: target turn + restored paths) before the first restore and after every finished path, and deletes it once every path succeeded, so a retry — also after a restart — never rewrites a path an earlier attempt restored (even if the user changed it since). An unfinished attempt for another target turn (or an unreadable progress file) is reset instead: the progress file is deleted without writing any other file and the result is `rewound: false`, `skippedReasons._` = `rewind_attempt_reset` with the attempt's restored (possibly partly restored state) paths in `skippedFiles` (capped), or `rewind_attempt_reset_failed` with nothing changed when the delete fails; the next request runs a fresh attempt. Mixed shadow + legacy rewinds keep their legacy progress with the shadow attempt instead (`CheckpointStore`).
  * @consumers `DurableChatService` (fallback `onBeforeWrite` capture, `rewindThreadFromTurn` for pre-v30 turns, `listCheckpointTurnIds`), `packages/engine/test/turn-checkpoint-store.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
  */
 
@@ -83,6 +83,8 @@ const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 /** Current checkpoint root first (all writes), then the pre-rename root (read-only fallback). */
 const CHECKPOINT_DIR_SEGMENTS = ['.usagii', '.uraura'] as const;
+/** Most paths a `rewind_attempt_reset` result lists (matches `CheckpointManager`). */
+const REWIND_RESET_MAX_FILES = 200;
 
 function sha256Hex(bytes: Uint8Array): string {
   return new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
@@ -381,17 +383,26 @@ export class TurnCheckpointStore {
     }
 
     // An unfinished attempt binds the thread to its target: another target could restore paths
-    // the first one finished (and the user may have edited since) to different bytes.
+    // the first one finished (and the user may have edited since) to different bytes. Such a
+    // stuck attempt (or an unreadable progress file) is reset without writing any file; the next
+    // request runs a fresh attempt.
     const prior = this.loadRewindAttempt(input.worktreeRoot, input.threadId);
     if (prior === 'unreadable' || (prior && prior.targetTurnId !== input.turnId)) {
+      let reason = 'rewind_attempt_reset';
+      try {
+        this.clearRewindAttempt(input.worktreeRoot, input.threadId);
+      } catch {
+        reason = 'rewind_attempt_reset_failed';
+      }
       return {
         rewound: false,
         restoredFiles: [],
         removedFiles: [],
-        skippedFiles: [],
-        skippedReasons: {
-          _: prior === 'unreadable' ? 'rewind_progress_unreadable' : 'conflicting_rewind_attempt',
-        },
+        skippedFiles:
+          reason === 'rewind_attempt_reset' && prior !== 'unreadable'
+            ? [...new Set(prior.completedPaths)].sort().slice(0, REWIND_RESET_MAX_FILES)
+            : [],
+        skippedReasons: { _: reason },
         scope,
         turnsIncluded: 0,
       };

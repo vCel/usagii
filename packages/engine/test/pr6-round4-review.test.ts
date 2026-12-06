@@ -434,17 +434,19 @@ describe('round 4: CheckpointManager rewinds', () => {
 
     const first = await manager.rewindToTurn(THREAD, T1);
     expect(first.rewound).toBe(false);
-    expect(first.skippedReasons['a.txt']).toBe('rewind_step_conflict');
+    expect(first.skippedReasons._).toBe('rewind_attempt_reset');
+    expect(first.skippedFiles).toEqual(['a.txt']);
     expect(readFileSync(a, 'utf8')).toBe('a1');
+    expect(store.getRewindProgress({ checkpointId: cp.checkpointId })).toBeNull();
 
-    // Already in the target state: the pending step counts as done.
-    writeFileSync(a, 'a0');
+    // Next rewind runs fresh and restores a.txt.
     const second = await manager.rewindToTurn(THREAD, T1);
     expect(second.rewound).toBe(true);
+    expect(readFileSync(a, 'utf8')).toBe('a0');
     expect(store.getRewindProgress({ checkpointId: cp.checkpointId })).toBeNull();
   });
 
-  test('a pending tree restore with an unknown outcome refuses unless the tree already matches', async () => {
+  test('a pending tree restore with an unknown outcome resets the attempt (no writes) unless the tree already matches', async () => {
     const repo = makeRepo({ 'a.txt': 'a0\n' });
     const store = freshStore();
     const manager = managerOver(store);
@@ -463,15 +465,60 @@ describe('round 4: CheckpointManager rewinds', () => {
     store.markRewindTreePending({ checkpointId: cp.checkpointId, pending: true });
 
     const refusedRun = await manager.rewindToTurn(THREAD, T1);
-    expect(refusedRun.skippedReasons._).toBe('rewind_step_conflict');
+    expect(refusedRun.rewound).toBe(false);
+    expect(refusedRun.skippedReasons._).toBe('rewind_attempt_reset');
     expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('a1\n');
+    expect(store.getRewindProgress({ checkpointId: cp.checkpointId })).toBeNull();
 
-    writeFileSync(join(repo, 'a.txt'), 'a0\n');
     const ok = await manager.rewindToTurn(THREAD, T1);
     expect(ok.rewound).toBe(true);
+    expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('a0\n');
   });
 
-  test('an unfinished attempt is bound to its target turn', async () => {
+  test('a failed progress clear during auto-reset returns rewind_attempt_reset_failed and changes nothing', async () => {
+    const root = tempDir('usagii-r4-reset-fail-');
+    const a = join(root, 'a.txt');
+    writeFileSync(a, 'a0');
+    const store = freshStore();
+    const failingAsyncStore = {
+      ...asAsyncCheckpointStore(store),
+      clearRewindProgress: async () => {
+        throw new Error('disk full');
+      },
+    };
+    const manager = new CheckpointManager({
+      store: failingAsyncStore,
+      execGit: nativeExec,
+      resolveRoute: nativeRoute,
+      log: () => undefined,
+    });
+    const cp = (await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      filePath: a,
+    })) as CheckpointRecord;
+    writeFileSync(a, 'a1');
+    store.beginRewindAttempt({
+      checkpointId: cp.checkpointId,
+      downstreamCheckpointIds: [cp.checkpointId],
+      targetTurnId: T1,
+    });
+    store.markRewindPathsPending({
+      checkpointId: cp.checkpointId,
+      relPaths: ['a.txt'],
+      pending: true,
+    });
+
+    const res = await manager.rewindToTurn(THREAD, T1);
+    expect(res.rewound).toBe(false);
+    expect(res.skippedReasons._).toBe('rewind_attempt_reset_failed');
+    expect(res.skippedFiles).toEqual([]);
+    expect(readFileSync(a, 'utf8')).toBe('a1');
+    expect(store.getRewindProgress({ checkpointId: cp.checkpointId })).not.toBeNull();
+  });
+
+  test('an unfinished attempt is bound to its target turn; another target resets it without writing', async () => {
     const root = tempDir('usagii-r4-target-');
     const a = join(root, 'a.txt');
     const b = join(root, 'b.txt');
@@ -496,10 +543,12 @@ describe('round 4: CheckpointManager rewinds', () => {
     expect(readFileSync(a, 'utf8')).toBe('a0');
 
     const other = await manager.rewindToTurn(THREAD, T1, { targetTurnId: T2 });
-    expect(other.skippedReasons._).toBe('conflicting_rewind_attempt');
+    expect(other.rewound).toBe(false);
+    expect(other.skippedReasons._).toBe('rewind_attempt_reset');
+    expect(other.skippedFiles).toEqual(['a.txt']);
 
     rmSync(b, { recursive: true });
-    const again = await manager.rewindToTurn(THREAD, T1, { targetTurnId: T1 });
+    const again = await manager.rewindToTurn(THREAD, T1, { targetTurnId: T2 });
     expect(again.rewound).toBe(true);
   });
 
@@ -816,13 +865,11 @@ describe('round 4: legacy-only rewind progress (TurnCheckpointStore)', () => {
     const restarted = new TurnCheckpointStore();
     const other = restarted.rewindFromTurn({ threadId: THREAD, turnId: T2, worktreeRoot: root });
     expect(other.rewound).toBe(false);
-    expect(other.skippedReasons?._).toBe('conflicting_rewind_attempt');
+    expect(other.skippedReasons?._).toBe('rewind_attempt_reset');
+    expect(other.skippedFiles).toEqual(['a.txt']);
     expect(readFileSync(a, 'utf8')).toBe('a-user');
 
-    const retry = restarted.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: root });
-    expect(retry.rewound).toBe(true);
-    expect(readFileSync(a, 'utf8')).toBe('a-user');
-    // Finished: the next rewind starts a fresh attempt.
+    // Attempt was reset: the next rewind runs fresh and restores from T2.
     const fresh = restarted.rewindFromTurn({ threadId: THREAD, turnId: T2, worktreeRoot: root });
     expect(fresh.rewound).toBe(true);
     expect(readFileSync(a, 'utf8')).toBe('a0');

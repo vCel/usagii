@@ -506,10 +506,12 @@ function isMutatingStage(tokens: readonly string[], depth = 0): boolean {
  *   the tree step and each path are recorded pending before the filesystem is touched and done
  *   after, so a retry — even after a restart — never replays a completed step, and never replays
  *   a pending one whose outcome is unknown: it counts as done only when already in its target
- *   state, else the retry reports `rewind_step_conflict` (whole refusal for the tree step, per
- *   path for blobs). The attempt records its target turn (`targetTurnId`); another target meeting
- *   it refuses with `conflicting_rewind_attempt`, and a retry refuses with `downstream_changed`
- *   when a same-worktree checkpoint not in the first attempt's downstream set appeared. The
+ *   state. The attempt records its target turn (`targetTurnId`). A stuck attempt (a pending step
+ *   not in its target state, another target meeting it, or a same-worktree checkpoint not in the
+ *   first attempt's downstream set) is reset — progress cleared, no file written,
+ *   `skippedReasons._ = 'rewind_attempt_reset'` with the possibly partly restored paths in
+ *   `skippedFiles` (`'rewind_attempt_reset_failed'` and nothing changed if clearing fails) — and
+ *   the next request runs a fresh attempt. The
  *   target and all later checkpoints are marked rewound (`checkpoint_rewound` event) only once
  *   every path succeeded; with `deferCompletion` the caller marks them via `completeRewind`, which
  *   throws (progress kept) when the durable mark fails. An already-rewound checkpoint is refused.
@@ -827,10 +829,13 @@ export class CheckpointManager {
    * Progress is durable and write-ahead (`CheckpointStore.beginRewindAttempt` before the first
    * write; each step marked pending before it touches the filesystem and done after), so a partial
    * restore stays retryable — also after a restart — without re-overwriting completed paths or
-   * blindly replaying a step whose outcome is unknown (`rewind_step_conflict` unless it is already
-   * in its target state). A retry refuses (writing nothing) with `downstream_changed` when a
-   * same-worktree checkpoint that the first attempt did not cover now exists, and with
-   * `conflicting_rewind_attempt` when the attempt was opened for another `targetTurnId`.
+   * blindly replaying a step whose outcome is unknown. A stuck attempt — a pending step not
+   * already in its target state, a same-worktree checkpoint the first attempt did not cover, or
+   * an attempt opened for another `targetTurnId` — is reset: its progress is cleared without
+   * writing any file and the result is `rewound: false`, `skippedReasons._ =
+   * 'rewind_attempt_reset'`, `skippedFiles` = the cleared attempt's completed/pending paths
+   * (possibly partly restored; capped at {@link REWIND_RESET_MAX_FILES}). The next call runs a
+   * fresh attempt. If clearing fails: `'rewind_attempt_reset_failed'`, nothing changed.
    *
    * `deferCompletion: true` performs the restore but does not mark checkpoints rewound or emit
    * `checkpoint_rewound`; on success the result has `completionPending: true` and
@@ -846,7 +851,7 @@ export class CheckpointManager {
       /**
        * The turn the caller asked to rewind to (default `turnId`), e.g. a legacy-only turn before
        * this shadow checkpoint. Recorded with the attempt; an unfinished attempt for a different
-       * target refuses with `conflicting_rewind_attempt`.
+       * target is reset (`rewind_attempt_reset`).
        */
       readonly targetTurnId?: string;
     } = {},
@@ -863,15 +868,44 @@ export class CheckpointManager {
     const downstreamIds = downstream.map((c) => c.checkpointId);
 
     const prior = await this.store.getRewindProgress({ checkpointId: target.checkpointId });
+    // A stuck earlier attempt (another target, new downstream checkpoint, or a step whose outcome
+    // is unknown and that is not in its target state) is reset instead of refused forever: its
+    // progress is dropped without writing any file, and the next request runs a fresh attempt.
+    const resetAttempt = async (stale: RewindProgressRecord): Promise<CheckpointRewindResult> => {
+      try {
+        await this.store.clearRewindProgress({ checkpointId: target.checkpointId });
+      } catch {
+        return refused('rewind_attempt_reset_failed');
+      }
+      return {
+        ...refused('rewind_attempt_reset'),
+        skippedFiles: rewindResetPaths(stale.completedPaths, stale.pendingPaths),
+      };
+    };
     if (prior) {
       if (prior.targetTurnId !== null && prior.targetTurnId !== targetTurnId) {
-        return refused('conflicting_rewind_attempt');
+        return resetAttempt(prior);
       }
       const covered = new Set(prior.downstreamCheckpointIds);
-      if (downstreamIds.some((id) => !covered.has(id))) return refused('downstream_changed');
+      if (downstreamIds.some((id) => !covered.has(id))) return resetAttempt(prior);
     }
     const targetBlobs = await this.store.listBlobs({ checkpointId: target.checkpointId });
     const touched = await this.earliestTouchedBlobs(downstream);
+    if (prior && prior.pendingPaths.length > 0) {
+      // A path whose restore started and was never recorded is never replayed: unless it already
+      // is in its target state, the attempt is stuck and is reset before anything is written.
+      const capturedUntracked = new Map(
+        target.kind === 'git' && target.treeOid
+          ? targetBlobs.filter((b) => b.source === 'untracked').map((b) => [b.relPath, b])
+          : [],
+      );
+      for (const rel of prior.pendingPaths) {
+        const blob = capturedUntracked.get(rel) ?? touched.get(rel);
+        if (!blob || !this.blobAlreadyApplied(target.worktreeRoot, blob)) {
+          return resetAttempt(prior);
+        }
+      }
+    }
     const completed = new Set(prior?.completedPaths ?? []);
     const unknownOutcome = new Set(prior?.pendingPaths ?? []);
     let attemptOpen = prior !== null;
@@ -959,7 +993,7 @@ export class CheckpointManager {
           // could overwrite later edits, so it only counts as done when nothing differs.
           const check = await this.restoreTree(ctx, target, untrackedPaths, { dryRun: true });
           if (!check.ok || check.restored.length > 0 || check.removed.length > 0) {
-            return refused('rewind_step_conflict');
+            return resetAttempt(prior);
           }
           await this.store.markRewindTreeRestored({ checkpointId });
         } else {
@@ -1816,6 +1850,14 @@ class TreeRestoreRefused extends Error {
     super(message);
     this.name = 'TreeRestoreRefused';
   }
+}
+
+/** Most paths a `rewind_attempt_reset` result lists as possibly partly restored. */
+export const REWIND_RESET_MAX_FILES = 200;
+
+/** Sorted, de-duplicated, capped paths of a reset attempt (completed or pending). */
+export function rewindResetPaths(...lists: readonly (readonly string[])[]): string[] {
+  return [...new Set(lists.flat())].sort().slice(0, REWIND_RESET_MAX_FILES);
 }
 
 function refused(reason: string): CheckpointRewindResult {

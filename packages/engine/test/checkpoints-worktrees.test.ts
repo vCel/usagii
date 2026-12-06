@@ -1266,7 +1266,7 @@ describe('PR #6 round 2/3 — checkpoint-manager', () => {
     expect(store.getRewindProgress({ checkpointId: cp?.checkpointId ?? '' })).toBeNull();
   });
 
-  test('#3 a retry refuses with downstream_changed when a new checkpoint appeared after the partial attempt', async () => {
+  test('#3 a retry resets the stale attempt (no file writes) when a new checkpoint appeared after the partial attempt, then the next rewind succeeds fresh', async () => {
     const store = freshStore();
     const { root, a, b } = await partialRewind(store);
     const manager = managerOver(store);
@@ -1281,11 +1281,22 @@ describe('PR #6 round 2/3 — checkpoint-manager', () => {
 
     const retry = await manager.rewindToTurn(THREAD, TURN_1);
     expect(retry.rewound).toBe(false);
-    expect(retry.skippedReasons._).toBe('downstream_changed');
+    expect(retry.skippedReasons._).toBe('rewind_attempt_reset');
+    expect(retry.skippedFiles).toEqual(['a.txt']);
     expect(readFileSync(a, 'utf8')).toBe('a-turn2\n');
     expect(existsSync(b)).toBe(false);
     expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_2 })?.rewoundAt).toBeNull();
     expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 })?.rewoundAt).toBeNull();
+    const cp1 = store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 });
+    expect(store.getRewindProgress({ checkpointId: cp1?.checkpointId ?? '' })).toBeNull();
+
+    // Next rewind runs fresh and restores both files.
+    const fresh = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(fresh.rewound).toBe(true);
+    expect(readFileSync(a, 'utf8')).toBe('a-v0\n');
+    expect(readFileSync(b, 'utf8')).toBe('b-v0\n');
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_2 })?.rewoundAt).not.toBeNull();
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 })?.rewoundAt).not.toBeNull();
   });
 
   /**

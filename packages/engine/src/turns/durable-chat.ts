@@ -134,6 +134,7 @@ import {
   type CheckpointManagerEvent,
   type CheckpointRewindResult,
   isMutatingCommand,
+  rewindResetPaths,
   type SymbolRewindResult,
 } from '../git/checkpoint-manager';
 import type { GitExecFn } from '../git/service';
@@ -2047,8 +2048,9 @@ export class DurableChatService implements ContextChatDelegate {
         targetLegacy: legacyInCheckout ? targetLegacy : null,
       });
 
-      // The attempt is bound to the requested target: a different target meeting it unfinished
-      // is refused (`conflicting_rewind_attempt`) before anything is written.
+      // The attempt is bound to the requested target: a stuck attempt (another target, a new
+      // downstream checkpoint, an unverifiable pending step) is reset before anything is written,
+      // dropping its legacy progress too; the next request runs a fresh attempt.
       const shadowResult = await this.checkpointManager.rewindToTurn(
         input.threadId,
         shadowStart.turnId,
@@ -2056,13 +2058,20 @@ export class DurableChatService implements ContextChatDelegate {
       );
       if (shadowResult.skippedReasons._ !== undefined) {
         // Refused before writing (`already_rewound`, `untracked_conflict`, `git_failed`,
-        // `downstream_changed`, `conflicting_rewind_attempt`, `rewind_step_conflict`, ...):
-        // legacy snapshots must not be applied on their own.
+        // `rewind_attempt_reset`, ...): legacy snapshots must not be applied on their own. A reset
+        // also lists the cleared attempt's legacy paths (in shadow coordinates).
+        const skippedFiles =
+          shadowResult.skippedReasons._ === 'rewind_attempt_reset'
+            ? rewindResetPaths(
+                shadowResult.skippedFiles,
+                plan.priorLegacyPaths.map((rel) => plan.toShadowRel(rel) ?? rel),
+              )
+            : shadowResult.skippedFiles;
         return {
           rewound: false,
           restoredFiles: shadowResult.restoredFiles,
           removedFiles: shadowResult.removedFiles,
-          skippedFiles: shadowResult.skippedFiles,
+          skippedFiles,
           skippedReasons: shadowResult.skippedReasons,
           scope,
           turnsIncluded: shadowResult.rewoundTurnIds.length,
@@ -2180,6 +2189,8 @@ export class DurableChatService implements ContextChatDelegate {
     readonly toApply: PreEditFileSnapshot[];
     readonly legacyTurnIds: readonly string[];
     readonly toShadowRel: (legacyRel: string) => string | null;
+    /** Legacy paths (bound-root coordinates) the shadow attempt's stored progress lists, any target. */
+    readonly priorLegacyPaths: readonly string[];
   }> {
     const { shadowStart } = input;
     const shadowKey = canonicalWorktreeKey(shadowStart.worktreeRoot);
@@ -2281,6 +2292,7 @@ export class DurableChatService implements ContextChatDelegate {
       toApply,
       legacyTurnIds: relevant.map((m) => m.turnId),
       toShadowRel,
+      priorLegacyPaths: progress?.legacyCompletedPaths ?? [],
     };
   }
 
