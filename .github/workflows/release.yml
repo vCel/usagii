@@ -8,11 +8,11 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to release (default: the ref this run was started on)'
+        description: "Existing tag to release (default: the ref this run was started on)"
         required: false
         type: string
 
