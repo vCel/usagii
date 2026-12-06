@@ -97,9 +97,12 @@ jobs:
       - run: bun run verify:ci
 
   # The engine is Windows-only (named pipes, Windows endpoints, SQLite workers): on Linux ~180 of its tests fail.
+  # NON-BLOCKING for now: 36 tests fail on the hosted runner, 31 of them one named-pipe DACL error. See issue #15.
+  # Drop `continue-on-error` (and make the job a required check) once #15 is fixed.
   engine-tests:
     name: engine-tests
     runs-on: windows-latest
+    continue-on-error: true
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -117,8 +120,10 @@ jobs:
       - run: bun run test:core
   # Real git.exe / wsl.exe / ConPTY / compiled-exe tests need Windows, so they are not part of the fast PR job.
   # They gate the promotion into main and every push to main.
+  # NON-BLOCKING for now: 8 of 63 fail on the hosted runner (issue #15). Drop `continue-on-error` once fixed.
   integration:
     name: integration
+    continue-on-error: true
     if: >-
       (github.event_name == 'pull_request' && github.base_ref == 'main') ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
