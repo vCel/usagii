@@ -40,6 +40,19 @@ Manifests for the following official CLIs are built into `packages/shared/src/ac
 - **CommandCode** (`command-code`)
 - **Block Goose** (`goose`)
 - **Aider** (`aider`)
+- **Tencent CodeBuddy Code** (`codebuddy-code`, aliases `codebuddy`, `workbuddy`): `codebuddy --acp`
+- **Factory Droid** (`factory-droid`): `droid exec --output-format acp`
+- **Mistral Vibe** (`mistral-vibe`, alias `vibe`): `vibe-acp`
+- **Kilo** (`kilo`, alias `kilocode`): `kilo acp`
+- **Cline** (`cline`): `cline --acp`
+- **Kiro CLI** (`kiro-cli`, alias `kiro`): `kiro-cli acp`
+- **Amp** (`amp`): `amp-acp` adapter (needs the signed-in Amp CLI)
+- **Qoder CLI** (`qoder`, alias `qodercli`): `qodercli --acp`
+- **Devin** (`devin`): `devin acp`
+- **Augment Auggie** (`auggie`): `auggie --acp`
+- **JetBrains Junie** (`junie`): `junie --acp=true`
+- **Blackbox CLI** (`blackbox`): `blackbox --experimental-acp`
+- **DeepSeek Harness** (`deepseek-harness`, alias `dsh`): `dsh --profile acp`
 
 Each harness starts unverified until Usagii probes your local environment (Windows `PATH` or WSL2) in **Settings → Harnesses**, checking executable presence, version compatibility, and declared capabilities (`observableTurnEnd`, `toolIntents`, `enforceableReadOnly`, `modelSelection`, `sessionLoad`, `images`, `usage`, `nativeApprovals`, `mcpTools`).
 

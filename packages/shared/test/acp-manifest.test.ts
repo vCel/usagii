@@ -25,10 +25,23 @@ const EXPECTED_HARNESS_IDS = [
   'qwen-code',
   'goose',
   'aider',
+  'codebuddy-code',
+  'factory-droid',
+  'mistral-vibe',
+  'kilo',
+  'cline',
+  'kiro-cli',
+  'amp',
+  'qoder',
+  'devin',
+  'auggie',
+  'junie',
+  'blackbox',
+  'deepseek-harness',
 ] as const;
 
 describe('M3 ACP & M6 harness manifests and enums', () => {
-  test('built-in 16-target manifests default to unavailable/uncertified and own auth exclusively', () => {
+  test('built-in 29-target manifests default to unavailable/uncertified and own auth exclusively', () => {
     expect(BUILTIN_HARNESS_MANIFESTS.map((m) => m.harnessId)).toEqual([...EXPECTED_HARNESS_IDS]);
     for (const m of BUILTIN_HARNESS_MANIFESTS) {
       expect(m.authOwner).toBe('officialBinary');

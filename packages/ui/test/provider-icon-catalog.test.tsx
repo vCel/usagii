@@ -77,14 +77,24 @@ describe('provider icon catalog', () => {
   });
 });
 
+/** Built-in harnesses with no MIT-licensed vendor mark (none in LobeHub or Orca); they use the default glyph. */
+const HARNESSES_WITHOUT_VENDOR_MARK = new Set(['factory-droid', 'auggie', 'blackbox']);
+
 describe('harness icon & CLI login catalog', () => {
   test('every built-in harness manifest resolves to its own verified vendor SVG file and provenance row', () => {
     const provenance = readFileSync(PROVENANCE_PATH, 'utf8');
     const manifestIds = BUILTIN_HARNESS_MANIFESTS.map((m) => m.harnessId);
-    expect(Object.keys(HARNESS_ICON_CATALOG).sort()).toEqual([...manifestIds].sort());
+    expect(Object.keys(HARNESS_ICON_CATALOG).sort()).toEqual(
+      manifestIds.filter((id) => !HARNESSES_WITHOUT_VENDOR_MARK.has(id)).sort(),
+    );
 
     for (const { harnessId } of BUILTIN_HARNESS_MANIFESTS) {
       const spec = getHarnessIconSpec(harnessId);
+      if (HARNESSES_WITHOUT_VENDOR_MARK.has(harnessId)) {
+        expect(spec.assetPath, `${harnessId} unexpectedly has a mark`).toBeUndefined();
+        expect(spec.glyph, `${harnessId} glyph`).toBe('terminal');
+        continue;
+      }
       expect(spec.assetPath, `${harnessId} missing assetPath`).toBeDefined();
       const assetPath = spec.assetPath ?? '';
       expect(existsSync(`${ASSET_DIR}${assetPath}`), `${assetPath} missing`).toBe(true);

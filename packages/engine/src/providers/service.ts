@@ -102,6 +102,19 @@ const ADAPTER_MODE_BY_HARNESS: Readonly<Record<string, HarnessRosterEntry['adapt
   'qwen-code': 'acp',
   goose: 'structured_cli',
   aider: 'pty',
+  'codebuddy-code': 'acp',
+  'factory-droid': 'acp',
+  'mistral-vibe': 'acp',
+  kilo: 'acp',
+  cline: 'acp',
+  'kiro-cli': 'acp',
+  amp: 'acp',
+  qoder: 'acp',
+  devin: 'acp',
+  auggie: 'acp',
+  junie: 'acp',
+  blackbox: 'acp',
+  'deepseek-harness': 'acp',
 };
 
 export interface ProviderTestFetchResponse {
