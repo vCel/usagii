@@ -438,8 +438,13 @@ describe('M4 GitWorkspace UI, IPC round-trips & noop fallbacks', () => {
     // Switch left rail to Git view: empty project hint, no cluttered Import project path input.
     fireEvent.click(view.getByRole('button', { name: 'Git' }));
     await flush();
+    // GitWorkspace is a lazy import: wait for its first paint instead of reading it one tick after the click.
     expect(
-      view.getByText('Import a Windows or WSL project folder to inspect files and Git changes.'),
+      await view.findByText(
+        'Import a Windows or WSL project folder to inspect files and Git changes.',
+        {},
+        { timeout: 5000 },
+      ),
     ).toBeTruthy();
     expect(view.queryByLabelText('Import project path')).toBeNull();
 
@@ -459,7 +464,8 @@ describe('M4 GitWorkspace UI, IPC round-trips & noop fallbacks', () => {
     // Left Rail Explorer opens tree in left drawer; clicking a file previews it on the right pane.
     fireEvent.click(view.getByRole('button', { name: 'Explorer' }));
     await flush();
-    fireEvent.click(view.getByText('logo.bin'));
+    // FileExplorerPane is a lazy import too.
+    fireEvent.click(await view.findByText('logo.bin', {}, { timeout: 5000 }));
     await flush();
     expect(view.getByText('Binary file preview suppressed.')).toBeTruthy();
 
@@ -518,11 +524,16 @@ describe('M4 GitWorkspace UI, IPC round-trips & noop fallbacks', () => {
       }),
     );
     await flush();
-    fireEvent.click(view.getByRole('button', { name: 'Open shell' }));
+    // The terminal view is a lazy import: wait for it instead of reading it one tick after the toggle click.
+    fireEvent.click(await view.findByRole('button', { name: 'Open shell' }, { timeout: 5000 }));
     await waitFor(() => expect(ws.calls.terminalOpen).toBe(1));
     await flush();
 
-    const termInput = view.getByLabelText('Terminal input') as HTMLInputElement;
+    const termInput = (await view.findByLabelText(
+      'Terminal input',
+      {},
+      { timeout: 5000 },
+    )) as HTMLInputElement;
     fireEvent.input(termInput, { target: { value: 'git status' } });
     fireEvent.click(view.getByRole('button', { name: 'Run' }));
     await waitFor(() => expect(ws.calls.terminalWrite).toBe(1));
