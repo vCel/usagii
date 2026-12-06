@@ -9,7 +9,17 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, normalize, relative, resolve, sep, win32 } from 'node:path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  normalize,
+  relative,
+  resolve,
+  sep,
+  win32,
+} from 'node:path';
 import { CHECKPOINT_REF_PREFIX, type CheckpointKind, gitRelativePathSchema } from '@usagii/shared';
 import { resolveContainedPath } from '../acp/worktree-broker';
 import { extractFileOutline, type SymbolRange } from '../context/ast-ledger';
@@ -18,6 +28,7 @@ import type {
   CheckpointBlobInput,
   CheckpointBlobRecord,
   CheckpointRecord,
+  RewindProgressRecord,
 } from '../db/checkpoint-store';
 import { buildDistroArgv } from '../wsl/cli';
 import { classifyPath, toWslUnc } from '../wsl/paths';
@@ -484,18 +495,24 @@ function isMutatingStage(tokens: readonly string[], depth = 0): boolean {
  * - `rewindToTurn` restores through a temporary `GIT_INDEX_FILE` (`read-tree HEAD` → `add -A|-u`
  *   → drop capture-time untracked paths → `read-tree --reset -u <checkpoint>`), so only paths that
  *   differ are rewritten and the real index is untouched; then capture-time untracked blobs and
- *   first-touch blobs are restored — with a complete untracked capture only for paths that are
- *   ignored (`git check-ignore --no-index`, fail closed) and absent from the target tree, since a
- *   non-ignored path missing from both the tree and the untracked set was known absent. Every
- *   path is re-contained under the root (`resolveExactContainedPath`: POSIX roots split on `/`
- *   only; a `\` in a Git path under a Windows/WSL-UNC root is `unrepresentable_path`).
- * - Partial rewinds persist progress (v31 `CheckpointStore` rewind attempt rows) before the first
- *   write and after every finished path, so a retry — even after a restart — never replays a
- *   completed write. A retry refuses with `downstream_changed` when a same-worktree checkpoint not
- *   in the first attempt's downstream set appeared. The target and all later checkpoints are
- *   marked rewound (`checkpoint_rewound` event) only once every path succeeded; with
- *   `deferCompletion` the caller marks them via `completeRewind`. An already-rewound checkpoint is
- *   refused.
+ *   first-touch blobs are restored — with a complete untracked capture, a path absent from the
+ *   target tree is replayed only when the target's own first-touch blob holds it (capture-time
+ *   evidence) or it is ignored (`git check-ignore --no-index`, judged after the tree restore, i.e.
+ *   by the target's ignore files; fail closed), since a non-ignored path missing from both the
+ *   tree and the untracked set was known absent. Every path is re-contained under the root
+ *   (`resolveExactContainedPath`: POSIX roots split on `/` only, missing components taken with the
+ *   host `basename`; a `\` in a Git path under a Windows/WSL-UNC root is `unrepresentable_path`).
+ * - Partial rewinds persist progress write-ahead (v31/v32 `CheckpointStore` rewind attempt rows):
+ *   the tree step and each path are recorded pending before the filesystem is touched and done
+ *   after, so a retry — even after a restart — never replays a completed step, and never replays
+ *   a pending one whose outcome is unknown: it counts as done only when already in its target
+ *   state, else the retry reports `rewind_step_conflict` (whole refusal for the tree step, per
+ *   path for blobs). The attempt records its target turn (`targetTurnId`); another target meeting
+ *   it refuses with `conflicting_rewind_attempt`, and a retry refuses with `downstream_changed`
+ *   when a same-worktree checkpoint not in the first attempt's downstream set appeared. The
+ *   target and all later checkpoints are marked rewound (`checkpoint_rewound` event) only once
+ *   every path succeeded; with `deferCompletion` the caller marks them via `completeRewind`, which
+ *   throws (progress kept) when the durable mark fails. An already-rewound checkpoint is refused.
  * - `discardIfUnreleased` deletes a checkpoint (row, blobs, ref) this process created only while
  *   no mutation was released against it (`capturePreEdit*` without `release: false`,
  *   `ensureCheckpoint({ release: true })` or `markReleased`) and no capture is in flight; anything
@@ -506,9 +523,11 @@ function isMutatingStage(tokens: readonly string[], depth = 0): boolean {
  * - Same-worktree checks (downstream set) compare `canonicalWorktreeKey`s; `coversPath` tells a
  *   caller whether a Git snapshot alone restores a path (legacy/shadow merging).
  * - `rewindSymbol` splices exactly one tree-sitter node (function / class / method / component
- *   binding, matched by name and kind) from the pre-turn content into the current file, keeping
- *   every sibling edit and the file's current line endings; ambiguity or absence refuses and
- *   writes nothing.
+ *   binding, matched by name and kind; `function` and `function_binding` are one kind) from the
+ *   pre-turn content into the current file, keeping every sibling edit and the file's current
+ *   line endings; ambiguity, absence or a span without exact offsets refuses and writes nothing.
+ * - Captures before a brokered write / native permission are provisional (`release: false`) until
+ *   the caller commits the mutation (`markReleased`); `gitTopLevel` reports a path's checkout.
  * - Every git call is argv-only through `GitExecFn` (`git.exe` or `wsl.exe -d <distro> --exec`);
  *   WSL env (`GIT_INDEX_FILE`) is passed with `env K=V` inside the distro.
  * @consumers `DurableChatService` (pre-mutation hooks, `turn.rewind`, `checkpoint.list`),
@@ -559,6 +578,36 @@ export class CheckpointManager {
     return this.store.listCheckpoints({ threadId });
   }
 
+  /**
+   * Top-level of the Git checkout containing `path` as this process's fs sees it (UNC for WSL),
+   * or `null` when `path` is not inside a checkout or git fails. Never throws.
+   */
+  async gitTopLevel(path: string, distro?: string): Promise<string | null> {
+    try {
+      return (await this.gitContext(path, distro))?.fsTop ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The unfinished rewind attempt of `checkpointId` (its target, steps, legacy paths), if any. */
+  getRewindProgress(checkpointId: string): Promise<RewindProgressRecord | null> {
+    return this.store.getRewindProgress({ checkpointId });
+  }
+
+  /**
+   * Durably records legacy-store paths (bound-root coordinates) a mixed rewind restored under the
+   * open attempt of `checkpointId`, so a retry — also after a restart — skips them. Dropped with
+   * the attempt (`completeRewind`).
+   */
+  async recordLegacyRewindProgress(
+    checkpointId: string,
+    relPaths: readonly string[],
+  ): Promise<void> {
+    if (relPaths.length === 0) return;
+    await this.store.markRewindLegacyPathsCompleted({ checkpointId, relPaths });
+  }
+
   /** Blobs stored for `checkpointId` (used when merging shadow and legacy rewind coverage). */
   listCheckpointBlobs(checkpointId: string): Promise<CheckpointBlobRecord[]> {
     return this.store.listBlobs({ checkpointId });
@@ -582,9 +631,9 @@ export class CheckpointManager {
    * Takes the turn's single shadow snapshot if it does not exist yet; concurrent and repeated
    * calls share one capture. Never throws: a failed capture is logged and returns `null` so the
    * mutation still proceeds. `release: true` marks a mutation as released against the checkpoint
-   * (brokered paths: `fs/write_text_file` via `capturePreEdit*`, a mutating brokered
-   * `terminal/create`), so `discardIfUnreleased` keeps it; native permission requests omit it and
-   * call `markReleased` once the harness is actually allowed to mutate.
+   * (a mutating brokered `terminal/create`), so `discardIfUnreleased` keeps it; brokered writes and
+   * native permission requests omit it (provisional) and call `markReleased` once the mutation is
+   * actually committed (write attempted / allow reply about to be sent).
    */
   ensureCheckpoint(input: {
     readonly threadId: string;
@@ -775,11 +824,13 @@ export class CheckpointManager {
    * Full-turn rewind: restores the filesystem to its state before `turnId`'s first mutation and
    * marks that checkpoint and every later same-worktree checkpoint rewound once all paths succeed.
    *
-   * Progress is durable (`CheckpointStore.beginRewindAttempt` before the first write, then
-   * `markRewindTreeRestored` / `markRewindPathsCompleted` per finished step), so a partial restore
-   * stays retryable — also after a restart — without re-overwriting completed paths. A retry
-   * refuses with `downstream_changed` (writing nothing) when a same-worktree checkpoint that the
-   * first attempt did not cover now exists.
+   * Progress is durable and write-ahead (`CheckpointStore.beginRewindAttempt` before the first
+   * write; each step marked pending before it touches the filesystem and done after), so a partial
+   * restore stays retryable — also after a restart — without re-overwriting completed paths or
+   * blindly replaying a step whose outcome is unknown (`rewind_step_conflict` unless it is already
+   * in its target state). A retry refuses (writing nothing) with `downstream_changed` when a
+   * same-worktree checkpoint that the first attempt did not cover now exists, and with
+   * `conflicting_rewind_attempt` when the attempt was opened for another `targetTurnId`.
    *
    * `deferCompletion: true` performs the restore but does not mark checkpoints rewound or emit
    * `checkpoint_rewound`; on success the result has `completionPending: true` and
@@ -790,11 +841,20 @@ export class CheckpointManager {
   async rewindToTurn(
     threadId: string,
     turnId: string,
-    options: { readonly deferCompletion?: boolean } = {},
+    options: {
+      readonly deferCompletion?: boolean;
+      /**
+       * The turn the caller asked to rewind to (default `turnId`), e.g. a legacy-only turn before
+       * this shadow checkpoint. Recorded with the attempt; an unfinished attempt for a different
+       * target refuses with `conflicting_rewind_attempt`.
+       */
+      readonly targetTurnId?: string;
+    } = {},
   ): Promise<CheckpointRewindResult> {
     const target = await this.store.getCheckpoint({ threadId, turnId });
     if (!target) return refused('no_checkpoint');
     if (target.rewoundAt !== null) return refused('already_rewound');
+    const targetTurnId = options.targetTurnId ?? turnId;
     const all = await this.store.listCheckpoints({ threadId });
     const startIdx = all.findIndex((c) => c.checkpointId === target.checkpointId);
     const downstream = all
@@ -804,17 +864,23 @@ export class CheckpointManager {
 
     const prior = await this.store.getRewindProgress({ checkpointId: target.checkpointId });
     if (prior) {
+      if (prior.targetTurnId !== null && prior.targetTurnId !== targetTurnId) {
+        return refused('conflicting_rewind_attempt');
+      }
       const covered = new Set(prior.downstreamCheckpointIds);
       if (downstreamIds.some((id) => !covered.has(id))) return refused('downstream_changed');
     }
+    const targetBlobs = await this.store.listBlobs({ checkpointId: target.checkpointId });
     const touched = await this.earliestTouchedBlobs(downstream);
     const completed = new Set(prior?.completedPaths ?? []);
+    const unknownOutcome = new Set(prior?.pendingPaths ?? []);
     let attemptOpen = prior !== null;
     const openAttempt = async (): Promise<void> => {
       if (attemptOpen) return;
       await this.store.beginRewindAttempt({
         checkpointId: target.checkpointId,
         downstreamCheckpointIds: downstreamIds,
+        targetTurnId,
       });
       attemptOpen = true;
     };
@@ -822,13 +888,35 @@ export class CheckpointManager {
     const restored = new Set<string>();
     const removed = new Set<string>();
     const skippedReasons: Record<string, string> = {};
+    const checkpointId = target.checkpointId;
     const apply = async (blob: CheckpointBlobRecord): Promise<void> => {
       if (completed.has(blob.relPath)) return;
+      if (unknownOutcome.has(blob.relPath)) {
+        // An earlier attempt started this path and never recorded the outcome (e.g. a crash):
+        // never replay it; it counts as done only if the file already is in the target state.
+        if (this.blobAlreadyApplied(target.worktreeRoot, blob)) {
+          completed.add(blob.relPath);
+          await this.store.markRewindPathsCompleted({ checkpointId, relPaths: [blob.relPath] });
+        } else {
+          skippedReasons[blob.relPath] = 'rewind_step_conflict';
+        }
+        return;
+      }
+      // Write-ahead: the path is pending before the filesystem is touched.
+      await this.store.markRewindPathsPending({
+        checkpointId,
+        relPaths: [blob.relPath],
+        pending: true,
+      });
       if (this.applyBlob(target.worktreeRoot, blob, restored, removed, skippedReasons)) {
         completed.add(blob.relPath);
-        await this.store.markRewindPathsCompleted({
-          checkpointId: target.checkpointId,
+        await this.store.markRewindPathsCompleted({ checkpointId, relPaths: [blob.relPath] });
+      } else {
+        // Skipped without writing (or the write failed before replacing the file): not pending.
+        await this.store.markRewindPathsPending({
+          checkpointId,
           relPaths: [blob.relPath],
+          pending: false,
         });
       }
     };
@@ -836,10 +924,13 @@ export class CheckpointManager {
     if (target.kind === 'git' && target.treeOid) {
       const ctx = await this.gitContext(target.worktreeRoot);
       if (!ctx) return refused('not_a_git_repo');
-      const untracked = (await this.store.listBlobs({ checkpointId: target.checkpointId })).filter(
-        (b) => b.source === 'untracked',
-      );
+      const untracked = targetBlobs.filter((b) => b.source === 'untracked');
       const untrackedPaths = new Set(untracked.map((b) => b.relPath));
+      // The target's own first-touch blobs observed each path's pre-turn state (capture-time
+      // evidence): an `existed` blob there is restored even when the turn changed ignore rules.
+      const targetTouched = new Set(
+        targetBlobs.filter((b) => b.source === 'touched').map((b) => b.relPath),
+      );
       const candidates = [...touched.values()].filter((b) => !untrackedPaths.has(b.relPath));
       const inTree = await this.pathsInTree(
         ctx,
@@ -847,33 +938,84 @@ export class CheckpointManager {
         candidates.map((b) => b.relPath),
       );
       if (inTree === null) return refused('git_failed');
-      let replay = candidates.filter((b) => !inTree.has(b.relPath));
-      if (target.untrackedComplete && replay.length > 0) {
-        // Complete capture: a non-ignored path absent from both the tree and the untracked set did
-        // not exist at the target, and the tree restore already handles it. Replaying a later
-        // first-touch blob would resurrect it, so only ignored paths are replayed.
-        const ignored = await this.ignoredPaths(
+      const notInTree = candidates.filter((b) => !inTree.has(b.relPath));
+      const later = notInTree.filter((b) => !targetTouched.has(b.relPath));
+      // Fail closed before any write when ignore rules cannot be read at all (the decision itself
+      // is taken after the tree restore, below).
+      if (
+        target.untrackedComplete &&
+        later.length > 0 &&
+        (await this.ignoredPaths(
           ctx,
-          replay.map((b) => b.relPath),
-        );
-        if (ignored === null) return refused('git_failed');
-        replay = replay.filter((b) => ignored.has(b.relPath));
+          later.map((b) => b.relPath),
+        )) === null
+      ) {
+        return refused('git_failed');
       }
 
       if (!(prior?.treeRestored ?? false)) {
-        const fresh = !attemptOpen;
-        await openAttempt();
-        const changes = await this.restoreTree(ctx, target, untrackedPaths);
-        if (!changes.ok) {
-          // Refused before checkout: nothing was written, so a fresh attempt leaves no trace.
-          if (fresh) await this.store.clearRewindProgress({ checkpointId: target.checkpointId });
-          return refused(changes.reason);
+        if (prior?.treePending) {
+          // The checkout started in an earlier attempt and its outcome is unknown: replaying it
+          // could overwrite later edits, so it only counts as done when nothing differs.
+          const check = await this.restoreTree(ctx, target, untrackedPaths, { dryRun: true });
+          if (!check.ok || check.restored.length > 0 || check.removed.length > 0) {
+            return refused('rewind_step_conflict');
+          }
+          await this.store.markRewindTreeRestored({ checkpointId });
+        } else {
+          const fresh = !attemptOpen;
+          await openAttempt();
+          let changes: Awaited<ReturnType<CheckpointManager['restoreTree']>>;
+          try {
+            // Write-ahead: pending is recorded right before the checkout touches any file.
+            changes = await this.restoreTree(ctx, target, untrackedPaths, {
+              beforeCheckout: () =>
+                this.store.markRewindTreePending({ checkpointId, pending: true }),
+            });
+          } catch (err) {
+            // A failure before checkout wrote nothing: a fresh attempt leaves no trace; otherwise
+            // the step stays pending (its outcome is unknown) for the next attempt to verify.
+            if (err instanceof TreeRestoreRefused) {
+              if (fresh) await this.store.clearRewindProgress({ checkpointId });
+              else await this.store.markRewindTreePending({ checkpointId, pending: false });
+              return refused('git_failed');
+            }
+            throw err;
+          }
+          if (!changes.ok) {
+            // Refused before checkout: nothing was written, so a fresh attempt leaves no trace.
+            if (fresh) await this.store.clearRewindProgress({ checkpointId });
+            else await this.store.markRewindTreePending({ checkpointId, pending: false });
+            return refused(changes.reason);
+          }
+          await this.store.markRewindTreeRestored({ checkpointId });
+          for (const p of changes.restored) restored.add(p);
+          for (const p of changes.removed) removed.add(p);
         }
-        await this.store.markRewindTreeRestored({ checkpointId: target.checkpointId });
-        for (const p of changes.restored) restored.add(p);
-        for (const p of changes.removed) removed.add(p);
       }
       for (const blob of untracked) await apply(blob);
+
+      let replay = notInTree;
+      if (target.untrackedComplete) {
+        // Complete capture: a non-ignored path absent from both the tree and the untracked set did
+        // not exist at the target, and the tree restore already handled it; replaying a later
+        // first-touch blob would resurrect it. Ignore status is judged after the tree and untracked
+        // restore, i.e. by the target checkpoint's own ignore files, never by rules the rewound
+        // turns changed. The target's own blobs are kept regardless (see `targetTouched`).
+        const ignored = await this.ignoredPaths(
+          ctx,
+          later.map((b) => b.relPath),
+        );
+        if (ignored === null) {
+          // Fail closed per path (the tree is already restored, so this is no whole refusal).
+          for (const b of later) {
+            if (!completed.has(b.relPath)) skippedReasons[b.relPath] = 'git_failed';
+          }
+          replay = replay.filter((b) => targetTouched.has(b.relPath));
+        } else {
+          replay = replay.filter((b) => targetTouched.has(b.relPath) || ignored.has(b.relPath));
+        }
+      }
       for (const blob of replay) await apply(blob);
     } else {
       await openAttempt();
@@ -927,12 +1069,18 @@ export class CheckpointManager {
       (c) => ids.has(c.checkpointId) && c.rewoundAt === null,
     );
     if (pending.length === 0) return { rewoundTurnIds: [] };
+    // Throws when the durable mark fails: progress is then kept, so a retry can finish it. The
+    // mark drops the attempt's progress (shadow and legacy) in the same transaction.
     await this.store.markRewound({
       checkpointIds: pending.map((c) => c.checkpointId),
       rewoundByTurnId: turnId,
     });
-    const target = await this.store.getCheckpoint({ threadId, turnId });
-    if (target) await this.store.clearRewindProgress({ checkpointId: target.checkpointId });
+    try {
+      const target = await this.store.getCheckpoint({ threadId, turnId });
+      if (target) await this.store.clearRewindProgress({ checkpointId: target.checkpointId });
+    } catch {
+      // Already cleared with the mark for every covered id; this is housekeeping only.
+    }
     for (const c of pending) this.resolved.delete(cacheKey(threadId, c.turnId));
     const rewoundTurnIds = pending.map((c) => c.turnId);
     await this.emit({
@@ -976,8 +1124,14 @@ export class CheckpointManager {
     const before = await this.preTurnContent(record, rel);
     if (before === null) return { reverted: false, reason: 'symbol_not_in_checkpoint' };
 
+    // `function` and `function_binding` name the same symbol (`const Foo = () => …` is a
+    // `function_binding` to tree-sitter but a `function` to the line fallback / working set).
+    const kindFamily = (kind: string): string => (kind === 'function_binding' ? 'function' : kind);
+    const wantKind = options.kind ? kindFamily(options.kind) : null;
     const pick = (symbols: SymbolRange[]): SymbolRange[] =>
-      symbols.filter((s) => s.name === symbolName && (!options.kind || s.kind === options.kind));
+      symbols.filter(
+        (s) => s.name === symbolName && (wantKind === null || kindFamily(s.kind) === wantKind),
+      );
     const [oldMatches, newMatches] = await Promise.all([
       extractFileOutline(rel, before, { includeFunctionBindings: true }).then(pick),
       extractFileOutline(rel, current, { includeFunctionBindings: true }).then(pick),
@@ -1252,16 +1406,35 @@ export class CheckpointManager {
     }
   }
 
+  /** True when `blob`'s path is already in the state its restore would produce (no write). */
+  private blobAlreadyApplied(root: string, blob: CheckpointBlobRecord): boolean {
+    try {
+      const abs = resolveExactContainedPath(root, blob.relPath, { forWrite: true });
+      if (!blob.existed) return !existsSync(abs);
+      if (!blob.content || !existsSync(abs)) return false;
+      return lstatSync(abs).isFile() && sameBytes(new Uint8Array(readFileSync(abs)), blob.content);
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Moves tracked (and post-capture untracked) files back to `target.treeOid` through a temporary
    * index, rewriting only paths that differ. The user's index is never read or written. Refuses
    * before checkout if `read-tree --reset -u` would overwrite or delete uncaptured untracked or
-   * ignored files/directories.
+   * ignored files/directories. `dryRun` only reports what differs (no conflict check, no
+   * checkout). A git failure before the checkout throws {@link TreeRestoreRefused} (nothing was
+   * written); a failure of the checkout itself throws a plain error (outcome unknown).
    */
   private async restoreTree(
     ctx: GitContext,
     target: CheckpointRecord,
     captureUntracked: ReadonlySet<string>,
+    options: {
+      readonly dryRun?: boolean;
+      /** Awaited after planning, immediately before the checkout writes (not for `dryRun`). */
+      readonly beforeCheckout?: () => Promise<unknown>;
+    } = {},
   ): Promise<
     | { readonly ok: true; readonly restored: string[]; readonly removed: string[] }
     | { readonly ok: false; readonly reason: string }
@@ -1270,72 +1443,93 @@ export class CheckpointManager {
     const tmpIndex = joinGitPath(ctx, `usagii-rewind-${randomUUID()}.index`);
     const env = { GIT_INDEX_FILE: tmpIndex };
     try {
-      const probe = await this.git(ctx.topRoute, ['rev-parse', '--git-path', 'index'], { env });
-      if (normalizeGitPath(probe.stdout.trim()) !== normalizeGitPath(tmpIndex)) {
-        // A runner that drops `env` would otherwise operate on the real index.
-        throw new Error('temporary index not honoured');
-      }
-      const head = firstOid(
-        (await this.git(ctx.topRoute, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])).stdout,
+      const plan = await this.planTreeRestore(ctx, target, captureUntracked, env).catch(
+        (err: unknown) => {
+          throw new TreeRestoreRefused(err instanceof Error ? err.message : 'git failed');
+        },
       );
-      await this.mustGit(ctx.topRoute, head ? ['read-tree', head] : ['read-tree', '--empty'], env);
-      await this.mustGit(
-        ctx.topRoute,
-        [
-          'add',
-          target.untrackedComplete ? '-A' : '-u',
-          '--',
-          '.',
-          // The legacy `TurnCheckpointStore` keeps its snapshots inside the worktree: never let
-          // the restore delete them (a mixed rewind still reads them after this step).
-          ...LEGACY_CHECKPOINT_STORE_EXCLUDES,
-        ],
-        env,
-      );
-      if (target.untrackedComplete && captureUntracked.size > 0) {
-        await this.mustGit(
-          ctx.topRoute,
-          ['update-index', '--force-remove', '-z', '--stdin'],
-          env,
-          [...captureUntracked].join('\0'),
-        );
-      }
-      const diff = await this.mustGit(
-        ctx.topRoute,
-        ['diff-index', '--cached', '--no-renames', '--name-status', '-z', tree, '--'],
-        env,
-      );
-      const restored: string[] = [];
-      const removed: string[] = [];
-      const restoredStatuses = new Map<string, string>();
-      const parts = diff.stdout.split('\0').filter((p) => p.length > 0);
-      for (let i = 0; i + 1 < parts.length; i += 2) {
-        const status = parts[i] ?? '';
-        const path = parts[i + 1] ?? '';
-        // Index (current) vs tree (checkpoint): `A` exists only now → removed by the rewind.
-        if (status.startsWith('A')) removed.push(path);
-        else {
-          restored.push(path);
-          restoredStatuses.set(path, status);
-        }
-      }
-
-      const conflict = await this.detectUntrackedCheckoutConflict(
-        ctx,
-        target,
-        restored,
-        restoredStatuses,
-        captureUntracked,
-        env,
-      );
-      if (conflict) return { ok: false, reason: conflict };
-
+      if (options.dryRun || !plan.ok) return plan;
+      await options.beforeCheckout?.();
       await this.mustGit(ctx.topRoute, ['read-tree', '--reset', '-u', tree], env);
-      return { ok: true, restored, removed };
+      return plan;
     } finally {
       rmSync(fsGitPath(ctx, tmpIndex), { force: true });
       rmSync(`${fsGitPath(ctx, tmpIndex)}.lock`, { force: true });
     }
+  }
+
+  /** The pre-checkout half of {@link restoreTree} (temporary index only; never writes files). */
+  private async planTreeRestore(
+    ctx: GitContext,
+    target: CheckpointRecord,
+    captureUntracked: ReadonlySet<string>,
+    env: Readonly<Record<string, string>>,
+  ): Promise<
+    | { readonly ok: true; readonly restored: string[]; readonly removed: string[] }
+    | { readonly ok: false; readonly reason: string }
+  > {
+    const tree = target.treeOid as string;
+    const tmpIndex = env.GIT_INDEX_FILE as string;
+    const probe = await this.git(ctx.topRoute, ['rev-parse', '--git-path', 'index'], { env });
+    if (normalizeGitPath(probe.stdout.trim()) !== normalizeGitPath(tmpIndex)) {
+      // A runner that drops `env` would otherwise operate on the real index.
+      throw new Error('temporary index not honoured');
+    }
+    const head = firstOid(
+      (await this.git(ctx.topRoute, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])).stdout,
+    );
+    await this.mustGit(ctx.topRoute, head ? ['read-tree', head] : ['read-tree', '--empty'], env);
+    await this.mustGit(
+      ctx.topRoute,
+      [
+        'add',
+        target.untrackedComplete ? '-A' : '-u',
+        '--',
+        '.',
+        // The legacy `TurnCheckpointStore` keeps its snapshots inside the worktree: never let
+        // the restore delete them (a mixed rewind still reads them after this step).
+        ...LEGACY_CHECKPOINT_STORE_EXCLUDES,
+      ],
+      env,
+    );
+    if (target.untrackedComplete && captureUntracked.size > 0) {
+      await this.mustGit(
+        ctx.topRoute,
+        ['update-index', '--force-remove', '-z', '--stdin'],
+        env,
+        [...captureUntracked].join('\0'),
+      );
+    }
+    const diff = await this.mustGit(
+      ctx.topRoute,
+      ['diff-index', '--cached', '--no-renames', '--name-status', '-z', tree, '--'],
+      env,
+    );
+    const restored: string[] = [];
+    const removed: string[] = [];
+    const restoredStatuses = new Map<string, string>();
+    const parts = diff.stdout.split('\0').filter((p) => p.length > 0);
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const status = parts[i] ?? '';
+      const path = parts[i + 1] ?? '';
+      // Index (current) vs tree (checkpoint): `A` exists only now → removed by the rewind.
+      if (status.startsWith('A')) removed.push(path);
+      else {
+        restored.push(path);
+        restoredStatuses.set(path, status);
+      }
+    }
+
+    const conflict = await this.detectUntrackedCheckoutConflict(
+      ctx,
+      target,
+      restored,
+      restoredStatuses,
+      captureUntracked,
+      env,
+    );
+    if (conflict) return { ok: false, reason: conflict };
+    return { ok: true, restored, removed };
   }
 
   /**
@@ -1603,7 +1797,8 @@ function resolveExactContainedPath(
     while (!existsSync(cursor)) {
       const parent = dirname(cursor);
       if (parent === cursor) throw new Error('invalid_path');
-      missing.unshift(cursor.slice(parent.length).replace(/^[\\/]+/, ''));
+      // Host basename: on POSIX a literal `\` (even a leading one) is part of the name.
+      missing.unshift(basename(cursor));
       cursor = parent;
     }
     const baseReal = realpathSync(cursor);
@@ -1613,6 +1808,14 @@ function resolveExactContainedPath(
   }
   if (!isInside(targetReal)) throw new Error('invalid_path');
   return targetReal;
+}
+
+/** A tree restore that failed before its checkout, so it wrote nothing. */
+class TreeRestoreRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TreeRestoreRefused';
+  }
 }
 
 function refused(reason: string): CheckpointRewindResult {

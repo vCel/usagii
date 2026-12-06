@@ -7,7 +7,7 @@ import type { SendQueueMode } from '@usagii/shared';
  * - `'steer'` notes drain cleanly at tool-call boundaries without aborting the active stream.
  * - `'queue'` follow-ups pop one-by-one in FIFO order only after the active turn settles.
  * - Enforces a bounded per-thread cap (`MAX_PENDING_PER_THREAD = 32`) so memory cannot grow unboundedly.
- * - `'queue'` follow-ups are mirrored to an optional `TurnQueuePersistence` port (enqueue/shift/unshift/promote/cancel/clear) and re-seeded with `restore`; `unshiftQueuedTurn` puts a shifted follow-up that could not be admitted back at the front; `'steer'` notes are never persisted, and leftovers are moved to the front of the queue via `requeueSteerNotes` when their turn ends.
+ * - `'queue'` follow-ups are mirrored to an optional `TurnQueuePersistence` port (enqueue/shift/unshift/promote/cancel/clear) and re-seeded with `restore`; `unshiftQueuedTurn` puts a shifted follow-up that could not be admitted back at the front; a shifted follow-up keeps counting against the cap (in flight) until `settleQueuedTurn` or `unshiftQueuedTurn`, so buffered + in-flight never exceeds `MAX_PENDING_PER_THREAD`; `'steer'` notes are never persisted, and leftovers are moved to the front of the queue via `requeueSteerNotes` when their turn ends.
  * - `onChange` (constructor arg or `setOnChange`) fires synchronously, once per mutation (enqueue, shift, promote, cancel, clear, requeue, restore) with the affected `threadId`; listener errors are swallowed so a failing subscriber never breaks queue state. `DurableChatService` uses it to push `queue.updated` before the RPC reply.
  * @consumers `DurableChatService`, `packages/engine/test/turn-queue.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
  */
@@ -40,6 +40,8 @@ export interface TurnQueuePersistence {
 
 export class TurnQueue {
   private readonly threads = new Map<string, ThreadQueues>();
+  /** Follow-ups shifted for dispatch and not yet settled; they still count against the cap. */
+  private readonly inFlight = new Map<string, Set<string>>();
   private onChange?: (threadId: string) => void;
 
   constructor(
@@ -82,7 +84,8 @@ export class TurnQueue {
       if (item.mode !== 'queue') continue;
       const entry = this.getOrCreate(item.threadId);
       if (entry.queue.some((q) => q.id === item.id)) continue;
-      if (entry.steer.length + entry.queue.length >= MAX_PENDING_PER_THREAD) continue;
+      const total = entry.steer.length + entry.queue.length + this.inFlightCount(item.threadId);
+      if (total >= MAX_PENDING_PER_THREAD) continue;
       entry.queue.push(item);
       touched.add(item.threadId);
     }
@@ -130,7 +133,7 @@ export class TurnQueue {
     readonly mode: SendQueueMode;
   } {
     const entry = this.getOrCreate(item.threadId);
-    const total = entry.steer.length + entry.queue.length;
+    const total = entry.steer.length + entry.queue.length + this.inFlightCount(item.threadId);
     if (total >= MAX_PENDING_PER_THREAD) {
       return { accepted: false, position: -1, mode: item.mode };
     }
@@ -164,7 +167,11 @@ export class TurnQueue {
     return notes.map((note, idx) => `[Mid-stream steer ${idx + 1}]: ${note.prompt}`).join('\n');
   }
 
-  /** Pops the next queued follow-up turn in FIFO order once the active turn completes. */
+  /**
+   * Pops the next queued follow-up turn in FIFO order once the active turn completes. The item
+   * keeps its slot against `MAX_PENDING_PER_THREAD` (in flight) until `settleQueuedTurn` (admitted
+   * or abandoned) or `unshiftQueuedTurn` (refused, back at the front) releases it.
+   */
   shiftQueuedTurn(threadId: string): QueuedTurnInput | undefined {
     const entry = this.threads.get(threadId);
     if (!entry || entry.queue.length === 0) return undefined;
@@ -173,19 +180,35 @@ export class TurnQueue {
       this.threads.delete(threadId);
     }
     if (next) {
+      const flying = this.inFlight.get(threadId) ?? new Set<string>();
+      flying.add(next.id);
+      this.inFlight.set(threadId, flying);
       this.persist((p) => p.delete(next.id));
       this.notify(threadId);
     }
     return next;
   }
 
+  /** Releases the in-flight slot of a shifted follow-up that was admitted or abandoned. */
+  settleQueuedTurn(threadId: string, itemId: string): void {
+    const flying = this.inFlight.get(threadId);
+    if (!flying) return;
+    flying.delete(itemId);
+    if (flying.size === 0) this.inFlight.delete(threadId);
+  }
+
+  private inFlightCount(threadId: string): number {
+    return this.inFlight.get(threadId)?.size ?? 0;
+  }
+
   /**
    * Puts a follow-up taken with `shiftQueuedTurn` back at the *front* of its thread's `'queue'`
    * channel (and re-persists it) when it could not be admitted, e.g. while a rewind holds the
-   * thread or its worktree. A duplicate id is ignored; the per-thread cap does not apply, since
-   * the item already counted towards it.
+   * thread or its worktree. A duplicate id is ignored. It reuses its own in-flight slot (no extra
+   * reservation), so the buffered + in-flight total never exceeds the cap `restore` enforces.
    */
   unshiftQueuedTurn(item: QueuedTurnInput): void {
+    this.settleQueuedTurn(item.threadId, item.id);
     const entry = this.getOrCreate(item.threadId);
     if (entry.queue.some((q) => q.id === item.id)) return;
     const restored = { ...item, mode: 'queue' as const };
@@ -256,6 +279,7 @@ export class TurnQueue {
   clear(threadId: string): void {
     const hadItems = this.threads.has(threadId);
     this.threads.delete(threadId);
+    this.inFlight.delete(threadId);
     this.persist((p) => p.clear(threadId));
     if (hadItems) this.notify(threadId);
   }

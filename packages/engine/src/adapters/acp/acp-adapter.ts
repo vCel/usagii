@@ -16,6 +16,7 @@ import {
   resolveContainedPath,
   WorktreeBroker,
   WorktreeBrokerError,
+  type WritePreparation,
 } from '../../acp/worktree-broker';
 import { type ProfileCliHomeOptions, sanitizeChildEnv } from '../../process/env-sanitizer';
 import type { ManagedChildHandle, ProcessRunner } from '../../process/process-runner';
@@ -71,10 +72,12 @@ import {
  *   `ApprovalPolicyEngine` (emitting
  *   `InlineBlockRegistry`-compatible `approval_requested`/`approval_resolved` events) and enforces
  *   strict `WorktreeBroker` path containment on all `fs/*` and `terminal/*` callbacks.
- * - An approved native permission runs `onBeforeApprovedPermission`, then re-checks stop/abort:
- *   a cancelled reply calls `onApprovedPermissionCancelled`, a selected reply calls
- *   `onApprovedPermissionReleased` first (both awaited, errors swallowed). The call carries the
- *   worktree-contained files the request names (`paths`, from `locations` / `rawInput`) if any.
+ * - An approved native permission awaits `onBeforeApprovedPermission` (all async preparation),
+ *   then re-checks stop/abort once: a cancelled reply awaits `onApprovedPermissionCancelled`; a
+ *   selected reply calls `onApprovedPermissionReleased` synchronously with no await before the
+ *   reply (errors swallowed). The call carries the worktree-contained files the request names
+ *   (`paths`, from `locations` / `rawInput`, exact names; names the host cannot represent are
+ *   dropped) if any.
  * - `fs/write_text_file` passes its RPC `signal` to `WorktreeBroker.writeTextFile`, so a write
  *   still awaiting `onBeforeWrite` when the turn stops is never performed.
  * - `requestStop()`, `dispose()` and every process teardown call `WorktreeBroker.disposeAll()`
@@ -187,7 +190,11 @@ export interface AcpAdapterOptions {
   readonly resumeSessionId?: string;
   readonly maxFileBytes?: number;
   readonly onFileTouch?: (filePath: string) => void;
-  readonly onBeforeWrite?: (safePath: string, turnId: string) => void | Promise<void>;
+  /** See `WorktreeBrokerOptions.onBeforeWrite`: a returned preparation is committed or cancelled. */
+  readonly onBeforeWrite?: (
+    safePath: string,
+    turnId: string,
+  ) => WritePreparation | undefined | void | Promise<WritePreparation | undefined> | Promise<void>;
   /** Approved `terminal/create` about to spawn (command line); used for per-turn checkpoints. */
   readonly onBeforeTerminal?: (commandLine: string, turnId: string) => void | Promise<void>;
   readonly interceptToolCall?: (input: {
@@ -215,8 +222,9 @@ export interface AcpAdapterOptions {
   readonly readHashTracker?: SessionReadHashTracker;
   readonly collapsePassingChecks?: boolean;
   /**
-   * Called after a native `session/request_permission` is approved with an allow option and
-   * immediately before returning that option to the harness.
+   * Called after a native `session/request_permission` is approved with an allow option and before
+   * the final stop/cancel check. Must finish every asynchronous preparation (e.g. a provisional
+   * turn checkpoint) here: nothing is awaited between that check and the allow reply.
    */
   readonly onBeforeApprovedPermission?: (call: AcpApprovedPermissionCall) => Promise<void> | void;
   /**
@@ -228,10 +236,12 @@ export interface AcpAdapterOptions {
     call: AcpApprovedPermissionCall,
   ) => Promise<void> | void;
   /**
-   * Called (awaited, errors swallowed) right before an approved allow option is returned to the
-   * harness, after `onBeforeApprovedPermission` ran and the stop/cancel guard passed.
+   * Called synchronously (errors swallowed, a returned promise is not awaited) when the allow reply
+   * is ready to send: after `onBeforeApprovedPermission` ran and the final stop/cancel check
+   * passed, with no await in between. Commits what the hook prepared (e.g. marks the checkpoint
+   * released); it must not start new asynchronous preparation.
    */
-  readonly onApprovedPermissionReleased?: (call: AcpApprovedPermissionCall) => Promise<void> | void;
+  readonly onApprovedPermissionReleased?: (call: AcpApprovedPermissionCall) => void;
 }
 
 /** Native `session/request_permission` call passed to the approved-permission hooks. */
@@ -244,7 +254,8 @@ export interface AcpApprovedPermissionCall {
   /**
    * Absolute files the tool call names (`toolCall.locations[].path`, `rawInput.path` /
    * `file_path` / `filePath` / `paths`), each contained in the worktree via `resolveContainedPath`
-   * (uncontained ones are dropped). Absent when the harness names none.
+   * with `exact: true` (names kept verbatim, including trailing spaces; uncontained names and
+   * names the host cannot represent are dropped). Absent when the harness names none.
    */
   readonly paths?: readonly string[];
 }
@@ -274,9 +285,11 @@ export function containedPermissionPaths(worktreeRoot: string, toolCall: unknown
     if (typeof candidate !== 'string' || candidate.trim().length === 0) continue;
     if (out.size >= MAX_PERMISSION_PATHS) break;
     try {
-      out.add(resolveContainedPath(worktreeRoot, candidate, { forWrite: true }));
+      // Exact name (a trailing space is part of a POSIX filename); unrepresentable names refused.
+      out.add(resolveContainedPath(worktreeRoot, candidate, { forWrite: true, exact: true }));
     } catch {
-      // Outside the worktree (or invalid): not something a worktree checkpoint can restore.
+      // Outside the worktree, invalid, or not representable on the host: not something a
+      // worktree checkpoint can restore.
     }
   }
   return [...out];
@@ -393,6 +406,8 @@ export class AcpAdapter implements AdapterContract {
   private systemPromptInjectedOnSession = false;
   private resumeFallbackPrefix: string | null = null;
   private turnActivity = { visibleText: '', thoughtText: '', toolCallCount: 0 };
+  /** The teardown currently running (see `teardownProcess`), or `null`. */
+  private teardownInFlight: Promise<void> | null = null;
 
   constructor(private readonly options: AcpAdapterOptions) {
     this.spawnImpl = options.spawnImpl ?? spawn;
@@ -714,7 +729,21 @@ export class AcpAdapter implements AdapterContract {
     await this.broker.disposeAll();
   }
 
-  private async teardownProcess(): Promise<void> {
+  /**
+   * Tears the process down. A call while another teardown runs shares (and returns) that one's
+   * promise, so `dispose()` after a stop still waits for the stop-initiated reap; the stored
+   * promise is cleared once it settles, so a later teardown (e.g. after a respawn) runs normally.
+   */
+  private teardownProcess(): Promise<void> {
+    if (this.teardownInFlight) return this.teardownInFlight;
+    const run = this.runTeardown().finally(() => {
+      if (this.teardownInFlight === run) this.teardownInFlight = null;
+    });
+    this.teardownInFlight = run;
+    return run;
+  }
+
+  private async runTeardown(): Promise<void> {
     const managed = this.managedChild;
     const proc = this.child;
     const job = this.jobGuard;
@@ -957,15 +986,22 @@ export class AcpAdapter implements AdapterContract {
     }
   }
 
-  /** Runs an approved-permission lifecycle callback; its failure never changes the RPC reply. */
-  private async notifyApprovedPermission(
-    hook: 'onApprovedPermissionCancelled' | 'onApprovedPermissionReleased',
-    call: AcpApprovedPermissionCall,
-  ): Promise<void> {
+  /** Runs the cancel callback of an approved permission; its failure never changes the RPC reply. */
+  private async notifyApprovedPermissionCancelled(call: AcpApprovedPermissionCall): Promise<void> {
     try {
-      await this.options[hook]?.(call);
+      await this.options.onApprovedPermissionCancelled?.(call);
     } catch {
-      // Swallowed: cleanup/release bookkeeping must not turn a decided permission into an error.
+      // Swallowed: cleanup bookkeeping must not turn a decided permission into an error.
+    }
+  }
+
+  /** Synchronous release commit of an approved permission (never awaited, never throws). */
+  private commitApprovedPermission(call: AcpApprovedPermissionCall): void {
+    try {
+      const res: unknown = this.options.onApprovedPermissionReleased?.(call);
+      if (res instanceof Promise) res.catch(() => undefined);
+    } catch {
+      // Swallowed: release bookkeeping must not turn a decided permission into an error.
     }
   }
 
@@ -1222,14 +1258,22 @@ export class AcpAdapter implements AdapterContract {
         turnId: this.activeTurnId || 'turn-init',
         ...(affectedPaths.length > 0 ? { paths: affectedPaths } : {}),
       };
-      await this.options.onBeforeApprovedPermission?.(approvedCall);
+      try {
+        await this.options.onBeforeApprovedPermission?.(approvedCall);
+      } catch (err) {
+        // A failed preparation is still this request's to clean up.
+        await this.notifyApprovedPermissionCancelled(approvedCall);
+        throw err;
+      }
+      // Final check: all asynchronous preparation is done, and nothing is awaited from here until
+      // the allow reply is returned, so a stop either wins here or the mutation is committed.
       if (this.stopRequested || signal.aborted) {
         if (this.options.onBeforeApprovedPermission) {
-          await this.notifyApprovedPermission('onApprovedPermissionCancelled', approvedCall);
+          await this.notifyApprovedPermissionCancelled(approvedCall);
         }
         return { outcome: { outcome: 'cancelled' } };
       }
-      await this.notifyApprovedPermission('onApprovedPermissionReleased', approvedCall);
+      this.commitApprovedPermission(approvedCall);
       return { outcome: { outcome: 'selected', optionId: matched.optionId } };
     }
 

@@ -7,7 +7,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve, win32 } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, win32 } from 'node:path';
 import { applyLineEnding, preferredLineEnding } from '../git/line-endings';
 import { collapsePassingCheckOutput } from '../tools/output-collapser';
 import type { SessionReadHashTracker } from '../tools/read-hashes';
@@ -96,7 +96,8 @@ function realpathThroughExistingAncestor(target: string, fsPort: WorktreeFsPort)
     if (parent === cursor) {
       throw new WorktreeBrokerError('path_denied');
     }
-    missing.unshift(cursor.slice(parent.length).replace(/^[\\/]+/, ''));
+    // Host basename: a POSIX name may itself contain (or start with) a literal `\`.
+    missing.unshift(basename(cursor));
     cursor = parent;
   }
   const resolvedBase = fsPort.realpathSync(cursor);
@@ -107,11 +108,17 @@ function realpathThroughExistingAncestor(target: string, fsPort: WorktreeFsPort)
  * Resolves and canonicalizes a candidate path strictly inside `worktreeRoot`.
  * Refuses UNC/device paths, NTFS alternate data streams, Windows<->WSL mixing,
  * lexical traversal outside root, and symlink/reparse-point targets escaping root.
+ * `exact: true` keeps the name as given (no whitespace trimming) and refuses, on a native Windows
+ * root, a segment ending in a space or dot, which the host would silently alias to another name.
  */
 export function resolveContainedPath(
   worktreeRoot: string,
   candidatePath: string,
-  options: { readonly forWrite?: boolean; readonly fs?: WorktreeFsPort } = {},
+  options: {
+    readonly forWrite?: boolean;
+    readonly fs?: WorktreeFsPort;
+    readonly exact?: boolean;
+  } = {},
 ): string {
   if (containsControlOrAds(candidatePath)) {
     throw new WorktreeBrokerError('path_denied');
@@ -128,7 +135,17 @@ export function resolveContainedPath(
     throw new WorktreeBrokerError('path_denied');
   }
 
-  const normalizedCandidate = candidatePath.trim();
+  const normalizedCandidate = options.exact ? candidatePath : candidatePath.trim();
+  if (
+    options.exact &&
+    rootClass.kind === 'windows' &&
+    normalizedCandidate
+      .split(/[\\/]/)
+      .some((seg) => seg !== '' && seg !== '.' && seg !== '..' && /[. ]$/.test(seg))
+  ) {
+    // NTFS strips trailing spaces/dots: `foo.txt ` would name `foo.txt`.
+    throw new WorktreeBrokerError('path_denied');
+  }
   const isWinRoot = rootClass.kind === 'windows' || rootClass.kind === 'wsl';
 
   if (normalizedCandidate.startsWith('\\\\') || /^\/\/[^/]/.test(normalizedCandidate)) {
@@ -208,6 +225,17 @@ function clipDetail(detail: string): string {
 
 export type MutationKind = 'fs.write' | 'terminal.exec';
 
+/**
+ * Provisional state `onBeforeWrite` prepared for one write (e.g. a turn checkpoint that is not yet
+ * a real baseline). The broker calls exactly one of the two: `commit` synchronously once the write
+ * was attempted (it passed the final cancellation check), `cancel` (awaited, errors swallowed)
+ * when the write is abandoned after `onBeforeWrite` ran.
+ */
+export interface WritePreparation {
+  readonly commit?: () => void;
+  readonly cancel?: () => Promise<void> | void;
+}
+
 export interface WorktreeBrokerOptions {
   readonly worktreeRoot: string;
   /**
@@ -219,7 +247,13 @@ export interface WorktreeBrokerOptions {
     toolKey: string,
     detail?: string,
   ) => Promise<boolean>;
-  readonly onBeforeWrite?: (safePath: string) => Promise<void> | void;
+  /**
+   * Runs after approval and before the write. May return a {@link WritePreparation}: the broker
+   * commits it only once the write is actually attempted and cancels it when a stop wins.
+   */
+  readonly onBeforeWrite?: (
+    safePath: string,
+  ) => Promise<WritePreparation | undefined> | Promise<void> | WritePreparation | undefined | void;
   /**
    * Called after a `terminal/create` is approved and before it spawns, with the command line.
    * `CheckpointManager` uses it to snapshot the turn before a mutating command runs.
@@ -273,7 +307,9 @@ const DEFAULT_MAX_ACTIVE_TERMINALS = 4;
  *   before and after `onBeforeTerminal`); a spawned terminal is registered synchronously, so
  *   `disposeAll()` always kills it.
  * - `writeTextFile` likewise never writes once its RPC `signal` aborts or `disposeAll()` runs
- *   (checked before and after `onBeforeWrite`): it throws `write_cancelled` instead.
+ *   (checked before and after `onBeforeWrite`): it throws `write_cancelled` instead. The
+ *   `WritePreparation` `onBeforeWrite` returned is cancelled then, and committed (synchronously,
+ *   with no await between the final check and the write) only once the write is attempted.
  * @consumers `AcpAdapter`, `CheckpointManager` (via `DurableChatService` hooks), `TurnCheckpointStore`
  */
 export class WorktreeBroker {
@@ -426,14 +462,31 @@ export class WorktreeBroker {
       throw new WorktreeBrokerError('approval_denied');
     }
     assertNotStopped();
-    await this.onBeforeWrite?.(safePath);
-    // The (async) checkpoint capture may outlast a stop: never write after it.
-    assertNotStopped();
-    const parent = dirname(safePath);
-    if (!this.fsPort.existsSync(parent)) {
-      this.fsPort.mkdirSync(parent, { recursive: true });
+    const prep = (await this.onBeforeWrite?.(safePath)) || undefined;
+    // The (async) checkpoint capture may outlast a stop: never write after it, and drop only what
+    // this write prepared (the preparation decides whether another mutation already uses it).
+    if (options?.signal?.aborted || this.disposeEpoch !== epoch) {
+      try {
+        await prep?.cancel?.();
+      } catch {
+        // Cleanup is best effort; the write is refused either way.
+      }
+      throw new WorktreeBrokerError('write_cancelled');
     }
-    this.fsPort.writeFileSync(safePath, content, 'utf8');
+    try {
+      const parent = dirname(safePath);
+      if (!this.fsPort.existsSync(parent)) {
+        this.fsPort.mkdirSync(parent, { recursive: true });
+      }
+      this.fsPort.writeFileSync(safePath, content, 'utf8');
+    } finally {
+      // Committed once attempted: a failed write may still have changed the file.
+      try {
+        prep?.commit?.();
+      } catch {
+        // Bookkeeping only; never turns a finished write into an error.
+      }
+    }
     return {};
   }
 

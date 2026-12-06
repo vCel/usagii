@@ -69,6 +69,7 @@ import {
   AcpUnavailableError,
 } from '../acp/transport/errors';
 import { buildWorktreeSpawnSpec } from '../acp/transport/process-tree';
+import type { WritePreparation } from '../acp/worktree-broker';
 import type { AdapterContract } from '../adapters/contract';
 import { createFakeAdapter } from '../adapters/fake/adapter';
 import { OPENROUTER_MODEL, type OpenRouterFetchResponse } from '../adapters/openrouter/adapter';
@@ -186,6 +187,7 @@ import {
   RecallHistoryRegistry,
   type RecallThreadHistoryResult,
 } from '../tools/recall-history';
+import { classifyPath, toWslUnc } from '../wsl/paths';
 import { DisplayController } from './display';
 import { modelForRoute, type PresetId, presetSnapshot, type Route } from './presets';
 import { ThinkTagSplitter } from './think-splitter';
@@ -1016,13 +1018,6 @@ export class DurableChatService implements ContextChatDelegate {
   private rewindEpoch = 0;
   /** Threads whose next queued follow-up waits for a rewind to release its reservation. */
   private readonly deferredQueueThreads = new Set<string>();
-  /**
-   * Legacy (`TurnCheckpointStore`) paths already restored by a not-yet-completed mixed rewind,
-   * keyed `threadId\0shadowCheckpointId`, so a retry in this process never rewrites them. After a
-   * restart the store's "already at the snapshot" check is the only guard (see
-   * `rewindThreadFromTurn`).
-   */
-  private readonly legacyRewindProgress = new Map<string, Set<string>>();
   private readonly turnQueue = new TurnQueue({
     // Durable mirror of 'queue' follow-ups (migration v22). Fire-and-forget: a failed write never
     // blocks buffering, and the worker may not exist yet in unit fakes.
@@ -1396,7 +1391,11 @@ export class DurableChatService implements ContextChatDelegate {
       | Extract<Message, { readonly type: 'thread.send' }>['payload']
       | null
       | undefined;
-    if (!queued || !queuedPayload || typeof queuedPayload !== 'object') return;
+    if (!queued) return;
+    if (!queuedPayload || typeof queuedPayload !== 'object') {
+      this.turnQueue.settleQueuedTurn(threadId, queued.id);
+      return;
+    }
     const epochAtSend = this.rewindEpoch;
     void this.handleCommand({
       v: PROTOCOL_VERSION,
@@ -1409,13 +1408,18 @@ export class DurableChatService implements ContextChatDelegate {
       payload: { ...queuedPayload, queueMode: undefined },
     })
       .then((reply) => {
-        if (reply.type !== 'error' || reply.payload.code !== 'thread_busy') return;
+        if (reply.type !== 'error' || reply.payload.code !== 'thread_busy') {
+          // Admitted (or failed for good): its cap slot is free now.
+          this.turnQueue.settleQueuedTurn(threadId, queued.id);
+          return;
+        }
+        // Back at the front in its own slot (no extra reservation).
         this.turnQueue.unshiftQueuedTurn(queued);
         this.deferredQueueThreads.add(threadId);
         // The blocking rewind may have released while this send was in flight.
         if (this.rewindEpoch !== epochAtSend) this.resumeDeferredQueues();
       })
-      .catch(() => undefined);
+      .catch(() => this.turnQueue.settleQueuedTurn(threadId, queued.id));
   }
 
   /** Re-dispatches follow-ups deferred by a rewind on threads that are idle again. */
@@ -1560,15 +1564,24 @@ export class DurableChatService implements ContextChatDelegate {
    * brokered write, mutating terminal command, or native edit/execute permission request. A
    * capture failure never blocks the mutation.
    *
-   * - Brokered writes: `capturePreEditDetailed`; when no checkpoint exists or the file itself was
-   *   not captured (`captured: false`), the legacy per-file store captures it.
+   * Every capture before a brokered write or native permission is provisional (`release: false`)
+   * until the mutation commits; the checkpoint is marked released (`markReleased`) only then.
+   *
+   * - Brokered writes: `onBeforeWrite` captures the file with `capturePreEditDetailed` (legacy
+   *   per-file fallback when no checkpoint exists or the file itself was not captured) and returns
+   *   a `WritePreparation`: `commit` (the broker attempted the write) marks the checkpoint
+   *   released; `cancel` (a stop won before the write) discards it via `discardIfUnreleased`.
    * - Mutating brokered terminals: `ensureCheckpoint({ release: true })`.
-   * - Native permissions (edit/delete/move/mutating execute): before approval returns,
-   *   `ensureCheckpoint` without release plus a non-releasing first-touch blob of every file the
-   *   request names (`call.paths`); when approval is released, the same captures with release
-   *   (re-capturing if a concurrent cancel discarded the checkpoint, legacy fallback per file);
-   *   when cancelled, `discardIfUnreleased` only once no other native request of the turn is
-   *   pending (the manager itself keeps checkpoints any mutation was released against).
+   * - Native permissions (edit/delete/move/mutating execute): `onBeforeApprovedPermission`
+   *   finishes all async preparation — `ensureCheckpoint` without release plus a non-releasing
+   *   first-touch capture of every file the request names (`call.paths`), for Git and `blobs`
+   *   checkpoints alike. `onApprovedPermissionReleased` is synchronous: it marks the checkpoint
+   *   released and captures uncaptured named files into the legacy store (which cannot be
+   *   discarded, so only then). `onApprovedPermissionCancelled` drops only that request's
+   *   preparation.
+   * - A cancel discards (`discardIfUnreleased`) only once no other provisional write or native
+   *   request of the turn is pending; the manager itself keeps a checkpoint any mutation was
+   *   released against, so a later mutation never reuses a stale or missing baseline.
    */
   private buildCheckpointHooks(input: {
     readonly threadId: string;
@@ -1576,10 +1589,10 @@ export class DurableChatService implements ContextChatDelegate {
     readonly worktreeRoot: string;
     readonly distro?: string;
   }): {
-    readonly onBeforeWrite: (safePath: string) => Promise<void>;
+    readonly onBeforeWrite: (safePath: string) => Promise<WritePreparation>;
     readonly onBeforeTerminal: (commandLine: string) => Promise<void>;
     readonly onBeforeApprovedPermission: (call: AcpApprovedPermissionCall) => Promise<void>;
-    readonly onApprovedPermissionReleased: (call: AcpApprovedPermissionCall) => Promise<void>;
+    readonly onApprovedPermissionReleased: (call: AcpApprovedPermissionCall) => void;
     readonly onApprovedPermissionCancelled: (call: AcpApprovedPermissionCall) => Promise<void>;
   } {
     const base = {
@@ -1588,28 +1601,55 @@ export class DurableChatService implements ContextChatDelegate {
       worktreeRoot: input.worktreeRoot,
       ...(input.distro ? { distro: input.distro } : {}),
     };
-    const captureFile = async (filePath: string, release: boolean): Promise<void> => {
+    /** Provisional captures: `true` when the shadow checkpoint holds the file's pre-edit state. */
+    const captureProvisional = async (filePath: string): Promise<boolean> => {
       const res = await this.checkpointManager
-        .capturePreEditDetailed({ ...base, filePath, release })
+        .capturePreEditDetailed({ ...base, filePath, release: false })
         .catch(() => ({ record: null, captured: false }));
-      if (res.record && res.captured) return;
-      // Native requests capture into the legacy store only once released (it cannot be discarded).
-      if (!release) return;
+      return res.record !== null && res.captured;
+    };
+    const captureLegacy = (filePath: string): void => {
       try {
         this.checkpointStore.capturePreEdit({ ...base, filePath });
       } catch {
         // Best effort: the write proceeds; rewind will report the file as not captured.
       }
     };
-    /** Native permission requests between `onBeforeApprovedPermission` and release/cancel. */
-    const pendingNative = new Map<string, number>();
+    /** Provisional writes / native requests prepared but neither committed nor cancelled. */
+    let pending = 0;
+    const settle = (): void => {
+      pending = Math.max(0, pending - 1);
+    };
+    const commit = (): void => {
+      settle();
+      this.checkpointManager.markReleased(input.threadId, input.turnId);
+    };
+    const cancel = async (): Promise<void> => {
+      settle();
+      // Another write/request may still be about to mutate against this baseline.
+      if (pending > 0) return;
+      await this.checkpointManager.discardIfUnreleased(input.threadId, input.turnId);
+    };
+    /** Per native call id (FIFO): named files the shadow checkpoint did not capture. */
+    const nativePrepared = new Map<string, string[][]>();
+    const takePrepared = (callId: string): string[] | null => {
+      const queue = nativePrepared.get(callId);
+      const head = queue?.shift() ?? null;
+      if (queue && queue.length === 0) nativePrepared.delete(callId);
+      return head;
+    };
     const isNativeMutation = (call: AcpApprovedPermissionCall): boolean =>
       DurableChatService.isMutatingToolCall({
         name: call.name,
         arguments: { title: call.title, kind: call.kind },
       });
     return {
-      onBeforeWrite: (safePath) => captureFile(safePath, true),
+      onBeforeWrite: async (safePath) => {
+        pending += 1;
+        // The legacy fallback runs before the write: it must hold the pre-edit bytes.
+        if (!(await captureProvisional(safePath))) captureLegacy(safePath);
+        return { commit, cancel };
+      },
       onBeforeTerminal: async (commandLine) => {
         if (isMutatingCommand(commandLine)) {
           await this.checkpointManager.ensureCheckpoint({ ...base, release: true });
@@ -1617,29 +1657,30 @@ export class DurableChatService implements ContextChatDelegate {
       },
       onBeforeApprovedPermission: async (call) => {
         if (!isNativeMutation(call)) return;
-        pendingNative.set(call.callId, (pendingNative.get(call.callId) ?? 0) + 1);
+        pending += 1;
+        const uncaptured: string[] = [];
+        const queue = nativePrepared.get(call.callId) ?? [];
+        queue.push(uncaptured);
+        nativePrepared.set(call.callId, queue);
         const record = await this.checkpointManager.ensureCheckpoint(base);
-        // Git snapshots already cover native edits; `blobs` roots need the named files' bytes.
-        if (record?.kind !== 'blobs') return;
-        for (const filePath of call.paths ?? []) await captureFile(filePath, false);
+        for (const filePath of call.paths ?? []) {
+          if (!record || !(await captureProvisional(filePath))) uncaptured.push(filePath);
+        }
       },
-      onApprovedPermissionReleased: async (call) => {
+      onApprovedPermissionReleased: (call) => {
         if (!isNativeMutation(call)) return;
-        const left = (pendingNative.get(call.callId) ?? 1) - 1;
-        if (left > 0) pendingNative.set(call.callId, left);
-        else pendingNative.delete(call.callId);
-        const record = await this.checkpointManager.ensureCheckpoint({ ...base, release: true });
-        if (record?.kind !== 'blobs') return;
-        for (const filePath of call.paths ?? []) await captureFile(filePath, true);
+        const uncaptured = takePrepared(call.callId);
+        if (uncaptured === null) {
+          this.checkpointManager.markReleased(input.threadId, input.turnId);
+          return;
+        }
+        commit();
+        for (const filePath of uncaptured) captureLegacy(filePath);
       },
       onApprovedPermissionCancelled: async (call) => {
         if (!isNativeMutation(call)) return;
-        const left = (pendingNative.get(call.callId) ?? 1) - 1;
-        if (left > 0) pendingNative.set(call.callId, left);
-        else pendingNative.delete(call.callId);
-        // Another native request may still be about to mutate against this baseline.
-        if (pendingNative.size > 0) return;
-        await this.checkpointManager.discardIfUnreleased(input.threadId, input.turnId);
+        if (takePrepared(call.callId) === null) return;
+        await cancel();
       },
     };
   }
@@ -1808,10 +1849,7 @@ export class DurableChatService implements ContextChatDelegate {
       if (!shadow) return { reverted: false, reason: 'no_checkpoint' };
       if (
         input.worktreePath &&
-        !worktreeKeyContains(
-          canonicalWorktreeKey(shadow.worktreeRoot),
-          canonicalWorktreeKey(input.worktreePath),
-        )
+        !(await this.isSameCheckout(shadow.worktreeRoot, input.worktreePath))
       ) {
         return { reverted: false, reason: 'worktree_mismatch' };
       }
@@ -1826,6 +1864,34 @@ export class DurableChatService implements ContextChatDelegate {
     } finally {
       this.endRewind(input.threadId, reserved);
     }
+  }
+
+  /**
+   * True when `callerPath` (the worktree a diff was read from) is `checkpointRoot` or a directory
+   * of the same checkout under it. A Linux-form `callerPath` is read in the checkpoint's WSL distro
+   * (its `\\wsl.localhost\<distro>` spelling). Inside the root, the caller's Git top-level must be
+   * the checkpoint's own (both absent for a non-Git root), so a distinct nested checkout (nested
+   * repository, submodule, linked worktree placed inside) is refused; Git failures refuse too.
+   */
+  private async isSameCheckout(checkpointRoot: string, callerPath: string): Promise<boolean> {
+    let caller = callerPath;
+    try {
+      const rootClass = classifyPath(checkpointRoot);
+      if (rootClass.kind === 'wsl' && classifyPath(callerPath).kind === 'posix') {
+        caller = toWslUnc(rootClass.distro, callerPath);
+      }
+    } catch {
+      // Unclassifiable spellings fall through to the key comparison (which then fails).
+    }
+    if (!worktreeKeyContains(canonicalWorktreeKey(checkpointRoot), canonicalWorktreeKey(caller))) {
+      return false;
+    }
+    const [rootTop, callerTop] = await Promise.all([
+      this.checkpointManager.gitTopLevel(checkpointRoot).catch(() => null),
+      this.checkpointManager.gitTopLevel(caller).catch(() => null),
+    ]);
+    const key = (top: string | null): string | null => (top ? canonicalWorktreeKey(top) : null);
+    return key(rootTop) === key(callerTop);
   }
 
   /** Rewinds pre-edit file snapshots for `(threadId, turnId)` without mutating Git history. */
@@ -1882,12 +1948,24 @@ export class DurableChatService implements ContextChatDelegate {
    *   and no legacy snapshot is not a usable rewind point: `rewound: false` with
    *   `skippedReasons._ = 'no_checkpoint'`, nothing written (also hidden by
    *   `listCheckpointTurnIds`).
-   * - The shadow restore runs with `deferCompletion`. A refusal before any write (`_` reason)
-   *   returns without touching legacy snapshots; checkpoints are marked rewound (`completeRewind`)
-   *   only once both stores succeeded, so a partial rewind stays retryable. The manager persists
-   *   its own progress; legacy paths restored by an earlier attempt in this process are skipped
-   *   on retry, and after a restart a legacy path already equal to its snapshot is not rewritten
-   *   (any other legacy path is applied again).
+   * - Legacy snapshots are merged only when the bound root lies in the shadow checkpoint's own
+   *   checkout (`isSameCheckout`: a subdirectory is fine, a distinct nested checkout is not).
+   * - The shadow restore runs with `deferCompletion` and the requested `turnId` as the attempt's
+   *   target. A refusal before any write (`_` reason, including `conflicting_rewind_attempt` when
+   *   an unfinished attempt of the same shadow checkpoint targets another turn) returns without
+   *   touching legacy snapshots; checkpoints are marked rewound (`completeRewind`) only once both
+   *   stores succeeded, so a partial rewind stays retryable.
+   *
+   * Retries:
+   * - Shadow + legacy: everything is durable with the shadow attempt (CheckpointStore v31/v32):
+   *   finished shadow steps are skipped, a step whose outcome was never recorded is not replayed
+   *   (`rewind_step_conflict` unless already in its target state), and each legacy path is
+   *   recorded once restored, so a retry — also after a restart — never rewrites a finished
+   *   path. If the durable completion fails the result is `rewound: false` with
+   *   `_: 'completion_failed'` and all progress kept: a retry restores nothing again and only
+   *   completes the transition.
+   * - Legacy only (no shadow checkpoint in the range): `TurnCheckpointStore.rewindFromTurn` keeps
+   *   its own progress file in the legacy store, with the same target binding and skip rules.
    */
   async rewindThreadFromTurn(input: {
     readonly threadId: string;
@@ -1911,18 +1989,23 @@ export class DurableChatService implements ContextChatDelegate {
       const targetLegacy = legacyManifests.find((m) => m.turnId === input.turnId) ?? null;
       const targetShadow = allShadow.find((c) => c.turnId === input.turnId) ?? null;
       // First shadow checkpoint of the range: the target's own, else (legacy-only target: pre-v30
-      // or failed capture) the first later, not-yet-rewound one whose root contains the bound root.
-      const legacyKey = legacyRoot ? canonicalWorktreeKey(legacyRoot) : undefined;
-      const shadowStart =
-        targetShadow ??
-        (targetLegacy && legacyKey && scope !== 'conversation'
-          ? (allShadow.find(
-              (c) =>
-                c.rewoundAt === null &&
-                c.createdAt >= targetLegacy.createdAt &&
-                worktreeKeyContains(canonicalWorktreeKey(c.worktreeRoot), legacyKey),
-            ) ?? null)
-          : null);
+      // or failed capture) the first later, not-yet-rewound one of the bound root's own checkout.
+      let shadowStart: CheckpointRecord | null = targetShadow;
+      if (!shadowStart && targetLegacy && legacyRoot && scope !== 'conversation') {
+        for (const c of allShadow) {
+          if (c.rewoundAt !== null || c.createdAt < targetLegacy.createdAt) continue;
+          if (await this.isSameCheckout(c.worktreeRoot, legacyRoot)) {
+            shadowStart = c;
+            break;
+          }
+        }
+      }
+      // Legacy snapshots are merged only when the bound root lies in the shadow checkpoint's own
+      // checkout (a subdirectory of it is fine; a distinct nested or unrelated checkout is not).
+      const legacyInCheckout =
+        shadowStart !== null &&
+        legacyRoot !== undefined &&
+        (await this.isSameCheckout(shadowStart.worktreeRoot, legacyRoot));
       reserved = await this.reserveRewindRoots(input.threadId, [
         shadowStart?.worktreeRoot,
         legacyRoot,
@@ -1959,19 +2042,22 @@ export class DurableChatService implements ContextChatDelegate {
         turnId: input.turnId,
         shadowStart,
         allShadow,
-        legacyRoot,
-        legacyManifests,
-        targetLegacy,
+        legacyRoot: legacyInCheckout ? legacyRoot : undefined,
+        legacyManifests: legacyInCheckout ? legacyManifests : [],
+        targetLegacy: legacyInCheckout ? targetLegacy : null,
       });
 
+      // The attempt is bound to the requested target: a different target meeting it unfinished
+      // is refused (`conflicting_rewind_attempt`) before anything is written.
       const shadowResult = await this.checkpointManager.rewindToTurn(
         input.threadId,
         shadowStart.turnId,
-        { deferCompletion: true },
+        { deferCompletion: true, targetTurnId: input.turnId },
       );
       if (shadowResult.skippedReasons._ !== undefined) {
         // Refused before writing (`already_rewound`, `untracked_conflict`, `git_failed`,
-        // `downstream_changed`, ...): legacy snapshots must not be applied on their own.
+        // `downstream_changed`, `conflicting_rewind_attempt`, `rewind_step_conflict`, ...):
+        // legacy snapshots must not be applied on their own.
         return {
           rewound: false,
           restoredFiles: shadowResult.restoredFiles,
@@ -1983,14 +2069,29 @@ export class DurableChatService implements ContextChatDelegate {
         };
       }
 
-      const legacyResult: RewindTurnResult =
-        plan.toApply.length > 0 && legacyRoot
-          ? this.checkpointStore.restoreSelectedSnapshots(legacyRoot, plan.toApply)
-          : { rewound: true, restoredFiles: [], removedFiles: [], skippedFiles: [] };
-      const skippedLegacy = new Set(legacyResult.skippedFiles ?? []);
-      for (const snap of plan.toApply) {
-        if (!skippedLegacy.has(snap.relativePath)) plan.done.add(snap.relativePath);
+      // One snapshot at a time, each recorded durably with the shadow attempt once restored, so a
+      // retry (also after a restart) never rewrites a legacy path an earlier attempt finished.
+      const legacyRestored: string[] = [];
+      const legacyRemoved: string[] = [];
+      const legacySkipped: Record<string, string> = {};
+      for (const snap of legacyRoot ? plan.toApply : []) {
+        const one = this.checkpointStore.restoreSelectedSnapshots(legacyRoot as string, [snap]);
+        legacyRestored.push(...one.restoredFiles);
+        legacyRemoved.push(...one.removedFiles);
+        Object.assign(legacySkipped, one.skippedReasons ?? {});
+        if ((one.skippedFiles ?? []).length === 0) {
+          await this.checkpointManager.recordLegacyRewindProgress(shadowStart.checkpointId, [
+            snap.relativePath,
+          ]);
+        }
       }
+      const legacyResult: RewindTurnResult = {
+        rewound: Object.keys(legacySkipped).length === 0,
+        restoredFiles: legacyRestored,
+        removedFiles: legacyRemoved,
+        skippedFiles: Object.keys(legacySkipped),
+        skippedReasons: legacySkipped,
+      };
       const toShadowCoords = (rel: string): string => plan.toShadowRel(rel) ?? rel;
       const restoredFiles = [
         ...new Set([
@@ -2008,21 +2109,28 @@ export class DurableChatService implements ContextChatDelegate {
       for (const [rel, reason] of Object.entries(legacyResult.skippedReasons ?? {})) {
         skippedReasons[toShadowCoords(rel)] = reason;
       }
-      const rewound = shadowResult.rewound && legacyResult.rewound;
-      if (rewound) {
-        this.legacyRewindProgress.delete(plan.progressKey);
-        await this.completeShadowRewind(input.threadId, shadowStart, shadowResult, {
+      let rewound = shadowResult.rewound && legacyResult.rewound;
+      // Durable completion marks the checkpoints rewound and drops all progress at once. If it
+      // fails, the rewind is reported incomplete with its progress kept: a retry restores nothing
+      // again and only finishes the transition.
+      if (
+        rewound &&
+        !(await this.completeShadowRewind(input.threadId, shadowStart, shadowResult, {
           restoredCount: restoredFiles.length,
           removedCount: removedFiles.length,
-        });
-      } else if (plan.done.size > 0) {
-        this.legacyRewindProgress.set(plan.progressKey, plan.done);
+        }))
+      ) {
+        rewound = false;
+        skippedReasons._ = 'completion_failed';
       }
       return {
         rewound,
         restoredFiles,
         removedFiles,
-        skippedFiles: Object.keys(skippedReasons).sort(),
+        // `_` is a whole-rewind reason, not a file.
+        skippedFiles: Object.keys(skippedReasons)
+          .filter((k) => k !== '_')
+          .sort(),
         skippedReasons,
         scope,
         turnsIncluded: new Set([...plan.legacyTurnIds, ...shadowResult.rewoundTurnIds]).size,
@@ -2032,16 +2140,22 @@ export class DurableChatService implements ContextChatDelegate {
     }
   }
 
-  /** Marks a deferred shadow rewind complete (never throws: the restore itself already ran). */
+  /**
+   * Marks a deferred shadow rewind complete. Never throws; `false` when the durable completion
+   * failed (checkpoints not marked rewound, progress kept for a retry).
+   */
   private async completeShadowRewind(
     threadId: string,
     shadowStart: CheckpointRecord,
     result: CheckpointRewindResult,
     counts: { readonly restoredCount: number; readonly removedCount: number },
-  ): Promise<void> {
-    await this.checkpointManager
+  ): Promise<boolean> {
+    return this.checkpointManager
       .completeRewind(threadId, shadowStart.turnId, result.downstreamCheckpointIds ?? [], counts)
-      .catch(() => undefined);
+      .then(
+        () => true,
+        () => false,
+      );
   }
 
   /**
@@ -2050,8 +2164,9 @@ export class DurableChatService implements ContextChatDelegate {
    * (legacy of the target turn always; legacy of the same turn as the shadow coverage too, since
    * it is that turn's per-file fallback). Shadow coverage of a path is the start checkpoint's Git
    * snapshot (`coversPath`) or the earliest first-touch blob among the same-root downstream
-   * checkpoints. Legacy paths are compared in the shadow root's coordinates; a bound root outside
-   * the shadow root shares no paths with it.
+   * checkpoints. Legacy paths are compared in the shadow root's coordinates; the caller passes no
+   * legacy manifests unless the bound root is in the shadow checkpoint's own checkout. Paths the
+   * attempt's durable progress lists as restored (same target) are not applied again.
    */
   private async planLegacyFallback(input: {
     readonly threadId: string;
@@ -2064,8 +2179,6 @@ export class DurableChatService implements ContextChatDelegate {
   }): Promise<{
     readonly toApply: PreEditFileSnapshot[];
     readonly legacyTurnIds: readonly string[];
-    readonly done: Set<string>;
-    readonly progressKey: string;
     readonly toShadowRel: (legacyRel: string) => string | null;
   }> {
     const { shadowStart } = input;
@@ -2121,8 +2234,17 @@ export class DurableChatService implements ContextChatDelegate {
       }
     }
 
-    const progressKey = `${input.threadId}\u0000${shadowStart.checkpointId}`;
-    const done = new Set(this.legacyRewindProgress.get(progressKey) ?? []);
+    // Legacy paths an unfinished attempt for this same target already restored (durable, keyed by
+    // the shadow checkpoint's attempt and its target turn; another target's attempt is refused by
+    // `rewindToTurn` before anything is applied).
+    const progress = await this.checkpointManager
+      .getRewindProgress(shadowStart.checkpointId)
+      .catch(() => null);
+    const done = new Set(
+      progress && (progress.targetTurnId === null || progress.targetTurnId === input.turnId)
+        ? progress.legacyCompletedPaths
+        : [],
+    );
     const shadowFirst = new Map<string, string>();
     if (earliest.size > 0 && offset !== null) {
       for (const cp of downstream) {
@@ -2158,8 +2280,6 @@ export class DurableChatService implements ContextChatDelegate {
     return {
       toApply,
       legacyTurnIds: relevant.map((m) => m.turnId),
-      done,
-      progressKey,
       toShadowRel,
     };
   }
@@ -2188,8 +2308,9 @@ export class DurableChatService implements ContextChatDelegate {
   /**
    * Turn ids of `threadId` with a usable code checkpoint, oldest first by capture time across the
    * legacy and shadow stores (deduped; the newest `CHECKPOINT_TURN_LIST_CAP` kept). Shadow rows
-   * that are rewound, or `blobs` rows without any stored file (see `rewindThreadFromTurn`), are not
-   * listed. Resolves the bound worktree like `rewindThreadFromTurn`; with no known root only shadow
+   * that are rewound (and a legacy manifest of the same turn), or `blobs` rows without any stored
+   * file (see `rewindThreadFromTurn`), are not listed; legacy-only turns stay listed. Resolves the
+   * bound worktree like `rewindThreadFromTurn`; with no known root only shadow
    * checkpoints are listed (`process.cwd()` is never scanned).
    */
   async listCheckpointTurnIds(threadId: string): Promise<string[]> {
@@ -2203,12 +2324,16 @@ export class DurableChatService implements ContextChatDelegate {
       const prev = firstAt.get(turnId);
       if (prev === undefined || at < prev) firstAt.set(turnId, at);
     };
+    const shadow = await this.checkpointManager.listCheckpoints(threadId).catch(() => []);
+    // A turn whose shadow row is rewound is no rewind point, even if its legacy manifest remains.
+    const rewound = new Set(shadow.filter((c) => c.rewoundAt !== null).map((c) => c.turnId));
     if (root) {
       for (const m of this.checkpointStore.listTurnCheckpoints(threadId, root)) {
+        if (rewound.has(m.turnId)) continue;
         if (Object.keys(m.files).length > 0) note(m.turnId, m.createdAt);
       }
     }
-    for (const c of await this.checkpointManager.listCheckpoints(threadId).catch(() => [])) {
+    for (const c of shadow) {
       if (c.rewoundAt !== null) continue;
       if (c.kind === 'blobs' && c.blobCount === 0) continue;
       note(c.turnId, c.createdAt);
@@ -2656,6 +2781,9 @@ export class DurableChatService implements ContextChatDelegate {
           });
         } finally {
           releaseAdmission();
+          // A follow-up deferred while this launch held the thread resumes if the launch failed
+          // (occupied threads, e.g. this one once its turn is active, stay deferred).
+          this.resumeDeferredQueues();
         }
         return {
           v: PROTOCOL_VERSION,
@@ -2763,6 +2891,7 @@ export class DurableChatService implements ContextChatDelegate {
           });
         } finally {
           releaseAdmission();
+          this.resumeDeferredQueues();
         }
         return {
           v: PROTOCOL_VERSION,
@@ -5637,7 +5766,7 @@ export class DurableChatService implements ContextChatDelegate {
           })
         : undefined;
       const onBeforeWrite = checkpointHooks
-        ? (safePath: string): Promise<void> => checkpointHooks.onBeforeWrite(safePath)
+        ? (safePath: string): Promise<WritePreparation> => checkpointHooks.onBeforeWrite(safePath)
         : undefined;
       const onBeforeTerminal = checkpointHooks
         ? (commandLine: string): Promise<void> => checkpointHooks.onBeforeTerminal(commandLine)

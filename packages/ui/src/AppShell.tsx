@@ -704,24 +704,29 @@ export function AppShell(props: AppShellProps): JSX.Element {
       return false;
     }
   };
+  // Rewind request generation. Bumped by every new request and every thread change, so a request
+  // whose worktree read was overtaken (a newer request, or switching away, even if back again)
+  // resolves as cancelled instead of auto-approving or installing a stale confirm.
+  let rewindGeneration = 0;
   const confirmRewind = async (turnId: string): Promise<boolean> => {
+    const generation = ++rewindGeneration;
+    // A newer request supersedes an unanswered confirm (which resolves as cancelled).
+    if (pendingRewind()) settleRewindConfirm(false);
     // Only skip the <ModalHost /> prompt when the worktree is confirmed clean (Issue #4).
-    const threadId = chatSession.activeThreadId();
     const clean = await isWorktreeConfirmedClean();
-    // Switching threads while the status read was in flight cancels this rewind.
-    if (chatSession.activeThreadId() !== threadId) return false;
+    if (generation !== rewindGeneration) return false;
     if (clean) return true;
     return new Promise<boolean>((resolve) => {
-      // A newer request supersedes an unanswered one (which resolves as cancelled).
-      pendingRewind()?.resolve(false);
       setPendingRewind({ turnId, resolve });
     });
   };
-  // The confirm belongs to the thread it was opened from: switching threads cancels it.
+  // The confirm belongs to the thread it was opened from: switching threads cancels it, along
+  // with any request still waiting on its worktree read.
   createEffect(
     on(
       () => chatSession.activeThreadId(),
       () => {
+        rewindGeneration += 1;
         if (pendingRewind()) settleRewindConfirm(false);
       },
       { defer: true },

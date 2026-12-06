@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -238,35 +239,94 @@ describe('AcpAdapter stop vs approved terminal/create (PR #6 finding 3)', () => 
     await adapter.dispose();
   });
 
-  test('a terminal that already spawned is killed by disposeAll', async () => {
-    const root = tempDir('usagii-pr6-term-dispose-');
-    const broker = new WorktreeBroker({ worktreeRoot: root, authorizeMutation: async () => true });
-    const { terminalId } = await broker.terminalCreate({
-      command: process.execPath,
-      args: ['-e', 'setInterval(() => {}, 1000)'],
+  // Real process: Windows only (a POSIX temp root has no distro, so it cannot be spawned there).
+  test.skipIf(process.platform !== 'win32')(
+    'a terminal that really started is killed by disposeAll',
+    async () => {
+      const root = tempDir('usagii-pr6-term-dispose-');
+      const broker = new WorktreeBroker({
+        worktreeRoot: root,
+        authorizeMutation: async () => true,
+      });
+      const { terminalId } = await broker.terminalCreate({
+        command: process.execPath,
+        args: ['-e', "process.stdout.write('ready\\n'); setInterval(() => {}, 1000)"],
+      });
+      // Readiness: the child actually started (a failed spawn never prints).
+      for (let i = 0; i < 200 && !broker.terminalOutput(terminalId).output.includes('ready'); i++) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(broker.terminalOutput(terminalId).output).toContain('ready');
+      expect(broker.terminalOutput(terminalId).exitStatus).toBeNull();
+      const exited = broker.terminalWaitForExit(terminalId);
+      await broker.disposeAll();
+      const status = await exited;
+      // Killed (non-zero code or a signal), not a spawn error (-1) or a clean exit.
+      expect(status.exitCode === -1).toBe(false);
+      expect(status.exitCode !== 0 || status.signal !== null).toBe(true);
+      expect(() => broker.terminalOutput(terminalId)).toThrow();
+    },
+  );
+
+  test('disposeAll kills a started terminal on every platform (fake process, injected fs)', async () => {
+    const killed: string[] = [];
+    const fakeSpawn = (() => {
+      const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
+      const stream = (): EventEmitter => Object.assign(new EventEmitter(), { destroy() {} });
+      Object.assign(child, {
+        pid: undefined,
+        exitCode: null,
+        stdin: null,
+        stdout: stream(),
+        stderr: stream(),
+        kill: (signal: string) => {
+          killed.push(signal);
+          setTimeout(() => child.emit('exit', null, signal), 0);
+          return true;
+        },
+      });
+      setTimeout(() => (child.stdout as EventEmitter).emit('data', Buffer.from('ready\n')), 0);
+      return child;
+    }) as unknown as typeof import('node:child_process').spawn;
+    const broker = new WorktreeBroker({
+      worktreeRoot: 'C:\\repo',
+      authorizeMutation: async () => true,
+      spawnImpl: fakeSpawn,
+      fs: {
+        realpathSync: () => 'C:\\repo',
+        existsSync: () => true,
+        statSync: () => ({ size: 0 }),
+        readFileSync: () => '',
+        writeFileSync: () => undefined,
+        mkdirSync: () => undefined,
+      },
     });
-    expect(broker.terminalOutput(terminalId).exitStatus).toBeNull();
+    const { terminalId } = await broker.terminalCreate({ command: 'node', args: ['serve.js'] });
+    for (let i = 0; i < 50 && !broker.terminalOutput(terminalId).output.includes('ready'); i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(broker.terminalOutput(terminalId).output).toContain('ready');
     const exited = broker.terminalWaitForExit(terminalId);
     await broker.disposeAll();
-    await exited;
+    expect(await exited).toEqual({ exitCode: null, signal: 'SIGKILL' });
+    expect(killed).toEqual(['SIGKILL']);
     expect(() => broker.terminalOutput(terminalId)).toThrow();
   });
 });
 
 describe('WorktreeManager.removeWorktree deleteBranch pre-validation (PR #6 finding 4)', () => {
-  function makeManager(revParseExit: number) {
+  function makeManager(
+    showRefExit: number,
+    listing = 'worktree C:/repo\0HEAD abc\0\0worktree C:/repo-feat\0HEAD def\0\0',
+  ) {
     const calls: string[][] = [];
     const manager = new WorktreeManager({
       execGit: async (argv) => {
         calls.push([...argv]);
-        if (argv.includes('list')) {
-          return {
-            exitCode: 0,
-            stdout: 'worktree C:/repo\0HEAD abc\0\0worktree C:/repo-feat\0HEAD def\0\0',
-            stderr: '',
-          };
-        }
-        if (argv.includes('rev-parse')) return { exitCode: revParseExit, stdout: '', stderr: '' };
+        if (argv.includes('list')) return { exitCode: 0, stdout: listing, stderr: '' };
+        if (argv.includes('show-ref')) return { exitCode: showRefExit, stdout: '', stderr: '' };
+        // `rev-parse` would DWIM-resolve a same-named tag: the preflight must not rely on it.
+        if (argv.includes('rev-parse')) return { exitCode: 0, stdout: '', stderr: '' };
         return { exitCode: 0, stdout: '', stderr: '' };
       },
       resolveRoute: () => ({ env: 'windows', command: ['git.exe', '-C', 'C:\\repo'] }),
@@ -309,10 +369,50 @@ describe('WorktreeManager.removeWorktree deleteBranch pre-validation (PR #6 find
     const steps = calls.map((argv) => argv.slice(3).join(' '));
     expect(steps).toEqual([
       'worktree list --porcelain -z',
-      'rev-parse --verify --quiet refs/heads/usagii/feat',
+      'show-ref --verify --quiet refs/heads/usagii/feat',
       'worktree remove C:/repo-feat',
       'branch -D usagii/feat',
     ]);
+  });
+
+  test('a tag-only name (no exact local branch ref) is rejected before `worktree remove`', async () => {
+    const { manager, calls } = makeManager(1);
+    await expect(
+      manager.removeWorktree({
+        repoPath: 'C:\\repo',
+        worktreePath: 'C:\\repo-feat',
+        deleteBranch: 'v1.0',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_worktree' });
+    expect(calls.some((argv) => argv.includes('rev-parse'))).toBe(false);
+    expect(calls.some((argv) => argv.includes('remove'))).toBe(false);
+  });
+
+  test('a branch checked out in another worktree is rejected before `worktree remove`', async () => {
+    const listing =
+      'worktree C:/repo\0HEAD abc\0branch refs/heads/usagii/feat\0\0' +
+      'worktree C:/repo-feat\0HEAD def\0branch refs/heads/other\0\0';
+    const { manager, calls } = makeManager(0, listing);
+    await expect(
+      manager.removeWorktree({
+        repoPath: 'C:\\repo',
+        worktreePath: 'C:\\repo-feat',
+        deleteBranch: 'usagii/feat',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_worktree' });
+    expect(calls.some((argv) => argv.includes('remove'))).toBe(false);
+
+    // Checked out only in the worktree being removed: allowed.
+    const own =
+      'worktree C:/repo\0HEAD abc\0branch refs/heads/main\0\0' +
+      'worktree C:/repo-feat\0HEAD def\0branch refs/heads/usagii/feat\0\0';
+    const ok = makeManager(0, own);
+    await ok.manager.removeWorktree({
+      repoPath: 'C:\\repo',
+      worktreePath: 'C:\\repo-feat',
+      deleteBranch: 'usagii/feat',
+    });
+    expect(ok.calls.some((argv) => argv.includes('-D'))).toBe(true);
   });
 });
 

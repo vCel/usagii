@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { DEFAULT_SUBAGENT_PROFILES, type SubagentProfile } from '@usagii/shared';
 import { ApprovalPolicyEngine } from '../src/acp/approvals';
 import { HarnessRegistry } from '../src/acp/registry';
-import { WorktreeBroker } from '../src/acp/worktree-broker';
+import { WorktreeBroker, type WritePreparation } from '../src/acp/worktree-broker';
 import {
   type AcpApprovedPermissionCall,
   containedPermissionPaths,
@@ -69,10 +69,10 @@ interface Priv {
   deferredQueueThreads: Set<string>;
   turnQueue: TurnQueue;
   buildCheckpointHooks(input: { threadId: string; turnId: string; worktreeRoot: string }): {
-    onBeforeWrite(path: string): Promise<void>;
+    onBeforeWrite(path: string): Promise<WritePreparation>;
     onBeforeTerminal(cmd: string): Promise<void>;
     onBeforeApprovedPermission(call: AcpApprovedPermissionCall): Promise<void>;
-    onApprovedPermissionReleased(call: AcpApprovedPermissionCall): Promise<void>;
+    onApprovedPermissionReleased(call: AcpApprovedPermissionCall): void;
     onApprovedPermissionCancelled(call: AcpApprovedPermissionCall): Promise<void>;
   };
   admitTurnLaunch(threadId: string, root: string | undefined): () => void;
@@ -150,14 +150,20 @@ describe('PR #6 round 4: DurableChatService checkpoint hooks (#1, #8)', () => {
         calls.push('discard');
         return true;
       },
+      markReleased: () => {
+        calls.push('release');
+      },
     } as unknown as CheckpointManager;
     const { chat, priv } = makeChat(root, { checkpointManager: manager });
     const hooks = priv.buildCheckpointHooks({ threadId: THREAD, turnId: T1, worktreeRoot: root });
 
-    // Shadow row exists but the file was not captured -> legacy store saves it.
-    await hooks.onBeforeWrite(join(root, 'a.txt'));
-    expect(calls).toEqual(['capture:true']);
+    // Shadow row exists but the file was not captured -> legacy store saves it (before the
+    // write); the capture stays provisional until the broker commits the write.
+    const prep = await hooks.onBeforeWrite(join(root, 'a.txt'));
+    expect(calls).toEqual(['capture:false']);
     expect(chat.getCheckpointStore().hasTurnCheckpoint(THREAD, T1, root)).toBe(true);
+    prep.commit?.();
+    expect(calls).toEqual(['capture:false', 'release']);
 
     calls.length = 0;
     await hooks.onBeforeTerminal('rm -rf build');
@@ -174,8 +180,9 @@ describe('PR #6 round 4: DurableChatService checkpoint hooks (#1, #8)', () => {
     calls.length = 0;
     await hooks.onApprovedPermissionCancelled(c1);
     expect(calls).toEqual([]);
-    await hooks.onApprovedPermissionReleased(c2);
-    expect(calls).toEqual(['ensure:true']);
+    // The release is a synchronous commit: no new capture after the final cancellation check.
+    hooks.onApprovedPermissionReleased(c2);
+    expect(calls).toEqual(['release']);
 
     // A lone cancelled native request discards its unreleased checkpoint.
     calls.length = 0;
@@ -745,11 +752,11 @@ describe('PR #6 round 4: queued follow-ups vs rewinds (#7)', () => {
     await sleep(5);
     expect(sent).toEqual(['first']);
     expect(priv.turnQueue.list(THREAD).queue.map((q) => q.id)).toEqual(['q1', 'q2']);
-    expect(
-      threadOps.some(
-        ([m, i]) => m === 'putQueuedFollowup' && (i as { itemId: string }).itemId === 'q1',
-      ),
-    ).toBe(true);
+    // q1's durable mirror: enqueued, deleted when shifted for the send, re-put by the retry.
+    const q1Ops = threadOps
+      .filter(([, i]) => (i as { itemId?: string } | null)?.itemId === 'q1')
+      .map(([m]) => m);
+    expect(q1Ops).toEqual(['putQueuedFollowup', 'deleteQueuedFollowup', 'putQueuedFollowup']);
 
     // Releasing the rewind re-dispatches the deferred follow-up, in order.
     busy = false;

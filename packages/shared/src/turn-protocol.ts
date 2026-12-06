@@ -708,8 +708,11 @@ const turnRewindSymbol = durableEnvelope(
     symbolName: utf8Bytes(1, 256).refine(nonWhitespace, REFINE_MSG),
     kind: utf8Bytes(1, 64).refine(nonWhitespace, REFINE_MSG).optional(),
     /**
-     * Absolute worktree the caller's diff was read from (1–4096 chars). The engine rejects with
-     * `reason: 'worktree_mismatch'` when it differs from the thread's bound worktree.
+     * Absolute worktree the caller's diff was read from (1–4096 chars). It must identify the
+     * checkpoint's root or a directory inside it, else the engine replies
+     * `reason: 'worktree_mismatch'` before any write. Validation uses the root stored with the
+     * checkpoint, not the thread's current binding, so the current root of a thread rebound since
+     * the checkpoint was taken may get `worktree_mismatch`.
      */
     worktreePath: z.string().min(1).max(4096).refine(nonWhitespace, REFINE_MSG).optional(),
   }),

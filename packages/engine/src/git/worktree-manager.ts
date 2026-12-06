@@ -283,8 +283,10 @@ export class WorktreeManager {
 
   /**
    * Removes a linked worktree (`git worktree remove [--force]`) and optionally its branch. Refuses
-   * the main worktree and paths that are not worktrees of `repoPath`. Never runs `worktree prune`,
-   * which can delete the folder of a concurrent `worktree add`.
+   * the main worktree and paths that are not worktrees of `repoPath`. `deleteBranch` is checked
+   * before anything is removed: it must be an existing local branch (`show-ref --verify` on
+   * `refs/heads/<name>`, never a same-named tag) not checked out in any other worktree. Never
+   * runs `worktree prune`, which can delete the folder of a concurrent `worktree add`.
    */
   async removeWorktree(input: RemoveWorktreeInput): Promise<void> {
     // Reject a bad branch before anything changes, never after the worktree is already gone.
@@ -314,22 +316,29 @@ export class WorktreeManager {
     }
     const listed = await this.execGit([...baseArgv, 'worktree', 'list', '--porcelain', '-z']);
     if (listed.exitCode !== 0) throw new GitServiceError('git_failed');
-    const paths = listed.stdout
-      .split('\0')
-      .filter((l) => l.startsWith('worktree '))
-      .map((l) => l.slice('worktree '.length));
+    // Records: `worktree <path>` then attribute lines (`HEAD …`, `branch refs/heads/…`, …).
+    const records: { path: string; branch: string | null }[] = [];
+    for (const line of listed.stdout.split('\0')) {
+      if (line.startsWith('worktree ')) {
+        records.push({ path: line.slice('worktree '.length), branch: null });
+      } else if (line.startsWith('branch ')) {
+        const last = records[records.length - 1];
+        if (last) last.branch = line.slice('branch '.length);
+      }
+    }
+    const paths = records.map((r) => r.path);
     const idx = paths.findIndex((p) => samePath(p, target, route.env === 'wsl'));
     // Index 0 is always the main worktree.
     if (idx <= 0) throw new GitServiceError('invalid_worktree');
     if (input.deleteBranch !== undefined) {
-      const exists = await this.execGit([
-        ...baseArgv,
-        'rev-parse',
-        '--verify',
-        '--quiet',
-        `refs/heads/${input.deleteBranch}`,
-      ]);
+      const ref = `refs/heads/${input.deleteBranch}`;
+      // Exact local branch ref: `rev-parse --verify` would DWIM-resolve a same-named tag too.
+      const exists = await this.execGit([...baseArgv, 'show-ref', '--verify', '--quiet', ref]);
       if (exists.exitCode !== 0) throw new GitServiceError('invalid_worktree');
+      // `branch -D` fails for a branch checked out in another worktree: refuse before removing.
+      if (records.some((r, i) => i !== idx && r.branch === ref)) {
+        throw new GitServiceError('invalid_worktree');
+      }
     }
     const res = await this.execGit(
       [
