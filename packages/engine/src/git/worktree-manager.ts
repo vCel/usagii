@@ -288,7 +288,25 @@ export class WorktreeManager {
   async removeWorktree(input: RemoveWorktreeInput): Promise<void> {
     const route = this.route(input.repoPath, input.distro);
     const baseArgv = toProcessArgv(route);
-    const target = route.env === 'wsl' ? linuxView(input.worktreePath) : input.worktreePath;
+    let target = input.worktreePath;
+    if (route.env === 'wsl') {
+      let classified: ReturnType<typeof classifyPath>;
+      try {
+        classified = classifyPath(input.worktreePath);
+      } catch {
+        throw new GitServiceError('invalid_worktree');
+      }
+      if (classified.kind === 'wsl') {
+        if (classified.distro.toLowerCase() !== route.distro.toLowerCase()) {
+          throw new GitServiceError('invalid_worktree');
+        }
+        target = classified.linuxPath;
+      } else if (classified.kind === 'posix') {
+        target = classified.path;
+      } else {
+        throw new GitServiceError('invalid_worktree');
+      }
+    }
     const listed = await this.execGit([...baseArgv, 'worktree', 'list', '--porcelain', '-z']);
     if (listed.exitCode !== 0) throw new GitServiceError('git_failed');
     const paths = listed.stdout

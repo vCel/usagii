@@ -18,6 +18,9 @@ export interface SymbolRange {
   readonly kind: string;
   readonly startLine: number;
   readonly endLine: number;
+  /** Exact UTF-16 character offsets in the source string when a reliable node span is known. */
+  readonly startIndex?: number;
+  readonly endIndex?: number;
   readonly signature?: string;
 }
 
@@ -176,6 +179,8 @@ function walkTreeSymbols(
       kind: 'function_binding',
       startLine: node.startPosition.row + 1,
       endLine: Math.max(node.startPosition.row + 1, node.endPosition.row + 1),
+      startIndex: node.startIndex,
+      endIndex: node.endIndex,
       signature: node.text.split('\n', 1)[0]?.split('{', 1)[0]?.trim().slice(0, 160),
     });
   } else if (TARGET_NODE_TYPES.has(node.type)) {
@@ -186,6 +191,8 @@ function walkTreeSymbols(
         kind: node.type.replace(/_(declaration|definition|item)$/, ''),
         startLine: node.startPosition.row + 1,
         endLine: Math.max(node.startPosition.row + 1, node.endPosition.row + 1),
+        startIndex: node.startIndex,
+        endIndex: node.endIndex,
         signature: node.text.split('\n', 1)[0]?.split('{', 1)[0]?.trim().slice(0, 160),
       });
     }
@@ -254,26 +261,102 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
               },
             ];
 
-  const findBraceBlockEnd = (startIdx: number): number => {
-    let depth = 0;
-    let sawOpen = false;
-    for (let i = startIdx; i < lines.length; i += 1) {
-      const line = lines[i] ?? '';
-      for (let j = 0; j < line.length; j += 1) {
-        const ch = line[j];
-        if (ch === '{') {
-          depth += 1;
-          sawOpen = true;
-        } else if (ch === '}') {
-          depth -= 1;
-          if (sawOpen && depth <= 0) return i + 1;
-        }
-      }
-      if (i > startIdx && !sawOpen && ext !== '.py') {
-        return startIdx + 1;
+  const lineStarts: number[] = [];
+  const lineEnds: number[] = [];
+  {
+    let offset = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      lineStarts.push(offset);
+      const len = (lines[i] ?? '').length;
+      const end = offset + len;
+      lineEnds.push(end);
+      if (content[end] === '\r' && content[end + 1] === '\n') {
+        offset = end + 2;
+      } else if (content[end] === '\n') {
+        offset = end + 1;
+      } else {
+        offset = end;
       }
     }
-    return Math.min(lines.length, startIdx + 1);
+  }
+
+  const lineNumberForOffset = (off: number): number => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if ((lineStarts[mid] ?? 0) <= off) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+
+  /**
+   * Finds the exact closing `}` offset of a brace-delimited symbol starting at `startOffset`,
+   * skipping string literals and comments. Returns `null` if no balanced brace block is found.
+   */
+  const findBraceSpan = (
+    startIdx: number,
+    startOffset: number,
+  ): { readonly endLine: number; readonly endIndex: number } | null => {
+    let depth = 0;
+    let sawOpen = false;
+    let quote: string | null = null;
+    let inLineComment = false;
+    let inBlockComment = false;
+    const firstLineEnd = lineEnds[startIdx] ?? content.length;
+
+    for (let j = startOffset; j < content.length; j += 1) {
+      const ch = content[j] as string;
+      const next = content[j + 1];
+      if (inLineComment) {
+        if (ch === '\n') inLineComment = false;
+        continue;
+      }
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          j += 1;
+        }
+        continue;
+      }
+      if (quote !== null) {
+        if (ch === '\\') {
+          j += 1;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        inLineComment = true;
+        j += 1;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        j += 1;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '{') {
+        depth += 1;
+        sawOpen = true;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (sawOpen && depth <= 0) {
+          return { endLine: lineNumberForOffset(j), endIndex: j + 1 };
+        }
+      } else if (!sawOpen && j > firstLineEnd && ch === '\n') {
+        // Multi-line signatures can place `{` on a later line; stop only if we hit `;` before `{`.
+      } else if (!sawOpen && ch === ';') {
+        return null;
+      }
+    }
+    return null;
   };
 
   const findIndentBlockEnd = (startIdx: number): number => {
@@ -305,14 +388,33 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         ) {
           continue;
         }
-        const endLine = ext === '.py' ? findIndentBlockEnd(i) : findBraceBlockEnd(i);
-        symbols.push({
-          name,
-          kind: pat.kind,
-          startLine: i + 1,
-          endLine: Math.max(i + 1, endLine),
-          signature: line.split('{', 1)[0]?.trim().slice(0, 160),
-        });
+        const leadingWs = line.length - line.trimStart().length;
+        const startOffset = (lineStarts[i] ?? 0) + leadingWs;
+        if (ext === '.py') {
+          const endLine = findIndentBlockEnd(i);
+          const hasReliableSpan = !line.includes(';');
+          symbols.push({
+            name,
+            kind: pat.kind,
+            startLine: i + 1,
+            endLine: Math.max(i + 1, endLine),
+            ...(hasReliableSpan
+              ? { startIndex: startOffset, endIndex: lineEnds[endLine - 1] ?? content.length }
+              : {}),
+            signature: line.split('{', 1)[0]?.trim().slice(0, 160),
+          });
+        } else {
+          const span = findBraceSpan(i, startOffset);
+          const endLine = span ? span.endLine : Math.min(lines.length, i + 1);
+          symbols.push({
+            name,
+            kind: pat.kind,
+            startLine: i + 1,
+            endLine: Math.max(i + 1, endLine),
+            ...(span ? { startIndex: startOffset, endIndex: span.endIndex } : {}),
+            signature: line.split('{', 1)[0]?.trim().slice(0, 160),
+          });
+        }
         break;
       }
     }

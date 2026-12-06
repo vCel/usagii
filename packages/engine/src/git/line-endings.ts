@@ -31,45 +31,282 @@ export function applyLineEnding(content: string, eol: LineEnding): string {
   return eol === 'crlf' ? lf.replace(/\n/g, '\r\n') : lf;
 }
 
-/** `.editorconfig` section glob → RegExp (`*`, `**`, `?`, `{a,b}`, `{1..3}` unsupported → literal). */
-function globToRegExp(glob: string): RegExp {
-  let re = '';
-  let inBraces = 0;
-  for (let i = 0; i < glob.length; i += 1) {
-    const ch = glob[i] as string;
-    if (ch === '*') {
-      if (glob[i + 1] === '*') {
-        re += '.*';
-        i += 1;
-      } else {
-        re += '[^/]*';
-      }
-    } else if (ch === '?') {
-      re += '[^/]';
-    } else if (ch === '{') {
-      inBraces += 1;
-      re += '(?:';
-    } else if (ch === '}' && inBraces > 0) {
-      inBraces -= 1;
-      re += ')';
-    } else if (ch === ',' && inBraces > 0) {
-      re += '|';
-    } else if (ch === '[' || ch === ']') {
-      re += ch;
-    } else {
-      re += ch.replace(/[.+^$()|\\]/g, '\\$&');
+/** Max NFA states and pattern/path lengths for bounded-cost `.editorconfig` glob matching. */
+const MAX_GLOB_CHARS = 512;
+const MAX_NFA_STATES = 512;
+const MAX_MATCH_PATH_CHARS = 4096;
+
+interface CharRange {
+  readonly lo: number;
+  readonly hi: number;
+}
+
+type NfaState =
+  | { readonly op: 'char'; readonly ch: string; next: number }
+  | { readonly op: 'any'; next: number }
+  | { readonly op: 'any_non_slash'; next: number }
+  | {
+      readonly op: 'class';
+      readonly negated: boolean;
+      readonly ranges: readonly CharRange[];
+      next: number;
     }
+  | { readonly op: 'split'; a: number; b: number }
+  | { readonly op: 'accept' };
+
+function matchGlob(glob: string, text: string): boolean {
+  if (glob.length > MAX_GLOB_CHARS || text.length > MAX_MATCH_PATH_CHARS) return false;
+  const compiled = compileGlob(glob);
+  if (!compiled) return false;
+  const { states, start } = compiled;
+  const n = states.length;
+  let current = new Uint8Array(n);
+  let next = new Uint8Array(n);
+  const stack: number[] = [];
+
+  const addEpsilon = (set: Uint8Array, initial: number): void => {
+    if (initial < 0 || set[initial]) return;
+    stack.push(initial);
+    while (stack.length > 0) {
+      const idx = stack.pop() as number;
+      if (idx < 0 || set[idx]) continue;
+      set[idx] = 1;
+      const st = states[idx];
+      if (st?.op === 'split') {
+        if (st.a >= 0 && !set[st.a]) stack.push(st.a);
+        if (st.b >= 0 && !set[st.b]) stack.push(st.b);
+      }
+    }
+  };
+
+  addEpsilon(current, start);
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] as string;
+    const code = ch.charCodeAt(0);
+    next.fill(0);
+    let anyActive = false;
+    for (let s = 0; s < n; s += 1) {
+      if (!current[s]) continue;
+      const st = states[s];
+      if (!st || st.op === 'accept' || st.op === 'split') continue;
+      let matched = false;
+      if (st.op === 'char') matched = st.ch === ch;
+      else if (st.op === 'any') matched = true;
+      else if (st.op === 'any_non_slash') matched = ch !== '/';
+      else if (st.op === 'class') {
+        let inSet = false;
+        for (const r of st.ranges) {
+          if (code >= r.lo && code <= r.hi) {
+            inSet = true;
+            break;
+          }
+        }
+        matched = st.negated ? !inSet : inSet;
+      }
+      if (matched) {
+        addEpsilon(next, st.next);
+        anyActive = true;
+      }
+    }
+    if (!anyActive) return false;
+    const tmp = current;
+    current = next;
+    next = tmp;
   }
-  return new RegExp(`^${re}$`);
+
+  for (let s = 0; s < n; s += 1) {
+    if (current[s] && states[s]?.op === 'accept') return true;
+  }
+  return false;
+}
+
+function compileGlob(glob: string): { readonly states: NfaState[]; readonly start: number } | null {
+  if (glob.length > MAX_GLOB_CHARS) return null;
+  const states: NfaState[] = [];
+  const push = (state: NfaState): number | null => {
+    if (states.length >= MAX_NFA_STATES) return null;
+    states.push(state);
+    return states.length - 1;
+  };
+
+  interface Fragment {
+    readonly start: number;
+    readonly outs: number[];
+  }
+
+  const patch = (outs: readonly number[], target: number): void => {
+    for (const idx of outs) {
+      const s = states[idx];
+      if (!s || s.op === 'accept') continue;
+      if (s.op === 'split') {
+        if (s.a === -1) s.a = target;
+        if (s.b === -1) s.b = target;
+      } else {
+        s.next = target;
+      }
+    }
+  };
+
+  let pos = 0;
+
+  const parseClass = (): Fragment | null => {
+    pos += 1;
+    let negated = false;
+    if (pos < glob.length && (glob[pos] === '!' || glob[pos] === '^')) {
+      negated = true;
+      pos += 1;
+    }
+    const ranges: CharRange[] = [];
+    let closed = false;
+    while (pos < glob.length) {
+      if (glob[pos] === ']' && ranges.length > 0) {
+        pos += 1;
+        closed = true;
+        break;
+      }
+      let ch = glob[pos] as string;
+      pos += 1;
+      if (ch === '\\' && pos < glob.length) {
+        ch = glob[pos] as string;
+        pos += 1;
+      }
+      if (pos + 1 < glob.length && glob[pos] === '-' && glob[pos + 1] !== ']') {
+        pos += 1;
+        let endCh = glob[pos] as string;
+        pos += 1;
+        if (endCh === '\\' && pos < glob.length) {
+          endCh = glob[pos] as string;
+          pos += 1;
+        }
+        const lo = ch.charCodeAt(0);
+        const hi = endCh.charCodeAt(0);
+        ranges.push(lo <= hi ? { lo, hi } : { lo: hi, hi: lo });
+      } else {
+        const code = ch.charCodeAt(0);
+        ranges.push({ lo: code, hi: code });
+      }
+    }
+    if (!closed) return null;
+    const idx = push({ op: 'class', negated, ranges, next: -1 });
+    return idx === null ? null : { start: idx, outs: [idx] };
+  };
+
+  const parseSeq = (inBrace: boolean): Fragment | null => {
+    let start = -1;
+    let outs: number[] = [];
+
+    const append = (frag: Fragment): void => {
+      if (start === -1) {
+        start = frag.start;
+        outs = [...frag.outs];
+      } else {
+        patch(outs, frag.start);
+        outs = [...frag.outs];
+      }
+    };
+
+    while (pos < glob.length) {
+      const ch = glob[pos] as string;
+      if (inBrace && (ch === ',' || ch === '}')) break;
+
+      if (ch === '*') {
+        let isDouble = false;
+        while (pos < glob.length && glob[pos] === '*') {
+          if (pos + 1 < glob.length && glob[pos + 1] === '*') isDouble = true;
+          pos += 1;
+        }
+        const splitIdx = push({ op: 'split', a: -1, b: -1 });
+        const stepIdx = push(
+          isDouble ? { op: 'any', next: -1 } : { op: 'any_non_slash', next: -1 },
+        );
+        if (splitIdx === null || stepIdx === null) return null;
+        (states[splitIdx] as { op: 'split'; a: number; b: number }).a = stepIdx;
+        (states[stepIdx] as { next: number }).next = splitIdx;
+        append({ start: splitIdx, outs: [splitIdx] });
+      } else if (ch === '?') {
+        pos += 1;
+        const idx = push({ op: 'any_non_slash', next: -1 });
+        if (idx === null) return null;
+        append({ start: idx, outs: [idx] });
+      } else if (ch === '[') {
+        const saved = pos;
+        const cls = parseClass();
+        if (cls) {
+          append(cls);
+        } else {
+          pos = saved + 1;
+          const idx = push({ op: 'char', ch: '[', next: -1 });
+          if (idx === null) return null;
+          append({ start: idx, outs: [idx] });
+        }
+      } else if (ch === '{') {
+        const saved = pos;
+        pos += 1;
+        const branches: Fragment[] = [];
+        let hasComma = false;
+        let closed = false;
+        while (pos < glob.length) {
+          const branch = parseSeq(true);
+          if (!branch) return null;
+          branches.push(branch);
+          if (pos < glob.length && glob[pos] === ',') {
+            hasComma = true;
+            pos += 1;
+            continue;
+          }
+          if (pos < glob.length && glob[pos] === '}') {
+            pos += 1;
+            closed = true;
+          }
+          break;
+        }
+        if (!closed || !hasComma) {
+          pos = saved + 1;
+          const idx = push({ op: 'char', ch: '{', next: -1 });
+          if (idx === null) return null;
+          append({ start: idx, outs: [idx] });
+        } else {
+          let combined = branches[branches.length - 1] as Fragment;
+          for (let i = branches.length - 2; i >= 0; i -= 1) {
+            const left = branches[i] as Fragment;
+            const splitIdx = push({ op: 'split', a: left.start, b: combined.start });
+            if (splitIdx === null) return null;
+            combined = { start: splitIdx, outs: [...left.outs, ...combined.outs] };
+          }
+          append(combined);
+        }
+      } else {
+        let lit = ch;
+        pos += 1;
+        if (lit === '\\' && pos < glob.length) {
+          lit = glob[pos] as string;
+          pos += 1;
+        }
+        const idx = push({ op: 'char', ch: lit, next: -1 });
+        if (idx === null) return null;
+        append({ start: idx, outs: [idx] });
+      }
+    }
+
+    if (start === -1) {
+      const eps = push({ op: 'split', a: -1, b: -1 });
+      if (eps === null) return null;
+      return { start: eps, outs: [eps] };
+    }
+    return { start, outs };
+  };
+
+  const root = parseSeq(false);
+  if (!root) return null;
+  const acceptIdx = push({ op: 'accept' });
+  if (acceptIdx === null) return null;
+  patch(root.outs, acceptIdx);
+  return { states, start: root.start };
 }
 
 function sectionMatches(section: string, relPath: string): boolean {
-  try {
-    if (!section.includes('/')) return globToRegExp(section).test(basename(relPath));
-    return globToRegExp(section.replace(/^\//, '')).test(relPath);
-  } catch {
-    return false;
-  }
+  if (!section.includes('/')) return matchGlob(section, basename(relPath));
+  return matchGlob(section.replace(/^\//, ''), relPath);
 }
 
 /** `end_of_line` from one `.editorconfig` for `relPath`, plus whether the file declares `root = true`. */

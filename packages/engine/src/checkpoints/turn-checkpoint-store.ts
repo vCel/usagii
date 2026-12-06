@@ -304,6 +304,24 @@ export class TurnCheckpointStore {
     };
   }
 
+  /** Restores an explicit list of pre-edit snapshots (used when merging shadow and legacy stores). */
+  restoreSelectedSnapshots(
+    worktreeRoot: string,
+    snapshots: readonly PreEditFileSnapshot[],
+  ): RewindTurnResult {
+    const { restoredFiles, removedFiles, skippedFiles, skippedReasons } = this.restoreSnapshots(
+      worktreeRoot,
+      snapshots,
+    );
+    return {
+      rewound: skippedFiles.length === 0,
+      restoredFiles,
+      removedFiles,
+      skippedFiles,
+      skippedReasons,
+    };
+  }
+
   /** Returns true when `(threadId, turnId)` has a recorded pre-edit checkpoint manifest. */
   hasTurnCheckpoint(threadId: string, turnId: string, worktreeRoot: string): boolean {
     return this.findManifestFile(worktreeRoot, threadId, turnId) !== null;

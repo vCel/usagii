@@ -4,11 +4,12 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, normalize, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep, win32 } from 'node:path';
 import { CHECKPOINT_REF_PREFIX, type CheckpointKind, gitRelativePathSchema } from '@usagii/shared';
 import { resolveContainedPath } from '../acp/worktree-broker';
 import { extractFileOutline, type SymbolRange } from '../context/ast-ledger';
@@ -19,7 +20,8 @@ import type {
   CheckpointRecord,
 } from '../db/checkpoint-store';
 import { buildDistroArgv } from '../wsl/cli';
-import { toWslUnc } from '../wsl/paths';
+import { classifyPath, toWslUnc } from '../wsl/paths';
+import { applyLineEnding, detectLineEnding } from './line-endings';
 import { defaultGitExec, type GitExecFn, MUTATING_GIT_TIMEOUT_MS } from './service';
 import { type GitRoute, resolveGit } from './which-git';
 import { isValidBranchName } from './worktree-manager';
@@ -70,6 +72,8 @@ export type SymbolRewindFailure =
   | 'no_checkpoint'
   | 'invalid_path'
   | 'file_missing'
+  | 'file_changed'
+  | 'unsupported_span'
   | 'symbol_not_in_checkpoint'
   | 'symbol_not_found'
   | 'symbol_ambiguous';
@@ -143,12 +147,6 @@ function toPosixRel(p: string): string {
   return p.split(sep).join('/').replaceAll('\\', '/');
 }
 
-function detectEol(text: string): '\r\n' | '\n' {
-  const crlf = text.match(/\r\n/g)?.length ?? 0;
-  const lf = (text.match(/\n/g)?.length ?? 0) - crlf;
-  return crlf > lf ? '\r\n' : '\n';
-}
-
 const READ_ONLY_COMMANDS = new Set([
   'ls',
   'dir',
@@ -201,11 +199,188 @@ const READ_ONLY_GIT = new Set([
   'reflog',
 ]);
 
+const READ_ONLY_GIT_GLOBAL_FLAGS = new Set([
+  '--no-pager',
+  '--no-optional-locks',
+  '--literal-pathspecs',
+  '--glob-pathspecs',
+  '--noglob-pathspecs',
+  '--icase-pathspecs',
+  '--paginate',
+  '-p',
+  '-P',
+]);
+
+const READ_ONLY_GIT_GLOBAL_WITH_VALUE = new Set(['-C', '--git-dir', '--work-tree']);
+
+const READ_ONLY_GIT_SUB_FLAGS = new Set([
+  '-s',
+  '-u',
+  '-b',
+  '-z',
+  '-v',
+  '-q',
+  '-n',
+  '-p',
+  '-w',
+  '-M',
+  '-C',
+  '-L',
+  '-S',
+  '-G',
+  '-E',
+  '-F',
+  '-i',
+  '-I',
+  '-l',
+  '-c',
+  '-h',
+  '-r',
+  '-t',
+  '-d',
+  '-m',
+  '-a',
+  '-U',
+  '--porcelain',
+  '--short',
+  '--branch',
+  '--untracked-files',
+  '--ignored',
+  '--no-renames',
+  '--cached',
+  '--staged',
+  '--stat',
+  '--numstat',
+  '--shortstat',
+  '--summary',
+  '--name-only',
+  '--name-status',
+  '--raw',
+  '--patch',
+  '--no-patch',
+  '--oneline',
+  '--graph',
+  '--decorate',
+  '--all',
+  '--abbrev-commit',
+  '--no-abbrev-commit',
+  '--first-parent',
+  '--merges',
+  '--no-merges',
+  '--reverse',
+  '--follow',
+  '--color',
+  '--no-color',
+  '--word-diff',
+  '--ignore-space-change',
+  '--ignore-all-space',
+  '--ignore-blank-lines',
+  '--no-ext-diff',
+  '--no-textconv',
+  '--quiet',
+  '--exit-code',
+  '--check',
+  '--verify',
+  '--show-toplevel',
+  '--git-dir',
+  '--absolute-git-dir',
+  '--abbrev-ref',
+  '--is-inside-work-tree',
+  '--symbolic-full-name',
+  '--others',
+  '--exclude-standard',
+  '--modified',
+  '--deleted',
+  '--stage',
+  '--full-tree',
+  '--full-name',
+  '--tags',
+  '--always',
+  '--dirty',
+  '--long',
+  '--exact-match',
+  '--line-number',
+  '--count',
+  '--files-with-matches',
+  '--fixed-strings',
+  '--extended-regexp',
+  '--perl-regexp',
+  '--ignore-case',
+  '--no-index',
+  '--version',
+]);
+
+const READ_ONLY_GIT_VALUE_FLAG_PREFIXES = [
+  '--porcelain=',
+  '--untracked-files=',
+  '--ignored=',
+  '--format=',
+  '--pretty=',
+  '--max-count=',
+  '--since=',
+  '--until=',
+  '--author=',
+  '--grep=',
+  '--color=',
+  '--word-diff=',
+  '--unified=',
+  '--abbrev=',
+  '--diff-filter=',
+];
+
+function isReadOnlyGitTokens(tokens: readonly string[]): boolean {
+  let i = 1;
+  while (i < tokens.length) {
+    const tok = tokens[i] as string;
+    if (tok === '--version' || tok === '--help' || tok === '-v' || tok === '-h') {
+      return true;
+    }
+    if (!tok.startsWith('-')) break;
+    if (READ_ONLY_GIT_GLOBAL_FLAGS.has(tok)) {
+      i += 1;
+      continue;
+    }
+    if (READ_ONLY_GIT_GLOBAL_WITH_VALUE.has(tok)) {
+      if (i + 1 >= tokens.length) return false;
+      i += 2;
+      continue;
+    }
+    if (tok.startsWith('--git-dir=') || tok.startsWith('--work-tree=')) {
+      i += 1;
+      continue;
+    }
+    return false;
+  }
+  const sub = tokens[i]?.toLowerCase();
+  if (!sub || !READ_ONLY_GIT.has(sub)) return false;
+  let afterDoubleDash = false;
+  for (let j = i + 1; j < tokens.length; j += 1) {
+    const tok = tokens[j] as string;
+    if (afterDoubleDash) continue;
+    if (tok === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (sub === 'reflog' && !tok.startsWith('-')) {
+      const lower = tok.toLowerCase();
+      if (lower === 'expire' || lower === 'delete') return false;
+      continue;
+    }
+    if (!tok.startsWith('-')) continue;
+    if (READ_ONLY_GIT_SUB_FLAGS.has(tok)) continue;
+    if (/^-(?:n|U)\d+$/.test(tok) || /^-\d+$/.test(tok)) continue;
+    if (READ_ONLY_GIT_VALUE_FLAG_PREFIXES.some((p) => tok.startsWith(p))) continue;
+    return false;
+  }
+  return true;
+}
+
 /**
  * Conservative classifier for a terminal command line: `false` only for commands known not to
- * write files (listing, reading, searching, read-only `git` subcommands, `find` without
- * `-delete` / `-exec`), with no output redirection, `tee`, or command chaining. Everything else
- * (builds, installs, scripts, unknown binaries) counts as mutating, so it fails closed.
+ * write files (listing, reading, searching, read-only `git` subcommands with allowlisted options,
+ * `find` without `-delete` / `-exec`), with no output redirection, `tee`, or command chaining.
+ * Everything else (builds, installs, scripts, unrecognized options, unknown binaries) counts as
+ * mutating, so it fails closed.
  */
 export function isMutatingCommand(commandLine: string): boolean {
   const line = commandLine.trim();
@@ -220,8 +395,7 @@ export function isMutatingCommand(commandLine: string): boolean {
     if (!bin) return true;
     if (bin === 'tee' || bin === 'sed' || bin === 'xargs') return true;
     if (bin === 'git') {
-      const sub = tokens.slice(1).find((t) => !t.startsWith('-'));
-      if (!sub || !READ_ONLY_GIT.has(sub.toLowerCase())) return true;
+      if (!isReadOnlyGitTokens(tokens)) return true;
       continue;
     }
     if (bin === 'find') {
@@ -274,6 +448,11 @@ export class CheckpointManager {
   private readonly maxUntrackedBytes: number;
   private readonly inFlight = new Map<string, Promise<CheckpointRecord | null>>();
   private readonly resolved = new Map<string, CheckpointRecord>();
+  /** Tracks completed tree/blob work for partial rewinds so retries skip already-restored paths. */
+  private readonly partialProgress = new Map<
+    string,
+    { treeRestored: boolean; readonly completedBlobs: Set<string> }
+  >();
 
   constructor(options: CheckpointManagerOptions) {
     this.store = options.store;
@@ -300,6 +479,11 @@ export class CheckpointManager {
   /** Checkpoints of `threadId`, oldest first. */
   listCheckpoints(threadId: string): Promise<CheckpointRecord[]> {
     return this.store.listCheckpoints({ threadId });
+  }
+
+  /** Blobs stored for `checkpointId` (used when merging shadow and legacy rewind coverage). */
+  listCheckpointBlobs(checkpointId: string): Promise<CheckpointBlobRecord[]> {
+    return this.store.listBlobs({ checkpointId });
   }
 
   /**
@@ -350,11 +534,31 @@ export class CheckpointManager {
     if (!rel || rel.startsWith('../') || rel === '..' || isAbsolute(rel)) return record;
     if (await this.store.hasBlob({ checkpointId: record.checkpointId, relPath: rel }))
       return record;
-    let blob: CheckpointBlobInput;
+    let st: ReturnType<typeof lstatSync> | null;
     try {
-      const st = lstatSync(input.filePath);
+      st = lstatSync(input.filePath);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        st = null;
+      } else {
+        this.log(`pre-edit stat failed (${code ?? 'error'})`);
+        return null;
+      }
+    }
+    let blob: CheckpointBlobInput;
+    if (st === null) {
+      blob = { relPath: rel, source: 'touched', existed: false, sha256: null, content: null };
+    } else {
       if (!st.isFile() || st.size > CHECKPOINT_TOUCHED_MAX_BYTES) return record;
-      const content = new Uint8Array(readFileSync(input.filePath));
+      let content: Uint8Array;
+      try {
+        content = new Uint8Array(readFileSync(input.filePath));
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        this.log(`pre-edit read failed (${code ?? 'error'})`);
+        return null;
+      }
       blob = {
         relPath: rel,
         source: 'touched',
@@ -362,8 +566,6 @@ export class CheckpointManager {
         sha256: sha256Hex(content),
         content,
       };
-    } catch {
-      blob = { relPath: rel, source: 'touched', existed: false, sha256: null, content: null };
     }
     await this.store.putBlobs({ checkpointId: record.checkpointId, blobs: [blob] });
     return record;
@@ -383,7 +585,8 @@ export class CheckpointManager {
 
   /**
    * Full-turn rewind: restores the filesystem to its state before `turnId`'s first mutation and
-   * marks that checkpoint and every later one rewound.
+   * marks that checkpoint and every later same-worktree checkpoint rewound once all paths succeed.
+   * Partial restores stay retryable without re-overwriting already completed paths.
    */
   async rewindToTurn(threadId: string, turnId: string): Promise<CheckpointRewindResult> {
     const target = await this.store.getCheckpoint({ threadId, turnId });
@@ -391,8 +594,15 @@ export class CheckpointManager {
     if (target.rewoundAt !== null) return refused('already_rewound');
     const all = await this.store.listCheckpoints({ threadId });
     const startIdx = all.findIndex((c) => c.checkpointId === target.checkpointId);
-    const downstream = all.slice(startIdx).filter((c) => c.rewoundAt === null);
+    const downstream = all
+      .slice(startIdx)
+      .filter((c) => c.rewoundAt === null && sameWorktreeRoot(c.worktreeRoot, target.worktreeRoot));
     const touched = await this.earliestTouchedBlobs(downstream);
+
+    const progress = this.partialProgress.get(target.checkpointId) ?? {
+      treeRestored: false,
+      completedBlobs: new Set<string>(),
+    };
 
     const restored = new Set<string>();
     const removed = new Set<string>();
@@ -405,28 +615,57 @@ export class CheckpointManager {
         (b) => b.source === 'untracked',
       );
       const untrackedPaths = new Set(untracked.map((b) => b.relPath));
-      const changes = await this.restoreTree(ctx, target, untrackedPaths);
-      for (const p of changes.restored) restored.add(p);
-      for (const p of changes.removed) removed.add(p);
-      for (const blob of untracked) {
-        this.applyBlob(target.worktreeRoot, blob, restored, removed, skippedReasons);
-      }
       const ignoredCandidates = [...touched.values()].filter((b) => !untrackedPaths.has(b.relPath));
       const inTree = await this.pathsInTree(
         ctx,
         target.treeOid,
         ignoredCandidates.map((b) => b.relPath),
       );
+      if (inTree === null) return refused('git_failed');
+
+      if (!progress.treeRestored) {
+        const changes = await this.restoreTree(ctx, target, untrackedPaths);
+        if (!changes.ok) return refused(changes.reason);
+        progress.treeRestored = true;
+        for (const p of changes.restored) restored.add(p);
+        for (const p of changes.removed) removed.add(p);
+      }
+      for (const blob of untracked) {
+        if (progress.completedBlobs.has(blob.relPath)) continue;
+        if (this.applyBlob(target.worktreeRoot, blob, restored, removed, skippedReasons)) {
+          progress.completedBlobs.add(blob.relPath);
+        }
+      }
       for (const blob of ignoredCandidates) {
         if (inTree.has(blob.relPath)) continue;
-        this.applyBlob(target.worktreeRoot, blob, restored, removed, skippedReasons);
+        if (progress.completedBlobs.has(blob.relPath)) continue;
+        if (this.applyBlob(target.worktreeRoot, blob, restored, removed, skippedReasons)) {
+          progress.completedBlobs.add(blob.relPath);
+        }
       }
     } else {
       for (const blob of touched.values()) {
-        this.applyBlob(target.worktreeRoot, blob, restored, removed, skippedReasons);
+        if (progress.completedBlobs.has(blob.relPath)) continue;
+        if (this.applyBlob(target.worktreeRoot, blob, restored, removed, skippedReasons)) {
+          progress.completedBlobs.add(blob.relPath);
+        }
       }
     }
 
+    const skippedFiles = Object.keys(skippedReasons).sort();
+    if (skippedFiles.length > 0) {
+      this.partialProgress.set(target.checkpointId, progress);
+      return {
+        rewound: false,
+        restoredFiles: [...restored].sort(),
+        removedFiles: [...removed].sort(),
+        skippedFiles,
+        skippedReasons,
+        rewoundTurnIds: [],
+      };
+    }
+
+    this.partialProgress.delete(target.checkpointId);
     const rewoundTurnIds = downstream.map((c) => c.turnId);
     await this.store.markRewound({
       checkpointIds: downstream.map((c) => c.checkpointId),
@@ -437,7 +676,7 @@ export class CheckpointManager {
       rewound: true,
       restoredFiles: [...restored].sort(),
       removedFiles: [...removed].sort(),
-      skippedFiles: Object.keys(skippedReasons).sort(),
+      skippedFiles,
       skippedReasons,
       rewoundTurnIds,
     };
@@ -454,8 +693,9 @@ export class CheckpointManager {
   }
 
   /**
-   * AST-scoped rollback: replaces only the `symbolName` node in `filePath` (relative to the
-   * checkpoint root) with its pre-turn version, leaving sibling edits in place.
+   * AST-scoped rollback: replaces only the exact source span of `symbolName` in `filePath`
+   * (relative to the checkpoint root) with its pre-turn version, leaving sibling edits and
+   * surrounding line endings in place. Rejects if the file changed while reading/parsing.
    */
   async rewindSymbol(
     threadId: string,
@@ -494,19 +734,28 @@ export class CheckpointManager {
     }
     if (!oldNode) return { reverted: false, reason: 'symbol_not_in_checkpoint' };
     if (!newNode) return { reverted: false, reason: 'symbol_not_found' };
+    if (
+      oldNode.startIndex === undefined ||
+      oldNode.endIndex === undefined ||
+      newNode.startIndex === undefined ||
+      newNode.endIndex === undefined
+    ) {
+      return { reverted: false, reason: 'unsupported_span' };
+    }
 
-    const eol = detectEol(current);
-    const currentLines = current.split(/\r?\n/);
-    const oldLines = before.split(/\r?\n/).slice(oldNode.startLine - 1, oldNode.endLine);
-    const replaced = currentLines.slice(newNode.startLine - 1, newNode.endLine);
-    const unchanged =
-      replaced.length === oldLines.length && replaced.every((l, i) => l === oldLines[i]);
+    const oldSlice = before.slice(oldNode.startIndex, oldNode.endIndex);
+    const newSlice = current.slice(newNode.startIndex, newNode.endIndex);
+    const targetEol = detectLineEnding(newSlice) ?? detectLineEnding(current);
+    const replacement = targetEol ? applyLineEnding(oldSlice, targetEol) : oldSlice;
+    const unchanged = newSlice === replacement;
     if (!unchanged) {
-      const next = [
-        ...currentLines.slice(0, newNode.startLine - 1),
-        ...oldLines,
-        ...currentLines.slice(newNode.endLine),
-      ].join(eol);
+      // Revalidate immediately before write so concurrent editor saves are never clobbered.
+      if (!existsSync(absPath)) return { reverted: false, reason: 'file_missing' };
+      if (readFileSync(absPath, 'utf8') !== current) {
+        return { reverted: false, reason: 'file_changed' };
+      }
+      const next =
+        current.slice(0, newNode.startIndex) + replacement + current.slice(newNode.endIndex);
       writeFileAtomic(absPath, next);
     }
     await this.emit({
@@ -520,12 +769,13 @@ export class CheckpointManager {
       filePath: rel,
       symbolName,
     });
+    const replacedLineCount = replacement.split(/\r?\n/).length;
     return {
       reverted: true,
       filePath: rel,
       symbolName,
       startLine: newNode.startLine,
-      endLine: newNode.startLine + oldLines.length - 1,
+      endLine: newNode.startLine + replacedLineCount - 1,
       unchanged,
     };
   }
@@ -574,21 +824,40 @@ export class CheckpointManager {
 
     if (ctx && head) {
       const stash = await this.git(ctx.topRoute, ['stash', 'create']);
-      const shadow = (stash.exitCode === 0 ? firstOid(stash.stdout) : null) ?? head;
-      const ref = checkpointRefName(input.threadId, input.turnId);
-      const pinned =
-        isValidBranchName(ref) &&
-        (await this.git(ctx.topRoute, ['update-ref', ref, shadow])).exitCode === 0;
-      if (pinned) {
-        kind = 'git';
-        root = ctx.fsTop;
-        gitRef = ref;
-        treeOid = shadow;
-        const captured = await this.captureUntracked(ctx);
-        blobs = captured.blobs;
-        untrackedComplete = captured.complete;
+      let shadow: string | null = null;
+      if (stash.exitCode === 0) {
+        shadow = firstOid(stash.stdout) ?? head;
+      } else if (stash.stderr.trim() === '') {
+        // `git stash create` exits 1 with empty stderr when a tracked file is stat-dirty only
+        // (e.g. atomic replace with identical bytes). Confirm the tracked tree is truly clean.
+        const clean = await this.git(
+          ctx.topRoute,
+          ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'],
+          { env: READ_ENV },
+        );
+        if (clean.exitCode === 0 && clean.stdout.length === 0) {
+          shadow = head;
+        }
+      }
+      if (!shadow) {
+        // Non-zero exit with tracked/unmerged changes (e.g. merge conflicts): never pin HEAD.
+        this.log('git stash create failed; falling back to file blobs');
       } else {
-        this.log('update-ref failed; falling back to file blobs');
+        const ref = checkpointRefName(input.threadId, input.turnId);
+        const pinned =
+          isValidBranchName(ref) &&
+          (await this.git(ctx.topRoute, ['update-ref', ref, shadow])).exitCode === 0;
+        if (pinned) {
+          kind = 'git';
+          root = ctx.fsTop;
+          gitRef = ref;
+          treeOid = shadow;
+          const captured = await this.captureUntracked(ctx);
+          blobs = captured.blobs;
+          untrackedComplete = captured.complete;
+        } else {
+          this.log('update-ref failed; falling back to file blobs');
+        }
       }
     }
 
@@ -643,7 +912,7 @@ export class CheckpointManager {
         break;
       }
       try {
-        const abs = resolveContainedPath(ctx.fsTop, rel, { forWrite: false });
+        const abs = resolveExactContainedPath(ctx.fsTop, rel, { forWrite: false });
         const st = lstatSync(abs);
         if (!st.isFile()) {
           complete = false;
@@ -684,54 +953,64 @@ export class CheckpointManager {
     return out;
   }
 
-  /** Writes or deletes one blob's path, recording what happened. Never throws. */
+  /**
+   * Writes or deletes one blob's path, recording what happened. Returns `true` when the path was
+   * handled (restored, removed, or already in the target state) and `false` when skipped.
+   */
   private applyBlob(
     root: string,
     blob: CheckpointBlobRecord,
     restored: Set<string>,
     removed: Set<string>,
     skipped: Record<string, string>,
-  ): void {
+  ): boolean {
     try {
-      const abs = resolveContainedPath(root, blob.relPath, { forWrite: true });
+      const abs = resolveExactContainedPath(root, blob.relPath, { forWrite: true });
       if (!blob.existed) {
-        if (!existsSync(abs)) return;
+        if (!existsSync(abs)) return true;
         if (!lstatSync(abs).isFile()) {
           skipped[blob.relPath] = 'now_a_directory';
-          return;
+          return false;
         }
         rmSync(abs, { force: true });
         removed.add(blob.relPath);
-        return;
+        return true;
       }
       if (!blob.content || (blob.sha256 && sha256Hex(blob.content) !== blob.sha256)) {
         skipped[blob.relPath] = 'missing_blob';
-        return;
+        return false;
       }
       if (existsSync(abs)) {
         const st = lstatSync(abs);
-        if (st.isFile() && sameBytes(new Uint8Array(readFileSync(abs)), blob.content)) return;
+        if (st.isFile() && sameBytes(new Uint8Array(readFileSync(abs)), blob.content)) return true;
         if (!st.isFile()) {
           skipped[blob.relPath] = 'now_a_directory';
-          return;
+          return false;
         }
       }
       writeFileAtomic(abs, blob.content);
       restored.add(blob.relPath);
+      return true;
     } catch (err) {
       skipped[blob.relPath] = `restore_failed: ${err instanceof Error ? err.name : 'error'}`;
+      return false;
     }
   }
 
   /**
    * Moves tracked (and post-capture untracked) files back to `target.treeOid` through a temporary
-   * index, rewriting only paths that differ. The user's index is never read or written.
+   * index, rewriting only paths that differ. The user's index is never read or written. Refuses
+   * before checkout if `read-tree --reset -u` would overwrite or delete uncaptured untracked or
+   * ignored files/directories.
    */
   private async restoreTree(
     ctx: GitContext,
     target: CheckpointRecord,
     captureUntracked: ReadonlySet<string>,
-  ): Promise<{ readonly restored: string[]; readonly removed: string[] }> {
+  ): Promise<
+    | { readonly ok: true; readonly restored: string[]; readonly removed: string[] }
+    | { readonly ok: false; readonly reason: string }
+  > {
     const tree = target.treeOid as string;
     const tmpIndex = joinGitPath(ctx, `usagii-rewind-${randomUUID()}.index`);
     const env = { GIT_INDEX_FILE: tmpIndex };
@@ -765,34 +1044,135 @@ export class CheckpointManager {
       );
       const restored: string[] = [];
       const removed: string[] = [];
+      const restoredStatuses = new Map<string, string>();
       const parts = diff.stdout.split('\0').filter((p) => p.length > 0);
       for (let i = 0; i + 1 < parts.length; i += 2) {
         const status = parts[i] ?? '';
         const path = parts[i + 1] ?? '';
         // Index (current) vs tree (checkpoint): `A` exists only now → removed by the rewind.
         if (status.startsWith('A')) removed.push(path);
-        else restored.push(path);
+        else {
+          restored.push(path);
+          restoredStatuses.set(path, status);
+        }
       }
+
+      const conflict = await this.detectUntrackedCheckoutConflict(
+        ctx,
+        target,
+        restored,
+        restoredStatuses,
+        captureUntracked,
+        env,
+      );
+      if (conflict) return { ok: false, reason: conflict };
+
       await this.mustGit(ctx.topRoute, ['read-tree', '--reset', '-u', tree], env);
-      return { restored, removed };
+      return { ok: true, restored, removed };
     } finally {
       rmSync(fsGitPath(ctx, tmpIndex), { force: true });
       rmSync(`${fsGitPath(ctx, tmpIndex)}.lock`, { force: true });
     }
   }
 
+  /**
+   * Checks whether `git read-tree --reset -u` would overwrite or delete uncaptured untracked or
+   * ignored files/directories for any path in `restored` (or its ancestor segments).
+   */
+  private async detectUntrackedCheckoutConflict(
+    ctx: GitContext,
+    target: CheckpointRecord,
+    restored: readonly string[],
+    restoredStatuses: ReadonlyMap<string, string>,
+    captureUntracked: ReadonlySet<string>,
+    tmpIndexEnv: Readonly<Record<string, string>>,
+  ): Promise<string | null> {
+    if (restored.length === 0) return null;
+    const checkedAncestors = new Set<string>();
+    const isIndexed = async (relPath: string): Promise<boolean> => {
+      const res = await this.git(ctx.topRoute, ['ls-files', '--error-unmatch', '--', relPath], {
+        env: tmpIndexEnv,
+      });
+      return res.exitCode === 0;
+    };
+
+    for (const rel of restored) {
+      // 1. Ancestor file colliding with a checkpoint directory path (`a/b` vs existing file `a`).
+      const segments = rel.split('/');
+      for (let i = 1; i < segments.length; i += 1) {
+        const ancestor = segments.slice(0, i).join('/');
+        if (checkedAncestors.has(ancestor)) continue;
+        checkedAncestors.add(ancestor);
+        let ancAbs: string;
+        try {
+          ancAbs = resolveExactContainedPath(ctx.fsTop, ancestor, { forWrite: false });
+        } catch {
+          continue;
+        }
+        let ancStat: ReturnType<typeof lstatSync> | null = null;
+        try {
+          ancStat = lstatSync(ancAbs);
+        } catch {
+          ancStat = null;
+        }
+        if (ancStat && !ancStat.isDirectory()) {
+          if (!(await isIndexed(ancestor)) && !captureUntracked.has(ancestor)) {
+            return 'untracked_conflict';
+          }
+        }
+      }
+
+      // 2. Existing path colliding with a checkpoint file (`collision` file vs `collision/` dir,
+      //    or uncaptured untracked/ignored file where checkpoint has a tracked file).
+      let abs: string;
+      try {
+        abs = resolveExactContainedPath(ctx.fsTop, rel, { forWrite: false });
+      } catch {
+        continue;
+      }
+      let st: ReturnType<typeof lstatSync> | null = null;
+      try {
+        st = lstatSync(abs);
+      } catch {
+        st = null;
+      }
+      if (!st) continue;
+
+      if (st.isDirectory()) {
+        if (!target.untrackedComplete) return 'untracked_conflict';
+        const ignoredUnderDir = await this.git(
+          ctx.topRoute,
+          ['ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', rel],
+          { env: READ_ENV },
+        );
+        if (ignoredUnderDir.exitCode !== 0 || ignoredUnderDir.stdout.length > 0) {
+          return 'untracked_conflict';
+        }
+      } else {
+        const status = restoredStatuses.get(rel) ?? '';
+        // `D` in diff-index means `rel` is NOT in the temporary index (untracked when
+        // `!untrackedComplete`, or ignored, or removed because it was in `captureUntracked`).
+        if (status.startsWith('D') && !captureUntracked.has(rel)) {
+          return 'untracked_conflict';
+        }
+      }
+    }
+    return null;
+  }
+
   private async pathsInTree(
     ctx: GitContext,
     tree: string,
     paths: readonly string[],
-  ): Promise<Set<string>> {
+  ): Promise<Set<string> | null> {
     if (paths.length === 0) return new Set();
     const res = await this.git(
       ctx.topRoute,
       ['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree, '--', ...paths],
       { env: READ_ENV },
     );
-    return new Set(res.exitCode === 0 ? res.stdout.split('\0').filter(Boolean) : []);
+    if (res.exitCode !== 0) return null;
+    return new Set(res.stdout.split('\0').filter(Boolean));
   }
 
   /** File content before the turn, or `null` when the file did not exist then. */
@@ -864,6 +1244,71 @@ function cacheKey(threadId: string, turnId: string): string {
   return `${threadId}\u0000${turnId}`;
 }
 
+function sameWorktreeRoot(a: string, b: string): boolean {
+  const norm = (p: string): string => {
+    const slash = p.replaceAll('\\', '/').replace(/\/+$/, '');
+    return /^[A-Za-z]:/.test(slash) ? slash.toLowerCase() : slash;
+  };
+  return norm(a) === norm(b);
+}
+
+/**
+ * Exact-path containment check for Git-reported relative paths: unlike `resolveContainedPath`,
+ * never trims trailing whitespace so POSIX/WSL filenames like `notes.txt ` are preserved verbatim.
+ * Rejects control characters, NTFS ADS, traversal, symlink escapes, and paths that native Windows
+ * NTFS cannot represent faithfully (trailing space or dot in a segment).
+ */
+function resolveExactContainedPath(
+  worktreeRoot: string,
+  relPath: string,
+  options: { readonly forWrite: boolean },
+): string {
+  if (!relPath || relPath.includes('\0')) {
+    throw new Error('invalid_path');
+  }
+  if (relPath.startsWith('/') || relPath.startsWith('\\') || /^[A-Za-z]:/.test(relPath)) {
+    throw new Error('invalid_path');
+  }
+  const segments = relPath.split(/[\\/]/);
+  if (segments.some((s) => s === '' || s === '.' || s === '..' || s.includes(':'))) {
+    throw new Error('invalid_path');
+  }
+  const rootClass = classifyPath(worktreeRoot);
+  if (rootClass.kind === 'unc') throw new Error('invalid_path');
+  if (rootClass.kind === 'windows' && segments.some((s) => /[. ]$/.test(s))) {
+    // Native Windows NTFS strips trailing spaces/dots; refuse rather than aliasing another file.
+    throw new Error('unrepresentable_path');
+  }
+  const isWinStyle = rootClass.kind === 'windows' || rootClass.kind === 'wsl';
+  const rootReal = realpathSync(worktreeRoot);
+  const lexicalTarget = resolve(rootReal, ...segments);
+  const isInside = (candidate: string): boolean => {
+    const rel = isWinStyle ? win32.relative(rootReal, candidate) : relative(rootReal, candidate);
+    if (rel === '') return true;
+    if (isWinStyle ? win32.isAbsolute(rel) : isAbsolute(rel)) return false;
+    return rel !== '..' && !rel.startsWith('..\\') && !rel.startsWith('../');
+  };
+  if (!isInside(lexicalTarget)) throw new Error('invalid_path');
+
+  let targetReal: string;
+  if (options.forWrite) {
+    const missing: string[] = [];
+    let cursor = lexicalTarget;
+    while (!existsSync(cursor)) {
+      const parent = dirname(cursor);
+      if (parent === cursor) throw new Error('invalid_path');
+      missing.unshift(cursor.slice(parent.length).replace(/^[\\/]+/, ''));
+      cursor = parent;
+    }
+    const baseReal = realpathSync(cursor);
+    targetReal = missing.length === 0 ? baseReal : resolve(baseReal, ...missing);
+  } else {
+    targetReal = realpathSync(lexicalTarget);
+  }
+  if (!isInside(targetReal)) throw new Error('invalid_path');
+  return targetReal;
+}
+
 function refused(reason: string): CheckpointRewindResult {
   return {
     rewound: false,
@@ -877,19 +1322,30 @@ function refused(reason: string): CheckpointRewindResult {
 
 /** The single outermost match (nested same-name nodes collapse to their container). */
 function outermostUnique(matches: readonly SymbolRange[]): SymbolRange | null | 'ambiguous' {
-  const outer = matches.filter(
-    (m) =>
-      !matches.some(
-        (o) =>
-          o !== m &&
-          o.startLine <= m.startLine &&
-          o.endLine >= m.endLine &&
-          (o.startLine < m.startLine || o.endLine > m.endLine),
-      ),
-  );
-  const unique = outer.filter(
-    (m, i) => outer.findIndex((o) => o.startLine === m.startLine && o.endLine === m.endLine) === i,
-  );
+  const hasOffsets = (s: SymbolRange): boolean =>
+    s.startIndex !== undefined && s.endIndex !== undefined;
+  const contains = (outer: SymbolRange, inner: SymbolRange): boolean => {
+    if (hasOffsets(outer) && hasOffsets(inner)) {
+      const os = outer.startIndex as number;
+      const oe = outer.endIndex as number;
+      const is = inner.startIndex as number;
+      const ie = inner.endIndex as number;
+      return os <= is && oe >= ie && (os < is || oe > ie);
+    }
+    return (
+      outer.startLine <= inner.startLine &&
+      outer.endLine >= inner.endLine &&
+      (outer.startLine < inner.startLine || outer.endLine > inner.endLine)
+    );
+  };
+  const sameSpan = (a: SymbolRange, b: SymbolRange): boolean => {
+    if (hasOffsets(a) && hasOffsets(b)) {
+      return a.startIndex === b.startIndex && a.endIndex === b.endIndex;
+    }
+    return a.startLine === b.startLine && a.endLine === b.endLine;
+  };
+  const outer = matches.filter((m) => !matches.some((o) => o !== m && contains(o, m)));
+  const unique = outer.filter((m, i) => outer.findIndex((o) => sameSpan(o, m)) === i);
   if (unique.length > 1) return 'ambiguous';
   return unique[0] ?? null;
 }

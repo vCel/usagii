@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,7 +14,10 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agentEventSchema, CHECKPOINT_REF_PREFIX } from '@usagii/shared';
+import { HarnessRegistry } from '../src/acp/registry';
 import { WorktreeBroker } from '../src/acp/worktree-broker';
+import { DiskBlobStore } from '../src/blobs/disk-store';
+import type { TurnCheckpointStore } from '../src/checkpoints/turn-checkpoint-store';
 import {
   asAsyncCheckpointStore,
   type CheckpointStore,
@@ -21,16 +25,22 @@ import {
 } from '../src/db/checkpoint-store';
 import { runMigrations } from '../src/db/migrations';
 import { MIGRATIONS } from '../src/db/migrations/index';
+import type { SqliteWorkerClient } from '../src/db/worker-client';
 import {
   CheckpointManager,
   type CheckpointManagerEvent,
   checkpointRefName,
   isMutatingCommand,
 } from '../src/git/checkpoint-manager';
-import { applyLineEnding, preferredLineEnding } from '../src/git/line-endings';
+import {
+  applyLineEnding,
+  preferredLineEnding,
+  resolveEditorconfigEol,
+} from '../src/git/line-endings';
 import type { GitExecFn } from '../src/git/service';
 import type { GitRoute } from '../src/git/which-git';
 import { WorktreeManager } from '../src/git/worktree-manager';
+import { DurableChatService } from '../src/turns/durable-chat';
 
 const dirs: string[] = [];
 
@@ -419,81 +429,103 @@ const uncToLinux = (p: string): string =>
   p.replace(/^\\\\wsl\.localhost\\Test/, '').replaceAll('\\', '/');
 
 describe('WorktreeManager lifecycle (real git over the WSL route)', () => {
-  test('creates a branch worktree and a detached worktree, polls status safely, then removes both', async () => {
-    const repo = makeRepo();
+  test.skipIf(process.platform === 'win32')(
+    'creates a branch worktree and a detached worktree, polls status safely, then removes both',
+    async () => {
+      const repo = makeRepo();
+      const manager = new WorktreeManager({
+        execGit: wslShimExec,
+        resolveRoute: wslRoute,
+        pathExists: (p) => existsSync(uncToLinux(p)),
+      });
+
+      const branched = await manager.createWorktree({ repoPath: repo, slug: 'feature' });
+      expect(branched.worktreePath).toBe(`${repo}-feature`);
+      dirs.push(branched.worktreePath);
+      expect(branched.branch).toBe('usagii/feature');
+      expect(branched.detached).toBe(false);
+      expect(branched.headOid).toBe(git(repo, 'rev-parse', 'HEAD').trim());
+
+      const detached = await manager.createWorktree({
+        repoPath: repo,
+        slug: 'scratch',
+        detach: true,
+      });
+      dirs.push(detached.worktreePath);
+      expect(detached.detached).toBe(true);
+      expect(git(detached.worktreePath, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('HEAD');
+
+      writeFileSync(join(branched.worktreePath, 'a.txt'), 'edited\n');
+      writeFileSync(join(branched.worktreePath, 'new.txt'), 'new\n');
+      const fetchHead = join(repo, '.git', 'FETCH_HEAD');
+      writeFileSync(fetchHead, 'deadbeef\t\tbranch main of origin\n');
+      const wtGitDir = git(branched.worktreePath, 'rev-parse', '--absolute-git-dir').trim();
+      const indexBefore = readFileSync(join(wtGitDir, 'index'));
+
+      const [a, b] = await Promise.all([
+        manager.pollStatusSafe({ worktreePath: branched.worktreePath }),
+        manager.pollStatusSafe({ worktreePath: branched.worktreePath }),
+      ]);
+      expect(a).toBe(b);
+      expect(a).toMatchObject({
+        skipped: false,
+        branch: 'usagii/feature',
+        changedCount: 1,
+        untrackedCount: 1,
+        dirty: true,
+      });
+      // Status never fetched (FETCH_HEAD intact) and never refreshed the worktree index.
+      expect(readFileSync(fetchHead, 'utf8')).toBe('deadbeef\t\tbranch main of origin\n');
+      expect(readFileSync(join(wtGitDir, 'index'))).toEqual(indexBefore);
+
+      // A held index lock skips the poll instead of contending with the other git process.
+      const lock = join(wtGitDir, 'index.lock');
+      writeFileSync(lock, '');
+      expect(await manager.pollStatusSafe({ worktreePath: branched.worktreePath })).toEqual({
+        skipped: true,
+        reason: 'index_locked',
+      });
+      rmSync(lock);
+
+      await expect(
+        manager.removeWorktree({ repoPath: repo, worktreePath: repo }),
+      ).rejects.toMatchObject({
+        code: 'invalid_worktree',
+      });
+      await expect(
+        manager.removeWorktree({ repoPath: repo, worktreePath: branched.worktreePath }),
+      ).rejects.toMatchObject({ code: 'git_failed' });
+      await manager.removeWorktree({
+        repoPath: repo,
+        worktreePath: branched.worktreePath,
+        force: true,
+        deleteBranch: 'usagii/feature',
+      });
+      await manager.removeWorktree({ repoPath: repo, worktreePath: detached.worktreePath });
+      expect(existsSync(branched.worktreePath)).toBe(false);
+      expect(existsSync(detached.worktreePath)).toBe(false);
+      expect(git(repo, 'branch', '--list', 'usagii/*')).toBe('');
+      expect(git(repo, 'worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
+    },
+  );
+
+  test('rejects a WSL UNC worktreePath from a different distro before calling git', async () => {
+    const calls: string[][] = [];
     const manager = new WorktreeManager({
-      execGit: wslShimExec,
-      resolveRoute: wslRoute,
-      pathExists: (p) => existsSync(uncToLinux(p)),
-    });
-
-    const branched = await manager.createWorktree({ repoPath: repo, slug: 'feature' });
-    expect(branched.worktreePath).toBe(`${repo}-feature`);
-    dirs.push(branched.worktreePath);
-    expect(branched.branch).toBe('usagii/feature');
-    expect(branched.detached).toBe(false);
-    expect(branched.headOid).toBe(git(repo, 'rev-parse', 'HEAD').trim());
-
-    const detached = await manager.createWorktree({
-      repoPath: repo,
-      slug: 'scratch',
-      detach: true,
-    });
-    dirs.push(detached.worktreePath);
-    expect(detached.detached).toBe(true);
-    expect(git(detached.worktreePath, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('HEAD');
-
-    writeFileSync(join(branched.worktreePath, 'a.txt'), 'edited\n');
-    writeFileSync(join(branched.worktreePath, 'new.txt'), 'new\n');
-    const fetchHead = join(repo, '.git', 'FETCH_HEAD');
-    writeFileSync(fetchHead, 'deadbeef\t\tbranch main of origin\n');
-    const wtGitDir = git(branched.worktreePath, 'rev-parse', '--absolute-git-dir').trim();
-    const indexBefore = readFileSync(join(wtGitDir, 'index'));
-
-    const [a, b] = await Promise.all([
-      manager.pollStatusSafe({ worktreePath: branched.worktreePath }),
-      manager.pollStatusSafe({ worktreePath: branched.worktreePath }),
-    ]);
-    expect(a).toBe(b);
-    expect(a).toMatchObject({
-      skipped: false,
-      branch: 'usagii/feature',
-      changedCount: 1,
-      untrackedCount: 1,
-      dirty: true,
-    });
-    // Status never fetched (FETCH_HEAD intact) and never refreshed the worktree index.
-    expect(readFileSync(fetchHead, 'utf8')).toBe('deadbeef\t\tbranch main of origin\n');
-    expect(readFileSync(join(wtGitDir, 'index'))).toEqual(indexBefore);
-
-    // A held index lock skips the poll instead of contending with the other git process.
-    const lock = join(wtGitDir, 'index.lock');
-    writeFileSync(lock, '');
-    expect(await manager.pollStatusSafe({ worktreePath: branched.worktreePath })).toEqual({
-      skipped: true,
-      reason: 'index_locked',
-    });
-    rmSync(lock);
-
-    await expect(
-      manager.removeWorktree({ repoPath: repo, worktreePath: repo }),
-    ).rejects.toMatchObject({
-      code: 'invalid_worktree',
+      execGit: async (argv) => {
+        calls.push([...argv]);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      resolveRoute: () => ({ env: 'wsl', distro: 'Ubuntu', command: ['git', '-C', '/repo'] }),
     });
     await expect(
-      manager.removeWorktree({ repoPath: repo, worktreePath: branched.worktreePath }),
-    ).rejects.toMatchObject({ code: 'git_failed' });
-    await manager.removeWorktree({
-      repoPath: repo,
-      worktreePath: branched.worktreePath,
-      force: true,
-      deleteBranch: 'usagii/feature',
-    });
-    await manager.removeWorktree({ repoPath: repo, worktreePath: detached.worktreePath });
-    expect(existsSync(branched.worktreePath)).toBe(false);
-    expect(existsSync(detached.worktreePath)).toBe(false);
-    expect(git(repo, 'branch', '--list', 'usagii/*')).toBe('');
-    expect(git(repo, 'worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
+      manager.removeWorktree({
+        repoPath: '\\\\wsl.localhost\\Ubuntu\\repo',
+        worktreePath: '\\\\wsl.localhost\\Debian\\repo-feat',
+        force: true,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_worktree' });
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -528,6 +560,18 @@ describe('line ending preservation on brokered writes', () => {
     ).toBe('lf');
   });
 
+  test('.editorconfig glob matching runs in bounded time on pathological wildcard patterns', () => {
+    const root = tempDir('usagii-redos-');
+    const evil = `${'*a'.repeat(16)}b`;
+    writeFileSync(join(root, '.editorconfig'), `root = true\n\n[${evil}]\nend_of_line = crlf\n`);
+    const fs = { existsSync, readFileSync: (p: string) => readFileSync(p, 'utf8') };
+    const start = performance.now();
+    const eol = resolveEditorconfigEol(root, join(root, `${'a'.repeat(32)}.txt`), fs);
+    const elapsedMs = performance.now() - start;
+    expect(eol).toBeNull();
+    expect(elapsedMs).toBeLessThan(100);
+  });
+
   test('a mutating terminal command reaches onBeforeTerminal after approval and before it spawns', async () => {
     const root = tempDir('usagii-term-');
     const order: string[] = [];
@@ -548,5 +592,568 @@ describe('line ending preservation on brokered writes', () => {
     // On a Linux host the spawn spec refuses a POSIX root (Windows/WSL only) after the hook ran.
     await broker.terminalCreate({ command: 'git', args: ['--version'] }).catch(() => undefined);
     expect(order.slice(0, 2)).toEqual(['approved', 'hook:git --version']);
+  });
+
+  test('terminalCreate does not spawn if disposeAll or abort signal fires during onBeforeTerminal', async () => {
+    const root = tempDir('usagii-term-stop-');
+    let spawned = false;
+    let releaseHook: (() => void) | undefined;
+    const broker = new WorktreeBroker({
+      worktreeRoot: root,
+      authorizeMutation: async () => true,
+      onBeforeTerminal: () =>
+        new Promise<void>((res) => {
+          releaseHook = res;
+        }),
+      spawnImpl: (() => {
+        spawned = true;
+        throw new Error('should not spawn');
+      }) as never,
+    });
+
+    const ac = new AbortController();
+    const pending = broker.terminalCreate(
+      { command: 'git', args: ['status'] },
+      { signal: ac.signal },
+    );
+    // Wait until onBeforeTerminal is awaiting, then dispose + abort.
+    await new Promise((r) => setTimeout(r, 10));
+    await broker.disposeAll();
+    ac.abort();
+    releaseHook?.();
+    await expect(pending).rejects.toMatchObject({ code: 'terminal_failed' });
+    expect(spawned).toBe(false);
+  });
+});
+
+describe('PR #6 review hardening regressions', () => {
+  test('isMutatingCommand rejects mutating git options like --output and reflog expire', () => {
+    expect(isMutatingCommand('git diff --output=changes.patch')).toBe(true);
+    expect(isMutatingCommand('git diff --output changes.patch')).toBe(true);
+    expect(isMutatingCommand('git diff --ext-diff')).toBe(true);
+    expect(isMutatingCommand('git reflog expire --all')).toBe(true);
+    expect(isMutatingCommand('git -c core.fsmonitor=evil status')).toBe(true);
+    expect(isMutatingCommand('git status --porcelain')).toBe(false);
+    expect(isMutatingCommand('git diff --stat -- a.txt')).toBe(false);
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'capturePreEdit does not record absence when an existing file fails to read',
+    async () => {
+      const root = tempDir('usagii-unreadable-');
+      const file = join(root, 'secret.txt');
+      writeFileSync(file, 'original\n');
+      chmodSync(file, 0o200);
+      try {
+        const { manager, store } = setup();
+        const res = await manager.capturePreEdit({
+          threadId: THREAD,
+          turnId: TURN_1,
+          worktreeRoot: root,
+          filePath: file,
+        });
+        expect(res).toBeNull();
+        const cp = store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 });
+        expect(cp).not.toBeNull();
+        expect(store.listBlobs({ checkpointId: cp!.checkpointId })).toEqual([]);
+      } finally {
+        chmodSync(file, 0o600);
+      }
+    },
+  );
+
+  test('rewindToTurn does not replay blobs from another worktree or mark its checkpoints rewound', async () => {
+    const wtA = tempDir('usagii-wtA-');
+    const wtB = tempDir('usagii-wtB-');
+    writeFileSync(join(wtA, 'settings.json'), '{"a":1}\n');
+    writeFileSync(join(wtB, 'settings.json'), '{"b":2}\n');
+
+    const { manager, store } = setup();
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_1,
+      worktreeRoot: wtA,
+      filePath: join(wtA, 'settings.json'),
+    });
+    writeFileSync(join(wtA, 'settings.json'), '{"a":99}\n');
+
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_2,
+      worktreeRoot: wtB,
+      filePath: join(wtB, 'settings.json'),
+    });
+    writeFileSync(join(wtB, 'settings.json'), '{"b":99}\n');
+
+    const res = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(res.rewound).toBe(true);
+    expect(res.rewoundTurnIds).toEqual([TURN_1]);
+    expect(readFileSync(join(wtA, 'settings.json'), 'utf8')).toBe('{"a":1}\n');
+    expect(readFileSync(join(wtB, 'settings.json'), 'utf8')).toBe('{"b":99}\n');
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_2 })?.rewoundAt).toBeNull();
+  });
+
+  test('partial rewind stays retryable and retry does not overwrite already-restored files', async () => {
+    const root = tempDir('usagii-partial-');
+    const fileA = join(root, 'a.txt');
+    const fileB = join(root, 'b.txt');
+    writeFileSync(fileA, 'v1\n');
+
+    const { manager, store } = setup();
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_1,
+      worktreeRoot: root,
+      filePath: fileA,
+    });
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_1,
+      worktreeRoot: root,
+      filePath: fileB,
+    });
+    writeFileSync(fileA, 'v2\n');
+    // Replace turn-created `b.txt` with a directory so attempt 1 skips it.
+    mkdirSync(fileB);
+    writeFileSync(join(fileB, 'keep.txt'), 'keep\n');
+
+    const first = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(first.rewound).toBe(false);
+    expect(first.restoredFiles).toEqual(['a.txt']);
+    expect(first.skippedFiles).toEqual(['b.txt']);
+    expect(first.skippedReasons['b.txt']).toBe('now_a_directory');
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 })?.rewoundAt).toBeNull();
+
+    // User edits `a.txt` after partial restore and moves directory `b.txt` out of the way.
+    writeFileSync(fileA, 'user-edit-after-partial\n');
+    rmSync(fileB, { recursive: true, force: true });
+    writeFileSync(fileB, 'turn-created\n');
+
+    const retry = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(retry.rewound).toBe(true);
+    expect(retry.removedFiles).toEqual(['b.txt']);
+    expect(existsSync(fileB)).toBe(false);
+    // Already-restored `a.txt` was NOT overwritten on retry.
+    expect(readFileSync(fileA, 'utf8')).toBe('user-edit-after-partial\n');
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 })?.rewoundAt).not.toBeNull();
+  });
+
+  test('rewindSymbol splices exact span, keeps same-line siblings and mixed EOLs, and detects concurrent edits', async () => {
+    const repo = makeRepo();
+    const before = 'function f() { return 1; } const sibling = 1;\r\nconst tail = 2;\n';
+    writeFileSync(join(repo, 'mix.ts'), before);
+    git(repo, 'add', 'mix.ts');
+    git(repo, 'commit', '-qm', 'mix');
+
+    const { manager } = setup();
+    await manager.ensureCheckpoint({ threadId: THREAD, turnId: TURN_1, worktreeRoot: repo });
+
+    const after = 'function f() { return 999; } const sibling = 2;\r\nconst tail = 3;\n';
+    writeFileSync(join(repo, 'mix.ts'), after);
+
+    const res = await manager.rewindSymbol(THREAD, TURN_1, 'mix.ts', 'f');
+    expect(res).toMatchObject({ reverted: true, symbolName: 'f', startLine: 1, endLine: 1 });
+    expect(readFileSync(join(repo, 'mix.ts'), 'utf8')).toBe(
+      'function f() { return 1; } const sibling = 2;\r\nconst tail = 3;\n',
+    );
+
+    // Concurrent edit during rewindSymbol is rejected with `file_changed`.
+    writeFileSync(join(repo, 'mix.ts'), before);
+    const db = new Database(':memory:', { strict: true });
+    db.run('PRAGMA foreign_keys = ON');
+    runMigrations(db, MIGRATIONS);
+    const store = createCheckpointStore(db);
+    let mutatedDuringCatFile = false;
+    const racingManager = new CheckpointManager({
+      store: asAsyncCheckpointStore(store),
+      resolveRoute: nativeRoute,
+      execGit: async (argv, opts) => {
+        const out = await nativeExec(argv, opts);
+        if (!mutatedDuringCatFile && argv.includes('cat-file')) {
+          mutatedDuringCatFile = true;
+          writeFileSync(
+            join(repo, 'mix.ts'),
+            'function f() { return 999; } const sibling = 42;\r\nconst tail = 3;\n',
+          );
+        }
+        return out;
+      },
+      log: () => {},
+    });
+    await racingManager.ensureCheckpoint({ threadId: THREAD, turnId: TURN_1, worktreeRoot: repo });
+    writeFileSync(join(repo, 'mix.ts'), after);
+    const conflict = await racingManager.rewindSymbol(THREAD, TURN_1, 'mix.ts', 'f');
+    expect(conflict).toEqual({ reverted: false, reason: 'file_changed' });
+    expect(readFileSync(join(repo, 'mix.ts'), 'utf8')).toContain('const sibling = 42;');
+  });
+
+  test('captureOnce falls back to blobs instead of pinning HEAD when git stash create fails', async () => {
+    const repo = makeRepo();
+    writeFileSync(join(repo, 'a.txt'), '<<<<<<< conflict\n');
+    const db = new Database(':memory:', { strict: true });
+    db.run('PRAGMA foreign_keys = ON');
+    runMigrations(db, MIGRATIONS);
+    const store = createCheckpointStore(db);
+    const manager = new CheckpointManager({
+      store: asAsyncCheckpointStore(store),
+      resolveRoute: nativeRoute,
+      execGit: async (argv, opts) => {
+        if (argv.includes('stash') && argv.includes('create')) {
+          return { exitCode: 128, stdout: '', stderr: 'unmerged files' };
+        }
+        return nativeExec(argv, opts);
+      },
+      log: () => {},
+    });
+    const cp = await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_1,
+      worktreeRoot: repo,
+      filePath: join(repo, 'a.txt'),
+    });
+    expect(cp?.kind).toBe('blobs');
+    expect(cp?.treeOid).toBeNull();
+    writeFileSync(join(repo, 'a.txt'), 'agent edit\n');
+    const rew = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(rew.rewound).toBe(true);
+    expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('<<<<<<< conflict\n');
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'preserves trailing-space Git filenames through capture and restore',
+    async () => {
+      const repo = makeRepo();
+      writeFileSync(join(repo, 'notes.txt'), 'plain\n');
+      writeFileSync(join(repo, 'notes.txt '), 'trailing-space\n');
+
+      const { manager } = setup();
+      const cp = await manager.ensureCheckpoint({
+        threadId: THREAD,
+        turnId: TURN_1,
+        worktreeRoot: repo,
+      });
+      expect(cp?.untrackedComplete).toBe(true);
+
+      writeFileSync(join(repo, 'notes.txt'), 'plain-edited\n');
+      writeFileSync(join(repo, 'notes.txt '), 'trailing-edited\n');
+
+      const rew = await manager.rewindToTurn(THREAD, TURN_1);
+      expect(rew.rewound).toBe(true);
+      expect(readFileSync(join(repo, 'notes.txt'), 'utf8')).toBe('plain\n');
+      expect(readFileSync(join(repo, 'notes.txt '), 'utf8')).toBe('trailing-space\n');
+    },
+  );
+
+  test('refuses Git restore before checkout when tracked file collides with an uncaptured untracked directory', async () => {
+    const repo = makeRepo();
+    writeFileSync(join(repo, 'collision'), 'tracked-v1\n');
+    git(repo, 'add', 'collision');
+    git(repo, 'commit', '-qm', 'add collision file');
+    // Force incomplete untracked capture via maxUntrackedFiles: 0.
+    writeFileSync(join(repo, 'pre-untracked.txt'), 'hi\n');
+    const db = new Database(':memory:', { strict: true });
+    db.run('PRAGMA foreign_keys = ON');
+    runMigrations(db, MIGRATIONS);
+    const store = createCheckpointStore(db);
+    const manager = new CheckpointManager({
+      store: asAsyncCheckpointStore(store),
+      execGit: nativeExec,
+      resolveRoute: nativeRoute,
+      maxUntrackedFiles: 0,
+      log: () => {},
+    });
+
+    const cp = await manager.ensureCheckpoint({
+      threadId: THREAD,
+      turnId: TURN_1,
+      worktreeRoot: repo,
+    });
+    expect(cp?.untrackedComplete).toBe(false);
+
+    // Replace tracked file `collision` with an untracked directory containing user data.
+    rmSync(join(repo, 'collision'));
+    mkdirSync(join(repo, 'collision'));
+    writeFileSync(join(repo, 'collision', 'precious.txt'), 'do-not-delete\n');
+    writeFileSync(join(repo, 'a.txt'), 'edited-a\n');
+
+    const rew = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(rew.rewound).toBe(false);
+    expect(rew.skippedReasons._).toBe('untracked_conflict');
+    // Nothing was deleted or modified before refusal.
+    expect(readFileSync(join(repo, 'collision', 'precious.txt'), 'utf8')).toBe('do-not-delete\n');
+    expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('edited-a\n');
+  });
+
+  test('refuses rewind before writing when ls-tree fails', async () => {
+    const repo = makeRepo();
+    const db = new Database(':memory:', { strict: true });
+    db.run('PRAGMA foreign_keys = ON');
+    runMigrations(db, MIGRATIONS);
+    const store = createCheckpointStore(db);
+    let failLsTree = false;
+    const manager = new CheckpointManager({
+      store: asAsyncCheckpointStore(store),
+      resolveRoute: nativeRoute,
+      execGit: async (argv, opts) => {
+        if (failLsTree && argv.includes('ls-tree')) {
+          return { exitCode: 128, stdout: '', stderr: 'bad object' };
+        }
+        return nativeExec(argv, opts);
+      },
+      log: () => {},
+    });
+
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_1,
+      worktreeRoot: repo,
+      filePath: join(repo, 'a.txt'),
+    });
+    writeFileSync(join(repo, 'a.txt'), 'changed\n');
+    failLsTree = true;
+
+    const rew = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(rew.rewound).toBe(false);
+    expect(rew.skippedReasons._).toBe('git_failed');
+    expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('changed\n');
+  });
+
+  test('DurableChatService merges legacy snapshots when a shadow row exists and across pre-v30 + shadow turns (#12)', async () => {
+    const root = tempDir('usagii-merged-');
+    const fileA = join(root, 'a.txt');
+    const fileB = join(root, 'b.txt');
+    writeFileSync(fileA, 'a-v0\n');
+    writeFileSync(fileB, 'b-v0\n');
+
+    const stubWorker = {
+      acpOp: async () => null,
+      threadOp: async () => null,
+      contextOp: async () => null,
+    } as unknown as SqliteWorkerClient;
+
+    const chat = new DurableChatService({
+      worker: stubWorker,
+      blobStore: new DiskBlobStore(join(root, '.blobs')),
+      principalId: 'p',
+      profileId: 'prof',
+      defaultWorktreeRoot: root,
+    });
+    const priv = chat as unknown as {
+      checkpointManager: CheckpointManager;
+      checkpointStore: TurnCheckpointStore;
+    };
+
+    // Scenario A: shadow row exists for TURN_1 (0 blobs, simulating failed putBlobs),
+    // while legacy TurnCheckpointStore captured `a.txt`.
+    await priv.checkpointManager.ensureCheckpoint({
+      threadId: THREAD,
+      turnId: TURN_1,
+      worktreeRoot: root,
+    });
+    priv.checkpointStore.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_1,
+      worktreeRoot: root,
+      filePath: fileA,
+    });
+    writeFileSync(fileA, 'a-edited\n');
+
+    const rewA = await chat.rewindThreadFromTurn({ threadId: THREAD, turnId: TURN_1 });
+    expect(rewA.rewound).toBe(true);
+    expect(rewA.restoredFiles).toContain('a.txt');
+    expect(readFileSync(fileA, 'utf8')).toBe('a-v0\n');
+
+    // Scenario B: pre-v30 legacy TURN_1 followed by shadow-only TURN_2 on a fresh thread.
+    const thread2 = '22222222-2222-4222-8222-222222222222';
+    writeFileSync(fileA, 'a-v0\n');
+    writeFileSync(fileB, 'b-v0\n');
+    priv.checkpointStore.capturePreEdit({
+      threadId: thread2,
+      turnId: TURN_1,
+      worktreeRoot: root,
+      filePath: fileA,
+    });
+    writeFileSync(fileA, 'a-after-t1\n');
+    await priv.checkpointManager.capturePreEdit({
+      threadId: thread2,
+      turnId: TURN_2,
+      worktreeRoot: root,
+      filePath: fileA,
+    });
+    await priv.checkpointManager.capturePreEdit({
+      threadId: thread2,
+      turnId: TURN_2,
+      worktreeRoot: root,
+      filePath: fileB,
+    });
+    writeFileSync(fileA, 'a-after-t2\n');
+    writeFileSync(fileB, 'b-after-t2\n');
+
+    const rewB = await chat.rewindThreadFromTurn({ threadId: thread2, turnId: TURN_1 });
+    expect(rewB.rewound).toBe(true);
+    // Earliest pre-edit snapshot (TURN_1 legacy) wins for `a.txt`, and TURN_2 shadow restores `b.txt`.
+    expect(readFileSync(fileA, 'utf8')).toBe('a-v0\n');
+    expect(readFileSync(fileB, 'utf8')).toBe('b-v0\n');
+  });
+
+  test('DurableChatService captures native mutations only on onBeforeApprovedPermission, not interceptToolCall (#13)', async () => {
+    const root = tempDir('usagii-perm-');
+    const stubWorker = {
+      acpOp: async () => null,
+      threadOp: async () => null,
+      contextOp: async () => null,
+      turn: async () => ({ duplicate: false, seq: '1' }),
+    } as unknown as SqliteWorkerClient;
+    const registry = new HarnessRegistry();
+    registry.setCertification(
+      'gemini-cli',
+      {
+        state: 'available',
+        blocker: null,
+        verifiedVersion: '9.0.0',
+        capabilityTestDate: '2026-11-24',
+      },
+      'gemini',
+    );
+    let capturedHooks: {
+      interceptToolCall?: (call: {
+        callId: string;
+        name: string;
+        arguments: Record<string, unknown>;
+      }) => Promise<{ blocked: boolean }>;
+      onBeforeApprovedPermission?: (call: {
+        callId: string;
+        name: string;
+        title: string;
+        kind: string;
+        turnId: string;
+      }) => Promise<void> | void;
+    } = {};
+
+    const chat = new DurableChatService({
+      worker: stubWorker,
+      blobStore: new DiskBlobStore(join(root, '.blobs')),
+      principalId: 'p',
+      profileId: 'prof',
+      registry,
+      defaultWorktreeRoot: root,
+      acpAdapterFactory: (input) => {
+        capturedHooks = {
+          interceptToolCall: input.interceptToolCall,
+          onBeforeApprovedPermission: input.onBeforeApprovedPermission,
+        };
+        return {
+          probe: async () => ({
+            routeKind: 'officialBinary',
+            observableTurnEnd: true,
+            toolIntents: true,
+            enforceableReadOnly: false,
+            modelSelection: true,
+            systemPrefixControl: false,
+            images: false,
+            usage: false,
+            nativeApprovals: true,
+          }),
+          start: () =>
+            (async function* () {
+              yield { kind: 'done', reason: 'completed' } as const;
+            })(),
+          requestStop: async () => ({ stopped: true, reason: 'requested' as const }),
+          settle: async () => ({
+            outcome: 'completed' as const,
+            observedEffects: [],
+            usage: { inputTokens: 0, outputTokens: 0, provenance: 'unavailable' as const },
+          }),
+        };
+      },
+    });
+    const priv = chat as unknown as {
+      checkpointManager: CheckpointManager;
+      launchTurnExecution: (input: Record<string, unknown>) => void;
+    };
+    const launch = registry.resolveLaunchable('gemini-cli');
+    priv.launchTurnExecution({
+      threadId: THREAD,
+      turnId: TURN_1,
+      prompt: 'hi',
+      presetId: 'builder',
+      route: 'acp',
+      harnessId: 'gemini-cli',
+      launch,
+      committedSeq: null,
+      pendingHandoff: null,
+      contextCheckpoint: null,
+    });
+
+    // Pre-approval interceptToolCall must NOT create a checkpoint.
+    await capturedHooks.interceptToolCall?.({
+      callId: 'c1',
+      name: 'edit:foo',
+      arguments: { kind: 'edit', title: 'Edit foo' },
+    });
+    expect(await priv.checkpointManager.getCheckpoint(THREAD, TURN_1)).toBeNull();
+
+    // Post-approval onBeforeApprovedPermission creates the checkpoint.
+    await capturedHooks.onBeforeApprovedPermission?.({
+      callId: 'c1',
+      name: 'edit:foo',
+      title: 'Edit foo',
+      kind: 'edit',
+      turnId: TURN_1,
+    });
+    expect(await priv.checkpointManager.getCheckpoint(THREAD, TURN_1)).not.toBeNull();
+  });
+
+  test('DurableChatService reserves shared defaultWorktreeRoot across threads during rewind (#17)', async () => {
+    const root = tempDir('usagii-shared-root-');
+    writeFileSync(join(root, 'a.txt'), 'v1\n');
+    const threadA = THREAD;
+    const threadB = '33333333-3333-4333-8333-333333333333';
+    const stubWorker = {
+      acpOp: async () => null,
+      threadOp: async () => null,
+      contextOp: async () => null,
+    } as unknown as SqliteWorkerClient;
+    const chat = new DurableChatService({
+      worker: stubWorker,
+      blobStore: new DiskBlobStore(join(root, '.blobs')),
+      principalId: 'p',
+      profileId: 'prof',
+      defaultWorktreeRoot: root,
+    });
+    const priv = chat as unknown as {
+      checkpointManager: CheckpointManager;
+      activeTurns: Map<string, { worktreeRootKey?: string }>;
+      rewindingRoots: Set<string>;
+    };
+    await priv.checkpointManager.capturePreEdit({
+      threadId: threadA,
+      turnId: TURN_1,
+      worktreeRoot: root,
+      filePath: join(root, 'a.txt'),
+    });
+    writeFileSync(join(root, 'a.txt'), 'v2\n');
+
+    // Thread B has an active turn on the same defaultWorktreeRoot -> thread A rewind must refuse.
+    const rootKey = root.replaceAll('\\', '/').replace(/\/+$/, '');
+    priv.activeTurns.set(threadB, { worktreeRootKey: rootKey });
+    await expect(
+      chat.rewindThreadFromTurn({ threadId: threadA, turnId: TURN_1 }),
+    ).rejects.toMatchObject({ code: 'thread_busy' });
+    await expect(
+      chat.rewindThreadSymbol({
+        threadId: threadA,
+        turnId: TURN_1,
+        filePath: 'a.txt',
+        symbolName: 'f',
+      }),
+    ).rejects.toMatchObject({ code: 'thread_busy' });
+    priv.activeTurns.delete(threadB);
+
+    // Once thread B finishes, thread A's rewind succeeds and releases the root reservation.
+    const rew = await chat.rewindThreadFromTurn({ threadId: threadA, turnId: TURN_1 });
+    expect(rew.rewound).toBe(true);
+    expect(priv.rewindingRoots.size).toBe(0);
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('v1\n');
   });
 });

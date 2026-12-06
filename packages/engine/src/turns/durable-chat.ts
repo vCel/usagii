@@ -72,7 +72,11 @@ import { createFakeAdapter } from '../adapters/fake/adapter';
 import { OPENROUTER_MODEL, type OpenRouterFetchResponse } from '../adapters/openrouter/adapter';
 import type { DiskBlobStore } from '../blobs/disk-store';
 import { createWorkerCacheBackend, LocalCache } from '../cache/local-cache';
-import { type RewindTurnResult, TurnCheckpointStore } from '../checkpoints/turn-checkpoint-store';
+import {
+  type PreEditFileSnapshot,
+  type RewindTurnResult,
+  TurnCheckpointStore,
+} from '../checkpoints/turn-checkpoint-store';
 import { AstWorkingSetLedger } from '../context/ast-ledger';
 import { BackgroundCompactor, type CompactionOutcome } from '../context/background-compactor';
 import {
@@ -393,6 +397,7 @@ export interface DurableChatOptions {
     readonly onFileTouch?: (filePath: string) => void;
     readonly onBeforeWrite?: AcpAdapterOptions['onBeforeWrite'];
     readonly onBeforeTerminal?: AcpAdapterOptions['onBeforeTerminal'];
+    readonly onBeforeApprovedPermission?: AcpAdapterOptions['onBeforeApprovedPermission'];
     readonly interceptToolCall?: AcpAdapterOptions['interceptToolCall'];
     readonly onElicitation?: AcpAdapterOptions['onElicitation'];
     readonly mcpServers?: readonly AcpMcpServerEntry[];
@@ -625,6 +630,8 @@ interface ActiveTurnState {
   readonly presetId: PresetId;
   readonly route: Route;
   readonly harnessId: string | null;
+  /** Normalized worktree root for this turn, used to prevent cross-thread rewind overlap. */
+  readonly worktreeRootKey?: string;
   readonly adapter: AdapterContract;
   readonly approvals?: ApprovalPolicyEngine;
   readonly chunks: Uint8Array[];
@@ -960,6 +967,10 @@ export class DurableChatService implements ContextChatDelegate {
   ) => Promise<OpenRouterFetchResponse>;
   private readonly displayController: DisplayController;
   private readonly activeTurns = new Map<string, ActiveTurnState>();
+  /** Normalized worktree roots currently reserved by an in-progress rewind (turn or symbol). */
+  private readonly rewindingRoots = new Set<string>();
+  /** Threads currently executing a rewind (blocks concurrent rewinds or turns on that thread). */
+  private readonly rewindingThreads = new Set<string>();
   private readonly turnQueue = new TurnQueue({
     // Durable mirror of 'queue' follow-ups (migration v22). Fire-and-forget: a failed write never
     // blocks buffering, and the worker may not exist yet in unit fakes.
@@ -1523,6 +1534,21 @@ export class DurableChatService implements ContextChatDelegate {
     return isFileWriteTool(call.name);
   }
 
+  /** Normalized key for comparing worktree roots across threads and rewind reservations. */
+  private static normalizeWorktreeKey(root: string): string {
+    const slash = root.replaceAll('\\', '/').replace(/\/+$/, '');
+    return /^[A-Za-z]:/.test(slash) ? slash.toLowerCase() : slash;
+  }
+
+  /** True when any active turn or in-progress rewind holds `rootKey`. */
+  private isWorktreeBusy(rootKey: string): boolean {
+    if (this.rewindingRoots.has(rootKey)) return true;
+    for (const active of this.activeTurns.values()) {
+      if (active.worktreeRootKey === rootKey) return true;
+    }
+    return false;
+  }
+
   /** AST-scoped rollback of one symbol to its state before `turnId` (Diff Walkthrough action). */
   async rewindThreadSymbol(input: {
     readonly threadId: string;
@@ -1531,16 +1557,33 @@ export class DurableChatService implements ContextChatDelegate {
     readonly symbolName: string;
     readonly kind?: string;
   }): Promise<SymbolRewindResult> {
-    if (this.isTurnActive(input.threadId)) {
+    if (this.isTurnActive(input.threadId) || this.rewindingThreads.has(input.threadId)) {
       throw new DurableChatError('thread_busy');
     }
-    return this.checkpointManager.rewindSymbol(
-      input.threadId,
-      input.turnId,
-      input.filePath,
-      input.symbolName,
-      input.kind ? { kind: input.kind } : {},
-    );
+    this.rewindingThreads.add(input.threadId);
+    let reservedRootKey: string | undefined;
+    try {
+      const shadow = await this.checkpointManager
+        .getCheckpoint(input.threadId, input.turnId)
+        .catch(() => null);
+      if (!shadow) return { reverted: false, reason: 'no_checkpoint' };
+      const rootKey = DurableChatService.normalizeWorktreeKey(shadow.worktreeRoot);
+      if (this.isTurnActive(input.threadId) || this.isWorktreeBusy(rootKey)) {
+        throw new DurableChatError('thread_busy');
+      }
+      this.rewindingRoots.add(rootKey);
+      reservedRootKey = rootKey;
+      return await this.checkpointManager.rewindSymbol(
+        input.threadId,
+        input.turnId,
+        input.filePath,
+        input.symbolName,
+        input.kind ? { kind: input.kind } : {},
+      );
+    } finally {
+      if (reservedRootKey) this.rewindingRoots.delete(reservedRootKey);
+      this.rewindingThreads.delete(input.threadId);
+    }
   }
 
   /** Rewinds pre-edit file snapshots for `(threadId, turnId)` without mutating Git history. */
@@ -1584,50 +1627,241 @@ export class DurableChatService implements ContextChatDelegate {
 
   /**
    * Production `/rewind` entry: resolves the thread's bound worktree (falling back to the
-   * configured default, never `process.cwd()`), refuses while a turn is running on the thread,
-   * and restores code checkpoints from `turnId` through the latest captured turn.
+   * configured default, never `process.cwd()`), reserves the resolved worktree root so no turn on
+   * any thread can overlap on a shared root, and restores code checkpoints from `turnId` through
+   * the latest captured turn across both the shadow and legacy stores.
    */
   async rewindThreadFromTurn(input: {
     readonly threadId: string;
     readonly turnId: string;
     readonly scope?: RewindScope;
   }): Promise<RewindTurnResult & { readonly scope: RewindScope; readonly turnsIncluded: number }> {
-    if (this.isTurnActive(input.threadId)) {
+    const scope: RewindScope = input.scope ?? 'code';
+    if (this.isTurnActive(input.threadId) || this.rewindingThreads.has(input.threadId)) {
       throw new DurableChatError('thread_busy');
     }
-    const binding = await this.worker
-      .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
-      .catch(() => null);
-    // A turn may have started during the worker round trip (send, idle-open resume, turn-end
-    // dispatch), so re-check before touching any file.
-    if (this.isTurnActive(input.threadId)) {
-      throw new DurableChatError('thread_busy');
-    }
-    const shadow = await this.checkpointManager
-      .getCheckpoint(input.threadId, input.turnId)
-      .catch(() => null);
-    if (shadow) {
-      if (this.isTurnActive(input.threadId)) {
+    this.rewindingThreads.add(input.threadId);
+    let reservedRootKey: string | undefined;
+    try {
+      const [binding, allShadow] = await Promise.all([
+        this.worker
+          .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
+          .catch(() => null),
+        this.checkpointManager.listCheckpoints(input.threadId).catch(() => []),
+      ]);
+      const targetShadow = allShadow.find((c) => c.turnId === input.turnId) ?? null;
+      const resolvedRoot =
+        targetShadow?.worktreeRoot ?? binding?.rootPath ?? this.defaultWorktreeRoot;
+      const rootKey = resolvedRoot
+        ? DurableChatService.normalizeWorktreeKey(resolvedRoot)
+        : undefined;
+      if (this.isTurnActive(input.threadId) || (rootKey && this.isWorktreeBusy(rootKey))) {
         throw new DurableChatError('thread_busy');
       }
-      const result = await this.checkpointManager.rewindToTurn(input.threadId, input.turnId);
-      return {
-        rewound: result.rewound,
-        restoredFiles: result.restoredFiles,
-        removedFiles: result.removedFiles,
-        skippedFiles: result.skippedFiles,
-        skippedReasons: result.skippedReasons,
-        scope: input.scope ?? 'code',
-        turnsIncluded: result.rewoundTurnIds.length,
-      };
+      if (rootKey) {
+        this.rewindingRoots.add(rootKey);
+        reservedRootKey = rootKey;
+      }
+
+      const legacyManifests = resolvedRoot
+        ? this.checkpointStore.listTurnCheckpoints(input.threadId, resolvedRoot)
+        : [];
+      const targetLegacyIdx = legacyManifests.findIndex((m) => m.turnId === input.turnId);
+      const targetLegacy = targetLegacyIdx >= 0 ? (legacyManifests[targetLegacyIdx] ?? null) : null;
+
+      if (targetShadow) {
+        if (targetShadow.rewoundAt !== null) {
+          const refusedRes = await this.checkpointManager.rewindToTurn(
+            input.threadId,
+            input.turnId,
+          );
+          return {
+            rewound: refusedRes.rewound,
+            restoredFiles: refusedRes.restoredFiles,
+            removedFiles: refusedRes.removedFiles,
+            skippedFiles: refusedRes.skippedFiles,
+            skippedReasons: refusedRes.skippedReasons,
+            scope,
+            turnsIncluded: refusedRes.rewoundTurnIds.length,
+          };
+        }
+        const shadowRootKey = DurableChatService.normalizeWorktreeKey(targetShadow.worktreeRoot);
+        const startIdx = allShadow.findIndex((c) => c.checkpointId === targetShadow.checkpointId);
+        const downstreamShadow = allShadow
+          .slice(startIdx)
+          .filter(
+            (c) =>
+              c.rewoundAt === null &&
+              DurableChatService.normalizeWorktreeKey(c.worktreeRoot) === shadowRootKey,
+          );
+        const shadowFirstBlobByPath = new Map<
+          string,
+          { readonly turnId: string; readonly createdAt: number }
+        >();
+        for (const cp of downstreamShadow) {
+          const blobs = await this.checkpointManager
+            .listCheckpointBlobs(cp.checkpointId)
+            .catch(() => []);
+          for (const blob of blobs) {
+            if (!shadowFirstBlobByPath.has(blob.relPath)) {
+              shadowFirstBlobByPath.set(blob.relPath, {
+                turnId: cp.turnId,
+                createdAt: cp.createdAt,
+              });
+            }
+          }
+        }
+
+        const shadowResult = await this.checkpointManager.rewindToTurn(
+          input.threadId,
+          input.turnId,
+        );
+
+        // Merge legacy fallback snapshots (e.g. when a shadow row was inserted before its
+        // first-touch blob write failed and `onBeforeWrite` saved the pre-edit bytes in legacy).
+        const downstreamTurnIds = new Set(downstreamShadow.map((c) => c.turnId));
+        const relevantLegacy = legacyManifests.filter(
+          (m) =>
+            m.turnId === input.turnId ||
+            downstreamTurnIds.has(m.turnId) ||
+            m.createdAt >= targetShadow.createdAt,
+        );
+        const legacyEarliest = new Map<
+          string,
+          {
+            readonly snap: PreEditFileSnapshot;
+            readonly turnId: string;
+            readonly createdAt: number;
+          }
+        >();
+        for (const manifest of relevantLegacy) {
+          for (const snap of Object.values(manifest.files)) {
+            if (!legacyEarliest.has(snap.relativePath)) {
+              legacyEarliest.set(snap.relativePath, {
+                snap,
+                turnId: manifest.turnId,
+                createdAt: manifest.createdAt,
+              });
+            }
+          }
+        }
+        const shadowTouched = new Set([
+          ...shadowResult.restoredFiles,
+          ...shadowResult.removedFiles,
+        ]);
+        const legacyToApply: PreEditFileSnapshot[] = [];
+        for (const [relPath, entry] of legacyEarliest) {
+          const shadowCov = shadowFirstBlobByPath.get(relPath);
+          if (targetShadow.kind === 'git') {
+            // For git checkpoints, only fill in paths not already handled by the git tree or shadow blobs.
+            if (!shadowCov && !shadowTouched.has(relPath)) {
+              legacyToApply.push(entry.snap);
+            }
+          } else {
+            // For blob checkpoints, earliest valid snapshot across both stores wins.
+            if (
+              !shadowCov ||
+              (entry.turnId === input.turnId && shadowCov.turnId !== input.turnId) ||
+              entry.createdAt < shadowCov.createdAt
+            ) {
+              legacyToApply.push(entry.snap);
+            }
+          }
+        }
+        if (legacyToApply.length === 0) {
+          return {
+            rewound: shadowResult.rewound,
+            restoredFiles: shadowResult.restoredFiles,
+            removedFiles: shadowResult.removedFiles,
+            skippedFiles: shadowResult.skippedFiles,
+            skippedReasons: shadowResult.skippedReasons,
+            scope,
+            turnsIncluded: shadowResult.rewoundTurnIds.length,
+          };
+        }
+        const legacyResult = this.checkpointStore.restoreSelectedSnapshots(
+          targetShadow.worktreeRoot,
+          legacyToApply,
+        );
+        const restoredFiles = [
+          ...new Set([...shadowResult.restoredFiles, ...legacyResult.restoredFiles]),
+        ].sort();
+        const removedFiles = [
+          ...new Set([...shadowResult.removedFiles, ...legacyResult.removedFiles]),
+        ].sort();
+        const skippedReasons: Record<string, string> = {
+          ...shadowResult.skippedReasons,
+          ...(legacyResult.skippedReasons ?? {}),
+        };
+        const skippedFiles = Object.keys(skippedReasons).sort();
+        return {
+          rewound: shadowResult.rewound && legacyResult.rewound,
+          restoredFiles,
+          removedFiles,
+          skippedFiles,
+          skippedReasons,
+          scope,
+          turnsIncluded: shadowResult.rewoundTurnIds.length,
+        };
+      }
+
+      // Target turn was captured in the legacy store (pre-v30 or shadow capture failed).
+      // Also rewind any later shadow-only checkpoints in the same worktree before applying
+      // the earlier legacy snapshots so the earliest pre-edit bytes win per path.
+      if (targetLegacy && resolvedRoot && scope !== 'conversation') {
+        const legacyRootKey = DurableChatService.normalizeWorktreeKey(resolvedRoot);
+        const laterShadows = allShadow.filter(
+          (c) =>
+            c.rewoundAt === null &&
+            DurableChatService.normalizeWorktreeKey(c.worktreeRoot) === legacyRootKey &&
+            c.createdAt >= targetLegacy.createdAt,
+        );
+        if (laterShadows.length > 0) {
+          const shadowResult = await this.checkpointManager.rewindToTurn(
+            input.threadId,
+            (laterShadows[0] as (typeof laterShadows)[number]).turnId,
+          );
+          const legacyResult = this.rewindFromTurn({
+            threadId: input.threadId,
+            turnId: input.turnId,
+            scope: input.scope,
+            worktreeRoot: resolvedRoot,
+          });
+          const restoredFiles = [
+            ...new Set([...shadowResult.restoredFiles, ...legacyResult.restoredFiles]),
+          ].sort();
+          const removedFiles = [
+            ...new Set([...shadowResult.removedFiles, ...legacyResult.removedFiles]),
+          ].sort();
+          const skippedReasons: Record<string, string> = {
+            ...shadowResult.skippedReasons,
+            ...(legacyResult.skippedReasons ?? {}),
+          };
+          const skippedFiles = Object.keys(skippedReasons).sort();
+          const legacyTurns = legacyManifests.slice(targetLegacyIdx).map((m) => m.turnId);
+          const uniqueTurns = new Set([...legacyTurns, ...shadowResult.rewoundTurnIds]);
+          return {
+            rewound: shadowResult.rewound && legacyResult.rewound,
+            restoredFiles,
+            removedFiles,
+            skippedFiles,
+            skippedReasons,
+            scope: legacyResult.scope,
+            turnsIncluded: uniqueTurns.size,
+          };
+        }
+      }
+
+      return this.rewindFromTurn({
+        threadId: input.threadId,
+        turnId: input.turnId,
+        scope: input.scope,
+        ...(binding?.rootPath ? { worktreeRoot: binding.rootPath } : {}),
+      });
+    } finally {
+      if (reservedRootKey) this.rewindingRoots.delete(reservedRootKey);
+      this.rewindingThreads.delete(input.threadId);
     }
-    // Turns captured before shadow checkpoints (or whose capture failed) use the legacy store.
-    return this.rewindFromTurn({
-      threadId: input.threadId,
-      turnId: input.turnId,
-      scope: input.scope,
-      ...(binding?.rootPath ? { worktreeRoot: binding.rootPath } : {}),
-    });
   }
 
   /**
@@ -4511,7 +4745,11 @@ export class DurableChatService implements ContextChatDelegate {
     readonly subagentGate?: { readonly enabled: boolean; readonly maxParallel: number };
   }> {
     const { threadId, presetId, route, harnessId, providerId } = input;
-    if (this.switchingThreads.has(threadId) || this.activeTurns.has(threadId)) {
+    if (
+      this.switchingThreads.has(threadId) ||
+      this.activeTurns.has(threadId) ||
+      this.rewindingThreads.has(threadId)
+    ) {
       throw new DurableChatError('thread_busy');
     }
     if (route === 'openrouter') {
@@ -4530,6 +4768,14 @@ export class DurableChatService implements ContextChatDelegate {
 
     let launch: LaunchResolution | undefined;
     const worktreeRoot = binding?.rootPath;
+    const effectiveRoot = worktreeRoot ?? this.defaultWorktreeRoot;
+    if (
+      this.rewindingThreads.has(threadId) ||
+      (effectiveRoot &&
+        this.rewindingRoots.has(DurableChatService.normalizeWorktreeKey(effectiveRoot)))
+    ) {
+      throw new DurableChatError('thread_busy');
+    }
     const distro = binding?.distro ?? undefined;
     let grants: readonly string[] | undefined;
     let mcpServers: readonly AcpMcpServerEntry[] | undefined;
@@ -4981,14 +5227,23 @@ export class DurableChatService implements ContextChatDelegate {
       const onBeforeTerminal = checkpointHooks
         ? (commandLine: string): Promise<void> => checkpointHooks.onBeforeTerminal(commandLine)
         : undefined;
+      const onBeforeApprovedPermission: AcpAdapterOptions['onBeforeApprovedPermission'] =
+        checkpointHooks
+          ? async (call) => {
+              if (
+                DurableChatService.isMutatingToolCall({
+                  name: call.name,
+                  arguments: { title: call.title, kind: call.kind },
+                })
+              ) {
+                await checkpointHooks.ensure();
+              }
+            }
+          : undefined;
       const interceptToolCall: NonNullable<AcpAdapterOptions['interceptToolCall']> = async (
         call,
       ) => {
         const { blocked } = await this.applyToolCallHooks(call);
-        // Native harness edits/commands never pass the broker: snapshot before they are approved.
-        if (!blocked && checkpointHooks && DurableChatService.isMutatingToolCall(call)) {
-          await checkpointHooks.ensure();
-        }
         return { blocked };
       };
       acpSessionKey = JSON.stringify([
@@ -5065,6 +5320,7 @@ export class DurableChatService implements ContextChatDelegate {
             onFileTouch,
             ...(onBeforeWrite ? { onBeforeWrite } : {}),
             ...(onBeforeTerminal ? { onBeforeTerminal } : {}),
+            ...(onBeforeApprovedPermission ? { onBeforeApprovedPermission } : {}),
             interceptToolCall,
             onElicitation,
             ...(effectiveMcpServers ? { mcpServers: effectiveMcpServers } : {}),
@@ -5084,6 +5340,7 @@ export class DurableChatService implements ContextChatDelegate {
             onFileTouch,
             ...(onBeforeWrite ? { onBeforeWrite } : {}),
             ...(onBeforeTerminal ? { onBeforeTerminal } : {}),
+            ...(onBeforeApprovedPermission ? { onBeforeApprovedPermission } : {}),
             interceptToolCall,
             readHashTracker: this.readHashTracker,
             collapsePassingChecks: true,
@@ -5098,12 +5355,24 @@ export class DurableChatService implements ContextChatDelegate {
       });
     }
 
+    const turnRoot = input.worktreeRoot ?? this.defaultWorktreeRoot;
+    const worktreeRootKey = turnRoot
+      ? DurableChatService.normalizeWorktreeKey(turnRoot)
+      : undefined;
+    if (
+      this.rewindingThreads.has(input.threadId) ||
+      (worktreeRootKey && this.rewindingRoots.has(worktreeRootKey))
+    ) {
+      throw new DurableChatError('thread_busy');
+    }
+
     const active: ActiveTurnState = {
       threadId: input.threadId,
       turnId: input.turnId,
       presetId: input.presetId,
       route: input.route,
       harnessId: input.harnessId,
+      ...(worktreeRootKey ? { worktreeRootKey } : {}),
       adapter,
       approvals,
       chunks: [],

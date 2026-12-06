@@ -201,6 +201,17 @@ export interface AcpAdapterOptions {
   readonly onResumeFallback?: () => Promise<string | null>;
   readonly readHashTracker?: SessionReadHashTracker;
   readonly collapsePassingChecks?: boolean;
+  /**
+   * Called after a native `session/request_permission` is approved with an allow option and
+   * immediately before returning that option to the harness.
+   */
+  readonly onBeforeApprovedPermission?: (call: {
+    readonly callId: string;
+    readonly name: string;
+    readonly title: string;
+    readonly kind: string;
+    readonly turnId: string;
+  }) => Promise<void> | void;
 }
 
 class AsyncEventQueue<T> {
@@ -1116,6 +1127,19 @@ export class AcpAdapter implements AdapterContract {
       if (!matched) {
         return { outcome: { outcome: 'cancelled' } };
       }
+      if (this.stopRequested || signal.aborted) {
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      await this.options.onBeforeApprovedPermission?.({
+        callId: toolCallId,
+        name: toolKey,
+        title,
+        kind: toolKind,
+        turnId: this.activeTurnId || 'turn-init',
+      });
+      if (this.stopRequested || signal.aborted) {
+        return { outcome: { outcome: 'cancelled' } };
+      }
       return { outcome: { outcome: 'selected', optionId: matched.optionId } };
     }
 
@@ -1137,7 +1161,7 @@ export class AcpAdapter implements AdapterContract {
       if (method === 'terminal/create') {
         const parsed = termCreateSchema.safeParse(params);
         if (!parsed.success) throw new AcpRpcError(-32602, 'Invalid terminal/create params');
-        return await this.broker.terminalCreate(parsed.data);
+        return await this.broker.terminalCreate(parsed.data, { signal });
       }
       if (method === 'terminal/output') {
         const parsed = termIdSchema.safeParse(params);

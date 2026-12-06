@@ -285,6 +285,7 @@ export class WorktreeBroker {
   private readonly collapsePassingChecks: boolean;
   private readonly terminals = new Map<string, ManagedTerminal>();
   private pendingTerminalSlots = 0;
+  private disposeEpoch = 0;
   private nextTerminalNum = 1;
 
   /** Exited terminals stay readable until released but no longer count toward the cap. */
@@ -438,12 +439,22 @@ export class WorktreeBroker {
     return eol ? applyLineEnding(content, eol) : content;
   }
 
-  async terminalCreate(input: {
-    readonly command: string;
-    readonly args?: readonly string[];
-    readonly cwd?: string;
-    readonly outputByteLimit?: number;
-  }): Promise<{ readonly terminalId: string }> {
+  async terminalCreate(
+    input: {
+      readonly command: string;
+      readonly args?: readonly string[];
+      readonly cwd?: string;
+      readonly outputByteLimit?: number;
+    },
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<{ readonly terminalId: string }> {
+    const epoch = this.disposeEpoch;
+    const assertNotStopped = (): void => {
+      if (options?.signal?.aborted || this.disposeEpoch !== epoch) {
+        throw new WorktreeBrokerError('terminal_failed');
+      }
+    };
+    assertNotStopped();
     const targetCwd = input.cwd
       ? resolveContainedPath(this.worktreeRoot, input.cwd, { forWrite: false, fs: this.fsPort })
       : resolveContainedPath(this.worktreeRoot, '.', { forWrite: false, fs: this.fsPort });
@@ -465,7 +476,9 @@ export class WorktreeBroker {
       if (!allowed) {
         throw new WorktreeBrokerError('approval_denied');
       }
+      assertNotStopped();
       await this.onBeforeTerminal?.(commandLine);
+      assertNotStopped();
 
       const spec = buildWorktreeSpawnSpec({
         worktreeRoot: targetCwd,
@@ -627,6 +640,7 @@ export class WorktreeBroker {
   }
 
   async disposeAll(): Promise<void> {
+    this.disposeEpoch += 1;
     const ids = [...this.terminals.keys()];
     await Promise.all(ids.map((id) => this.terminalRelease(id)));
   }
