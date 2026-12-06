@@ -104,7 +104,10 @@ test('switching projects restores their own split tab, openness, ratio and left 
   expect(view.queryByRole('complementary', { name: 'Split workspace' })).toBeNull();
   fireEvent.click(button('Toggle side panes'));
   fireEvent.click(view.getByRole('button', { name: /^Browser tab\b/ }));
-  expect(view.getByLabelText('Isolated Browser Preview')).toBeTruthy();
+  // The browser pane is a lazy import: wait for it instead of reading it synchronously after the click.
+  expect(
+    await view.findByLabelText('Isolated Browser Preview', {}, { timeout: 5000 }),
+  ).toBeTruthy();
   expect(ratio()).toBeCloseTo(0.58);
 
   selectProject(view, 'a');
@@ -225,7 +228,9 @@ test('the narrow sheet covers all preview tabs without changing the stored ratio
 
     resize(899);
     const sheet = view.getByRole('dialog', { name: 'Split workspace' });
-    expect(within(sheet).getByLabelText('Isolated Browser Preview')).toBeTruthy();
+    expect(
+      await within(sheet).findByLabelText('Isolated Browser Preview', {}, { timeout: 5000 }),
+    ).toBeTruthy();
     expect(view.queryByRole('separator', { name: 'Resize split pane' })).toBeNull();
     await expectVisibility(hidden);
     resize(900);

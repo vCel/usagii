@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fireEvent, render } from '@solidjs/testing-library';
+import { fireEvent, render, waitFor } from '@solidjs/testing-library';
 import { DEFAULT_APPEARANCE_SETTINGS } from '@usagii/shared';
 import { createSignal, onCleanup } from 'solid-js';
 import { AppShell } from '../src/AppShell';
@@ -541,7 +541,7 @@ describe('WorkspaceShell, ActivityRail, SecondaryDrawerHost, InlineBlockHost & C
     expect(alert?.textContent).toContain('Reload');
   });
 
-  test('AppShell wires WorkspaceShell, ActivityRail, SecondaryDrawerHost, RightSplitHost (2-pane cap), BottomDrawerHost (inside main chat), and ModalHost', () => {
+  test('AppShell wires WorkspaceShell, ActivityRail, SecondaryDrawerHost, RightSplitHost (2-pane cap), BottomDrawerHost (inside main chat), and ModalHost', async () => {
     const appearance = { settings: DEFAULT_APPEARANCE_SETTINGS, themes: [] };
     const { container, getByRole } = render(() => (
       <AppShell
@@ -627,8 +627,14 @@ describe('WorkspaceShell, ActivityRail, SecondaryDrawerHost, InlineBlockHost & C
     expect(container.textContent).toContain('Browser tab');
     // Spawn side-pane Terminal: mounts single-session terminal without vertical tab list
     fireEvent.click(getByRole('menuitem', { name: 'Terminal' }));
+    // The terminal view is a lazy import: wait for it instead of reading it synchronously after the click.
+    await waitFor(
+      () => {
+        expect(rightHost?.querySelector('[data-terminal-view="true"]')).not.toBeNull();
+      },
+      { timeout: 5000 },
+    );
     const sideTerm = rightHost?.querySelector('[data-terminal-view="true"]');
-    expect(sideTerm).not.toBeNull();
     expect(sideTerm?.querySelector('[data-pane-aside="true"]')).toBeNull();
     // Switch back to Browser tab so the remaining assertions operate on Preview
     const browserTabChip = rightHost?.querySelector<HTMLButtonElement>('[role="tab"]');
