@@ -50,7 +50,7 @@ test('the compact settings menu names both groups and keeps their choices keyboa
     fireEvent.click(view.getByRole('menuitemradio', { name: 'Read-only' }));
     expect(chat.permission()).toBe('read_only');
     expect(document.activeElement).toBe(more);
-    for (const name of ['Attach or link', 'Dictation', 'Send']) {
+    for (const name of ['Attach context', 'Dictation', 'Send']) {
       expect(view.getByRole('button', { name })).toBeTruthy();
     }
   } finally {

@@ -12,6 +12,16 @@ export interface SlashCommandGroup {
 export interface SlashCommandInvocation {
   readonly args: string;
   readonly text: string;
+  /** Named values from the inline `$ARGUMENTS` parameter bar (commands with `argumentsSchema`). */
+  readonly values?: Readonly<Record<string, string>>;
+}
+
+/** One declared command argument: a field in the composer's inline `$ARGUMENTS` parameter bar. */
+export interface SlashCommandArgumentSpec {
+  readonly name: string;
+  readonly description?: string;
+  readonly required?: boolean;
+  readonly default?: string;
 }
 
 /** Registration descriptor for one composer `/` command. */
@@ -30,6 +40,11 @@ export interface SlashCommandRegistration {
   readonly tone?: 'neutral' | 'accent';
   /** True when the command needs text after it (Enter on the bare command completes instead of running). */
   readonly acceptsArgs?: boolean;
+  /**
+   * Declared variables: picking the command opens the inline `$ARGUMENTS` parameter bar (one field
+   * each) instead of running at once; `run` receives the filled `values`. Implies `acceptsArgs`.
+   */
+  readonly argumentsSchema?: readonly SlashCommandArgumentSpec[];
   /** A visible hint row that cannot be picked from the menu (e.g. "turn this feature on in Settings"). */
   readonly disabled?: boolean;
   /** Never listed in the menu (a catch-all handler only). */
@@ -85,7 +100,10 @@ const INVOKE_RE = /^\/(\S+)(?:\s+([\s\S]*))?$/;
  *   never match. `hidden` entries never list; `disabled` entries list but cannot be picked.
  * - Namespaced commands (`spawn:explore`) group under their `group`; groups sort by `order`, then
  *   registration order. Re-registering an id replaces it in place; a superseded disposer is a no-op.
- * @consumers `<Composer />` `/` menu (built-in `/rewind`), `bindSpawnSlashCommands` (`/spawn:<role>`)
+ * - Entries may declare `argumentsSchema`; the composer then shows the inline `$ARGUMENTS`
+ *   parameter bar and passes the filled `values` to `run`.
+ * @consumers `<Composer />` `/` menu (built-in `/rewind`), `bindSpawnSlashCommands` (`/spawn:<role>`),
+ *   `bindCustomSlashCommands` (custom `/commands` & saved workflows), `<ComposerArgumentsBar />`
  */
 export function createSlashCommandRegistry(
   initialEntries: readonly SlashCommandRegistration[] = [],

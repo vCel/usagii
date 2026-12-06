@@ -104,6 +104,7 @@ export {
   officialBinaryRouteSchema,
 } from './auth';
 export { browserSettingsSchema } from './browser-settings';
+export * from './composer';
 export {
   type UiaActionKind,
   type UiaActionResult,

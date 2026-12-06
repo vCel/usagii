@@ -1,4 +1,4 @@
-import type { HydratedMessagePart } from '@usagii/shared';
+import { type HydratedMessagePart, parseUserTurnEnvelope } from '@usagii/shared';
 import { createMemo, For, type JSX, Show } from 'solid-js';
 import type { HydratedTurn } from '../../../lib/chat-session';
 import { usePrimitiveTranslate } from '../../primitives/shared';
@@ -19,11 +19,13 @@ export interface UserPromptBubbleProps {
 export function UserPromptBubble(props: UserPromptBubbleProps): JSX.Element {
   const t = usePrimitiveTranslate();
 
+  /** The user's words: composer envelope blocks (`<attached_context>` …) are model-only. */
+  const promptText = () => parseUserTurnEnvelope(props.turn.prompt).prompt;
   const canCollapse = createMemo(() => {
     if (!props.collapseLongMessages) return false;
     const text = props.turn.parts.length
       ? props.turn.parts.map((part) => (part.kind === 'text' ? part.text : '')).join('')
-      : props.turn.prompt;
+      : promptText();
     return text.length > LONG_PROMPT_CHAR_LIMIT || text.split('\n').length > LONG_PROMPT_LINE_LIMIT;
   });
 
@@ -64,7 +66,7 @@ export function UserPromptBubble(props: UserPromptBubbleProps): JSX.Element {
             'ura-chat-user-collapsed': isCollapsed(),
           }}
         >
-          <Show when={props.turn.parts.length > 0} fallback={props.turn.prompt}>
+          <Show when={props.turn.parts.length > 0} fallback={promptText()}>
             <For each={props.turn.parts}>{(part) => renderUserPart(part)}</For>
           </Show>
         </div>

@@ -165,6 +165,11 @@ export interface CompiledSwitchResult {
 const DEFAULT_LEAN_BUDGET_TOKENS = 12_000;
 const VERBATIM_RECENT_TURNS = 4;
 export const WARM_DELTA_SUMMARY_MAX_TOKENS = 300;
+
+/** Hard cap for a `#thread-name` composer teleport slice: strictly below 400 tokens. */
+export const THREAD_SLICE_MAX_TOKENS = 399;
+/** Per-line cap inside a thread slice so one long reply cannot crowd out the rest. */
+const THREAD_SLICE_LINE_MAX_TOKENS = 120;
 const GIT_SHA_RE = /^[0-9a-fA-F]{7,64}$/;
 /** Untracked paths listed in a warm delta (names only); more are summarised as a count. */
 const WARM_DELTA_MAX_UNTRACKED = 50;
@@ -254,7 +259,7 @@ function extractLatestSourceSummary(items: readonly HandoffReplayItem[]): string
   return tail.join('\n');
 }
 
-function resolveGitArgv(worktreeRoot: string, distro?: string): string[] {
+export function resolveGitArgv(worktreeRoot: string, distro?: string): string[] {
   try {
     return toProcessArgv(resolveGit(worktreeRoot, distro));
   } catch (err) {
@@ -379,6 +384,61 @@ export class HandoffCompiler {
 
   private cacheStateKey(threadId: string, endpoint: RouteEndpointIdentity): string {
     return `${threadId}::${buildHarnessKey(endpoint)}`;
+  }
+
+  /**
+   * Compiles a `#thread-name` cross-thread teleport slice for the composer: zero LLM calls, secrets
+   * redacted, strictly under {@link THREAD_SLICE_MAX_TOKENS} (`< 400`) tokens. Keeps the thread's
+   * first user prompt (the goal) and then as many of the newest user/assistant turns as fit,
+   * rendered oldest-first. Injected into the *user turn* envelope only, never the static prefix.
+   */
+  compileThreadSlice(input: {
+    readonly threadId: string;
+    readonly title?: string;
+    readonly rows: readonly HandoffSourceRow[];
+    readonly maxTokens?: number;
+    readonly targetFamily?: string;
+  }): { readonly text: string; readonly tokenCount: number } {
+    const max = Math.max(
+      1,
+      Math.min(input.maxTokens ?? THREAD_SLICE_MAX_TOKENS, THREAD_SLICE_MAX_TOKENS),
+    );
+    const counter = this.options.tokenCounter;
+    const family = input.targetFamily;
+    const header = `Thread "${(input.title ?? input.threadId).replace(/\s+/g, ' ').slice(0, 120)}" (handoff slice)`;
+    const items = buildReplayItemsFromRows(input.rows).filter(
+      (item) => item.kind === 'turn' && item.text.trim().length > 0,
+    );
+    const lineOf = (item: HandoffReplayItem, label: string): string =>
+      truncateToTokenLimit(
+        `${label}: ${item.text.replace(/\s+/g, ' ')}`,
+        THREAD_SLICE_LINE_MAX_TOKENS,
+        counter,
+        family,
+      );
+    const render = (lines: readonly string[]): string => [header, ...lines].join('\n');
+    const fits = (lines: readonly string[]): boolean =>
+      counter.countTokens(render(lines), family) <= max;
+    const goal = items.find((item) => item.role === 'user');
+    const head: string[] = [];
+    if (goal) {
+      const goalLine = lineOf(goal, 'Goal');
+      if (goalLine && fits([goalLine])) head.push(goalLine);
+    }
+    const tail: string[] = [];
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const item = items[i];
+      if (!item || item === goal) continue;
+      const line = lineOf(item, item.role === 'user' ? 'User' : 'Assistant');
+      if (!line) continue;
+      if (!fits([...head, line, ...tail])) break;
+      tail.unshift(line);
+    }
+    let text = render([...head, ...tail]);
+    if (counter.countTokens(text, family) > max) {
+      text = truncateToTokenLimit(text, max, counter, family);
+    }
+    return { text, tokenCount: counter.countTokens(text, family) };
   }
 
   /** Resolves the per-provider prompt-cache TTL and cache-control policy for `endpoint`. */

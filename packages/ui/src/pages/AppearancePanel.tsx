@@ -710,7 +710,7 @@ export function AppearancePanel(props: AppearancePanelProps): JSX.Element {
                 <SegmentedControl
                   compact
                   ariaLabel={t('appearance.activeTurnSendMode.label')}
-                  value={settings().activeTurnSendMode ?? 'steer'}
+                  value={settings().activeTurnSendMode ?? 'queue'}
                   disabled={!ready()}
                   error={errorFor('activeTurnSendMode')}
                   onChange={(activeTurnSendMode) =>

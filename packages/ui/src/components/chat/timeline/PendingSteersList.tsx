@@ -1,4 +1,4 @@
-import type { QueuedFollowUpItem } from '@usagii/shared';
+import { parseUserTurnEnvelope, type QueuedFollowUpItem } from '@usagii/shared';
 import { For, type JSX, Show } from 'solid-js';
 import { PillButton } from '../../../primitives/controls/PillButton';
 import { PencilLine, Trash2 } from '../../../primitives/icon';
@@ -21,7 +21,7 @@ export function PendingSteersList(props: PendingSteersListProps): JSX.Element {
           {(steer) => (
             <div class="ura-user-steer-wrap" data-pending-steer-id={steer.id}>
               <div class="ura-chat-user-bubble ura-user-bubble-steer">
-                <span class="ura-chat-user-text">{steer.prompt}</span>
+                <span class="ura-chat-user-text">{parseUserTurnEnvelope(steer.prompt).prompt}</span>
               </div>
               <div class="ura-steer-meta-row">
                 <span>{t('chat.steer.pendingNote')}</span>
