@@ -1,0 +1,167 @@
+name: CI
+
+# Branch model: topic branch -> dev -> main.
+#   * feat/*, bug/*, fix/*, chore/*, refactor/*, docs/*, test/* are cut from `dev` and PR into `dev`.
+#   * `main` only accepts the `dev` -> `main` promotion, which must carry a bumped version.
+# PR CI is a fast subset: no engine sidecar build, no installer build. Those run in release.yml on a tag.
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  branch-gate:
+    name: branch-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.x
+
+      - name: All seven manifests carry the same SemVer
+        run: bun run version:check
+
+      - name: Direct PRs to main are blocked
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          if [ "$HEAD_REF" != "dev" ]; then
+            echo "::error::Direct PRs to main are blocked. Merge into 'dev' first, then promote 'dev' -> 'main'."
+            exit 1
+          fi
+
+      - name: dev -> main promotion carries a version higher than the latest v* tag
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: bun run version:check -- --gt-latest-tag
+
+      - name: Topic branch name
+        if: github.event_name == 'pull_request' && github.base_ref == 'dev'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          if ! [[ "$HEAD_REF" =~ ^(feat|bug|fix|chore|refactor|docs|test)/.+ ]]; then
+            echo "::error::Branch '$HEAD_REF' must start with feat/, bug/, fix/, chore/, refactor/, docs/ or test/."
+            exit 1
+          fi
+
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.x
+
+      - name: Cache bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      # `tsc -b` writes one incremental build-info file per composite project into its own .tsbuild/.
+      - name: Cache TypeScript incremental build info
+        uses: actions/cache@v4
+        with:
+          path: |
+            packages/shared/.tsbuild
+            packages/engine/.tsbuild
+            packages/ui/.tsbuild
+            tests/.tsbuild
+            scripts/.tsbuild
+          key: tsbuild-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            tsbuild-${{ runner.os }}-
+
+      - run: bun install --frozen-lockfile
+
+      # Token and motion checks, oxlint, Biome, tsc -b and the core + UI suites. The integration suite
+      # (real git.exe / wsl.exe / ConPTY / compiled exes) needs Windows and runs in release.yml.
+      - run: bun run verify:ci
+
+  # Real git.exe / wsl.exe / ConPTY / compiled-exe tests need Windows, so they are not part of the fast PR job.
+  # They gate the promotion into main and every push to main.
+  integration:
+    name: integration
+    if: >-
+      (github.event_name == 'pull_request' && github.base_ref == 'main') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.x
+      - name: Cache bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - run: bun run test:integration
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - 'src-tauri/**'
+              - '**/Cargo.lock'
+
+  rust-check:
+    name: rust-check
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.x
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # tauri-build needs the externalBin sidecar file to exist, and embeds `frontendDist` at compile time.
+      # Neither is exercised by the Rust tests, so stand-ins keep PR CI from building the engine or the UI.
+      - name: Stand-ins for the sidecar and the frontend bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
+          New-Item -ItemType File -Force src-tauri/binaries/usagii-engine-x86_64-pc-windows-msvc.exe | Out-Null
+          New-Item -ItemType Directory -Force packages/ui/dist | Out-Null
+          Set-Content -Path packages/ui/dist/index.html -Value '<!doctype html><title>ci</title>'
+
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
