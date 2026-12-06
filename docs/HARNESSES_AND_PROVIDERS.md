@@ -56,7 +56,7 @@ Manifests for the following official CLIs are built into `packages/shared/src/ac
 
 Each harness starts unverified until Usagii probes your local environment (Windows `PATH` or WSL2) in **Settings → Harnesses**, checking executable presence, version compatibility, and declared capabilities (`observableTurnEnd`, `toolIntents`, `enforceableReadOnly`, `modelSelection`, `sessionLoad`, `images`, `usage`, `nativeApprovals`, `mcpTools`).
 
-> **Probing does not unlock a harness.** Only IDs in `ACP_CERTIFIABLE_HARNESS_IDS` (`packages/shared/src/acp-manifest.ts`) — currently `gemini-cli`, `opencode` and `antigravity` — plus `custom:<id>` harnesses can become available. Every other built-in, including the 13 added most recently (`codebuddy-code` through `deepseek-harness` above), stays blocked with `route_undocumented` after a probe and cannot be launched until Usagii certifies it by adding it to that set.
+> **Probing does not unlock a harness.** Only IDs in `ACP_CERTIFIABLE_HARNESS_IDS` (`packages/shared/src/acp-manifest.ts`) — currently `gemini-cli`, `opencode` and `antigravity` — plus `custom:<id>` harnesses can become available. Every other built-in, including the 13 added most recently (`codebuddy-code` through `deepseek-harness` above), stays unavailable after a probe and cannot be launched until Usagii certifies it by adding it to that set. The probe reports `route_undocumented` only when the earlier checks pass; a missing binary, an unsupported version or required sign-in is reported first as `binary_not_found`, `version_unsupported` or `auth_required`.
 
 ### Custom ACP Harnesses
 
