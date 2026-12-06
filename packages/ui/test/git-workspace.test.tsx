@@ -518,11 +518,16 @@ describe('M4 GitWorkspace UI, IPC round-trips & noop fallbacks', () => {
       }),
     );
     await flush();
-    fireEvent.click(view.getByRole('button', { name: 'Open shell' }));
+    // The terminal view is a lazy import: wait for it instead of reading it one tick after the toggle click.
+    fireEvent.click(await view.findByRole('button', { name: 'Open shell' }, { timeout: 5000 }));
     await waitFor(() => expect(ws.calls.terminalOpen).toBe(1));
     await flush();
 
-    const termInput = view.getByLabelText('Terminal input') as HTMLInputElement;
+    const termInput = (await view.findByLabelText(
+      'Terminal input',
+      {},
+      { timeout: 5000 },
+    )) as HTMLInputElement;
     fireEvent.input(termInput, { target: { value: 'git status' } });
     fireEvent.click(view.getByRole('button', { name: 'Run' }));
     await waitFor(() => expect(ws.calls.terminalWrite).toBe(1));
