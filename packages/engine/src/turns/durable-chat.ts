@@ -1017,6 +1017,8 @@ export class DurableChatService implements ContextChatDelegate {
   private rewindEpoch = 0;
   /** Threads currently executing `thread.worktree.set` (serialized with `beginRewind`). */
   private readonly rebindingThreads = new Set<string>();
+  /** Command IDs of queued follow-up sends currently inside `handleCommand` (replayable on busy). */
+  private readonly queuedSendCommandIds = new Set<string>();
   /** Threads whose next queued follow-up waits for a rewind to release its reservation. */
   private readonly deferredQueueThreads = new Set<string>();
   /**
@@ -1412,18 +1414,23 @@ export class DurableChatService implements ContextChatDelegate {
       return;
     }
     const epochAtSend = this.rewindEpoch;
+    const cmdId = DurableChatService.queuedSendCommandId(queued.id);
+    this.queuedSendCommandIds.add(cmdId);
     void this.handleCommand({
       v: PROTOCOL_VERSION,
       // Derived from (not equal to) the queued item's id: reusing the id itself could collide with
       // the idempotency key of the original (buffered) `thread.send` frame, while a stable id makes
       // a re-dispatch after a restart (the durable row is removed only once the send settles)
       // replay the admitted turn instead of starting it twice.
-      id: DurableChatService.queuedSendCommandId(queued.id),
+      id: cmdId,
       type: 'thread.send',
       // The original payload (not `queued.prompt`): requeued steer notes stored their hook-expanded
       // text, and hooks re-run on this send anyway.
       payload: { ...queuedPayload, queueMode: undefined },
     })
+      .finally(() => {
+        this.queuedSendCommandIds.delete(cmdId);
+      })
       .then(async (reply) => {
         if (reply.type !== 'error' || reply.payload.code !== 'thread_busy') {
           // Admitted (or failed for good): its cap slot is free now.
@@ -1434,19 +1441,28 @@ export class DurableChatService implements ContextChatDelegate {
         // is gone (the queue was cleared by a stop meanwhile): a cancelled prompt never returns.
         if (!this.turnQueue.unshiftQueuedTurn(queued)) return;
         this.deferredQueueThreads.add(threadId);
-        // The blocker may have released while this send was in flight (a rewind, or a launch hold
-        // whose failure ran `resumeDeferredQueues` before this thread was deferred). Re-dispatch
-        // only when nothing — live OR durable — still blocks it: an active or launching turn
-        // dispatches on finish, a rewind resumes deferred queues in `endRewind`, and a durable
-        // open attempt stays deferred until a rewind finishes or resets (never spin in a loop).
-        const durableAny = await this.isDurableRewindBlocking(undefined, undefined);
+        // Scope the durable check to this thread and its bound/default root so an unfinished
+        // rewind in an unrelated checkout does not stall this thread, while failing closed if the
+        // binding lookup rejects so this thread never spins against the wrong root.
+        const bindingLookup = await this.worker
+          .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId })
+          .then(
+            (b) => ({ ok: true as const, binding: b }),
+            () => ({ ok: false as const, binding: null }),
+          );
+        const threadRoot = bindingLookup.binding?.rootPath ?? this.defaultWorktreeRoot;
+        const threadRootKey = threadRoot
+          ? DurableChatService.normalizeWorktreeKey(threadRoot)
+          : undefined;
+        const durableBlocked =
+          !bindingLookup.ok || (await this.isDurableRewindBlocking(threadId, threadRootKey));
         const unblocked =
           !this.isThreadOccupied(threadId) &&
           !this.switchingThreads.has(threadId) &&
           !this.rewindingThreads.has(threadId) &&
           this.rewindingRoots.size === 0 &&
-          !durableAny;
-        if (!durableAny && (this.rewindEpoch !== epochAtSend || unblocked)) {
+          !durableBlocked;
+        if (!durableBlocked && (this.rewindEpoch !== epochAtSend || unblocked)) {
           this.resumeDeferredQueues();
         }
       })
@@ -3268,20 +3284,27 @@ export class DurableChatService implements ContextChatDelegate {
               ...prepared,
             });
           } catch (launchErr) {
-            // Do not leave a durable open turn behind with no adapter if launch refused (e.g.
-            // pinned worktree key shifted into a different root after `startTurn`).
-            await this.worker
-              .turn('finishTurn', {
-                principalId: this.principalId,
-                threadId,
-                turnId: started.turnId,
-                commandId: `${msg.id}:abort`.slice(0, 64),
-                status: 'stopped',
-                needsReview: false,
-                reason: 'interrupted',
-                usage: null,
-              })
-              .catch(() => undefined);
+            // For a direct send (or any non-busy launch failure), close the just-started open turn
+            // so it is never stranded without an adapter. Only a queued send that hit `thread_busy`
+            // stays open so the queue's same-command replay launches it once unblocked.
+            const keepOpenForQueueReplay =
+              this.queuedSendCommandIds.has(msg.id) &&
+              launchErr instanceof DurableChatError &&
+              launchErr.code === 'thread_busy';
+            if (!keepOpenForQueueReplay) {
+              await this.worker
+                .turn('finishTurn', {
+                  principalId: this.principalId,
+                  threadId,
+                  turnId: started.turnId,
+                  commandId: `${msg.id}:abort`.slice(0, 64),
+                  status: 'stopped',
+                  needsReview: false,
+                  reason: 'interrupted',
+                  usage: null,
+                })
+                .catch(() => undefined);
+            }
             throw launchErr;
           }
           this.noteTurnLaunched(started.turnId);

@@ -304,7 +304,7 @@ describe('issue #37: durable rewind exclusion, rebind serialization, admission p
     ).toThrow(/thread_busy/);
   });
 
-  test('killAndReapProcess still signals the POSIX process group even when the direct child already exited', async () => {
+  test('killAndReapProcess does not signal a stale PID after the direct child already exited', async () => {
     const killedPids: number[] = [];
     const child = Object.assign(new EventEmitter(), {
       pid: 4242,
@@ -316,7 +316,6 @@ describe('issue #37: durable rewind exclusion, rebind serialization, admission p
     });
     const res = await killAndReapProcess(child as never, {
       platform: 'linux',
-      detached: true,
       killFn: (pid) => {
         killedPids.push(pid);
         return true;
@@ -324,7 +323,7 @@ describe('issue #37: durable rewind exclusion, rebind serialization, admission p
       isAlive: () => false,
     });
     expect(res.exited).toBe(true);
-    // Only the negative pid (process group) is signaled after direct-child exit, never +pid.
-    expect(killedPids).toEqual([-4242]);
+    // Avoids signaling a potentially recycled PID/PGID on a retained handle after exit.
+    expect(killedPids).toEqual([]);
   });
 });

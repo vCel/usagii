@@ -4,6 +4,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -1903,35 +1904,42 @@ export class CheckpointManager {
         env,
       ).catch(() => 'git_failed');
       if (lateConflict) return { ok: false, reason: lateConflict };
-      // Validate containment for every planned path and load `<tree>` into the temporary index
-      // (no working-tree writes yet) BEFORE deleting or checking out anything.
-      const resolvedRemovals: string[] = [];
-      for (const rel of plan.removed) {
-        try {
-          resolvedRemovals.push(
-            resolveExactContainedPath(ctx.fsTop, rel, { forWrite: false, noFollowFinal: true }),
-          );
-        } catch (err) {
-          // If an external process already deleted a parent directory during `beforeCheckout`,
-          // the planned removal is already absent; keep refusing containment/invalid_path errors.
-          const code = (err as NodeJS.ErrnoException | null)?.code;
-          if (code === 'ENOENT' || code === 'ENOTDIR') continue;
-          return { ok: false, reason: 'invalid_path' };
+      // Validate containment (and refuse any directory at a planned restore path that contains
+      // entries not covered by `plan.removed`, such as empty subdirectories or submodule contents)
+      // and load `<tree>` into the temporary index BEFORE mutating the working tree at all.
+      const removedSet = new Set(plan.removed);
+      const removedDirPrefixes = new Set<string>();
+      for (const r of plan.removed) {
+        for (let i = r.indexOf('/'); i > 0; i = r.indexOf('/', i + 1)) {
+          removedDirPrefixes.add(r.slice(0, i));
         }
       }
-      const resolvedRestores: string[] = [];
-      for (const rel of plan.restored) {
+      const hasUnremovedEntries = (dirAbs: string, dirRel: string): boolean => {
         try {
-          resolvedRestores.push(
-            resolveExactContainedPath(ctx.fsTop, rel, { forWrite: false, noFollowFinal: true }),
-          );
+          for (const entry of readdirSync(dirAbs, { withFileTypes: true })) {
+            const childRel = `${dirRel}/${entry.name}`;
+            if (entry.isDirectory()) {
+              // An empty subdir or submodule dir has no planned removals under it → refuse.
+              if (!removedDirPrefixes.has(childRel)) return true;
+              if (hasUnremovedEntries(join(dirAbs, entry.name), childRel)) return true;
+            } else if (!removedSet.has(childRel)) {
+              return true;
+            }
+          }
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      for (const rel of plan.restored) {
+        let abs: string;
+        try {
+          abs = resolveExactContainedPath(ctx.fsTop, rel, { forWrite: false, noFollowFinal: true });
         } catch (err) {
           const code = (err as NodeJS.ErrnoException | null)?.code;
           if (code === 'ENOENT' || code === 'ENOTDIR') {
-            // Missing parent dir will be created by `checkout-index --force`; verify root-relative
-            // lexical containment via `forWrite: true` (ancestor realpath check).
             try {
-              resolvedRestores.push(resolveExactContainedPath(ctx.fsTop, rel, { forWrite: true }));
+              resolveExactContainedPath(ctx.fsTop, rel, { forWrite: true });
               continue;
             } catch {
               return { ok: false, reason: 'invalid_path' };
@@ -1939,28 +1947,59 @@ export class CheckpointManager {
           }
           return { ok: false, reason: 'invalid_path' };
         }
+        const st = lstatSync(abs, { throwIfNoEntry: false });
+        if (st?.isDirectory() && hasUnremovedEntries(abs, rel)) {
+          return { ok: false, reason: 'untracked_conflict' };
+        }
       }
       await this.mustGit(ctx.topRoute, ['read-tree', tree], env).catch((err: unknown) => {
         throw new TreeRestoreRefused(err instanceof Error ? err.message : 'git failed');
       });
       // Apply ONLY the planned paths instead of `read-tree --reset -u`: an unrelated tracked file
       // saved by an external editor while `beforeCheckout` was awaited is never overwritten.
-      for (const abs of resolvedRemovals) {
+      // Re-resolve each removal right at deletion time (never using a pre-await path string) so an
+      // ancestor swapped during `read-tree` cannot redirect deletion outside the checkout.
+      let mutated = false;
+      for (const rel of plan.removed) {
+        let abs: string;
+        try {
+          abs = resolveExactContainedPath(ctx.fsTop, rel, { forWrite: false, noFollowFinal: true });
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+          if (mutated) throw new Error('invalid_path', { cause: err });
+          return { ok: false, reason: 'invalid_path' };
+        }
         const st = lstatSync(abs, { throwIfNoEntry: false });
         if (!st || st.isDirectory()) continue;
         rmSync(abs, { force: true });
+        mutated = true;
         pruneEmptyParents(dirname(abs), ctx.fsTop);
       }
       if (plan.restored.length > 0) {
-        // Clear only an EMPTY directory sitting at a planned file path: a populated directory
-        // (e.g. a submodule gitlink with uncommitted files, or a late untracked dir) refuses with
-        // `untracked_conflict` instead of being deleted recursively.
-        for (const abs of resolvedRestores) {
+        // Clear only an EMPTY directory sitting at a planned file path right before checkout. If
+        // anything fails after removals already mutated the tree, throw (instead of returning
+        // `ok: false`) so `rewindToTurn` keeps `tree_pending = 1` rather than clearing progress.
+        for (const rel of plan.restored) {
+          let abs: string;
+          try {
+            abs = resolveExactContainedPath(ctx.fsTop, rel, {
+              forWrite: false,
+              noFollowFinal: true,
+            });
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException | null)?.code;
+            if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+            if (mutated) throw new Error('invalid_path', { cause: err });
+            return { ok: false, reason: 'invalid_path' };
+          }
           const st = lstatSync(abs, { throwIfNoEntry: false });
           if (st?.isDirectory()) {
             try {
               rmdirSync(abs);
-            } catch {
+              mutated = true;
+            } catch (err) {
+              if (mutated) throw new Error('untracked_conflict', { cause: err });
               return { ok: false, reason: 'untracked_conflict' };
             }
           }
