@@ -4017,10 +4017,14 @@ export class DurableChatService implements ContextChatDelegate {
                     }
                   }
                 }
-                // Next fallback model: only when this one failed before producing anything.
+                // Next fallback model: only when this one failed before producing anything. Tear
+                // the failed adapter down first, so the switches are re-read after that await and
+                // immediately before the next adapter is built.
                 const next = candidates[attempt + 1];
-                if (next !== undefined && (await mayRelaunch())) {
+                if (next !== undefined && !sawEvent && !ctx.signal.aborted) {
                   await disposeChildAdapter(childAdapter, true);
+                }
+                if (next !== undefined && (await mayRelaunch())) {
                   attempt += 1;
                   childLaunch = next.launch;
                   childAdapter = makeChildAdapter(next);
