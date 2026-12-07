@@ -1353,7 +1353,6 @@ export class DurableChatService implements ContextChatDelegate {
     this.turnQueue.restore(items);
   }
 
-  /** Sends the next queued follow-up for `threadId` as a fresh `thread.send` (hooks re-run). */
   /** Declarative tool rules for one turn; a loader failure yields no rules (mode policy only). */
   private loadTurnPermissionRules(worktreeRoot: string | null): readonly ToolPermissionRule[] {
     try {
@@ -1383,21 +1382,8 @@ export class DurableChatService implements ContextChatDelegate {
     if (!input.worktreeRoot || !input.didMutateFiles) return none;
     const { autoVerify } = await this.projectSettingsStore.getSettings(input.worktreeRoot);
     if (!AutoVerifyRunner.shouldRun(autoVerify, input.didMutateFiles)) return none;
-    const append = (payload: AutoVerifyResultPayload): Promise<unknown> => {
-      const idKey = `av:${input.turnId.slice(0, 36)}:${payload.attempt}:${payload.status}`;
-      return this.worker
-        .acpOp('appendAcpEvent', {
-          principalId: this.principalId,
-          threadId: input.threadId,
-          turnId: input.turnId,
-          presetId: input.presetId,
-          kind: AUTO_VERIFY_ROW_KIND,
-          eventId: `ev-${idKey}`,
-          idempotencyKey: idKey,
-          payload,
-        })
-        .catch(() => undefined);
-    };
+    const append = (payload: AutoVerifyResultPayload): Promise<unknown> =>
+      this.appendAutoVerifyReceipt(input, payload);
     const command = autoVerify.command.trim().slice(0, 1024);
     await append({
       status: 'running',
@@ -1438,6 +1424,87 @@ export class DurableChatService implements ContextChatDelegate {
       : { needsReview: true, healPrompt: null };
   }
 
+  /**
+   * Runs the `Stop` Auto-Verify gate for a cleanly completed turn and decides how the turn settles:
+   * - a stop requested while verifying → `stopped` (the turn is recorded as a requested stop);
+   * - a self-heal turn (`attempt > 1`) is re-verified even when it made no further edits, so an
+   *   outstanding failure is never left unresolved;
+   * - a gate error (settings unreadable, runner threw) → a "verification unavailable" receipt and
+   *   `needs_review`, never a silent pass.
+   */
+  private async settleAutoVerifyGate(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly presetId: PresetId;
+    readonly attempt: number;
+    readonly worktreeRoot: string | null;
+    readonly distro?: string;
+    readonly canSelfHeal: boolean;
+    readonly didMutateFiles: boolean;
+    readonly signal: AbortSignal;
+    readonly isStopRequested: () => boolean;
+  }): Promise<{
+    readonly stopped: boolean;
+    readonly needsReview: boolean;
+    readonly healPrompt: string | null;
+  }> {
+    const { isStopRequested, ...gateInput } = input;
+    let gate: { readonly needsReview: boolean; readonly healPrompt: string | null };
+    try {
+      gate = await this.runAutoVerifyGate({
+        ...gateInput,
+        didMutateFiles: input.didMutateFiles || input.attempt > 1,
+      });
+    } catch {
+      if (isStopRequested()) return { stopped: true, needsReview: false, healPrompt: null };
+      gate = await this.settleUnavailableAutoVerify(input);
+    }
+    if (isStopRequested()) return { stopped: true, needsReview: false, healPrompt: null };
+    return { stopped: false, ...gate };
+  }
+
+  /** Appends one `auto_verify.result` receipt to a turn (best effort, idempotent per status). */
+  private appendAutoVerifyReceipt(
+    turn: { readonly threadId: string; readonly turnId: string; readonly presetId: PresetId },
+    payload: AutoVerifyResultPayload,
+  ): Promise<unknown> {
+    const idKey = `av:${turn.turnId.slice(0, 36)}:${payload.attempt}:${payload.status}`;
+    return this.worker
+      .acpOp('appendAcpEvent', {
+        principalId: this.principalId,
+        threadId: turn.threadId,
+        turnId: turn.turnId,
+        presetId: turn.presetId,
+        kind: AUTO_VERIFY_ROW_KIND,
+        eventId: `ev-${idKey}`,
+        idempotencyKey: idKey,
+        payload,
+      })
+      .catch(() => undefined);
+  }
+
+  /**
+   * The gate itself failed (settings unreadable, runner threw): the changed files were never
+   * verified, so record that and send the turn to review instead of settling it as completed.
+   */
+  private async settleUnavailableAutoVerify(turn: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly presetId: PresetId;
+    readonly attempt: number;
+  }): Promise<{ readonly needsReview: true; readonly healPrompt: null }> {
+    await this.appendAutoVerifyReceipt(turn, {
+      status: 'failed',
+      passed: false,
+      attempt: Math.min(Math.max(turn.attempt, 0), 6),
+      maxRetries: 0,
+      command: '',
+      summary: 'Auto-Verify could not run (verification unavailable) — needs review',
+      willRetry: false,
+    });
+    return { needsReview: true, healPrompt: null };
+  }
+
   /** Sends an Auto-Verify self-heal follow-up as a fresh `thread.send` with the original controls. */
   private dispatchSelfHealTurn(
     threadId: string,
@@ -1469,6 +1536,7 @@ export class DurableChatService implements ContextChatDelegate {
       });
   }
 
+  /** Sends the next queued follow-up for `threadId` as a fresh `thread.send` (hooks re-run). */
   private dispatchNextQueuedTurn(threadId: string): void {
     const queued = this.turnQueue.shiftQueuedTurn(threadId);
     const queuedPayload = queued?.metadata?.payload as
@@ -5912,19 +5980,27 @@ export class DurableChatService implements ContextChatDelegate {
         // `Stop` Auto-Verify completion gate: only for a cleanly completed turn that wrote files.
         let selfHealPrompt: string | null = null;
         if (endStatus === 'completed' && !active.stopRequested && !hadAcpFailure) {
-          const gate = await this.runAutoVerifyGate({
+          const gate = await this.settleAutoVerifyGate({
             threadId: input.threadId,
             turnId: input.turnId,
             presetId: input.presetId,
+            attempt: input.autoVerify?.attempt ?? 1,
             worktreeRoot: input.worktreeRoot ?? this.defaultWorktreeRoot ?? null,
             distro: input.distro,
-            attempt: input.autoVerify?.attempt ?? 1,
             canSelfHeal: input.autoVerify !== undefined,
             didMutateFiles: active.didMutateFiles,
             signal: active.verifyAbort.signal,
-          }).catch(() => ({ needsReview: false, healPrompt: null }));
-          if (gate.needsReview && !active.stopRequested) needsReview = true;
-          if (!active.stopRequested) selfHealPrompt = gate.healPrompt;
+            isStopRequested: () => active.stopRequested,
+          });
+          if (gate.stopped) {
+            // Stopped while verifying: the turn ends as a requested stop, not as completed.
+            endStatus = 'stopped';
+            endReason = 'requested';
+            needsReview = false;
+          } else {
+            if (gate.needsReview) needsReview = true;
+            selfHealPrompt = gate.healPrompt;
+          }
         }
         const fullText = Buffer.concat(active.chunks, active.totalBytes).toString('utf8');
         if (fullText.trim().length > 0) {

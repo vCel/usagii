@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import { type AutoVerifyConfig, autoVerifyResultPayloadSchema } from '@usagii/shared';
 import {
   type AutoVerifyExec,
   type AutoVerifyExecInput,
   AutoVerifyRunner,
+  createProcessRunnerExec,
   MAX_DIAGNOSTIC_CHARS,
 } from '../src/orchestrator/auto-verify';
+import type { ProcessRunner, ProcessRunnerSpawnInput } from '../src/process/process-runner';
 
 const CONFIG: AutoVerifyConfig = {
   enabled: true,
@@ -171,5 +174,106 @@ describe('AutoVerifyRunner', () => {
       'skipped',
     );
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('createProcessRunnerExec', () => {
+  function fakeRunner(opts: { closeOnStop: boolean }) {
+    const proc = new EventEmitter() as EventEmitter & {
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+    };
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    const spawns: ProcessRunnerSpawnInput[] = [];
+    let jobClosed = 0;
+    let stops = 0;
+    const runner = {
+      spawnManaged(input: ProcessRunnerSpawnInput) {
+        spawns.push(input);
+        return {
+          process: proc,
+          identity: null,
+          job: {
+            terminate: () => true,
+            close: () => {
+              jobClosed += 1;
+            },
+          },
+          requestStop: async () => {
+            stops += 1;
+            if (opts.closeOnStop) proc.emit('close', null);
+          },
+        };
+      },
+    } as unknown as ProcessRunner;
+    return {
+      runner,
+      proc,
+      spawns,
+      jobClosed: () => jobClosed,
+      stops: () => stops,
+    };
+  }
+
+  test('Windows roots pass the line to cmd.exe verbatim inside one pair of quotes', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    const exec = createProcessRunnerExec(fake.runner, { ComSpec: 'C:\\Windows\\cmd.exe' });
+    const pending = exec({
+      command: 'bun -e "process.exit(0)"',
+      worktreeRoot: 'C:\\repo',
+      timeoutMs: 60_000,
+    });
+    fake.proc.emit('close', 0);
+    expect((await pending).exitCode).toBe(0);
+    expect(fake.spawns[0]?.command).toBe('C:\\Windows\\cmd.exe');
+    expect(fake.spawns[0]?.args).toEqual(['/d', '/s', '/c', '"bun -e "process.exit(0)""']);
+    expect(fake.spawns[0]?.windowsVerbatimArguments).toBe(true);
+  });
+
+  test('POSIX roots run through sh -lc without verbatim arguments', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    const exec = createProcessRunnerExec(fake.runner, {});
+    const pending = exec({ command: 'bun test', worktreeRoot: '/repo', timeoutMs: 60_000 });
+    fake.proc.emit('close', 1);
+    expect((await pending).exitCode).toBe(1);
+    expect(fake.spawns[0]?.args).toEqual(['-lc', 'bun test']);
+    expect(fake.spawns[0]?.windowsVerbatimArguments).toBeUndefined();
+  });
+
+  test('normal completion releases the job object', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    const exec = createProcessRunnerExec(fake.runner, {});
+    const pending = exec({ command: 'true', worktreeRoot: '/repo', timeoutMs: 60_000 });
+    fake.proc.emit('close', 0);
+    await pending;
+    expect(fake.jobClosed()).toBe(1);
+    expect(fake.stops()).toBe(0);
+  });
+
+  test('a command that survives termination still settles as timed out', async () => {
+    const fake = fakeRunner({ closeOnStop: false });
+    const exec = createProcessRunnerExec(fake.runner, {});
+    const result = await exec({ command: 'sleep 999', worktreeRoot: '/repo', timeoutMs: 10 });
+    expect(result.timedOut).toBe(true);
+    expect(result.exitCode).toBeNull();
+    expect(fake.stops()).toBe(1);
+    expect(fake.jobClosed()).toBe(1);
+  });
+
+  test('an abort settles even if the child never closes', async () => {
+    const fake = fakeRunner({ closeOnStop: false });
+    const exec = createProcessRunnerExec(fake.runner, {});
+    const controller = new AbortController();
+    const pending = exec({
+      command: 'sleep 999',
+      worktreeRoot: '/repo',
+      timeoutMs: 60_000,
+      signal: controller.signal,
+    });
+    controller.abort();
+    const result = await pending;
+    expect(result.exitCode).toBeNull();
+    expect(result.timedOut).toBe(false);
   });
 });

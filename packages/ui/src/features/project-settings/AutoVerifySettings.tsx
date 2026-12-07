@@ -15,7 +15,8 @@ interface Draft {
   readonly enabled: boolean;
   readonly command: string;
   readonly maxRetries: number;
-  readonly timeoutMinutes: number;
+  /** Kept in milliseconds so a stored value that is not a whole minute survives an unrelated save. */
+  readonly timeoutMs: number;
 }
 
 function toDraft(config: AutoVerifyConfig): Draft {
@@ -23,8 +24,13 @@ function toDraft(config: AutoVerifyConfig): Draft {
     enabled: config.enabled,
     command: config.command,
     maxRetries: config.maxRetries,
-    timeoutMinutes: Math.min(30, Math.max(1, Math.round(config.timeoutMs / MS_PER_MINUTE))),
+    timeoutMs: config.timeoutMs,
   };
+}
+
+/** Whole minutes shown by the stepper (1..30); the draft keeps the exact `timeoutMs`. */
+function timeoutMinutes(timeoutMs: number): number {
+  return Math.min(30, Math.max(1, Math.round(timeoutMs / MS_PER_MINUTE)));
 }
 
 function sameDraft(a: Draft, b: Draft): boolean {
@@ -32,7 +38,7 @@ function sameDraft(a: Draft, b: Draft): boolean {
     a.enabled === b.enabled &&
     a.command === b.command &&
     a.maxRetries === b.maxRetries &&
-    a.timeoutMinutes === b.timeoutMinutes
+    a.timeoutMs === b.timeoutMs
   );
 }
 
@@ -43,7 +49,9 @@ function sameDraft(a: Draft, b: Draft): boolean {
  *   `NumberStepper` and `Button` — zero raw interactive tags, colors, pixel literals or chrome.
  * - Edits a local draft of the active workspace's `AutoVerifyConfig`; nothing is written until
  *   Save. An unsaved draft arms the Settings leave guard. The draft resets when the active
- *   project root (or the stored config) changes.
+ *   project root (or the stored config) changes, except that edits made while a save is in
+ *   flight are kept (the draft resets only if it still equals the submitted snapshot).
+ * - `timeoutMs` is kept exactly until the user changes the timeout stepper.
  * - Enabling requires a non-blank single-line command (≤ 1024 chars); self-heal attempts 0..5;
  *   timeout 1..30 minutes (stored as `timeoutMs`).
  * @consumers `AppShell` Settings registry (`project` section)
@@ -58,12 +66,25 @@ export function AutoVerifySettings(props: {
   const [saveError, setSaveError] = createSignal(false);
   const [submitted, setSubmitted] = createSignal(false);
 
+  /** The draft submitted by an in-flight save; `null` when no save is pending. */
+  let inFlight: Draft | null = null;
+  let lastRoot: string | null = untrack(() => props.store.rootPath());
+
   createEffect(
-    on([() => props.store.autoVerify(), () => props.store.rootPath()], ([config]) => {
-      setDraft(toDraft(config));
-      setSaveError(false);
-      setSubmitted(false);
-    }),
+    on(
+      [() => props.store.autoVerify(), () => props.store.rootPath()],
+      ([config, root]) => {
+        const rootChanged = root !== lastRoot;
+        lastRoot = root;
+        // Keep edits typed while a save was pending: only reset a draft that still equals
+        // what was submitted (or any draft when the project itself changed).
+        if (!rootChanged && inFlight && !sameDraft(untrack(draft), inFlight)) return;
+        setDraft(toDraft(config));
+        setSaveError(false);
+        setSubmitted(false);
+      },
+      { defer: true },
+    ),
   );
 
   const dirty = (): boolean => !sameDraft(draft(), toDraft(props.store.autoVerify()));
@@ -90,13 +111,19 @@ export function AutoVerifySettings(props: {
     const d = draft();
     if (commandError() || (d.enabled && d.command.trim().length === 0)) return;
     setSaving(true);
-    const result = await props.store.saveAutoVerify({
-      enabled: d.enabled,
-      command: d.command.trim(),
-      maxRetries: d.maxRetries,
-      timeoutMs: d.timeoutMinutes * MS_PER_MINUTE,
-    });
-    setSaving(false);
+    inFlight = d;
+    let result: Awaited<ReturnType<ProjectSettingsStore['saveAutoVerify']>>;
+    try {
+      result = await props.store.saveAutoVerify({
+        enabled: d.enabled,
+        command: d.command.trim(),
+        maxRetries: d.maxRetries,
+        timeoutMs: d.timeoutMs,
+      });
+    } finally {
+      inFlight = null;
+      setSaving(false);
+    }
     setSaveError(result !== 'saved');
   };
 
@@ -174,14 +201,14 @@ export function AutoVerifySettings(props: {
           >
             <NumberStepper
               ariaLabel={t('settings.project.autoVerify.timeout')}
-              value={draft().timeoutMinutes}
+              value={timeoutMinutes(draft().timeoutMs)}
               min={1}
               max={30}
               defaultValue={5}
               unit={t('settings.project.autoVerify.timeoutUnit')}
               disabled={!props.store.hydrated()}
               locale={props.locale}
-              onChange={(timeoutMinutes) => update({ timeoutMinutes })}
+              onChange={(minutes) => update({ timeoutMs: minutes * MS_PER_MINUTE })}
             />
           </PropertyRow>
           <div class="flex flex-wrap items-center justify-end gap-2">

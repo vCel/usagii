@@ -58,6 +58,19 @@ describe('ToolPermissionRule contracts', () => {
     ]);
     expect(invalid).toEqual(['Bash(']);
   });
+
+  test('one invalid matcher never discards its valid siblings', () => {
+    const { rules, invalid } = rulesFromPermissionsBlock('project', {
+      allow: [`Bash(${'x'.repeat(1300)})`, 42],
+      ask: 'Bash(git push*)',
+      deny: ['Read(**/.env*)'],
+    });
+    expect(rules.map((r) => [r.id, r.matcher])).toEqual([['project:deny:0', 'Read(**/.env*)']]);
+    expect(invalid).toHaveLength(3);
+    expect(
+      evaluatePermissionRules(rules, { toolName: 'Read', argument: 'config/.env.local' }).decision,
+    ).toBe('deny');
+  });
 });
 
 describe('evaluatePermissionRules', () => {
@@ -167,6 +180,74 @@ describe('evaluatePermissionRules', () => {
         worktreeRoot: 'C:\\repo',
       }).decision,
     ).toBe('deny');
+  });
+
+  test('globs with many wildcards match in bounded time (no regex backtracking)', () => {
+    const glob = `${'*a'.repeat(12)}*z`;
+    const rules = [rule('deny', `Bash(${glob})`), rule('deny', `Read(${glob})`)];
+    const start = performance.now();
+    for (const suffix of ['z', '!']) {
+      const argument = `${'a'.repeat(40)}${suffix}`;
+      const expected = suffix === 'z' ? 'deny' : null;
+      expect(evaluatePermissionRules(rules, { toolName: 'Bash', argument }).decision).toBe(
+        expected,
+      );
+      expect(evaluatePermissionRules(rules, { toolName: 'Read', argument }).decision).toBe(
+        expected,
+      );
+    }
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  test('dot segments are resolved before path rules match', () => {
+    const root = '/repo';
+    const rules = [rule('deny', 'Edit(secrets/**)')];
+    const decide = (argument: string) =>
+      evaluatePermissionRules(rules, { toolName: 'Edit', argument, worktreeRoot: root }).decision;
+    expect(decide('public/../secrets/key.txt')).toBe('deny');
+    expect(decide('./public/./../secrets/key.txt')).toBe('deny');
+    expect(decide('/repo/public/../secrets/key.txt')).toBe('deny');
+    expect(decide('public/key.txt')).toBeNull();
+    expect(decide('../secrets/key.txt')).toBeNull();
+    const win = evaluatePermissionRules(rules, {
+      toolName: 'Edit',
+      argument: 'C:\\Repo\\public\\..\\Secrets\\key.txt',
+      worktreeRoot: 'C:\\Repo',
+    });
+    expect(win.decision).toBe('deny');
+  });
+
+  test('shell wrappers are unwrapped: deny/ask see the payload, allow must cover it', () => {
+    const deny = rule('deny', 'Bash(git push*)');
+    const rules = [deny, rule('allow', 'Bash(git status*)')];
+    const decide = (argument: string) =>
+      evaluatePermissionRules(rules, { toolName: 'terminal/create', argument }).decision;
+    expect(decide('cmd.exe /d /s /c git push')).toBe('deny');
+    expect(decide('C:\\Windows\\System32\\cmd.exe /c "git push origin"')).toBe('deny');
+    expect(decide('bash -lc "git status && git push"')).toBe('deny');
+    expect(decide('pwsh -NoProfile -Command git push')).toBe('deny');
+    expect(decide('wsl.exe -d Ubuntu -- git push')).toBe('deny');
+    expect(decide('cmd /c bash -c "git push"')).toBe('deny');
+    expect(decide('git push')).toBe('deny');
+    expect(decide('cmd.exe /d /s /c git status')).toBe('allow');
+    expect(decide('cmd.exe /d /s /c git status & git log')).toBeNull();
+    expect(decide('ls')).toBeNull();
+  });
+
+  test('a wrapper whose payload cannot be read asks while argument rules exist', () => {
+    const deny = rule('deny', 'Bash(git push*)');
+    const decide = (rules: ToolPermissionRule[], argument: string) =>
+      evaluatePermissionRules(rules, { toolName: 'Bash', argument });
+    expect(decide([deny], 'powershell -EncodedCommand ZwBpAHQAIABwAHUAcwBoAA==')).toEqual({
+      decision: 'ask',
+      rule: deny,
+    });
+    expect(decide([deny], 'bash ./deploy.sh').decision).toBe('ask');
+    expect(
+      decide([rule('allow', 'Bash(powershell*)')], 'powershell -enc AAAA').decision,
+    ).toBeNull();
+    expect(decide([rule('allow', 'Bash')], 'powershell -enc AAAA').decision).toBe('allow');
+    expect(decide([], 'powershell -enc AAAA').decision).toBeNull();
   });
 
   test('MCP tool names support wildcards', () => {

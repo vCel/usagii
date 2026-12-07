@@ -71,22 +71,45 @@ export const permissionsFileBlockSchema = z.looseObject({
 });
 export type PermissionsFileBlock = z.infer<typeof permissionsFileBlockSchema>;
 
+/** Most entries read per `allow` / `ask` / `deny` list; the rest are reported in `invalid`. */
+export const MAX_PERMISSION_RULES_PER_LIST = 256;
+
+function describeInvalidEntry(value: unknown): string {
+  if (typeof value === 'string') return value.slice(0, 120);
+  return `<${value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value}>`;
+}
+
 /**
- * Normalizes a `permissions` file block into scoped rules. Malformed matchers are dropped
- * (reported in `invalid`) instead of failing the whole file. Rule ids are deterministic
- * (`<scope>:<decision>:<index>`).
+ * Normalizes a `permissions` file block into scoped rules. Every entry is validated on its own:
+ * a malformed matcher, a non-string entry, a non-array list or an entry past
+ * {@link MAX_PERMISSION_RULES_PER_LIST} is dropped and reported in `invalid`, and never discards
+ * its valid siblings (so one bad `allow` entry cannot remove a valid `deny`). Rule ids are
+ * deterministic (`<scope>:<decision>:<index>`, the entry's original index).
  */
 export function rulesFromPermissionsBlock(
   scope: ToolPermissionScope,
   block: unknown,
 ): { readonly rules: ToolPermissionRule[]; readonly invalid: string[] } {
-  const parsed = permissionsFileBlockSchema.safeParse(block);
-  if (!parsed.success) return { rules: [], invalid: [] };
   const rules: ToolPermissionRule[] = [];
   const invalid: string[] = [];
+  if (block === undefined || block === null) return { rules, invalid };
+  if (typeof block !== 'object' || Array.isArray(block)) {
+    invalid.push(describeInvalidEntry(block));
+    return { rules, invalid };
+  }
+  const record = block as Record<string, unknown>;
   for (const decision of TOOL_PERMISSION_DECISIONS) {
-    const list = parsed.data[decision] ?? [];
-    list.forEach((matcher, index) => {
+    const list = record[decision];
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) {
+      invalid.push(`${decision}: ${describeInvalidEntry(list)}`);
+      continue;
+    }
+    list.forEach((matcher: unknown, index) => {
+      if (index >= MAX_PERMISSION_RULES_PER_LIST || typeof matcher !== 'string') {
+        invalid.push(describeInvalidEntry(matcher));
+        return;
+      }
       const rule = ToolPermissionRuleSchema.safeParse({
         id: `${scope}:${decision}:${index}`,
         scope,
@@ -94,7 +117,7 @@ export function rulesFromPermissionsBlock(
         matcher,
       });
       if (rule.success) rules.push(rule.data);
-      else invalid.push(matcher);
+      else invalid.push(describeInvalidEntry(matcher));
     });
   }
   return { rules, invalid };

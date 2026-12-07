@@ -85,7 +85,25 @@ function boot(exitCodes: readonly number[], config: AutoVerifyConfig | null = CO
       ...input,
     });
   };
-  return { chat, gate, appended, execCalls };
+  type Settle = (
+    input: Record<string, unknown>,
+  ) => Promise<{ stopped: boolean; needsReview: boolean; healPrompt: string | null }>;
+  const settle: Settle = async (input) => {
+    await ready;
+    return (chat as unknown as { settleAutoVerifyGate: Settle }).settleAutoVerifyGate.call(chat, {
+      threadId: '00000000-0000-4000-8000-000000000001',
+      turnId: '00000000-0000-4000-8000-000000000002',
+      presetId: 'builder',
+      worktreeRoot: ROOT,
+      attempt: 1,
+      canSelfHeal: true,
+      didMutateFiles: true,
+      signal: new AbortController().signal,
+      isStopRequested: () => false,
+      ...input,
+    });
+  };
+  return { chat, gate, settle, appended, execCalls, projectSettingsStore };
 }
 
 describe('DurableChatService `Stop` Auto-Verify gate', () => {
@@ -177,6 +195,58 @@ describe('DurableChatService `Stop` Auto-Verify gate', () => {
     });
     expect(msg.payload.parts).toBeUndefined();
     expect(seenAttempt).toBe(2);
+  });
+
+  test('a self-heal turn is re-verified even when it made no further edits', async () => {
+    const { settle, execCalls } = boot([1, 0]);
+    expect((await settle({ attempt: 1 })).healPrompt).not.toBeNull();
+    expect(await settle({ attempt: 2, didMutateFiles: false })).toEqual({
+      stopped: false,
+      needsReview: false,
+      healPrompt: null,
+    });
+    expect(execCalls).toEqual(['bun test', 'bun test']);
+    // An ordinary turn without edits still skips.
+    expect((await settle({ attempt: 1, didMutateFiles: false })).needsReview).toBe(false);
+    expect(execCalls).toHaveLength(2);
+  });
+
+  test('a self-heal turn without edits that still fails on the last attempt needs review', async () => {
+    const { settle } = boot([1]);
+    expect(await settle({ attempt: 3, didMutateFiles: false })).toEqual({
+      stopped: false,
+      needsReview: true,
+      healPrompt: null,
+    });
+  });
+
+  test('a gate error records verification as unavailable and needs review', async () => {
+    const { settle, appended, projectSettingsStore } = boot([0]);
+    projectSettingsStore.getSettings = async () => {
+      throw new Error('db down');
+    };
+    expect(await settle({})).toEqual({ stopped: false, needsReview: true, healPrompt: null });
+    expect(appended).toHaveLength(1);
+    expect(appended[0]?.payload).toMatchObject({
+      status: 'failed',
+      passed: false,
+      willRetry: false,
+    });
+    expect(autoVerifyResultPayloadSchema.safeParse(appended[0]?.payload).success).toBe(true);
+  });
+
+  test('a stop requested during verification settles the turn as stopped', async () => {
+    const { settle, execCalls } = boot([1]);
+    let checks = 0;
+    // The first check (after the run) already sees the stop that landed while the command ran.
+    const result = await settle({
+      isStopRequested: () => {
+        checks += 1;
+        return execCalls.length > 0;
+      },
+    });
+    expect(result).toEqual({ stopped: true, needsReview: false, healPrompt: null });
+    expect(checks).toBeGreaterThan(0);
   });
 
   test('project.settings.get/set round-trips through the durable handler', async () => {

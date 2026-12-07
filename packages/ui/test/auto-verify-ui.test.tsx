@@ -176,4 +176,56 @@ describe('Project settings › Auto-Verify', () => {
       },
     });
   });
+  test('a timeout that is not a whole minute survives a save that only changes the command', async () => {
+    const { ipc, saved } = fakeIpc({
+      enabled: true,
+      command: 'bun test',
+      maxRetries: 1,
+      timeoutMs: 90_000,
+    });
+    const [root] = createSignal<string | null>('/repo');
+    const store = createRoot(() => createProjectSettings(root, ipc));
+    const { container, getByRole } = render(() => <AutoVerifySettings store={store} locale="en" />);
+    await waitFor(() => expect(store.autoVerify().timeoutMs).toBe(90_000));
+    await waitFor(() =>
+      expect((container.querySelector('input') as HTMLInputElement).value).toBe('bun test'),
+    );
+    fireEvent.input(container.querySelector('input') as HTMLInputElement, {
+      target: { value: 'bunx tsc' },
+    });
+    fireEvent.click(getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0]?.autoVerify).toEqual({
+      enabled: true,
+      command: 'bunx tsc',
+      maxRetries: 1,
+      timeoutMs: 90_000,
+    });
+  });
+
+  test('edits typed while a save is pending are kept when it completes', async () => {
+    const { ipc, saved } = fakeIpc();
+    let release: (() => void) | undefined;
+    const setProjectSettings = ipc.setProjectSettings.bind(ipc);
+    ipc.setProjectSettings = async (rootPath, autoVerify) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return setProjectSettings(rootPath, autoVerify);
+    };
+    const [root] = createSignal<string | null>('/repo');
+    const store = createRoot(() => createProjectSettings(root, ipc));
+    const { container, getByRole } = render(() => <AutoVerifySettings store={store} locale="en" />);
+    await waitFor(() => expect(store.hydrated()).toBe(true));
+    const input = () => container.querySelector('input') as HTMLInputElement;
+    fireEvent.input(input(), { target: { value: 'command-a' } });
+    fireEvent.click(getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(release).toBeDefined());
+    fireEvent.input(input(), { target: { value: 'command-b' } });
+    release?.();
+    await waitFor(() => expect(saved).toHaveLength(1));
+    await waitFor(() => expect(store.autoVerify().command).toBe('command-a'));
+    expect(input().value).toBe('command-b');
+    expect((getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });

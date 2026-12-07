@@ -26,6 +26,14 @@ import {
  *   matches; `allow` applies only when EVERY segment matches an allow rule, and never to a line
  *   with command substitution (`$(`, backticks) or redirection — so `Bash(bun test*)` cannot
  *   smuggle `bun test && rm -rf ~`.
+ * - Shell wrappers (`cmd.exe /c`, `bash -c`, `pwsh -Command`, `wsl.exe --`) are unwrapped up to 4
+ *   levels: `deny`/`ask` are checked against the wrapper and its payload, `allow` must cover the
+ *   payload's segments. A wrapper whose payload cannot be read (`-EncodedCommand`, a script file)
+ *   is never allowed by a scoped rule and resolves to `ask` while any argument-scoped
+ *   `deny`/`ask` rule exists for the tool.
+ * - Path arguments are normalized (`.`/`..` resolved) before matching, so
+ *   `public/../secrets/k` hits a `secrets/` + `**` Edit rule.
+ * - Globs are matched by NFA simulation in O(input × pattern): no regex backtracking.
  * - A malformed matcher never matches (fail closed for `allow`).
  * @consumers `ApprovalPolicyEngine` (rule gate), `AcpAdapter` (`session/request_permission`),
  *   `WorktreeBroker` (`authorizeMutation`, `authorizeRead`), `DurableChatService`,
@@ -100,46 +108,102 @@ export function isMutatingPermissionTool(rawToolName: string): boolean {
   return !NON_MUTATING_TOOLS.has(canonicalPermissionToolName(rawToolName));
 }
 
-function escapeRegex(ch: string): string {
-  return /[\\^$.|?*+()[\]{}/-]/.test(ch) ? `\\${ch}` : ch;
+/** One compiled glob element. `star` repeats zero or more times; `skip` is an epsilon jump. */
+interface GlobToken {
+  readonly kind: 'lit' | 'one' | 'star';
+  readonly ch?: string;
+  /** `*` and `?` stop at `/` (path globs). */
+  readonly noSlash?: boolean;
+  /** Optional group: may jump straight to this token index without consuming input. */
+  readonly skip?: number;
 }
 
-/** Compiles a path glob (`**`, `*`, `?`) to an anchored RegExp. */
-function compilePathGlob(glob: string, caseInsensitive: boolean): RegExp {
-  let out = '';
-  for (let i = 0; i < glob.length; i += 1) {
-    const ch = glob[i] as string;
+/**
+ * A compiled glob. Matching simulates the glob's NFA over the input one character at a time, so
+ * it runs in O(input × pattern) whatever the pattern (no regex backtracking, no ReDoS).
+ */
+interface GlobMatcher {
+  test(input: string): boolean;
+}
+
+function globMatcher(tokens: readonly GlobToken[], caseInsensitive: boolean): GlobMatcher {
+  const m = tokens.length;
+  const closure = (states: Uint8Array): void => {
+    for (let i = 0; i < m; i += 1) {
+      if (!states[i]) continue;
+      const tok = tokens[i] as GlobToken;
+      if (tok.kind === 'star') states[i + 1] = 1;
+      if (tok.skip !== undefined) states[tok.skip] = 1;
+    }
+  };
+  return {
+    test(input: string): boolean {
+      let states = new Uint8Array(m + 1);
+      states[0] = 1;
+      closure(states);
+      for (const raw of caseInsensitive ? input.toLowerCase() : input) {
+        const next = new Uint8Array(m + 1);
+        let any = false;
+        for (let i = 0; i < m; i += 1) {
+          if (!states[i]) continue;
+          const tok = tokens[i] as GlobToken;
+          if (tok.kind === 'lit') {
+            if (tok.ch === raw) {
+              next[i + 1] = 1;
+              any = true;
+            }
+          } else if (!(tok.noSlash && raw === '/')) {
+            next[tok.kind === 'star' ? i : i + 1] = 1;
+            any = true;
+          }
+        }
+        if (!any) return false;
+        closure(next);
+        states = next;
+      }
+      return states[m] === 1;
+    },
+  };
+}
+
+/** Compiles a path glob: `*` within a segment, `**` across segments, `**` + `/` zero or more dirs. */
+function compilePathGlob(glob: string, caseInsensitive: boolean): GlobMatcher {
+  const chars = Array.from(caseInsensitive ? glob.toLowerCase() : glob);
+  const tokens: GlobToken[] = [];
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i] as string;
     if (ch === '*') {
-      if (glob[i + 1] === '*') {
-        // `**/` = zero or more directories; bare `**` = anything.
-        if (glob[i + 2] === '/') {
-          out += '(?:.*/)?';
+      if (chars[i + 1] === '*') {
+        if (chars[i + 2] === '/') {
+          // `(?:.*/)?`: skip both tokens, or anything followed by `/`.
+          tokens.push({ kind: 'star', skip: tokens.length + 2 }, { kind: 'lit', ch: '/' });
           i += 2;
         } else {
-          out += '.*';
+          tokens.push({ kind: 'star' });
           i += 1;
         }
       } else {
-        out += '[^/]*';
+        tokens.push({ kind: 'star', noSlash: true });
       }
     } else if (ch === '?') {
-      out += '[^/]';
+      tokens.push({ kind: 'one', noSlash: true });
     } else {
-      out += escapeRegex(ch);
+      tokens.push({ kind: 'lit', ch });
     }
   }
-  return new RegExp(`^${out}$`, caseInsensitive ? 'is' : 's');
+  return globMatcher(tokens, caseInsensitive);
 }
 
 /** Compiles a command/name glob: `*` spans any characters (spaces and slashes included). */
-function compileLooseGlob(glob: string, caseInsensitive = false): RegExp {
-  let out = '';
-  for (const ch of glob) {
-    if (ch === '*') out += '.*';
-    else if (ch === '?') out += '.';
-    else out += escapeRegex(ch);
+function compileLooseGlob(glob: string, caseInsensitive = false): GlobMatcher {
+  const tokens: GlobToken[] = [];
+  for (const ch of caseInsensitive ? glob.toLowerCase() : glob) {
+    if (ch === '*') {
+      if (tokens.at(-1)?.kind !== 'star') tokens.push({ kind: 'star' });
+    } else if (ch === '?') tokens.push({ kind: 'one' });
+    else tokens.push({ kind: 'lit', ch });
   }
-  return new RegExp(`^${out}$`, caseInsensitive ? 'is' : 's');
+  return globMatcher(tokens, caseInsensitive);
 }
 
 const WIN_PATH_RE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
@@ -148,19 +212,38 @@ function normalizeSlashes(p: string): string {
   return p.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
 }
 
-function pathCandidates(argument: string, worktreeRoot: string | null | undefined): string[] {
-  const arg = normalizeSlashes(argument.trim());
-  const out = new Set<string>([arg.replace(/^\.\//, '')]);
-  if (worktreeRoot) {
-    const root = normalizeSlashes(worktreeRoot).replace(/\/$/, '');
-    const insensitive = WIN_PATH_RE.test(worktreeRoot);
-    const a = insensitive ? arg.toLowerCase() : arg;
-    const r = insensitive ? root.toLowerCase() : root;
-    if (a.startsWith(`${r}/`)) {
-      out.add(arg.slice(root.length + 1));
-    } else if (!arg.startsWith('/') && !/^[A-Za-z]:\//.test(arg)) {
-      out.add(`${root}/${arg.replace(/^\.\//, '')}`);
+/**
+ * Resolves `.` and `..` segments (`public/../secrets/k` → `secrets/k`), keeping a leading `/` or
+ * drive prefix. `..` above the root of an absolute path is dropped; leading `..` segments of a
+ * relative path are kept, so a path outside the worktree never collapses onto one inside it.
+ */
+function normalizeDotSegments(p: string): string {
+  const prefix = /^[A-Za-z]:\//.exec(p)?.[0] ?? (p.startsWith('/') ? '/' : '');
+  const out: string[] = [];
+  for (const seg of p.slice(prefix.length).split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      if (out.length > 0 && out.at(-1) !== '..') out.pop();
+      else if (!prefix) out.push('..');
+      continue;
     }
+    out.push(seg);
+  }
+  return prefix + out.join('/');
+}
+
+function pathCandidates(argument: string, worktreeRoot: string | null | undefined): string[] {
+  const arg = normalizeDotSegments(normalizeSlashes(argument.trim()));
+  const isAbsolute = arg.startsWith('/') || /^[A-Za-z]:\//.test(arg);
+  const out = new Set<string>([arg]);
+  if (worktreeRoot) {
+    const root = normalizeDotSegments(normalizeSlashes(worktreeRoot.trim())).replace(/\/$/, '');
+    const insensitive = WIN_PATH_RE.test(worktreeRoot);
+    const absolute = isAbsolute ? arg : normalizeDotSegments(`${root}/${arg}`);
+    out.add(absolute);
+    const a = insensitive ? absolute.toLowerCase() : absolute;
+    const r = insensitive ? root.toLowerCase() : root;
+    if (a.startsWith(`${r}/`)) out.add(absolute.slice(root.length + 1));
   }
   return [...out];
 }
@@ -197,6 +280,113 @@ export function splitShellSegments(command: string): string[] {
     .filter((s) => s.length > 0);
 }
 
+function stripOuterQuotes(text: string): string {
+  const t = text.trim();
+  if (t.length >= 2 && (t[0] === '"' || t[0] === "'") && t.at(-1) === t[0]) {
+    return t.slice(1, -1).trim();
+  }
+  return t;
+}
+
+const EXE_PREFIX = String.raw`^(?:"?(?:[^\s"]*[\\/])?)`;
+const CMD_WRAPPER_RE = new RegExp(
+  `${EXE_PREFIX}cmd(?:\\.exe)?"?((?:\\s+/[a-z](?::\\S*)?)*?)\\s+/[ck](?:\\s+|(?="))(.*)$`,
+  'is',
+);
+const CMD_BARE_RE = new RegExp(`${EXE_PREFIX}cmd(?:\\.exe)?"?(?:\\s|$)`, 'i');
+const POSIX_SHELL_WRAPPER_RE = new RegExp(
+  `${EXE_PREFIX}(?:ba|z|da|k|fi|a)?sh(?:\\.exe)?"?(?:\\s+-[a-z]+)*?\\s+-[a-z]*c[a-z]*\\s+(.*)$`,
+  'is',
+);
+const POSIX_SHELL_BARE_RE = new RegExp(
+  `${EXE_PREFIX}(?:ba|z|da|k|fi|a)?sh(?:\\.exe)?"?(?:\\s|$)`,
+  'i',
+);
+const POWERSHELL_WRAPPER_RE = new RegExp(
+  `${EXE_PREFIX}(?:powershell|pwsh)(?:\\.exe)?"?((?:\\s+-(?!c\\b|command\\b)[a-z]+(?:\\s+(?!-)[^\\s-]\\S*)?)*?)\\s+-(?:c|command)\\s+(.*)$`,
+  'is',
+);
+const POWERSHELL_BARE_RE = new RegExp(
+  `${EXE_PREFIX}(?:powershell|pwsh)(?:\\.exe)?"?(?:\\s|$)`,
+  'i',
+);
+const WSL_RE = new RegExp(`${EXE_PREFIX}wsl(?:\\.exe)?"?(?:\\s+(.*))?$`, 'is');
+const WSL_VALUE_OPTIONS = new Set(['-d', '--distribution', '-u', '--user', '--cd']);
+
+type ShellUnwrap =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'inner'; readonly inner: string }
+  | { readonly kind: 'opaque' };
+
+/** Payload of a `wsl.exe [options] [--|-e|--exec] <command>` line. */
+function unwrapWsl(rest: string): ShellUnwrap {
+  const tokens = rest.trim().split(/\s+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i] as string;
+    const lower = tok.toLowerCase();
+    if (lower === '--' || lower === '-e' || lower === '--exec') {
+      const inner = tokens.slice(i + 1).join(' ');
+      return inner ? { kind: 'inner', inner } : { kind: 'none' };
+    }
+    if (WSL_VALUE_OPTIONS.has(lower)) {
+      i += 1;
+      continue;
+    }
+    if (lower.startsWith('-')) return { kind: 'opaque' };
+    return { kind: 'inner', inner: tokens.slice(i).join(' ') };
+  }
+  return { kind: 'none' };
+}
+
+/**
+ * Recognizes a shell wrapper (`cmd.exe /c …`, `bash -lc …`, `pwsh -Command …`, `wsl.exe -- …`)
+ * and returns its inline payload. A wrapper whose payload cannot be read statically
+ * (`-EncodedCommand`, a script file, an unrecognized option) is `opaque`.
+ */
+function unwrapShell(segment: string): ShellUnwrap {
+  const cmd = CMD_WRAPPER_RE.exec(segment);
+  if (cmd) return { kind: 'inner', inner: cmd[2] ?? '' };
+  if (CMD_BARE_RE.test(segment)) return { kind: 'opaque' };
+  const posix = POSIX_SHELL_WRAPPER_RE.exec(segment);
+  if (posix) return { kind: 'inner', inner: posix[1] ?? '' };
+  if (POSIX_SHELL_BARE_RE.test(segment)) return { kind: 'opaque' };
+  const ps = POWERSHELL_WRAPPER_RE.exec(segment);
+  if (ps) return { kind: 'inner', inner: ps[2] ?? '' };
+  if (POWERSHELL_BARE_RE.test(segment)) return { kind: 'opaque' };
+  const wsl = WSL_RE.exec(segment);
+  if (wsl) return unwrapWsl(wsl[1] ?? '');
+  return { kind: 'none' };
+}
+
+interface ExpandedShellLine {
+  /** Every segment, wrappers and their payloads alike: what `deny` / `ask` are checked against. */
+  readonly checks: string[];
+  /** Leaf segments (a wrapper replaced by its payload's segments): what `allow` must cover. */
+  readonly leaves: string[];
+  /** A wrapper payload could not be read, so the line cannot be fully checked. */
+  opaque: boolean;
+}
+
+const MAX_SHELL_UNWRAP_DEPTH = 4;
+
+function expandShellLine(command: string, out: ExpandedShellLine, depth: number): void {
+  const whole = unwrapShell(normalizeCommand(command));
+  const segments =
+    whole.kind === 'none' ? splitShellSegments(command) : [normalizeCommand(command)];
+  for (const segment of segments) {
+    out.checks.push(segment);
+    const unwrapped = segment === normalizeCommand(command) ? whole : unwrapShell(segment);
+    if (unwrapped.kind === 'none') {
+      out.leaves.push(segment);
+    } else if (unwrapped.kind === 'opaque' || depth >= MAX_SHELL_UNWRAP_DEPTH) {
+      out.opaque = true;
+    } else {
+      const inner = stripOuterQuotes(unwrapped.inner);
+      if (inner) expandShellLine(inner, out, depth + 1);
+    }
+  }
+}
+
 function matchesCommand(glob: string, command: string): boolean {
   return compileLooseGlob(normalizeCommandGlob(glob)).test(normalizeCommand(command));
 }
@@ -216,8 +406,13 @@ interface PreparedCall {
   readonly argument: string | null;
   readonly root: string | null;
   readonly isPath: boolean;
+  /** Shell lines: every segment and wrapper payload (deny / ask). */
   readonly segments: readonly string[];
+  /** Shell lines: leaf segments that an allow must all cover. */
+  readonly leaves: readonly string[];
   readonly unanalyzable: boolean;
+  /** Shell lines: a wrapper payload could not be read. */
+  readonly opaque: boolean;
 }
 
 function prepare(call: PermissionToolCall): PreparedCall {
@@ -225,14 +420,18 @@ function prepare(call: PermissionToolCall): PreparedCall {
   const argument = call.argument?.trim() ? call.argument : null;
   const isPath = PATH_TOOLS.has(tool);
   const isShell = tool === 'Bash';
+  const expanded: ExpandedShellLine = { checks: [], leaves: [], opaque: false };
+  if (isShell && argument) expandShellLine(argument, expanded, 0);
   return {
     tool,
     raw: call.toolName,
     argument,
     root: call.worktreeRoot ?? null,
     isPath,
-    segments: isShell && argument ? splitShellSegments(argument) : [],
+    segments: expanded.checks,
+    leaves: expanded.leaves,
     unanalyzable: isShell && argument !== null && UNANALYZABLE_SHELL_RE.test(argument),
+    opaque: expanded.opaque,
   };
 }
 
@@ -245,6 +444,17 @@ function hitsAny(rule: ToolPermissionRule, call: PreparedCall): boolean {
   if (call.isPath) return matchesPath(parsed.argGlob, call.argument, call.root);
   if (matchesCommand(parsed.argGlob, call.argument)) return true;
   return call.segments.some((seg) => matchesCommand(parsed.argGlob as string, seg));
+}
+
+/** A `deny` / `ask` rule with an argument glob that applies to this shell tool. */
+function restrictsArguments(rule: ToolPermissionRule, call: PreparedCall): boolean {
+  if (rule.decision === 'allow') return false;
+  const parsed = parseToolMatcher(rule.matcher);
+  return (
+    parsed !== null &&
+    parsed.argGlob !== null &&
+    toolNameMatches(parsed.toolName, call.tool, call.raw)
+  );
 }
 
 /** Does `rule` cover one shell segment (or the whole non-shell call)? */
@@ -275,8 +485,8 @@ function allowCovers(
     }
     return null;
   }
-  // Shell: an unrestricted `Bash` allow covers anything; otherwise every segment must be covered
-  // and the line must be statically analyzable.
+  // Shell: an unrestricted `Bash` allow covers anything; otherwise every leaf segment must be
+  // covered and the line must be statically analyzable (no opaque wrapper payload).
   const unrestricted = allowRules.find((rule) => {
     const parsed = parseToolMatcher(rule.matcher);
     return (
@@ -286,9 +496,9 @@ function allowCovers(
     );
   });
   if (unrestricted) return unrestricted;
-  if (call.unanalyzable || call.segments.length === 0) return null;
+  if (call.unanalyzable || call.opaque || call.leaves.length === 0) return null;
   let first: ToolPermissionRule | null = null;
-  for (const segment of call.segments) {
+  for (const segment of call.leaves) {
     const hit = allowRules.find((rule) => coversSegment(rule, call, segment));
     if (!hit) return null;
     first ??= hit;
@@ -307,6 +517,12 @@ export function evaluatePermissionRules(
   if (deny) return { decision: 'deny', rule: deny };
   const ask = rules.find((r) => r.decision === 'ask' && hitsAny(r, prepared));
   if (ask) return { decision: 'ask', rule: ask };
+  // A shell wrapper whose payload cannot be read might run a denied command: never let the mode
+  // fallback (or an allow) authorise it silently while argument-restricting rules exist.
+  if (prepared.opaque) {
+    const restrictive = rules.find((r) => restrictsArguments(r, prepared));
+    if (restrictive) return { decision: 'ask', rule: restrictive };
+  }
   const allow = allowCovers(
     rules.filter((r) => r.decision === 'allow'),
     prepared,

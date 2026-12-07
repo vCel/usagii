@@ -14,8 +14,10 @@ import { collapsePassingCheckOutput, stripAnsiSafe } from '../tools/output-colla
  *   and without a timeline receipt.
  * - Executes `config.command` in the workspace's owning environment through `ProcessRunner`
  *   (`wsl.exe -d <distro> --cd <linuxPath> -- sh -lc <command>` for WSL roots, `cmd.exe /d /s /c`
- *   for Windows roots), bounded by `config.timeoutMs` and the turn's abort signal; the child tree
- *   is killed on timeout/abort. Output is capped at `MAX_CAPTURE_BYTES` (head kept).
+ *   for Windows roots, with the line passed verbatim so embedded quotes survive), bounded by
+ *   `config.timeoutMs` and the turn's abort signal; the child tree is killed on timeout/abort and
+ *   the run settles once termination completes, even if the child never closes. The Job Object is
+ *   released on every exit path. Output is capped at `MAX_CAPTURE_BYTES` (head kept).
  * - Exit `0` collapses to a 1-line receipt (`collapsePassingCheckOutput`). Non-zero / timeout keeps
  *   ANSI-stripped diagnostics truncated to `MAX_DIAGNOSTIC_CHARS` (head + tail around a marker).
  * - `attempt` is 1-based: attempt 1 verifies the user's turn; attempt `n + 1` verifies self-heal
@@ -116,7 +118,10 @@ export function createProcessRunnerExec(
       const handle = runner.spawnManaged({
         worktreeRoot,
         command: isWindowsRoot ? env.ComSpec || 'cmd.exe' : 'sh',
-        args: isWindowsRoot ? ['/d', '/s', '/c', command] : ['-lc', command],
+        // `cmd.exe /s /c "<line>"` strips exactly the outer quotes; passed verbatim so embedded
+        // quotes (`bun -e "process.exit(0)"`) reach cmd.exe as typed, not backslash-escaped.
+        args: isWindowsRoot ? ['/d', '/s', '/c', `"${command}"`] : ['-lc', command],
+        ...(isWindowsRoot ? { windowsVerbatimArguments: true } : {}),
         env,
         ...(distro ? { distro } : {}),
         label: 'auto-verify',
@@ -136,25 +141,37 @@ export function createProcessRunnerExec(
       };
       proc.stdout?.on('data', onData);
       proc.stderr?.on('data', onData);
-      const stop = (): void => {
-        void handle.requestStop().catch(() => undefined);
-      };
-      const timer = setTimeout(() => {
-        timedOut = true;
-        stop();
-      }, timeoutMs);
-      signal?.addEventListener('abort', stop, { once: true });
       const finish = (exitCode: number | null, extra = ''): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         signal?.removeEventListener('abort', stop);
+        // Release the native Job Object (idempotent after a stop already closed it).
+        try {
+          handle.job?.close();
+        } catch {
+          // Already closed.
+        }
         resolve({
           exitCode,
           output: Buffer.concat(chunks).toString('utf8') + extra,
           timedOut,
         });
       };
+      // Settle once termination completes even if the child never emits `close` (a survivor):
+      // the gate must not outlive `timeoutMs` or the turn's abort.
+      const stop = (): void => {
+        void handle
+          .requestStop()
+          .catch(() => undefined)
+          .then(() => finish(null, '\n[auto-verify] the command was stopped'));
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        stop();
+      }, timeoutMs);
+      if (signal?.aborted) stop();
+      else signal?.addEventListener('abort', stop, { once: true });
       proc.once('error', () => finish(null, '\n[auto-verify] failed to start the command'));
       proc.once('close', (code) => finish(timedOut ? null : code));
     });

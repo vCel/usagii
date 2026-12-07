@@ -413,7 +413,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       op === 'contextOp' ||
       op === 'installedToolsOp' ||
       op === 'subagentOp' ||
-      op === 'usageRailOp'
+      op === 'usageRailOp' ||
+      op === 'projectSettingsOp'
     ) {
       reply =
         error instanceof DbError
