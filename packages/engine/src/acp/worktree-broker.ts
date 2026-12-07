@@ -773,17 +773,25 @@ export class WorktreeBroker {
     return new Promise<void>((done) => this.survivorWaiters.push(done));
   }
 
+  /**
+   * Records `term` as a possible writer until its process really exits. Only the child's `exit`
+   * event (or the exit state Node sets with it) counts: `term.exitCode` and `term.exited` also
+   * settle on an `error` event, which a failed kill of a still-running child emits.
+   */
   private markSurvivor(term: ManagedTerminal): void {
-    const exited = (): boolean =>
-      term.exitCode !== null || term.signal !== null || term.proc.exitCode !== null;
+    const proc = term.proc as { exitCode?: number | null; signalCode?: string | null };
+    const reallyExited = (): boolean =>
+      (proc.exitCode ?? null) !== null ||
+      (proc.signalCode ?? null) !== null ||
+      term.signal !== null;
     // An exit that already happened (before this check) can never be missed.
-    if (exited()) {
+    if (reallyExited()) {
       this.clearSurvivor(term);
       return;
     }
     if (this.survivingTerminals.has(term)) return;
     this.survivingTerminals.add(term);
-    void term.exited.then(() => this.clearSurvivor(term));
+    term.proc.once('exit', () => this.clearSurvivor(term));
   }
 
   private clearSurvivor(term: ManagedTerminal): void {

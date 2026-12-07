@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { AcpAdapter } from '../src/acp/adapter';
 import type { ApprovalPolicyEngine } from '../src/acp/approvals';
 import { OPENCODE_ACP_DIALECT } from '../src/acp/dialects';
@@ -881,6 +881,47 @@ describe('round 4: legacy-only rewind progress (TurnCheckpointStore)', () => {
   });
 });
 
+describe('round 8: legacy-only rewind progress is bound to its checkpoint range', () => {
+  test('a retry over the same range skips finished paths; a range that gained a turn resets', async () => {
+    const root = tempDir('usagii-r8-legacy-');
+    const a = join(root, 'a.txt');
+    const d = join(root, 'd.txt');
+    writeFileSync(a, 'a0');
+    const store = new TurnCheckpointStore();
+    store.capturePreEdit({ threadId: THREAD, turnId: T1, worktreeRoot: root, filePath: a });
+    store.capturePreEdit({ threadId: THREAD, turnId: T1, worktreeRoot: root, filePath: d });
+    writeFileSync(a, 'a1');
+    mkdirSync(d);
+    const first = store.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: root });
+    expect(first.rewound).toBe(false);
+    expect(readFileSync(a, 'utf8')).toBe('a0');
+
+    // Same range: the finished path is skipped (never rewritten), the obstructed one still fails.
+    writeFileSync(a, 'a-user');
+    const same = store.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: root });
+    expect(same.rewound).toBe(false);
+    expect(same.skippedReasons?._).toBeUndefined();
+    expect(readFileSync(a, 'utf8')).toBe('a-user');
+
+    // A later turn edits the finished path: the range changed, so the attempt resets unwritten.
+    // Manifests sort by creation time; keep T2 strictly later than T1.
+    await sleep(5);
+    writeFileSync(a, 'a-before-t2');
+    store.capturePreEdit({ threadId: THREAD, turnId: T2, worktreeRoot: root, filePath: a });
+    writeFileSync(a, 'a-t2');
+    rmSync(d, { recursive: true });
+    const grown = store.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: root });
+    expect(grown.rewound).toBe(false);
+    expect(grown.skippedReasons?._).toBe('rewind_attempt_reset');
+    expect(readFileSync(a, 'utf8')).toBe('a-t2');
+
+    // The fresh attempt undoes T2's edit too.
+    const fresh = store.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: root });
+    expect(fresh.rewound).toBe(true);
+    expect(readFileSync(a, 'utf8')).toBe('a0');
+  });
+});
+
 describe('round 4: TurnQueue in-flight follow-ups', () => {
   test('a shifted follow-up keeps its slot until settled; a thread_busy unshift adds none', () => {
     const queue = new TurnQueue();
@@ -1113,6 +1154,11 @@ describe('round 7: review fixes', () => {
       term.exitCode = code;
       resolveExit({ exitCode: code, signal: null });
     });
+    // Mirrors the broker: an `error` (e.g. a failed kill) also settles `exited` with -1.
+    proc.once('error', () => {
+      term.exitCode = -1;
+      resolveExit({ exitCode: -1, signal: null });
+    });
     (broker as unknown as { terminals: Map<string, unknown> }).terminals.set('t1', term);
     return { proc, term };
   }
@@ -1140,6 +1186,25 @@ describe('round 7: review fixes', () => {
     proc.emit('exit', 0, null);
     await wait;
     expect(released).toBe(true);
+    expect(broker.survivingTerminalCount).toBe(0);
+  });
+
+  test('a failed kill (error event) never clears a survivor that is still running', async () => {
+    const broker = new WorktreeBroker({
+      worktreeRoot: tempDir('usagii-r8-survivor-'),
+      authorizeMutation: async () => true,
+      baseEnv: process.env,
+    });
+    const { proc, term } = fakeTerminal(broker, true);
+    // A failed kill makes Node emit `error`, which settles `exited` (-1) while the child runs on.
+    (broker as unknown as { markSurvivor(t: unknown): void }).markSurvivor(term);
+    expect(broker.survivingTerminalCount).toBe(1);
+    proc.emit('error', new Error('kill EPERM'));
+    await sleep(5);
+    expect(broker.survivingTerminalCount).toBe(1);
+    proc.exitCode = 0;
+    proc.emit('exit', 0, null);
+    await broker.whenNoSurvivingTerminals();
     expect(broker.survivingTerminalCount).toBe(0);
   });
 
@@ -1213,16 +1278,31 @@ describe('round 7: review fixes', () => {
     expect(remove?.at(-1)).toBe('/work/team\\feature');
   });
 
-  test('.editorconfig that is not a bounded regular file is skipped', () => {
-    const fs = {
-      existsSync: () => true,
+  test('.editorconfig that is not a bounded regular file is never read', () => {
+    let reads = 0;
+    const fsWith = (stat: { size: number; isFile: () => boolean }) => ({
+      existsSync: (p: string) => p === resolve('/r/.editorconfig'),
       readFileSync: () => {
-        throw new Error('must not read');
+        reads += 1;
+        return '[*]\nend_of_line = crlf\n';
       },
-      statSync: () => ({ size: 10, isFile: () => false }),
-    };
-    expect(resolveEditorconfigEol('/r', '/r/a.txt', fs)).toBeNull();
-    const big = { ...fs, statSync: () => ({ size: 10 * 1024 * 1024, isFile: () => true }) };
-    expect(resolveEditorconfigEol('/r', '/r/a.txt', big)).toBeNull();
+      statSync: () => stat,
+    });
+    expect(
+      resolveEditorconfigEol('/r', '/r/a.txt', fsWith({ size: 10, isFile: () => false })),
+    ).toBeNull();
+    expect(
+      resolveEditorconfigEol(
+        '/r',
+        '/r/a.txt',
+        fsWith({ size: 10 * 1024 * 1024, isFile: () => true }),
+      ),
+    ).toBeNull();
+    expect(reads).toBe(0);
+    // A small regular file is read exactly once and applied.
+    expect(resolveEditorconfigEol('/r', '/r/a.txt', fsWith({ size: 24, isFile: () => true }))).toBe(
+      'crlf',
+    );
+    expect(reads).toBe(1);
   });
 });
