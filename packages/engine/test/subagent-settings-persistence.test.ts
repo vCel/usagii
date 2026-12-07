@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -184,6 +184,57 @@ describe('Subagent settings SQLite persistence & live orchestrator sync (R11, AC
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('Per-role settings and user dispatch', () => {
+  test.each([
+    { masterEnabled: true, envOverride: false },
+    { masterEnabled: false, envOverride: true },
+  ])('refuses a saved disabled role before workspace lookup (%j)', async (switches) => {
+    using db = new Database(':memory:', { strict: true });
+    runMigrations(db, MIGRATIONS);
+    const profiles = DEFAULT_SUBAGENT_PROFILES.map((p) =>
+      p.id === 'implement' ? { ...p, enabled: false } : p,
+    );
+    createSubagentStore(db).saveSettings({
+      enableSubagents: switches.masterEnabled,
+      maxConcurrency: 4,
+      profiles,
+    });
+    const orchestrator = new SubagentOrchestrator({
+      store: createSubagentStore(db),
+      releaseOrphanedClaims: false,
+    });
+    const acpOp = mock(async () => null);
+    const chat = new DurableChatService({
+      worker: { acpOp } as unknown as SqliteWorkerClient,
+      blobStore: new DiskBlobStore(tmpdir()),
+      principalId: 'principal-settings-test',
+      profileId: 'profile-settings-test',
+      subagentOrchestrator: orchestrator,
+      subagentBridgeEnvOverride: switches.envOverride,
+    });
+
+    expect((await orchestrator.getSettings()).settings.profiles).toEqual(profiles);
+
+    const res = payloadOf(
+      await chat.handleCommand(
+        cmd('subagent.dispatch', {
+          threadId: randomUUID(),
+          profileId: 'implement',
+          task: 'Edit a file',
+        }),
+      ),
+      'subagent.dispatch.result',
+    );
+    expect(res).toMatchObject({
+      ok: false,
+      status: 'refused',
+      errorCode: 'profile_disabled',
+    });
+    expect(res.summary).toEndWith('Enabled profiles: explore, review, verify.');
+    expect(acpOp).not.toHaveBeenCalled();
   });
 });
 

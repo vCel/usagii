@@ -681,6 +681,27 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     );
   });
 
+  test.each([
+    ['explicitly on', true],
+    ['on by default', undefined],
+  ] as const)(
+    're-import refreshes a profile that was %s without letting the repo switch it off',
+    (_state, enabled) => {
+      const profile = getDefaultProfile('review');
+      const current = {
+        ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+        profiles: [enabled === undefined ? profile : { ...profile, enabled }],
+      };
+      const updated = importRepoAgents(
+        [{ ...profile, name: 'Updated reviewer', enabled: false }],
+        current,
+      );
+
+      expect(updated.profiles).toEqual([{ ...current.profiles[0], name: 'Updated reviewer' }]);
+      expect(current.profiles[0]?.name).toBe(profile.name);
+    },
+  );
+
   test('(d) AgentHookRule enforcement: built-in read-only block, rules, timeouts, completion gate', async () => {
     const explore = getDefaultProfile('explore');
     const ro = new AgentHookRunner({

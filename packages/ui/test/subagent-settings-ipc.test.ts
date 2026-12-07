@@ -179,6 +179,44 @@ describe('UI subagent settings over IPC + one-time localStorage import (R11, AC6
     });
   });
 
+  test.each([{ enabled: false }, { enableSubagents: false, enabled: true }])(
+    'imports an explicit master switch-off from %j',
+    async (switches) => {
+      const storage = createMemoryStorage({
+        'usagii.subagents.settings.v1': JSON.stringify({
+          ...switches,
+          maxConcurrency: 2,
+          profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles,
+        }),
+      });
+      const setCalls: SubagentOrchestrationSettings[] = [];
+      const ipc: SubagentSettingsIpcPort = {
+        getSubagentSettings: async () => ({
+          settings: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+          isDefault: true,
+        }),
+        setSubagentSettings: async (next) => {
+          setCalls.push(next);
+          return { settings: next, isDefault: false };
+        },
+      };
+
+      await createRoot(async (dispose) => {
+        try {
+          const store = createSubagentSettings(storage, ipc);
+          const synced = await store.syncFromEngine();
+
+          expect(setCalls).toHaveLength(1);
+          expect(setCalls[0]).toMatchObject({ enableSubagents: false, maxConcurrency: 2 });
+          expect(setCalls[0]).not.toHaveProperty('enabled');
+          expect(synced.enableSubagents).toBe(false);
+        } finally {
+          dispose();
+        }
+      });
+    },
+  );
+
   test('without IPC, loads a legacy payload with a clamped cap and the default enabled=true', () => {
     const storage = createMemoryStorage({
       'usagii.subagents.settings.v1': JSON.stringify({
