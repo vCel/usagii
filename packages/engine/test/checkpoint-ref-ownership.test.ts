@@ -19,6 +19,7 @@ import {
 } from '../src/db/checkpoint-store';
 import { runMigrations } from '../src/db/migrations';
 import { m0032CheckpointRewindSteps } from '../src/db/migrations/0032-checkpoint-rewind-steps';
+import { m0033CheckpointIgnoredAtCapture } from '../src/db/migrations/0033-checkpoint-ignored-at-capture';
 import { MIGRATIONS } from '../src/db/migrations/index';
 import { CheckpointManager, checkpointRefName } from '../src/git/checkpoint-manager';
 import type { GitExecFn } from '../src/git/service';
@@ -193,15 +194,24 @@ describe('checkpoint ref ownership', () => {
     const repo = makeRepo({ 'a.txt': 'a0\n' });
     writeFileSync(join(repo, 'a.txt'), 'dirty\n');
     const store = createCheckpointStore(freshDb());
+    // Observed inside the failing insert: the ref was pinned and its intent recorded first.
+    const atInsert: { refs: string[]; intents: string[] }[] = [];
     const failing: AsyncCheckpointStore = {
       ...asAsyncCheckpointStore(store),
       insertCheckpoint: async () => {
+        atInsert.push({
+          refs: checkpointRefs(repo),
+          intents: store.listRefIntents().map((i) => i.gitRef),
+        });
         throw new Error('disk full');
       },
     };
     const manager = managerOver(failing);
     const cp = await manager.ensureCheckpoint({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
     expect(cp).toBeNull();
+    expect(atInsert).toEqual([
+      { refs: [checkpointRefName(THREAD, T1)], intents: [checkpointRefName(THREAD, T1)] },
+    ]);
     expect(checkpointRefs(repo)).toEqual([]);
     expect(store.listRefIntents()).toEqual([]);
   });
@@ -339,5 +349,169 @@ describe('checkpoint ref ownership', () => {
     expect(await manager.discardIfUnreleased(THREAD, T1)).toBe(true);
     expect(checkpointRefs(repo)).toEqual([]);
     expect(store.listRefIntents()).toEqual([]);
+  });
+});
+
+describe('round 11: ref intents and capture robustness', () => {
+  test('reconcile keeps the intent when Git cannot confirm the ref is absent', async () => {
+    const repo = makeRepo({ 'a.txt': 'a0\n' });
+    const store = createCheckpointStore(freshDb());
+    const ref = checkpointRefName(THREAD, T1);
+    const head = git(repo, 'rev-parse', 'HEAD').trim();
+    store.recordRefIntent({
+      gitRef: ref,
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+      treeOid: head,
+    });
+    git(repo, 'update-ref', ref, head);
+    const failingLookup: GitExecFn = async (argv, options) =>
+      argv.includes('rev-parse') && argv.includes('--verify')
+        ? { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' }
+        : nativeExec(argv, options);
+    await managerOver(asAsyncCheckpointStore(store), failingLookup).reconcileRefIntents();
+    expect(store.listRefIntents().map((i) => i.gitRef)).toEqual([ref]);
+    expect(checkpointRefs(repo)).toEqual([ref]);
+
+    // Once Git answers, the orphan is removed.
+    await managerOver(asAsyncCheckpointStore(store)).reconcileRefIntents();
+    expect(store.listRefIntents()).toEqual([]);
+    expect(checkpointRefs(repo)).toEqual([]);
+  });
+
+  test('a discard whose intent write fails keeps the checkpoint discardable', async () => {
+    const repo = makeRepo({ 'a.txt': 'a0\n' });
+    writeFileSync(join(repo, 'a.txt'), 'dirty\n');
+    const store = createCheckpointStore(freshDb());
+    const base = asAsyncCheckpointStore(store);
+    let failIntent = false;
+    const flaky: AsyncCheckpointStore = {
+      ...base,
+      recordRefIntent: async (input) => {
+        if (failIntent) throw new Error('disk full');
+        return base.recordRefIntent(input);
+      },
+    };
+    const manager = managerOver(flaky);
+    const cp = await manager.ensureCheckpoint({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
+    expect(cp?.kind).toBe('git');
+    failIntent = true;
+    expect(await manager.discardIfUnreleased(THREAD, T1)).toBe(false);
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: T1 })).not.toBeNull();
+    failIntent = false;
+    expect(await manager.discardIfUnreleased(THREAD, T1)).toBe(true);
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: T1 })).toBeNull();
+    expect(checkpointRefs(repo)).toEqual([]);
+  });
+
+  test('a rejected ignored-path lookup keeps the Git checkpoint (incomplete untracked capture)', async () => {
+    const repo = makeRepo({ 'a.txt': 'a0\n' });
+    writeFileSync(join(repo, 'a.txt'), 'dirty\n');
+    writeFileSync(join(repo, 'u.txt'), 'untracked\n');
+    const store = createCheckpointStore(freshDb());
+    const rejecting: GitExecFn = async (argv, options) => {
+      if (argv.includes('--ignored')) throw new Error('git timed out');
+      return nativeExec(argv, options);
+    };
+    const cp = await managerOver(asAsyncCheckpointStore(store), rejecting).ensureCheckpoint({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+    });
+    expect(cp?.kind).toBe('git');
+    expect(cp?.untrackedComplete).toBe(false);
+    expect(checkpointRefs(repo)).toEqual([checkpointRefName(THREAD, T1)]);
+    // The untracked blobs captured before the rejection are kept.
+    expect(store.listBlobs({ checkpointId: cp?.checkpointId ?? '' }).map((b) => b.relPath)).toEqual(
+      ['u.txt'],
+    );
+  });
+
+  test('a rejected untracked listing keeps the Git checkpoint too', async () => {
+    const repo = makeRepo({ 'a.txt': 'a0\n' });
+    writeFileSync(join(repo, 'a.txt'), 'dirty\n');
+    const store = createCheckpointStore(freshDb());
+    const rejecting: GitExecFn = async (argv, options) => {
+      if (argv.includes('ls-files') && argv.includes('--others') && !argv.includes('--ignored')) {
+        throw new Error('output overflow');
+      }
+      return nativeExec(argv, options);
+    };
+    const cp = await managerOver(asAsyncCheckpointStore(store), rejecting).ensureCheckpoint({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+    });
+    expect(cp?.kind).toBe('git');
+    expect(cp?.untrackedComplete).toBe(false);
+  });
+
+  test('migration 33 rollback is refused while ref intents remain', () => {
+    const db = freshDb();
+    const store = createCheckpointStore(db);
+    store.recordRefIntent({
+      gitRef: checkpointRefName(THREAD, T1),
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: 'C:/r',
+      treeOid: 'a'.repeat(40),
+    });
+    expect(() => m0033CheckpointIgnoredAtCapture.down(db)).toThrow(/rollback refused/);
+    expect(store.listRefIntents()).toHaveLength(1);
+    store.deleteRefIntent({ gitRef: checkpointRefName(THREAD, T1) });
+    m0033CheckpointIgnoredAtCapture.down(db);
+    db.close();
+  });
+});
+
+describe('round 11: symbol rewind evidence and write-time authority', () => {
+  test('a first-touch blob of a file the capture proves absent is not pre-turn source', async () => {
+    const repo = makeRepo({ 'a.txt': 'a0\n' });
+    const store = createCheckpointStore(freshDb());
+    const manager = managerOver(asAsyncCheckpointStore(store));
+    const cp = await manager.ensureCheckpoint({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
+    expect(cp?.untrackedComplete).toBe(true);
+    // A terminal creates gen.ts during the turn; a brokered edit then captures its contents.
+    const gen = join(repo, 'gen.ts');
+    writeFileSync(gen, 'export function f() {\n  return 1;\n}\n');
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+      filePath: gen,
+    });
+    writeFileSync(gen, 'export function f() {\n  return 2;\n}\n');
+    const res = await manager.rewindSymbol(THREAD, T1, 'gen.ts', 'f');
+    expect(res).toEqual({ reverted: false, reason: 'symbol_not_in_checkpoint' });
+    expect(readFileSync(gen, 'utf8')).toContain('return 2');
+  });
+
+  test('the caller authority check runs on the target resolved at the write', async () => {
+    const root = tempDir('usagii-r11-symbol-');
+    const mod = join(root, 'mod.ts');
+    writeFileSync(mod, 'export function f() {\n  return 1;\n}\n');
+    const store = createCheckpointStore(freshDb());
+    const manager = managerOver(asAsyncCheckpointStore(store));
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      filePath: mod,
+    });
+    writeFileSync(mod, 'export function f() {\n  return 2;\n}\n');
+    const seen: string[] = [];
+    const refused = await manager.rewindSymbol(THREAD, T1, 'mod.ts', 'f', {
+      targetAllowed: (p) => {
+        seen.push(p);
+        return false;
+      },
+    });
+    expect(refused).toEqual({ reverted: false, reason: 'worktree_mismatch' });
+    expect(seen).toEqual([realpathSync.native(mod)]);
+    expect(readFileSync(mod, 'utf8')).toContain('return 2');
+    const ok = await manager.rewindSymbol(THREAD, T1, 'mod.ts', 'f', { targetAllowed: () => true });
+    expect(ok).toMatchObject({ reverted: true });
+    expect(readFileSync(mod, 'utf8')).toContain('return 1');
   });
 });

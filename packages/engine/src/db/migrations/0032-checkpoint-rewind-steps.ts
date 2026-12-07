@@ -3,8 +3,8 @@ import type { Migration } from '../migrations';
 
 function hasColumn(db: Database, table: string, column: string): boolean {
   return db
-    .query<{ name: string }, []>(`SELECT name FROM pragma_table_info('${table}')`)
-    .all()
+    .query<{ name: string }, [string]>('SELECT name FROM pragma_table_info(?1)')
+    .all(table)
     .some((c) => c.name === column);
 }
 

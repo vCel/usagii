@@ -63,6 +63,8 @@ export interface TurnStorePort {
     receipt: Receipt;
     /** `true` when `commandId` already started this turn (nothing was appended). */
     replayed?: boolean;
+    /** With `replayed`: the turn has no `turn.ended` yet (admitted, possibly never launched). */
+    open?: boolean;
   }>;
   appendText(input: {
     principalId: string;
@@ -524,7 +526,13 @@ export function createTurnStore(
       if (storedReceipt(principalId, commandId)) {
         const r = storedReceipt(principalId, commandId);
         if (r) {
-          return { turnId: uuid(`turn:${principalId}:${commandId}`), receipt: r, replayed: true };
+          const replayedTurnId = uuid(`turn:${principalId}:${commandId}`);
+          return {
+            turnId: replayedTurnId,
+            receipt: r,
+            replayed: true,
+            open: openTurns(threadId).includes(replayedTurnId),
+          };
         }
       }
       const turnId = uuid(`turn:${principalId}:${commandId}`);

@@ -84,3 +84,16 @@ describe('TurnQueue: a repeated id never replaces an active reservation', () => 
     expect(queue.list('t').queue[0]?.id).toBe('q1');
   });
 });
+
+describe('TurnQueue: an in-flight replay reuses the original acceptance', () => {
+  test('a steer replay of an in-flight queued id reports the retained delivery mode', () => {
+    const queue = new TurnQueue();
+    queue.enqueue(item('a'));
+    expect(queue.shiftQueuedTurn('t')?.id).toBe('a');
+    const replay = queue.enqueue(item('a', 'steer'));
+    expect(replay).toEqual({ accepted: true, position: 0, mode: 'queue' });
+    // No steer note was added for the replay.
+    expect(queue.list('t').steer).toEqual([]);
+    expect(queue.hasSteerNotes('t')).toBe(false);
+  });
+});

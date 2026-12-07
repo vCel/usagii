@@ -1358,7 +1358,8 @@ describe('round 10: write-ahead legacy steps of a mixed rewind', () => {
     const res = await second.chat.rewindThreadFromTurn({ threadId: THREAD, turnId: T1 });
     expect(res.rewound).toBe(false);
     expect(res.skippedReasons?._).toBe('rewind_attempt_reset');
-    expect(res.skippedFiles).toEqual(['c.txt']);
+    // Every path the cleared attempt restored (shadow a.txt) or may have (legacy c.txt).
+    expect(res.skippedFiles).toEqual(['a.txt', 'c.txt']);
     expect(readFileSync(c, 'utf8')).toBe('c-user');
   });
 

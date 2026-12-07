@@ -1356,10 +1356,34 @@ describe('PR #6 round 2/3 — checkpoint-manager', () => {
     expect(rew.removedFiles).toContain('new.txt');
     expect(rew.restoredFiles).not.toContain('new.txt');
     expect(existsSync(join(repo, 'new.txt'))).toBe(false);
-    // Turn 1's complete capture (v33 ignored listing) proves ignored.log absent before turn 1, so
-    // turn 2's first-touch blob is not replayed: the rewind removes the file (round 11).
-    expect(existsSync(join(repo, 'ignored.log'))).toBe(false);
+    // ignored.log did not exist at turn 1's capture (its ignored listing proves it), so turn 2's
+    // later first-touch bytes are not replayed: the rewind removes the file.
     expect(rew.removedFiles).toContain('ignored.log');
+    expect(existsSync(join(repo, 'ignored.log'))).toBe(false);
+  });
+
+  test('#4 a later first-touch blob of an ignored file that existed at the target is replayed', async () => {
+    const repo = makeRepo();
+    writeFileSync(join(repo, 'ignored.log'), 'ig-turn0\n');
+    const store = freshStore();
+    const manager = turn2IncompleteManager(store, () => false);
+    await manager.ensureCheckpoint({ threadId: THREAD, turnId: TURN_1, worktreeRoot: repo });
+    expect(
+      store.getCheckpointIgnoredPaths({
+        checkpointId: store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 })?.checkpointId ?? '',
+      }),
+    ).toContain('ignored.log');
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_2,
+      worktreeRoot: repo,
+      filePath: join(repo, 'ignored.log'),
+    });
+    writeFileSync(join(repo, 'ignored.log'), 'ig-turn2\n');
+    const rew = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(rew.rewound).toBe(true);
+    // Git cannot restore an ignored file: the earliest later first-touch copy is replayed.
+    expect(readFileSync(join(repo, 'ignored.log'), 'utf8')).toBe('ig-turn0\n');
   });
 
   test('#4 check-ignore failure refuses the rewind before any write', async () => {

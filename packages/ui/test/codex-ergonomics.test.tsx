@@ -866,7 +866,11 @@ describe('ChatWorkspace rewind result toasts', () => {
     ...over,
   });
 
-  /** Runs `/rewind` through ChatWorkspace and returns the toast card carrying `message`. */
+  /**
+   * Runs `/rewind` through ChatWorkspace and returns the toast card carrying `message` that this
+   * rewind created: cards already shown when it starts (the toast store outlives `cleanup()`, so a
+   * previous rewind's toast may still be displayed) never count.
+   */
   async function rewindToast(
     result: PayloadOf<'turn.rewind.result'>,
     message: string,
@@ -887,14 +891,12 @@ describe('ChatWorkspace rewind result toasts', () => {
         />
       </PrimitiveI18nProvider>
     ));
-    // The toast store outlives `cleanup()`: a card from an earlier rewind is already rendered here
-    // and must not satisfy this rewind's assertion.
-    const earlier = new Set(view.container.querySelectorAll<HTMLElement>('.ura-toast-card'));
+    const before = new Set(view.container.querySelectorAll<HTMLElement>('.ura-toast-card'));
     fireEvent.click(view.getByRole('button', { name: 'Send' }));
     let card: HTMLElement | undefined;
     await waitForCondition(() => {
       card = [...view.container.querySelectorAll<HTMLElement>('.ura-toast-card')].find(
-        (el) => !earlier.has(el) && el.textContent?.includes(message),
+        (el) => !before.has(el) && el.textContent?.includes(message),
       );
       return card !== undefined;
     });

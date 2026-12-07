@@ -1019,6 +1019,19 @@ export class DurableChatService implements ContextChatDelegate {
   private rewindEpoch = 0;
   /** Threads whose next queued follow-up waits for a rewind to release its reservation. */
   private readonly deferredQueueThreads = new Set<string>();
+  /**
+   * Turns this process launched through `thread.send` (bounded, oldest dropped). A replayed send
+   * of one of them is a no-op; a replayed send of an open turn not listed here finishes its setup.
+   */
+  private readonly launchedTurnIds = new Set<string>();
+  private noteTurnLaunched(turnId: string): void {
+    this.launchedTurnIds.delete(turnId);
+    this.launchedTurnIds.add(turnId);
+    if (this.launchedTurnIds.size > 4096) {
+      const oldest = this.launchedTurnIds.values().next().value;
+      if (oldest !== undefined) this.launchedTurnIds.delete(oldest);
+    }
+  }
   private readonly turnQueue = new TurnQueue({
     // Durable mirror of 'queue' follow-ups (migration v22). Fire-and-forget: a failed write never
     // blocks buffering, and the worker may not exist yet in unit fakes.
@@ -1933,9 +1946,12 @@ export class DurableChatService implements ContextChatDelegate {
    * inside it, else `worktree_mismatch` is returned before any write. Independently of
    * `worktreePath` (also when it is omitted), the target file — `filePath` under the checkpoint
    * root, which may be the Git top level rather than the thread's folder — must lie inside the
-   * thread's bound folder (its worktree binding, else the configured default root), resolved
-   * through its nearest existing ancestor (junctions, symlinks); otherwise, or with no known bound
-   * folder, `worktree_mismatch` is returned before any write.
+   * thread's bound folder (its worktree binding; the configured default root only when the read
+   * succeeds and the thread is unbound), resolved through its nearest existing ancestor (junctions,
+   * symlinks). The folder is read and checked again once the rewind reservation is held (a rebind
+   * meanwhile refuses) and enforced once more on the target resolved at the write. Otherwise, with
+   * no known bound folder, or when the binding read fails, `worktree_mismatch` is returned before
+   * any write.
    */
   async rewindThreadSymbol(input: {
     readonly threadId: string;
@@ -1965,29 +1981,41 @@ export class DurableChatService implements ContextChatDelegate {
       }
       // The client picks the file relative to the checkpoint root (possibly the Git top level of a
       // thread bound to a subfolder): it must not reach files outside the thread's own folder.
-      // A failed read is not an unbound thread: falling back to the default root could widen a
-      // thread bound to a narrower folder, so refuse instead.
-      const lookup = await this.worker
-        .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
-        .then(
-          (binding) => ({ binding }),
-          () => null,
-        );
-      if (!lookup) return { reverted: false, reason: 'worktree_mismatch' };
-      const boundRoot = lookup.binding?.rootPath ?? this.defaultWorktreeRoot;
-      if (
-        !boundRoot ||
-        !DurableChatService.symbolTargetInBoundRoot(shadow.worktreeRoot, input.filePath, boundRoot)
-      ) {
+      // A failed binding read refuses (only a confirmed unbound thread uses the default root).
+      const readBoundRoot = async (): Promise<string | null> => {
+        let binding: WorktreeBinding | null;
+        try {
+          binding = await this.worker.acpOp<WorktreeBinding | null>('getThreadWorktree', {
+            threadId: input.threadId,
+          });
+        } catch {
+          return null;
+        }
+        return binding?.rootPath ?? this.defaultWorktreeRoot ?? null;
+      };
+      const inFolder = (boundRoot: string | null, target: string): boolean =>
+        boundRoot !== null &&
+        DurableChatService.symbolTargetInBoundRoot(shadow.worktreeRoot, target, boundRoot);
+      const boundRoot = await readBoundRoot();
+      if (!inFolder(boundRoot, input.filePath)) {
         return { reverted: false, reason: 'worktree_mismatch' };
       }
       reserved = await this.reserveRewindRoots(input.threadId, [shadow.worktreeRoot]);
+      // The thread may have been rebound while the reservation was awaited: the folder is read and
+      // checked again under the reservation, and once more on the target resolved at the write.
+      const heldRoot = await readBoundRoot();
+      if (heldRoot !== boundRoot || !inFolder(heldRoot, input.filePath)) {
+        return { reverted: false, reason: 'worktree_mismatch' };
+      }
       return await this.checkpointManager.rewindSymbol(
         input.threadId,
         input.turnId,
         input.filePath,
         input.symbolName,
-        input.kind ? { kind: input.kind } : {},
+        {
+          ...(input.kind ? { kind: input.kind } : {}),
+          targetAllowed: (absPath) => inFolder(heldRoot, absPath),
+        },
       );
     } finally {
       this.endRewind(input.threadId, reserved);
@@ -2301,7 +2329,8 @@ export class DurableChatService implements ContextChatDelegate {
           rewound: false,
           restoredFiles: [],
           removedFiles: [],
-          skippedFiles: reset ? [...plan.unverifiedPending].sort() : [],
+          // Every path the cleared attempt restored (or may have) loses its retry protection.
+          skippedFiles: reset ? rewindResetPaths(plan.priorShadowPaths, plan.priorLegacyPaths) : [],
           skippedReasons: { _: reset ? 'rewind_attempt_reset' : 'rewind_attempt_reset_failed' },
           scope,
           turnsIncluded: 0,
@@ -2463,6 +2492,8 @@ export class DurableChatService implements ContextChatDelegate {
     readonly toShadowRel: (legacyRel: string) => string | null;
     /** Legacy paths (shadow coordinates) the shadow attempt's stored progress lists, any target. */
     readonly priorLegacyPaths: readonly string[];
+    /** Shadow paths (completed + pending) the attempt's stored progress lists, any target. */
+    readonly priorShadowPaths: readonly string[];
     /** Pending legacy steps (shadow coordinates) already at their snapshot: finished. */
     readonly verifiedPending: readonly string[];
     /** Pending legacy steps whose interrupted outcome cannot be verified: reset the attempt. */
@@ -2589,6 +2620,7 @@ export class DurableChatService implements ContextChatDelegate {
         ...(progress?.legacyCompletedPaths ?? []),
         ...(progress?.legacyPendingPaths ?? []),
       ],
+      priorShadowPaths: [...(progress?.completedPaths ?? []), ...(progress?.pendingPaths ?? [])],
       verifiedPending,
       unverifiedPending,
     };
@@ -3056,12 +3088,13 @@ export class DurableChatService implements ContextChatDelegate {
           threadId,
           prepared.worktreeRoot ?? this.defaultWorktreeRoot,
         );
-        let started: { turnId: string; receipt: Receipt; replayed?: boolean };
+        let started: { turnId: string; receipt: Receipt; replayed?: boolean; open?: boolean };
         try {
           started = await this.worker.turn<{
             turnId: string;
             receipt: Receipt;
             replayed?: boolean;
+            open?: boolean;
           }>('startTurn', {
             principalId: this.principalId,
             threadId,
@@ -3075,9 +3108,17 @@ export class DurableChatService implements ContextChatDelegate {
             ...controls,
           });
           // The same command already started this turn (a retried frame, or a queued follow-up
-          // re-dispatched after a restart that hit between admission and its row's removal): the
-          // turn is never started a second time; the reply repeats the original acceptance.
-          if (started.replayed) {
+          // re-dispatched after a restart that hit between admission and its row's removal). A turn
+          // that ended, or that this process already launched, is never started again: the reply
+          // repeats the original acceptance. A turn still open that this process never launched was
+          // admitted but its setup failed (recovery closes every open turn at startup, so an earlier
+          // process's turn is never open here): its setup is finished and it is launched below.
+          if (
+            started.replayed &&
+            (started.open !== true ||
+              this.launchedTurnIds.has(started.turnId) ||
+              this.activeTurns.get(threadId)?.turnId === started.turnId)
+          ) {
             return {
               v: PROTOCOL_VERSION,
               id: msg.id,
@@ -3109,6 +3150,7 @@ export class DurableChatService implements ContextChatDelegate {
             controls,
             ...prepared,
           });
+          this.noteTurnLaunched(started.turnId);
         } finally {
           releaseAdmission();
           // A follow-up deferred while this launch held the thread resumes if the launch failed

@@ -261,6 +261,7 @@ export class TurnQueue {
     return this.inFlightItem(threadId, id) !== undefined;
   }
 
+  /** The oldest in-flight delivery of `id` on `threadId`, if any. */
   private inFlightItem(threadId: string, id: string): QueuedTurnInput | undefined {
     const flying = this.inFlight.get(threadId);
     if (!flying) return undefined;

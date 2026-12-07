@@ -783,11 +783,12 @@ export class CheckpointManager {
         const ctx = await this.gitContext(intent.worktreeRoot);
         if (!ctx) continue;
         const lookup = await this.git(ctx.topRoute, ['rev-parse', '--verify', '-q', intent.gitRef]);
-        // `--verify -q` exits 1 with no output only when the ref is absent; any other result (an
-        // unavailable worktree, a corrupt repository) proves nothing, so the intent stays.
-        const absent = lookup.exitCode === 1 && lookup.stdout.trim() === '';
+        // `--verify -q` exits 1 with no output exactly when the ref is absent; any other outcome
+        // (an error exit, unexpected output) cannot confirm absence, so the intent is kept.
         const current = lookup.exitCode === 0 ? firstOid(lookup.stdout) : null;
-        if (!absent && current === null) continue;
+        const confirmedAbsent =
+          lookup.exitCode === 1 && lookup.stdout.trim() === '' && lookup.stderr.trim() === '';
+        if (current === null && !confirmedAbsent) continue;
         if (current !== null && current !== intent.treeOid) continue;
         if (current !== null) {
           const res = await this.git(ctx.topRoute, [
@@ -833,12 +834,20 @@ export class CheckpointManager {
     ) {
       return Promise.resolve(false);
     }
+    // The checkpoint stays provisional (`createdHere`, cached) until its row is really deleted:
+    // a discard that fails before that (e.g. the intent write rejects) leaves it discardable, and
+    // `ensureCheckpoint` waits on `discarding` meanwhile, so the cache is never reused mid-discard.
+    const forget = (): void => {
+      this.resolved.delete(key);
+      this.createdHere.delete(key);
+    };
     const cached = this.resolved.get(key);
-    this.resolved.delete(key);
-    this.createdHere.delete(key);
     const run = (async (): Promise<boolean> => {
       const record = cached ?? (await this.store.getCheckpoint({ threadId, turnId }));
-      if (!record || record.rewoundAt !== null) return false;
+      if (!record || record.rewoundAt !== null) {
+        forget();
+        return false;
+      }
       const ref = record.gitRef && record.treeOid ? record.gitRef : null;
       // Write-ahead: once the row is gone only the intent still names the ref, so a failed delete
       // or a stop in between is replayed by `reconcileRefIntents` on the next start.
@@ -852,24 +861,28 @@ export class CheckpointManager {
             treeOid: record.treeOid,
           });
         } catch {
-          // Nothing was deleted: the checkpoint stays this process's own, so a later discard can
-          // still remove it and the next mutation does not reuse a cancelled baseline unawares.
-          if (!this.resolved.has(key)) this.remember(key, record);
-          this.createdHere.add(key);
+          // Nothing was deleted, and the checkpoint is still provisional (see `forget`): a later
+          // discard can still remove it, and the next mutation does not reuse it unawares.
           this.log('ref intent write failed; discard skipped');
           return false;
         }
       }
       const deleted = await this.store.deleteCheckpoint({ checkpointId: record.checkpointId });
+      forget();
       if (ref && record.treeOid) {
-        const ctx = await this.gitContext(record.worktreeRoot);
-        const res = ctx
-          ? await this.git(ctx.topRoute, ['update-ref', '-d', ref, record.treeOid])
-          : null;
-        if (res?.exitCode === 0) {
-          await this.store.deleteRefIntent({ gitRef: ref });
-        } else {
-          this.log('update-ref -d failed for a discarded checkpoint; retried on next start');
+        try {
+          const ctx = await this.gitContext(record.worktreeRoot);
+          const res = ctx
+            ? await this.git(ctx.topRoute, ['update-ref', '-d', ref, record.treeOid])
+            : null;
+          if (res?.exitCode === 0) {
+            await this.store.deleteRefIntent({ gitRef: ref });
+          } else {
+            this.log('update-ref -d failed for a discarded checkpoint; retried on next start');
+          }
+        } catch {
+          // The row is gone; the intent still names the ref for the next start.
+          this.log('ref cleanup failed for a discarded checkpoint; retried on next start');
         }
       }
       return deleted;
@@ -1317,7 +1330,15 @@ export class CheckpointManager {
     turnId: string,
     filePath: string,
     symbolName: string,
-    options: { readonly kind?: string } = {},
+    options: {
+      readonly kind?: string;
+      /**
+       * Caller's authority check on the resolved target (e.g. "inside the thread's bound folder").
+       * Run on the path as resolved again right before the write, so a directory swapped on the
+       * way since the caller's own check cannot redirect the write: `worktree_mismatch` then.
+       */
+      readonly targetAllowed?: (absPath: string) => boolean;
+    } = {},
   ): Promise<SymbolRewindResult> {
     const record = await this.store.getCheckpoint({ threadId, turnId });
     if (!record) return { reverted: false, reason: 'no_checkpoint' };
@@ -1398,6 +1419,18 @@ export class CheckpointManager {
     const replacement = targetEol ? applyLineEnding(oldSlice, targetEol) : oldSlice;
     const unchanged = newSlice === replacement;
     if (!unchanged) {
+      // Resolve again at the write: the target must still be the file that was read, and still
+      // pass the caller's authority check (a directory on the path may have changed meanwhile).
+      let writePath: string;
+      try {
+        writePath = resolveExactContainedPath(record.worktreeRoot, rel, { forWrite: true });
+      } catch {
+        return { reverted: false, reason: 'invalid_path' };
+      }
+      if (options.targetAllowed && !options.targetAllowed(writePath)) {
+        return { reverted: false, reason: 'worktree_mismatch' };
+      }
+      if (writePath !== absPath) return { reverted: false, reason: 'file_changed' };
       // Revalidate immediately before write so concurrent editor saves are never clobbered.
       if (!existsSync(absPath)) return { reverted: false, reason: 'file_missing' };
       if (readFileSync(absPath, 'utf8') !== current) {
@@ -1562,8 +1595,10 @@ export class CheckpointManager {
       // No row owns the pinned ref: delete it (and then the intent). A failed delete keeps the
       // intent so the next start removes the ref.
       if (ctx && gitRef && treeOid) {
-        const res = await this.git(ctx.topRoute, ['update-ref', '-d', gitRef, treeOid]);
-        if (res.exitCode === 0) await this.store.deleteRefIntent({ gitRef }).catch(() => 0);
+        const res = await this.git(ctx.topRoute, ['update-ref', '-d', gitRef, treeOid]).catch(
+          () => null,
+        );
+        if (res?.exitCode === 0) await this.store.deleteRefIntent({ gitRef }).catch(() => 0);
       }
       throw err;
     }
@@ -2120,10 +2155,10 @@ export class CheckpointManager {
         );
         if (shown.exitCode === 0) return shown.stdout;
       }
-      if (blob?.source === 'touched' && record.untrackedComplete) {
+      if (blob?.source === 'touched' && blob.existed && record.untrackedComplete) {
         // Same evidence as a full rewind: a first-touch blob of a path the capture proves absent
-        // recorded a file the turn created (e.g. terminal output), not pre-turn source. A failed
-        // check fails closed.
+        // holds content created during the turn (e.g. terminal output), not pre-turn source. A
+        // pre-existing ignored file is kept. Unverifiable (git failed) counts as absent: refuse.
         const absent = await this.absentAtCaptureTargetBlobs(record, blobs);
         if (absent === null || absent.some((b) => b.relPath === rel)) return null;
       }

@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import type { RewindScope } from '@usagii/shared';
 import { resolveContainedPath } from '../acp/worktree-broker';
 
@@ -194,12 +194,26 @@ export class TurnCheckpointStore {
    */
   isAtSnapshot(worktreeRoot: string, snap: PreEditFileSnapshot): boolean {
     try {
-      const safePath = resolveContainedPath(worktreeRoot, snap.relativePath, { forWrite: true });
-      const entry = join(realpathSync(worktreeRoot), snap.relativePath);
-      const entryStat = lstatSync(entry, { throwIfNoEntry: false });
-      if (entryStat?.isSymbolicLink()) return false;
-      if (snap.existed) return !!snap.sha256 && isRegularFileWithDigest(safePath, snap.sha256);
-      return !existsSync(safePath);
+      // Containment as for a restore (also of the parent directories).
+      resolveContainedPath(worktreeRoot, snap.relativePath, { forWrite: true });
+      // The recorded entry itself, never what a link there points at: a final-entry link (even to
+      // a file with the saved digest) is not the recorded regular file / absence. Its parent is
+      // resolved on its own, so a final link into another directory is never followed.
+      const parentRel = dirname(snap.relativePath);
+      const parent = resolveContainedPath(worktreeRoot, parentRel === '' ? '.' : parentRel, {
+        forWrite: true,
+      });
+      const entry = join(parent, basename(snap.relativePath));
+      let st: ReturnType<typeof lstatSync> | null;
+      try {
+        st = lstatSync(entry);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+        st = null;
+      }
+      if (!snap.existed) return st === null;
+      if (st === null || !st.isFile() || st.isSymbolicLink()) return false;
+      return !!snap.sha256 && isRegularFileWithDigest(entry, snap.sha256);
     } catch {
       return false;
     }
@@ -515,6 +529,8 @@ export class TurnCheckpointStore {
         rewound: false,
         restoredFiles: [],
         removedFiles: [],
+        // Like any reset: every path the cleared attempt restored (or may have) loses its retry
+        // protection, so all of them are reported.
         skippedFiles:
           reason === 'rewind_attempt_reset'
             ? // Restored paths lose their retry protection too: the next attempt rewrites them.
