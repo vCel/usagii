@@ -3520,6 +3520,24 @@ export class DurableChatService implements ContextChatDelegate {
     return `Subagent profile "${profile.id}" is disabled in Settings.${alternatives}`;
   }
 
+  /**
+   * Worker-entry launch check: the master switch (or dev override) and the profile's own switch,
+   * both read from ONE settings snapshot so no save can land between the two reads. A failed read
+   * counts as not authorized.
+   */
+  private async isSubagentLaunchAuthorized(profileId: string): Promise<boolean> {
+    try {
+      const state = await this.subagentOrchestrator.getSettings();
+      if (!this.subagentBridgeEnvOverride && state.settings.enableSubagents !== true) return false;
+      const profile =
+        state.settings.profiles.find((p) => p.id === profileId) ??
+        (state.isDefault ? DEFAULT_SUBAGENT_PROFILES.find((p) => p.id === profileId) : undefined);
+      return profile !== undefined && isSubagentProfileEnabled(profile);
+    } catch {
+      return false;
+    }
+  }
+
   /** Resolves a profile id: saved profile, else a built-in default only while nothing was ever saved. */
   private async resolveSubagentProfile(profileId: string): Promise<SubagentProfile | undefined> {
     const storedProfile = await this.subagentOrchestrator
@@ -3795,20 +3813,18 @@ export class DurableChatService implements ContextChatDelegate {
           await activeChildAdapter?.requestStop().catch(() => undefined);
         },
         worker: async (ctx) => {
-          if (ctx.signal.aborted || !parent.isActive()) {
-            throw new Error('Parent turn ended before child worker launched.');
-          }
-          // Last check before the child starts: executeRun awaited file claims and worktree setup
-          // after the launch recheck above, so a switch-off during setup fails the run here and the
-          // orchestrator's normal teardown releases its claims and worktree.
-          const entryGate = await this.resolveSubagentGate('request');
-          const entryProfile = entryGate.enabled
-            ? await this.resolveSubagentProfile(input.profileId)
-            : undefined;
-          if (!entryProfile || !isSubagentProfileEnabled(entryProfile)) {
+          // Last settings check before the child starts: executeRun awaited file claims and
+          // worktree setup after the launch recheck above, so a switch-off during setup fails the
+          // run here and the orchestrator's normal teardown releases its claims and worktree.
+          if (!(await this.isSubagentLaunchAuthorized(input.profileId))) {
             throw new Error(
               'Subagent or its profile was disabled before the child worker launched.',
             );
+          }
+          // Keep this the last check before the adapter exists: nothing awaits between it and the
+          // abort-listener registration below, so a later abort always reaches the child.
+          if (ctx.signal.aborted || !parent.isActive()) {
+            throw new Error('Parent turn ended before child worker launched.');
           }
           const childRoot = ctx.worktreePath ?? bridge.worktreeRoot;
           const readOnlyChild = ctx.route.sandboxPolicy === 'read-only';
