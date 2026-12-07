@@ -3745,9 +3745,19 @@ export class DurableChatService implements ContextChatDelegate {
       };
     }
 
-    // Disabling a role takes effect at launch, not only at admission: re-read the saved profile
-    // after the approval/hydration awaits so a role switched off (or removed) while a write
-    // approval was pending never starts. Nothing above created a run record or worktree yet.
+    // Disabling takes effect at launch, not only at admission: re-read the master switch and the
+    // saved profile after the approval/hydration awaits so subagents or a role switched off (or a
+    // role removed) while a write approval was pending never start. Nothing above created a run
+    // record or worktree yet, so these refusals need no cleanup.
+    const launchGate = await this.resolveSubagentGate('request');
+    if (!launchGate.enabled) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'subagents_disabled',
+        summary: 'Subagents are disabled in Settings.',
+      };
+    }
     const launchProfile = await this.resolveSubagentProfile(input.profileId);
     if (!launchProfile) {
       return {

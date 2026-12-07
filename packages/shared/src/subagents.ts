@@ -214,8 +214,9 @@ export type SubagentProfile = z.infer<typeof subagentProfileSchema>;
  * @primitive isSubagentProfileEnabled
  * @invariants The one reading of `SubagentProfile.enabled`: only an explicit `false` disables a
  * profile; an absent flag (built-in defaults, older saved rows, repo imports) means enabled.
- * @consumers `DurableChatService.runSubagentForParent`, `bindSpawnSlashCommands`,
- *   `SubagentsSettingsPanel`
+ * @consumers `DurableChatService.runSubagentForParent`, `DurableChatService.handleSubagentDispatch`,
+ *   `DurableChatService.disabledProfileSummary`, `resolveSubagentsEnabled` (subagent-gate),
+ *   `bindSpawnSlashCommands`, `runSpawnSlashCommand`, `SubagentsSettingsPanel`
  */
 export function isSubagentProfileEnabled(profile: Pick<SubagentProfile, 'enabled'>): boolean {
   return profile.enabled !== false;
