@@ -3974,15 +3974,27 @@ export class DurableChatService implements ContextChatDelegate {
                 }
               } catch (startErr) {
                 let attemptErr: unknown = startErr;
+                // Every relaunch below starts a new process with the task, so re-read the switches
+                // first: saving Off does not abort a run, and the role may have been switched off
+                // while the failed attempt was starting. The abort check stays after the await.
+                const mayRelaunch = async (): Promise<boolean> => {
+                  if (sawEvent || ctx.signal.aborted) return false;
+                  if (!(await this.isSubagentLaunchAuthorized(input.profileId))) {
+                    throw new Error(
+                      'Subagent or its profile was disabled before a fallback launched.',
+                      { cause: attemptErr },
+                    );
+                  }
+                  return !ctx.signal.aborted;
+                };
                 // Antigravity `agy -p` fallback: only when the ACP route failed before producing
                 // anything, for read-only roles (no tool stream => no observed-tool hooks).
                 // If headless also fails, fall through to any remaining fallback models.
                 if (
-                  !sawEvent &&
-                  !ctx.signal.aborted &&
                   readOnlyChild &&
                   !bridge.distro &&
-                  supportsHeadlessPrompt(childLaunch)
+                  supportsHeadlessPrompt(childLaunch) &&
+                  (await mayRelaunch())
                 ) {
                   try {
                     return await runHeadlessPrompt({
@@ -4007,7 +4019,7 @@ export class DurableChatService implements ContextChatDelegate {
                 }
                 // Next fallback model: only when this one failed before producing anything.
                 const next = candidates[attempt + 1];
-                if (!sawEvent && !ctx.signal.aborted && next !== undefined) {
+                if (next !== undefined && (await mayRelaunch())) {
                   await disposeChildAdapter(childAdapter, true);
                   attempt += 1;
                   childLaunch = next.launch;

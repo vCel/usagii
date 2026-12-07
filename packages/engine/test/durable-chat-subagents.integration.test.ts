@@ -651,6 +651,54 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
       expect(launches.slice(beforeMid).map((l) => l.harnessId)).toEqual(['claude-code']);
     });
 
+    test('fallback models: a role switched off while the primary was starting never launches a fallback', async () => {
+      let switchOff: (() => Promise<unknown>) | undefined;
+      const { chat, threadId, updates, launches, launchParent } = await setup({
+        childScript: async function* ({ harnessId }) {
+          if (harnessId === 'claude-code') {
+            // Saving Off does not abort the run: the primary still fails afterwards.
+            await switchOff?.();
+            throw new Error('claude-code failed to start');
+          }
+          yield { kind: 'text', text: `ran on ${harnessId}`, tokenIndex: 0 };
+        },
+      });
+      const explore = DEFAULT_SUBAGENT_PROFILES.find((p) => p.id === 'explore');
+      if (!explore) throw new Error('missing explore profile');
+      const scout = {
+        ...explore,
+        id: 'scout-off',
+        name: 'Scout Off',
+        harnessId: 'claude-code',
+        fallbackModels: [{ harnessId: 'codex', providerId: 'openai', modelId: 'gpt-5' }],
+      };
+      const saveScout = (enabled: boolean) =>
+        chat.handleCommand(
+          cmd('subagents.settings.set', {
+            settings: {
+              ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+              profiles: [...DEFAULT_SUBAGENT_PROFILES, { ...scout, enabled }],
+            },
+          }),
+        );
+      await saveScout(true);
+      switchOff = () => saveScout(false);
+      const parent = await launchParent('full');
+      await parent.finishParent();
+
+      const before = launches.length;
+      const res = payloadOf(
+        await chat.handleCommand(
+          cmd('subagent.dispatch', { threadId, profileId: 'scout-off', task: 'Look' }),
+        ),
+        'subagent.dispatch.result',
+      );
+      const run = await settledRun(updates, res.runId);
+      expect(run?.status).toBe('failed');
+      expect(run?.returnEnvelope).toContain('disabled before a fallback launched');
+      expect(launches.slice(before).map((l) => l.harnessId)).toEqual(['claude-code']);
+    });
+
     test('subagentModelCandidates deduplicates inherit candidates regardless of modelId', () => {
       const explore = DEFAULT_SUBAGENT_PROFILES.find((p) => p.id === 'explore');
       if (!explore) throw new Error('missing explore profile');
