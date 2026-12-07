@@ -912,7 +912,9 @@ export function classifyTurnError(err: unknown): { errorCode: string; errorMessa
  * `subagentBridgeEnvOverride` (`USAGII_SUBAGENTS=1`) is set, OR when the turn's GenUI routing
  * (`resolveTurnGenUiRouting`, before the adapter is built) wants GenUI MCP tools; never on WSL
  * turns or without the engine pipe. The token session is scoped to exactly the listed tools;
- * `subagent.spawn` is refused with `subagents_disabled` for stale or GenUI-only bridges, and
+ * `subagent.spawn` is refused with `subagents_disabled` for GenUI-only bridges and for stale
+ * bridges once the master `enableSubagents` switch is off (with the master on and every profile
+ * off, a stale bridge gets `profile_disabled` instead), and
  * `genui.bridge.call` runs through the turn's late-bound `ui_spec_patch` sink (16 ms batch) and
  * the coordinator, cancelled by the turn's `AbortController` or the pipe connection closing.
  * ACP form elicitations (and harness-native question paths) become premade Choice/Form cards via
