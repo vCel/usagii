@@ -172,9 +172,9 @@ function refSegment(raw: string): string {
 /** `refs/usagii-checkpoints/<threadId>/<turnId>`; never a branch, tag or stash entry. */
 /**
  * Stable ref pinning a turn's shadow commit: `refs/usagii-checkpoints/<threadId>/<turnId>`.
- * Lives in Git's ref namespace so GC keeps the snapshot reachable; repositories pushed with
- * `--mirror` or an all-refs refspec should exclude `^refs/usagii-checkpoints/*` if uncommitted
- * snapshots should stay local.
+ * Lives in Git's ref namespace so GC keeps the snapshot reachable; to push all refs while keeping
+ * uncommitted snapshots local, use an explicit refspec with negative exclusion (Git 2.53+):
+ * `git push origin 'refs/*:refs/*' '^refs/usagii-checkpoints/*'` (never combine with `--mirror`).
  */
 export function checkpointRefName(threadId: string, turnId: string): string {
   return `${CHECKPOINT_REF_PREFIX}/${refSegment(threadId)}/${refSegment(turnId)}`;
@@ -513,8 +513,10 @@ function isMutatingStage(tokens: readonly string[], depth = 0): boolean {
  *   (`capturePreEdit`); terminal side effects there cannot be undone.
  * - `rewindToTurn` restores through a temporary `GIT_INDEX_FILE` (`read-tree HEAD` → `add -A|-u`
  *   → drop capture-time untracked paths → drop removals the capture cannot prove absent →
- *   `read-tree --reset -u <checkpoint>`), so only paths that differ are rewritten, the real index is
- *   untouched and a file that existed ignored at capture is never deleted; then capture-time
+ *   `read-tree <checkpoint>` into the temporary index → remove only planned removals →
+ *   `checkout-index --force` only planned restores), so only planned paths are rewritten, the real
+ *   index is untouched, unrelated external edits during `beforeCheckout` survive, and a file that
+ *   existed ignored at capture is never deleted; then capture-time
  *   untracked blobs and first-touch blobs are restored — with a complete untracked capture, a path
  *   absent from the target tree is replayed only when the target's own first-touch blob holds it or
  *   it is ignored (`git check-ignore --no-index`, judged after the tree restore, i.e. by the
@@ -1673,8 +1675,18 @@ export class CheckpointManager {
     const tmpIndexFs = fsGitPath(ctx, tmpIndex);
     const realIndexFs = fsGitPath(ctx, joinGitPath(ctx, 'index'));
     try {
-      if (existsSync(realIndexFs)) copyFileSync(realIndexFs, tmpIndexFs);
       const env = { GIT_INDEX_FILE: tmpIndex };
+      // Verify the runner honours `GIT_INDEX_FILE` before running `stash create` so a runner that
+      // drops `env` can never refresh or mutate the user's real `.git/index`.
+      const probe = await this.git(ctx.topRoute, ['rev-parse', '--git-path', 'index'], { env });
+      if (
+        probe.exitCode !== 0 ||
+        normalizeGitPath(probe.stdout.trim()) !== normalizeGitPath(tmpIndex)
+      ) {
+        this.log('temporary index not honoured during capture; falling back to file blobs');
+        return null;
+      }
+      if (existsSync(realIndexFs)) copyFileSync(realIndexFs, tmpIndexFs);
       const stash = await this.git(ctx.topRoute, ['stash', 'create'], { env });
       if (stash.exitCode === 0) return firstOid(stash.stdout) ?? head;
       if (stash.stderr.trim() === '') {
@@ -1850,11 +1862,11 @@ export class CheckpointManager {
 
   /**
    * Moves tracked (and post-capture untracked) files back to `target.treeOid` through a temporary
-   * index, rewriting only paths that differ. The user's index is never read or written. Refuses
-   * before checkout if `read-tree --reset -u` would overwrite or delete uncaptured untracked or
-   * ignored files/directories. `dryRun` only reports what differs (no conflict check, no
-   * checkout). A git failure before the checkout throws {@link TreeRestoreRefused} (nothing was
-   * written); a failure of the checkout itself throws a plain error (outcome unknown).
+   * index, applying only planned removals and `checkout-index --force` restores. The user's index
+   * is never read or written. Refuses before checkout on untracked/ignored collisions or populated
+   * directories (such as submodules) at a planned file path. `dryRun` only reports what differs (no
+   * checkout). A git failure before any working-tree write throws {@link TreeRestoreRefused}
+   * (nothing was written); a failure during apply throws a plain error (outcome unknown).
    */
   private async restoreTree(
     ctx: GitContext,
@@ -1891,34 +1903,67 @@ export class CheckpointManager {
         env,
       ).catch(() => 'git_failed');
       if (lateConflict) return { ok: false, reason: lateConflict };
+      // Validate containment for every planned path and load `<tree>` into the temporary index
+      // (no working-tree writes yet) BEFORE deleting or checking out anything.
+      const resolvedRemovals: string[] = [];
+      for (const rel of plan.removed) {
+        try {
+          resolvedRemovals.push(
+            resolveExactContainedPath(ctx.fsTop, rel, { forWrite: false, noFollowFinal: true }),
+          );
+        } catch (err) {
+          // If an external process already deleted a parent directory during `beforeCheckout`,
+          // the planned removal is already absent; keep refusing containment/invalid_path errors.
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+          return { ok: false, reason: 'invalid_path' };
+        }
+      }
+      const resolvedRestores: string[] = [];
+      for (const rel of plan.restored) {
+        try {
+          resolvedRestores.push(
+            resolveExactContainedPath(ctx.fsTop, rel, { forWrite: false, noFollowFinal: true }),
+          );
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (code === 'ENOENT' || code === 'ENOTDIR') {
+            // Missing parent dir will be created by `checkout-index --force`; verify root-relative
+            // lexical containment via `forWrite: true` (ancestor realpath check).
+            try {
+              resolvedRestores.push(resolveExactContainedPath(ctx.fsTop, rel, { forWrite: true }));
+              continue;
+            } catch {
+              return { ok: false, reason: 'invalid_path' };
+            }
+          }
+          return { ok: false, reason: 'invalid_path' };
+        }
+      }
+      await this.mustGit(ctx.topRoute, ['read-tree', tree], env).catch((err: unknown) => {
+        throw new TreeRestoreRefused(err instanceof Error ? err.message : 'git failed');
+      });
       // Apply ONLY the planned paths instead of `read-tree --reset -u`: an unrelated tracked file
       // saved by an external editor while `beforeCheckout` was awaited is never overwritten.
-      await this.mustGit(ctx.topRoute, ['read-tree', tree], env);
-      for (const rel of plan.removed) {
-        const abs = resolveExactContainedPath(ctx.fsTop, rel, {
-          forWrite: false,
-          noFollowFinal: true,
-        });
+      for (const abs of resolvedRemovals) {
         const st = lstatSync(abs, { throwIfNoEntry: false });
         if (!st || st.isDirectory()) continue;
         rmSync(abs, { force: true });
         pruneEmptyParents(dirname(abs), ctx.fsTop);
       }
       if (plan.restored.length > 0) {
-        // Clear any directory sitting at a planned file path (verified to have no unindexed files
-        // by `detectUntrackedCheckoutConflict` above) before `checkout-index --force` writes it.
-        for (const rel of plan.restored) {
-          let abs: string;
-          try {
-            abs = resolveExactContainedPath(ctx.fsTop, rel, {
-              forWrite: false,
-              noFollowFinal: true,
-            });
-          } catch {
-            continue;
-          }
+        // Clear only an EMPTY directory sitting at a planned file path: a populated directory
+        // (e.g. a submodule gitlink with uncommitted files, or a late untracked dir) refuses with
+        // `untracked_conflict` instead of being deleted recursively.
+        for (const abs of resolvedRestores) {
           const st = lstatSync(abs, { throwIfNoEntry: false });
-          if (st?.isDirectory()) rmSync(abs, { recursive: true, force: true });
+          if (st?.isDirectory()) {
+            try {
+              rmdirSync(abs);
+            } catch {
+              return { ok: false, reason: 'untracked_conflict' };
+            }
+          }
         }
         await this.mustGit(
           ctx.topRoute,

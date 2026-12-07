@@ -403,6 +403,8 @@ export interface KillAndReapDeps extends TerminateTreeDeps {
   readonly label?: string;
   /** Warning sink for a surviving process; defaults to `console.warn`. */
   readonly onWarning?: (message: string) => void;
+  /** True when the child was spawned `detached: true` in its own POSIX process group. */
+  readonly detached?: boolean;
 }
 
 export interface KillResult {
@@ -468,10 +470,27 @@ export async function killAndReapProcess(
   // The job is terminated even when the child already exited: it still owns any grandchildren.
   const terminatedByJob = deps.job ? deps.job.terminate() : false;
   let method: KillMethod = 'already-exited';
-  if (exitSeen && !terminatedByJob && pid && (deps.platform ?? process.platform) !== 'win32') {
+  if (
+    exitSeen &&
+    !terminatedByJob &&
+    deps.detached === true &&
+    pid &&
+    (deps.platform ?? process.platform) !== 'win32'
+  ) {
     // On POSIX, a detached child's process group may still hold surviving descendants after the
-    // direct child exits: signal the group so teardown does not leave writers behind.
-    await terminateProcessTreeDetailed(pid, deps);
+    // direct child exits. Signal ONLY the process group (-pid), never the positive pid (which the
+    // OS may have reused for an unrelated process).
+    const kill =
+      deps.killFn ??
+      ((targetPid: number, signal: NodeJS.Signals): boolean => {
+        try {
+          process.kill(targetPid, signal);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+    kill(-pid, 'SIGKILL');
   }
   if (!exitSeen) {
     method = 'none';

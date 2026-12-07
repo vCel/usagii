@@ -36,14 +36,16 @@ const THREAD = '11111111-1111-4111-8111-111111111111';
 const THREAD_B = '33333333-3333-4333-8333-333333333333';
 const T1 = '22222222-2222-4222-8222-222222222221';
 
-function stubWorker(opts: { binding?: () => Promise<unknown> } = {}): SqliteWorkerClient {
+function stubWorker(
+  opts: { binding?: () => Promise<unknown>; turn?: (method: string) => Promise<unknown> } = {},
+): SqliteWorkerClient {
   return {
     acpOp: async (method: string) =>
       method === 'getThreadWorktree' ? (opts.binding?.() ?? null) : null,
     threadOp: async () => null,
     contextOp: async () => null,
     providerOp: async () => [],
-    turn: async () => null,
+    turn: opts.turn ?? (async () => null),
   } as unknown as SqliteWorkerClient;
 }
 
@@ -105,15 +107,120 @@ describe('issue #37: durable rewind exclusion, rebind serialization, admission p
     } as never);
     expect(otherThread).toMatchObject({ type: 'error', payload: { code: 'thread_busy' } });
 
-    // Rebinding the thread with an open rewind attempt is also refused.
-    const rebind = await chat.handleCommand({
+    // Negative control: an unrelated thread on an unrelated root is NOT blocked by the attempt.
+    const unrelatedRoot = tempDir('usagii-i37-unrelated-');
+    let unrelatedStartCalled = false;
+    const unrelatedChat = new DurableChatService({
+      worker: stubWorker({
+        turn: async (method: string) => {
+          if (method === 'startTurn') {
+            unrelatedStartCalled = true;
+            throw new Error('reached_start_turn');
+          }
+          return null;
+        },
+      }),
+      blobStore: new DiskBlobStore(join(unrelatedRoot, '.blobs')),
+      principalId: 'p',
+      profileId: 'prof',
+      defaultWorktreeRoot: unrelatedRoot,
+      checkpointManager: manager,
+    });
+    await unrelatedChat.handleCommand({
       v: 1,
       id: 'cmd-3',
+      type: 'thread.send',
+      payload: { threadId: THREAD_B, presetId: 'builder', route: 'fake', prompt: 'hi' },
+    } as never);
+    expect(unrelatedStartCalled).toBe(true);
+
+    // Live rewind blocks thread.worktree.set, and an in-flight rebind blocks beginRewind.
+    const priv = chat as unknown as {
+      rewindingThreads: Set<string>;
+      rebindingThreads: Set<string>;
+      beginRewind(threadId: string): void;
+    };
+    priv.rewindingThreads.add(THREAD);
+    const rebindDuringLive = await chat.handleCommand({
+      v: 1,
+      id: 'cmd-4',
       type: 'thread.worktree.set',
       payload: { threadId: THREAD, rootPath: root },
     } as never);
-    expect(rebind).toMatchObject({ type: 'error', payload: { code: 'thread_busy' } });
+    expect(rebindDuringLive).toMatchObject({ type: 'error', payload: { code: 'thread_busy' } });
+    priv.rewindingThreads.delete(THREAD);
 
+    priv.rebindingThreads.add(THREAD);
+    expect(() => priv.beginRewind(THREAD)).toThrow(/thread_busy/);
+    priv.rebindingThreads.delete(THREAD);
+
+    db.close();
+  });
+
+  test('a queued follow-up blocked by an open durable rewind stays deferred and does not spin', async () => {
+    const root = tempDir('usagii-i37-nospin-');
+    const db = new Database(':memory:', { strict: true });
+    db.run('PRAGMA foreign_keys = ON');
+    runMigrations(db, MIGRATIONS);
+    const store = createCheckpointStore(db);
+    const { record } = store.insertCheckpoint({
+      checkpointId: 'cp-spin',
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      kind: 'blobs',
+      gitRef: null,
+      treeOid: null,
+      headOid: null,
+      untrackedComplete: false,
+      blobs: [],
+    });
+    store.beginRewindAttempt({
+      checkpointId: record.checkpointId,
+      downstreamCheckpointIds: [record.checkpointId],
+      targetTurnId: T1,
+    });
+    const manager = new CheckpointManager({
+      store: asAsyncCheckpointStore(store),
+      log: () => undefined,
+    });
+    const chat = new DurableChatService({
+      worker: stubWorker(),
+      blobStore: new DiskBlobStore(join(root, '.blobs')),
+      principalId: 'p',
+      profileId: 'prof',
+      defaultWorktreeRoot: root,
+      checkpointManager: manager,
+    });
+    const priv = chat as unknown as {
+      turnQueue: {
+        enqueue(item: Record<string, unknown>): unknown;
+        list(t: string): { queue: { id: string }[] };
+      };
+      deferredQueueThreads: Set<string>;
+      dispatchNextQueuedTurn(threadId: string): void;
+    };
+    let dispatches = 0;
+    const origHandle = chat.handleCommand.bind(chat);
+    (chat as unknown as { handleCommand: typeof origHandle }).handleCommand = (m) => {
+      dispatches += 1;
+      return origHandle(m);
+    };
+    priv.turnQueue.enqueue({
+      id: 'q1',
+      threadId: THREAD,
+      prompt: 'follow-up',
+      mode: 'queue',
+      createdAt: 1,
+      metadata: {
+        payload: { threadId: THREAD, presetId: 'builder', route: 'fake', prompt: 'follow-up' },
+      },
+    });
+    priv.dispatchNextQueuedTurn(THREAD);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(dispatches).toBe(1);
+    expect(priv.deferredQueueThreads.has(THREAD)).toBe(true);
+    expect(priv.turnQueue.list(THREAD).queue.map((q) => q.id)).toEqual(['q1']);
     db.close();
   });
 
@@ -209,6 +316,7 @@ describe('issue #37: durable rewind exclusion, rebind serialization, admission p
     });
     const res = await killAndReapProcess(child as never, {
       platform: 'linux',
+      detached: true,
       killFn: (pid) => {
         killedPids.push(pid);
         return true;
@@ -216,7 +324,7 @@ describe('issue #37: durable rewind exclusion, rebind serialization, admission p
       isAlive: () => false,
     });
     expect(res.exited).toBe(true);
-    // Negative pid targets the detached process group so surviving descendants are terminated.
-    expect(killedPids).toContain(-4242);
+    // Only the negative pid (process group) is signaled after direct-child exit, never +pid.
+    expect(killedPids).toEqual([-4242]);
   });
 });

@@ -814,7 +814,11 @@ export class WorktreeBroker {
 
   /** Kills and reaps `term`, tracked in `pendingReaps` until done; records a surviving process. */
   private reap(term: ManagedTerminal): Promise<void> {
-    const run = killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' })
+    const run = killAndReapProcess(term.proc, {
+      job: term.job,
+      label: 'acp-terminal',
+      detached: process.platform !== 'win32',
+    })
       .then((res) => {
         if (res.exited) this.clearSurvivor(term);
         else this.markSurvivor(term);
