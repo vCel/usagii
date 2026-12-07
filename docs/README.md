@@ -32,6 +32,5 @@ Welcome to the Usagii documentation hub. These guides cover setup, daily workflo
 - [**Contributing Guide**](../CONTRIBUTING.md)
 - [**Security Policy**](../SECURITY.md)
 - [**Trademark Policy & Third-Party Brand Notices**](../TRADEMARKS.md)
-- [**Code of Conduct**](../CODE_OF_CONDUCT.md)
 - [**License (MIT)**](../LICENSE)
 - [**Third-Party Notices**](../THIRD_PARTY_NOTICES.md)
