@@ -967,6 +967,26 @@ describe('PR #6 review: symbol rewind stays inside the thread bound folder', () 
     expect(readFileSync(target, 'utf8')).toBe(SRC2);
   });
 
+  test('a failed binding read is refused, not treated as an unbound thread', async () => {
+    const root = tempDir('usagii-symbol-binding-fail-');
+    const failing = stubWorker();
+    Object.assign(failing, {
+      acpOp: async () => {
+        throw new Error('worker unavailable');
+      },
+    });
+    const { chat, priv } = makeChat(root, { worker: failing });
+    const file = await capturedEdit(priv, root, 'mod.ts');
+    const res = await chat.rewindThreadSymbol({
+      threadId: THREAD,
+      turnId: T1,
+      filePath: 'mod.ts',
+      symbolName: 'f',
+    });
+    expect(res).toMatchObject({ reverted: false, reason: 'worktree_mismatch' });
+    expect(readFileSync(file, 'utf8')).toBe(SRC2);
+  });
+
   test('with no known bound folder the symbol rewind is refused before any write', async () => {
     const root = tempDir('usagii-symbol-unbound-');
     const { chat, priv } = makeChat(root, { defaultWorktreeRoot: undefined });
@@ -1017,6 +1037,39 @@ describe('round 10: provisional legacy snapshots of brokered writes', () => {
     first.commit?.();
     await second.cancel?.();
     expect(chat.getCheckpointStore().hasTurnCheckpoint(THREAD, T1, root)).toBe(true);
+  });
+
+  test('a native edit released while a brokered write holds the snapshot keeps it after the broker cancels', async () => {
+    const root = tempDir('usagii-r11-legacy-native-');
+    const file = join(root, 'a.txt');
+    writeFileSync(file, 'a0');
+    const { chat, hooks } = hooksWithUncapturedShadow(root);
+    const brokered = await hooks.onBeforeWrite(file);
+    const call = editCall('native-1', [file]);
+    await hooks.onBeforeApprovedPermission(call);
+    hooks.onApprovedPermissionReleased(call);
+    await brokered.cancel?.();
+    expect(chat.getCheckpointStore().hasTurnCheckpoint(THREAD, T1, root)).toBe(true);
+  });
+
+  test('a cancelled write discards its own entry even if the path became a link to another captured file', async () => {
+    if (process.platform === 'win32') return; // file symlinks need privileges on Windows
+    const root = tempDir('usagii-r11-legacy-link-');
+    const a = join(root, 'a.txt');
+    const b = join(root, 'b.txt');
+    writeFileSync(a, 'a0');
+    writeFileSync(b, 'b0');
+    const { chat, hooks } = hooksWithUncapturedShadow(root);
+    const writeA = await hooks.onBeforeWrite(a);
+    const writeB = await hooks.onBeforeWrite(b);
+    writeB.commit?.();
+    rmSync(a);
+    symlinkSync(b, a);
+    await writeA.cancel?.();
+    const store = chat.getCheckpointStore() as unknown as {
+      loadManifest(root: string, thread: string, turn: string): { files: Record<string, unknown> };
+    };
+    expect(Object.keys(store.loadManifest(root, THREAD, T1).files)).toEqual(['b.txt']);
   });
 
   test('cancelling one of two pending writes keeps the snapshot for the other', async () => {

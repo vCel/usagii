@@ -137,6 +137,26 @@ describe('capture-time evidence (round 9)', () => {
     expect(store.getCheckpointIgnoredPaths({ checkpointId: cp?.checkpointId ?? '' })).toBeNull();
   });
 
+  test('a rejected untracked or ignored listing keeps the pinned Git checkpoint (incomplete)', async () => {
+    for (const flag of ['--ignored', '--exclude-standard']) {
+      const repo = makeRepo({ 'a.txt': 'a\n', '.gitignore': 'local.env\n' });
+      writeFileSync(join(repo, 'a.txt'), 'dirty\n');
+      const store = freshStore();
+      const manager = managerOver(store, async (argv, opts) => {
+        if (argv.includes('ls-files') && argv.includes(flag)) throw new Error('git timed out');
+        return nativeExec(argv, opts);
+      });
+      const cp = await manager.ensureCheckpoint({
+        threadId: THREAD,
+        turnId: T1,
+        worktreeRoot: repo,
+      });
+      expect(cp?.kind).toBe('git');
+      expect(cp?.untrackedComplete).toBe(false);
+      expect(store.getCheckpointIgnoredPaths({ checkpointId: cp?.checkpointId ?? '' })).toBeNull();
+    }
+  });
+
   test('#1093 a target first-touch blob of a file a terminal created after capture is not written back', async () => {
     const repo = makeRepo({ 'a.txt': 'a\n', '.gitignore': 'ignored.log\n' });
     const store = freshStore();
@@ -166,6 +186,72 @@ describe('capture-time evidence (round 9)', () => {
     expect(existsSync(join(repo, 'ignored.log'))).toBe(false);
     expect(rew.restoredFiles).not.toContain('generated.txt');
     expect(rew.removedFiles).toEqual(expect.arrayContaining(['generated.txt', 'ignored.log']));
+  });
+
+  test('symbol rewind refuses a first-touch blob of a file created after capture', async () => {
+    const repo = makeRepo({ 'a.txt': 'a\n', '.gitignore': 'generated.ts\nkept.ts\n' });
+    writeFileSync(join(repo, 'kept.ts'), 'export function k() { return 0; }\n');
+    const store = freshStore();
+    const manager = managerOver(store);
+    await manager.ensureCheckpoint({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+      release: true,
+    });
+    // A terminal creates the ignored file after capture; a brokered edit then touches both files.
+    writeFileSync(join(repo, 'generated.ts'), 'export function f() { return 1; }\n');
+    for (const name of ['generated.ts', 'kept.ts']) {
+      await manager.capturePreEdit({
+        threadId: THREAD,
+        turnId: T1,
+        worktreeRoot: repo,
+        filePath: join(repo, name),
+      });
+    }
+    writeFileSync(join(repo, 'generated.ts'), 'export function f() { return 2; }\n');
+    writeFileSync(join(repo, 'kept.ts'), 'export function k() { return 9; }\n');
+
+    const created = await manager.rewindSymbol(THREAD, T1, 'generated.ts', 'f');
+    expect(created).toMatchObject({ reverted: false, reason: 'symbol_not_in_checkpoint' });
+    expect(readFileSync(join(repo, 'generated.ts'), 'utf8')).toContain('return 2');
+    // A file ignored-and-present at capture keeps the blob fallback.
+    const kept = await manager.rewindSymbol(THREAD, T1, 'kept.ts', 'k');
+    expect(kept).toMatchObject({ reverted: true });
+    expect(readFileSync(join(repo, 'kept.ts'), 'utf8')).toContain('return 0');
+  });
+
+  test('a later turn blob of an ignored file absent at the target capture is removed, not replayed', async () => {
+    const repo = makeRepo({ 'a.txt': 'a\n', '.gitignore': '*.log\n' });
+    writeFileSync(join(repo, 'old.log'), 'O0');
+    const store = freshStore();
+    const manager = managerOver(store);
+    await manager.ensureCheckpoint({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+      release: true,
+    });
+    // T1 (terminal) creates scratch.log; T2 then edits it and old.log through the broker.
+    writeFileSync(join(repo, 'scratch.log'), 'S1');
+    await Bun.sleep(5);
+    for (const name of ['scratch.log', 'old.log']) {
+      await manager.capturePreEdit({
+        threadId: THREAD,
+        turnId: T2,
+        worktreeRoot: repo,
+        filePath: join(repo, name),
+      });
+    }
+    writeFileSync(join(repo, 'scratch.log'), 'S2');
+    writeFileSync(join(repo, 'old.log'), 'O2');
+
+    const rew = await manager.rewindToTurn(THREAD, T1);
+    expect(rew.rewound).toBe(true);
+    expect(existsSync(join(repo, 'scratch.log'))).toBe(false);
+    expect(rew.removedFiles).toContain('scratch.log');
+    // An ignored file present at the target capture still gets the later blob replayed.
+    expect(readFileSync(join(repo, 'old.log'), 'utf8')).toBe('O0');
   });
 
   test('#1093 a pre-existing ignored file is still restored when the turn drops its rule', async () => {

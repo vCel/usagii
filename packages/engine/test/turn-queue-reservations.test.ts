@@ -49,6 +49,19 @@ describe('TurnQueue: a repeated id never replaces an active reservation', () => 
     expect(queue.settleQueuedTurn('t', first)).toBe(false);
   });
 
+  test('a steer replay of an in-flight id reports the retained queue delivery', () => {
+    const queue = new TurnQueue();
+    queue.enqueue(item('a'));
+    const first = queue.shiftQueuedTurn('t');
+    if (!first) throw new Error('expected an item');
+    expect(queue.enqueue(item('a', 'steer'))).toEqual({
+      accepted: true,
+      position: 0,
+      mode: 'queue',
+    });
+    expect(queue.hasSteerNotes('t')).toBe(false);
+  });
+
   test('every in-flight delivery counts against the cap until it settles', () => {
     const queue = new TurnQueue();
     for (let i = 0; i < MAX_PENDING_PER_THREAD; i += 1) {

@@ -509,8 +509,11 @@ function isMutatingStage(tokens: readonly string[], depth = 0): boolean {
  *   absent from the target tree is replayed only when the target's own first-touch blob holds it or
  *   it is ignored (`git check-ignore --no-index`, judged after the tree restore, i.e. by the
  *   target's ignore files; fail closed), since a non-ignored path missing from both the tree and the
- *   untracked set was known absent; a target first-touch blob of a path the capture proves absent
- *   is applied as a removal (the turn created that file before its first brokered write). Every path is re-contained under the root
+ *   untracked set was known absent; a first-touch blob (the target's or a later turn's) of a path
+ *   the target's capture proves absent is applied as a removal (the file was created after the
+ *   target was captured), also when the path is ignored; symbol rewind refuses such a blob as
+ *   pre-turn source. A rejected untracked or ignored listing after the ref is pinned only marks the
+ *   capture incomplete. Every path is re-contained under the root
  *   (`resolveExactContainedPath`: POSIX roots split on `/` only, missing components taken with the
  *   host `basename`; a `\` in a Git path under a Windows/WSL-UNC root is `unrepresentable_path`).
  * - Partial rewinds persist progress write-ahead (v31/v32 `CheckpointStore` rewind attempt rows):
@@ -755,7 +758,8 @@ export class CheckpointManager {
   /**
    * Replays write-ahead ref intents (`checkpoint_ref_intents`): an intent whose ref a checkpoint
    * row owns is dropped; otherwise the ref (still at the recorded snapshot) is deleted and then the
-   * intent. A ref that moved, or a delete that fails, keeps its intent for the next start. Runs
+   * intent. A ref that moved, a lookup that does not prove the ref absent, or a delete that
+   * fails, keeps its intent for the next start. Runs
    * once per process before the first capture; callable directly. Never throws.
    */
   async reconcileRefIntents(): Promise<void> {
@@ -778,9 +782,12 @@ export class CheckpointManager {
         }
         const ctx = await this.gitContext(intent.worktreeRoot);
         if (!ctx) continue;
-        const current = firstOid(
-          (await this.git(ctx.topRoute, ['rev-parse', '--verify', '-q', intent.gitRef])).stdout,
-        );
+        const lookup = await this.git(ctx.topRoute, ['rev-parse', '--verify', '-q', intent.gitRef]);
+        // `--verify -q` exits 1 with no output only when the ref is absent; any other result (an
+        // unavailable worktree, a corrupt repository) proves nothing, so the intent stays.
+        const absent = lookup.exitCode === 1 && lookup.stdout.trim() === '';
+        const current = lookup.exitCode === 0 ? firstOid(lookup.stdout) : null;
+        if (!absent && current === null) continue;
         if (current !== null && current !== intent.treeOid) continue;
         if (current !== null) {
           const res = await this.git(ctx.topRoute, [
@@ -836,13 +843,22 @@ export class CheckpointManager {
       // Write-ahead: once the row is gone only the intent still names the ref, so a failed delete
       // or a stop in between is replayed by `reconcileRefIntents` on the next start.
       if (ref && record.treeOid) {
-        await this.store.recordRefIntent({
-          gitRef: ref,
-          threadId,
-          turnId,
-          worktreeRoot: record.worktreeRoot,
-          treeOid: record.treeOid,
-        });
+        try {
+          await this.store.recordRefIntent({
+            gitRef: ref,
+            threadId,
+            turnId,
+            worktreeRoot: record.worktreeRoot,
+            treeOid: record.treeOid,
+          });
+        } catch {
+          // Nothing was deleted: the checkpoint stays this process's own, so a later discard can
+          // still remove it and the next mutation does not reuse a cancelled baseline unawares.
+          if (!this.resolved.has(key)) this.remember(key, record);
+          this.createdHere.add(key);
+          this.log('ref intent write failed; discard skipped');
+          return false;
+        }
       }
       const deleted = await this.store.deleteCheckpoint({ checkpointId: record.checkpointId });
       if (ref && record.treeOid) {
@@ -1041,10 +1057,14 @@ export class CheckpointManager {
     const targetBlobs = await this.store.listBlobs({ checkpointId: target.checkpointId });
     const touched = await this.earliestTouchedBlobs(downstream);
     if (target.kind === 'git' && target.treeOid && target.untrackedComplete) {
-      // A target first-touch blob of a path the capture proves absent (not in the shadow tree, not
-      // captured untracked, not ignored-and-present) recorded a file the turn itself created before
-      // the brokered write (e.g. terminal output): the rewind removes that file instead.
-      const absent = await this.absentAtCaptureTargetBlobs(target, targetBlobs);
+      // A first-touch blob (the target's or a later turn's) of a path the target's capture proves
+      // absent (not in the shadow tree, not captured untracked, not ignored-and-present) recorded a
+      // file created after the target was captured (e.g. terminal output): the rewind removes that
+      // file instead of writing the blob back. This also covers a later blob of a path that is
+      // ignored under the target's rules, which the tree restore never touches.
+      const absent = await this.absentAtCaptureTargetBlobs(target, targetBlobs, [
+        ...touched.values(),
+      ]);
       if (absent === null) return refused('git_failed');
       for (const blob of absent) touched.set(blob.relPath, blob);
     }
@@ -1500,13 +1520,18 @@ export class CheckpointManager {
           root = ctx.fsTop;
           gitRef = ref;
           treeOid = shadow;
-          const captured = await this.captureUntracked(ctx);
+          // The ref is pinned: a rejected listing (the Git runner rejects on timeout or output
+          // overflow) only makes the capture incomplete, never drops the tracked snapshot.
+          const captured = await this.captureUntracked(ctx).catch(() => ({
+            blobs: [] as CheckpointBlobInput[],
+            complete: false,
+          }));
           blobs = captured.blobs;
           untrackedComplete = captured.complete;
           if (untrackedComplete) {
             // Without the ignored-and-present listing a rewind cannot prove that an uncaptured
             // path was absent at capture, so the capture does not vouch for absence at all.
-            ignoredPaths = await this.captureIgnored(ctx);
+            ignoredPaths = await this.captureIgnored(ctx).catch(() => null);
             if (ignoredPaths === null) {
               untrackedComplete = false;
               this.log('ignored listing unavailable; rewind will not delete new untracked files');
@@ -1994,15 +2019,16 @@ export class CheckpointManager {
   }
 
   /**
-   * The target's `existed` first-touch blobs whose path the capture proves absent, turned into
-   * removal blobs (`existed: false`): not captured untracked, not ignored-and-present per the
-   * recorded listing, and absent from the shadow tree (compared case-insensitively, so a tracked
-   * file whose case differs on disk is never taken as absent). `[]` without a listing; `null` when
-   * git fails.
+   * The `existed` first-touch blobs among `blobs` (default: the target's own) whose path the
+   * target's capture proves absent, turned into removal blobs (`existed: false`): not captured
+   * untracked, not ignored-and-present per the recorded listing, and absent from the shadow tree
+   * (compared case-insensitively, so a tracked file whose case differs on disk is never taken as
+   * absent). `[]` without a listing; `null` when git fails.
    */
   private async absentAtCaptureTargetBlobs(
     target: CheckpointRecord,
     targetBlobs: readonly CheckpointBlobRecord[],
+    blobs: readonly CheckpointBlobRecord[] = targetBlobs,
   ): Promise<CheckpointBlobRecord[] | null> {
     const listing = await this.store.getCheckpointIgnoredPaths({
       checkpointId: target.checkpointId,
@@ -2012,7 +2038,7 @@ export class CheckpointManager {
     const untracked = new Set(
       targetBlobs.filter((b) => b.source === 'untracked').map((b) => b.relPath),
     );
-    const candidates = targetBlobs.filter(
+    const candidates = blobs.filter(
       (b) =>
         b.source === 'touched' &&
         b.existed &&
@@ -2080,9 +2106,8 @@ export class CheckpointManager {
 
   /** File content before the turn, or `null` when the file did not exist then. */
   private async preTurnContent(record: CheckpointRecord, rel: string): Promise<string | null> {
-    const blob = (await this.store.listBlobs({ checkpointId: record.checkpointId })).find(
-      (b) => b.relPath === rel,
-    );
+    const blobs = await this.store.listBlobs({ checkpointId: record.checkpointId });
+    const blob = blobs.find((b) => b.relPath === rel);
     if (record.kind === 'git' && record.treeOid) {
       const ctx = await this.gitContext(record.worktreeRoot);
       if (ctx) {
@@ -2094,6 +2119,13 @@ export class CheckpointManager {
           },
         );
         if (shown.exitCode === 0) return shown.stdout;
+      }
+      if (blob?.source === 'touched' && record.untrackedComplete) {
+        // Same evidence as a full rewind: a first-touch blob of a path the capture proves absent
+        // recorded a file the turn created (e.g. terminal output), not pre-turn source. A failed
+        // check fails closed.
+        const absent = await this.absentAtCaptureTargetBlobs(record, blobs);
+        if (absent === null || absent.some((b) => b.relPath === rel)) return null;
       }
     }
     if (blob?.existed && blob.content) return new TextDecoder().decode(blob.content);

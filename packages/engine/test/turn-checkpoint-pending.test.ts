@@ -33,11 +33,16 @@ function editInTurn(
 }
 
 /** Writes the attempt file an interrupted `rewindFromTurn` leaves behind (pending, not done). */
-function interruptedAttempt(store: TurnCheckpointStore, root: string, pending: string[]): void {
+function interruptedAttempt(
+  store: TurnCheckpointStore,
+  root: string,
+  pending: string[],
+  completed: string[] = [],
+): void {
   store['saveRewindAttempt'](root, {
     threadId: THREAD,
     targetTurnId: 't1',
-    completedPaths: [],
+    completedPaths: completed,
     startedAt: 1,
     turnIds: ['t1'],
     pendingPaths: pending,
@@ -73,6 +78,27 @@ describe('legacy rewind write-ahead pending paths', () => {
     });
     expect(fresh.rewound).toBe(true);
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('v1\n');
+  });
+
+  test('a reset lists the paths the attempt already restored, which lose their retry protection', () => {
+    const root = makeRoot();
+    const store = new TurnCheckpointStore();
+    writeFileSync(join(root, 'a.txt'), 'v1\n', 'utf8');
+    writeFileSync(join(root, 'b.txt'), 'b1\n', 'utf8');
+    editInTurn(store, root, 't1', 'a.txt', 'v2\n');
+    editInTurn(store, root, 't1', 'b.txt', 'b2\n');
+    writeFileSync(join(root, 'b.txt'), 'b1\n', 'utf8');
+    interruptedAttempt(store, root, ['a.txt'], ['b.txt']);
+    writeFileSync(join(root, 'a.txt'), 'user edit\n', 'utf8');
+
+    const res = store.rewindFromTurn({
+      threadId: THREAD,
+      turnId: 't1',
+      worktreeRoot: root,
+      scope: 'code',
+    });
+    expect(res.skippedReasons?._).toBe('rewind_attempt_reset');
+    expect(res.skippedFiles).toEqual(['a.txt', 'b.txt']);
   });
 
   test('an interrupted path already at its snapshot counts as done and the rest continues', () => {

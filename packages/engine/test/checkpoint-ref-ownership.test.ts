@@ -280,6 +280,56 @@ describe('checkpoint ref ownership', () => {
     expect(store.listRefIntents()).toEqual([]);
   });
 
+  test('a ref lookup that fails without proving absence keeps the intent and the ref', async () => {
+    const repo = makeRepo({ 'a.txt': 'a0\n' });
+    const store = createCheckpointStore(freshDb());
+    const orphanRef = checkpointRefName(THREAD, T1);
+    const head = git(repo, 'rev-parse', 'HEAD').trim();
+    store.recordRefIntent({
+      gitRef: orphanRef,
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+      treeOid: head,
+    });
+    git(repo, 'update-ref', orphanRef, head);
+    const brokenLookup: GitExecFn = async (argv, options) =>
+      argv.includes('--verify') && argv.includes(orphanRef)
+        ? { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' }
+        : nativeExec(argv, options);
+    await managerOver(asAsyncCheckpointStore(store), brokenLookup).reconcileRefIntents();
+    expect(checkpointRefs(repo)).toEqual([orphanRef]);
+    expect(store.listRefIntents().map((i) => i.gitRef)).toEqual([orphanRef]);
+
+    await managerOver(asAsyncCheckpointStore(store)).reconcileRefIntents();
+    expect(checkpointRefs(repo)).toEqual([]);
+    expect(store.listRefIntents()).toEqual([]);
+  });
+
+  test('a failed intent write keeps the checkpoint discardable', async () => {
+    const repo = makeRepo({ 'a.txt': 'a0\n' });
+    writeFileSync(join(repo, 'a.txt'), 'dirty\n');
+    const store = createCheckpointStore(freshDb());
+    let failIntent = false;
+    const flaky: AsyncCheckpointStore = {
+      ...asAsyncCheckpointStore(store),
+      recordRefIntent: async (input) => {
+        if (failIntent) throw new Error('disk full');
+        store.recordRefIntent(input);
+      },
+    };
+    const manager = managerOver(flaky);
+    const cp = await manager.ensureCheckpoint({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
+    expect(cp?.kind).toBe('git');
+    failIntent = true;
+    expect(await manager.discardIfUnreleased(THREAD, T1)).toBe(false);
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: T1 })).not.toBeNull();
+    failIntent = false;
+    expect(await manager.discardIfUnreleased(THREAD, T1)).toBe(true);
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: T1 })).toBeNull();
+    expect(checkpointRefs(repo)).toEqual([]);
+  });
+
   test('a clean discard leaves neither ref nor intent', async () => {
     const repo = makeRepo({ 'a.txt': 'a0\n' });
     writeFileSync(join(repo, 'a.txt'), 'dirty\n');

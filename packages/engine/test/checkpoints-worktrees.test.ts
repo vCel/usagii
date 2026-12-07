@@ -1356,8 +1356,10 @@ describe('PR #6 round 2/3 — checkpoint-manager', () => {
     expect(rew.removedFiles).toContain('new.txt');
     expect(rew.restoredFiles).not.toContain('new.txt');
     expect(existsSync(join(repo, 'new.txt'))).toBe(false);
-    // Ignored paths keep the first-touch replay (Git cannot restore them).
-    expect(readFileSync(join(repo, 'ignored.log'), 'utf8')).toBe('ig-turn1\n');
+    // Turn 1's complete capture (v33 ignored listing) proves ignored.log absent before turn 1, so
+    // turn 2's first-touch blob is not replayed: the rewind removes the file (round 11).
+    expect(existsSync(join(repo, 'ignored.log'))).toBe(false);
+    expect(rew.removedFiles).toContain('ignored.log');
   });
 
   test('#4 check-ignore failure refuses the rewind before any write', async () => {

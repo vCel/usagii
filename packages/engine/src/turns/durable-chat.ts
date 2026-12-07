@@ -1621,31 +1621,37 @@ export class DurableChatService implements ContextChatDelegate {
         .catch(() => ({ record: null, captured: false }));
       return res.record !== null && res.captured;
     };
-    /** `true` when this call created the legacy entry (it did not exist for the turn yet). */
-    const captureLegacy = (filePath: string): boolean => {
+    /**
+     * The legacy entry's manifest key (its capture-time `relativePath`) and whether this call created
+     * it; `null` when the capture failed.
+     */
+    const captureLegacy = (filePath: string): { key: string; created: boolean } | null => {
       try {
-        return this.checkpointStore.capturePreEditDetailed({ ...base, filePath }).created;
+        const res = this.checkpointStore.capturePreEditDetailed({ ...base, filePath });
+        return { key: res.snapshot.relativePath, created: res.created };
       } catch {
         // Best effort: the write proceeds; rewind will report the file as not captured.
-        return false;
+        return null;
       }
     };
     /**
      * Legacy entries captured for brokered writes not yet committed, per path: the entry is
      * published for good once any write holding it commits, and removed when the last holder is
-     * cancelled without a commit (the broker never wrote, so a rewind must not restore it).
+     * cancelled without a commit (the broker never wrote, so a rewind must not restore it). Keyed by
+     * the capture-time manifest key, so a path replaced by a link meanwhile cannot redirect the
+     * discard to another file's entry. A released native edit of the same file commits the entry.
      */
     const legacyProvisional = new Map<string, { holders: number; committed: boolean }>();
-    const releaseLegacy = (filePath: string, committed: boolean): void => {
-      const entry = legacyProvisional.get(filePath);
+    const releaseLegacy = (key: string, committed: boolean): void => {
+      const entry = legacyProvisional.get(key);
       if (!entry) return;
       entry.holders -= 1;
       if (committed) entry.committed = true;
       if (entry.holders > 0) return;
-      legacyProvisional.delete(filePath);
+      legacyProvisional.delete(key);
       if (entry.committed) return;
       try {
-        this.checkpointStore.discardPreEdit({ ...base, filePath });
+        this.checkpointStore.discardPreEdit({ ...base, relativePath: key });
       } catch {
         // Best effort: a leftover entry only means rewind may restore pre-edit bytes.
       }
@@ -1698,25 +1704,25 @@ export class DurableChatService implements ContextChatDelegate {
         pending += 1;
         // The legacy fallback runs before the write: it must hold the pre-edit bytes. It stays
         // provisional until the broker commits this write.
-        let holdsLegacy = false;
+        let legacyKey: string | null = null;
         if (!(await captureProvisional(safePath))) {
-          const created = captureLegacy(safePath);
-          const entry = legacyProvisional.get(safePath);
-          if (entry) {
+          const legacy = captureLegacy(safePath);
+          const entry = legacy ? legacyProvisional.get(legacy.key) : undefined;
+          if (legacy && entry) {
             entry.holders += 1;
-            holdsLegacy = true;
-          } else if (created) {
-            legacyProvisional.set(safePath, { holders: 1, committed: false });
-            holdsLegacy = true;
+            legacyKey = legacy.key;
+          } else if (legacy?.created) {
+            legacyProvisional.set(legacy.key, { holders: 1, committed: false });
+            legacyKey = legacy.key;
           }
         }
         return {
           commit: () => {
-            if (holdsLegacy) releaseLegacy(safePath, true);
+            if (legacyKey !== null) releaseLegacy(legacyKey, true);
             commit();
           },
           cancel: async () => {
-            if (holdsLegacy) releaseLegacy(safePath, false);
+            if (legacyKey !== null) releaseLegacy(legacyKey, false);
             await cancel();
           },
         };
@@ -1750,7 +1756,13 @@ export class DurableChatService implements ContextChatDelegate {
           return;
         }
         commit();
-        for (const filePath of uncaptured) captureLegacy(filePath);
+        for (const filePath of uncaptured) {
+          const legacy = captureLegacy(filePath);
+          // The native edit has been applied: a provisional entry a brokered write still holds for
+          // this file is now needed by it too, so a later broker cancel must not discard it.
+          const entry = legacy ? legacyProvisional.get(legacy.key) : undefined;
+          if (entry) entry.committed = true;
+        }
       },
       onApprovedPermissionCancelled: async (call) => {
         if (!isNativeMutation(call)) return;
@@ -1953,10 +1965,16 @@ export class DurableChatService implements ContextChatDelegate {
       }
       // The client picks the file relative to the checkpoint root (possibly the Git top level of a
       // thread bound to a subfolder): it must not reach files outside the thread's own folder.
-      const binding = await this.worker
+      // A failed read is not an unbound thread: falling back to the default root could widen a
+      // thread bound to a narrower folder, so refuse instead.
+      const lookup = await this.worker
         .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
-        .catch(() => null);
-      const boundRoot = binding?.rootPath ?? this.defaultWorktreeRoot;
+        .then(
+          (binding) => ({ binding }),
+          () => null,
+        );
+      if (!lookup) return { reverted: false, reason: 'worktree_mismatch' };
+      const boundRoot = lookup.binding?.rootPath ?? this.defaultWorktreeRoot;
       if (
         !boundRoot ||
         !DurableChatService.symbolTargetInBoundRoot(shadow.worktreeRoot, input.filePath, boundRoot)

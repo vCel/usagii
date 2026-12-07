@@ -189,11 +189,15 @@ export class TurnCheckpointStore {
   /**
    * `true` when the file at `snap.relativePath` already holds the snapshot's state: a regular file
    * with the recorded digest (`existed`), or absent (`!existed`). Anything unreadable or
-   * uncontained is `false` (the outcome cannot be verified).
+   * uncontained is `false` (the outcome cannot be verified). The recorded directory entry itself is
+   * checked: a link there (even to a file holding the digest) is not the recorded file.
    */
   isAtSnapshot(worktreeRoot: string, snap: PreEditFileSnapshot): boolean {
     try {
       const safePath = resolveContainedPath(worktreeRoot, snap.relativePath, { forWrite: true });
+      const entry = join(realpathSync(worktreeRoot), snap.relativePath);
+      const entryStat = lstatSync(entry, { throwIfNoEntry: false });
+      if (entryStat?.isSymbolicLink()) return false;
       if (snap.existed) return !!snap.sha256 && isRegularFileWithDigest(safePath, snap.sha256);
       return !existsSync(safePath);
     } catch {
@@ -288,19 +292,19 @@ export class TurnCheckpointStore {
   }
 
   /**
-   * Removes the manifest entry of `filePath` for `(threadId, turnId)` (the manifest file too when it
-   * becomes empty). Used when the write a provisional capture was taken for is abandoned, so the
-   * snapshot is never listed or restored. Blobs are content-addressed and left in place.
+   * Removes the manifest entry `relativePath` for `(threadId, turnId)` (the manifest file too when
+   * it becomes empty). Used when the write a provisional capture was taken for is abandoned, so the
+   * snapshot is never listed or restored. Blobs are content-addressed and left in place. The key is
+   * the capture-time `snapshot.relativePath` from `capturePreEditDetailed`, never re-resolved: a
+   * path replaced by a link since must not select (and remove) another file's entry.
    */
   discardPreEdit(input: {
     readonly threadId: string;
     readonly turnId: string;
     readonly worktreeRoot: string;
-    readonly filePath: string;
+    readonly relativePath: string;
   }): boolean {
-    const safePath = resolveContainedPath(input.worktreeRoot, input.filePath, { forWrite: true });
-    // Same root spelling as `capturePreEditDetailed`, so the key matches the captured entry.
-    const relPath = relative(realpathSync(input.worktreeRoot), safePath).replaceAll('\\', '/');
+    const relPath = input.relativePath;
     const manifestFile = this.manifestPath(input.worktreeRoot, input.threadId, input.turnId);
     if (!existsSync(manifestFile)) return false;
     const manifest = JSON.parse(readFileSync(manifestFile, 'utf8')) as TurnCheckpointManifest;
@@ -513,7 +517,10 @@ export class TurnCheckpointStore {
         removedFiles: [],
         skippedFiles:
           reason === 'rewind_attempt_reset'
-            ? unverified.sort().slice(0, REWIND_RESET_MAX_FILES)
+            ? // Restored paths lose their retry protection too: the next attempt rewrites them.
+              [...new Set([...(prior?.completedPaths ?? []), ...priorPending])]
+                .sort()
+                .slice(0, REWIND_RESET_MAX_FILES)
             : [],
         skippedReasons: { _: reason },
         scope,

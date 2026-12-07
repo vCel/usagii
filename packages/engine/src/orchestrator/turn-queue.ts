@@ -151,8 +151,11 @@ export class TurnQueue {
       const at = list.findIndex((q) => q.id === item.id);
       if (at >= 0) return { accepted: true, position: at, mode };
     }
-    if (this.isInFlight(item.threadId, item.id)) {
-      return { accepted: true, position: 0, mode: item.mode };
+    const flying = this.inFlightItem(item.threadId, item.id);
+    if (flying) {
+      // Report the retained delivery's mode: the replay adds nothing, so a `'steer'` replay of an
+      // in-flight follow-up must not claim a steer note was buffered.
+      return { accepted: true, position: 0, mode: flying.mode };
     }
     const entry = this.getOrCreate(item.threadId);
     const total = entry.steer.length + entry.queue.length + this.inFlightCount(item.threadId);
@@ -255,10 +258,14 @@ export class TurnQueue {
   }
 
   private isInFlight(threadId: string, id: string): boolean {
+    return this.inFlightItem(threadId, id) !== undefined;
+  }
+
+  private inFlightItem(threadId: string, id: string): QueuedTurnInput | undefined {
     const flying = this.inFlight.get(threadId);
-    if (!flying) return false;
-    for (const f of flying) if (f.id === id) return true;
-    return false;
+    if (!flying) return undefined;
+    for (const f of flying) if (f.id === id) return f;
+    return undefined;
   }
 
   /**
