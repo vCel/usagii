@@ -31,6 +31,7 @@ import { m0029DropDirectBindings } from './0029-drop-direct-bindings';
 import { m0030TurnCheckpoints } from './0030-turn-checkpoints';
 import { m0031CheckpointRewindProgress } from './0031-checkpoint-rewind-progress';
 import { m0032CheckpointRewindSteps } from './0032-checkpoint-rewind-steps';
+import { m0033CheckpointIgnoredAtCapture } from './0033-checkpoint-ignored-at-capture';
 
 /** Every migration, in order. Append only; never edit a shipped migration. */
 export const MIGRATIONS: readonly Migration[] = [
@@ -66,4 +67,5 @@ export const MIGRATIONS: readonly Migration[] = [
   m0030TurnCheckpoints,
   m0031CheckpointRewindProgress,
   m0032CheckpointRewindSteps,
+  m0033CheckpointIgnoredAtCapture,
 ];

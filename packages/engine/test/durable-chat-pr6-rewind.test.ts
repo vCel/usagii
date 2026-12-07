@@ -6,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -814,5 +815,102 @@ describe('PR #6 round 4: WorktreeBroker write vs stop (#15)', () => {
     releaseHook?.();
     await expect(pending2).rejects.toMatchObject({ code: 'write_cancelled' });
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('old');
+  });
+});
+
+describe('PR #6 review: symbol rewind stays inside the thread bound folder', () => {
+  const SRC1 = 'export function f() { return 1; }\n';
+  const SRC2 = 'export function f() { return 2; }\n';
+
+  /** Checkpoint captured at `root` (e.g. the Git top level) for `rel`, then edited. */
+  async function capturedEdit(priv: Priv, root: string, rel: string): Promise<string> {
+    const file = join(root, rel);
+    writeFileSync(file, SRC1);
+    await priv.checkpointManager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      filePath: file,
+    });
+    writeFileSync(file, SRC2);
+    return file;
+  }
+
+  test('a file of the checkpoint root outside the bound subfolder is refused, with or without worktreePath', async () => {
+    const root = tempDir('usagii-symbol-bound-');
+    const app = join(root, 'app');
+    mkdirSync(app);
+    const { chat, priv } = makeChat(root, { worker: stubWorker({ bindingRoot: app }) });
+    const outside = await capturedEdit(priv, root, 'other.ts');
+
+    const omitted = await chat.handleCommand({
+      v: 1,
+      id: 'sym-bound-1',
+      type: 'turn.rewind.symbol',
+      payload: { threadId: THREAD, turnId: T1, filePath: 'other.ts', symbolName: 'f' },
+    } as never);
+    expect(omitted).toMatchObject({
+      type: 'turn.rewind.symbol.result',
+      payload: { reverted: false, reason: 'worktree_mismatch' },
+    });
+    // worktreePath proves the checkout, not the folder: still refused.
+    const withPath = await chat.rewindThreadSymbol({
+      threadId: THREAD,
+      turnId: T1,
+      filePath: 'other.ts',
+      symbolName: 'f',
+      worktreePath: app,
+    });
+    expect(withPath).toMatchObject({ reverted: false, reason: 'worktree_mismatch' });
+    expect(readFileSync(outside, 'utf8')).toBe(SRC2);
+  });
+
+  test('a file inside the bound subfolder rewinds (worktreePath omitted)', async () => {
+    const root = tempDir('usagii-symbol-bound-in-');
+    const app = join(root, 'app');
+    mkdirSync(app);
+    const { chat, priv } = makeChat(root, { worker: stubWorker({ bindingRoot: app }) });
+    const inside = await capturedEdit(priv, root, join('app', 'mod.ts'));
+    const res = await chat.rewindThreadSymbol({
+      threadId: THREAD,
+      turnId: T1,
+      filePath: 'app/mod.ts',
+      symbolName: 'f',
+    });
+    expect(res).toMatchObject({ reverted: true });
+    expect(readFileSync(inside, 'utf8')).toBe(SRC1);
+  });
+
+  test('a directory link inside the bound folder cannot carry the target out of it', async () => {
+    const root = tempDir('usagii-symbol-bound-link-');
+    const app = join(root, 'app');
+    const secret = join(root, 'secret');
+    mkdirSync(app);
+    mkdirSync(secret);
+    symlinkSync(secret, join(app, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+    const { chat, priv } = makeChat(root, { worker: stubWorker({ bindingRoot: app }) });
+    const target = await capturedEdit(priv, root, join('secret', 'mod.ts'));
+    const res = await chat.rewindThreadSymbol({
+      threadId: THREAD,
+      turnId: T1,
+      filePath: 'app/link/mod.ts',
+      symbolName: 'f',
+    });
+    expect(res).toMatchObject({ reverted: false, reason: 'worktree_mismatch' });
+    expect(readFileSync(target, 'utf8')).toBe(SRC2);
+  });
+
+  test('with no known bound folder the symbol rewind is refused before any write', async () => {
+    const root = tempDir('usagii-symbol-unbound-');
+    const { chat, priv } = makeChat(root, { defaultWorktreeRoot: undefined });
+    const file = await capturedEdit(priv, root, 'mod.ts');
+    const res = await chat.rewindThreadSymbol({
+      threadId: THREAD,
+      turnId: T1,
+      filePath: 'mod.ts',
+      symbolName: 'f',
+    });
+    expect(res).toMatchObject({ reverted: false, reason: 'worktree_mismatch' });
+    expect(readFileSync(file, 'utf8')).toBe(SRC2);
   });
 });

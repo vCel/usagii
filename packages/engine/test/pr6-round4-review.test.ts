@@ -769,7 +769,11 @@ describe('round 4: DurableChatService rewind durability', () => {
         unchanged: false,
       }),
     } as unknown as CheckpointManager;
-    const { chat } = makeChat(root, { checkpointManager: stub });
+    // The thread is bound to the repo in its Linux spelling (the file must lie in that folder).
+    const { chat } = makeChat(root, {
+      checkpointManager: stub,
+      worker: stubWorker({ bindingRoot: '/home/u/repo' }),
+    });
     const res = await chat.rewindThreadSymbol({
       threadId: THREAD,
       turnId: T1,

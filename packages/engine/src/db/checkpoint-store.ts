@@ -3,6 +3,7 @@ import type { CheckpointKind } from '@usagii/shared';
 import { DbError } from './errors';
 import { m0031CheckpointRewindProgress } from './migrations/0031-checkpoint-rewind-progress';
 import { m0032CheckpointRewindSteps } from './migrations/0032-checkpoint-rewind-steps';
+import { m0033CheckpointIgnoredAtCapture } from './migrations/0033-checkpoint-ignored-at-capture';
 import type { SqliteWorkerClient } from './worker-client';
 
 /** One `turn_checkpoints` row (engine-local: carries the absolute `worktreeRoot`). */
@@ -49,6 +50,11 @@ export interface InsertCheckpointInput {
   readonly headOid: string | null;
   readonly untrackedComplete: boolean;
   readonly blobs: readonly CheckpointBlobInput[];
+  /**
+   * Paths that existed but were ignored at capture (`dir/` for an ignored directory), v33; omit or
+   * `null` when no listing was recorded. Read back with `getCheckpointIgnoredPaths`.
+   */
+  readonly ignoredPaths?: readonly string[] | null;
 }
 
 /** Durable state of a started, not-yet-completed rewind of one target checkpoint (v31, v32). */
@@ -87,6 +93,11 @@ export interface CheckpointStore {
     readonly blobs: readonly CheckpointBlobInput[];
   }): number;
   hasBlob(input: { readonly checkpointId: string; readonly relPath: string }): boolean;
+  /**
+   * The capture-time ignored-and-present listing of `checkpointId` (v33), sorted; `null` when none
+   * was recorded or the checkpoint does not exist.
+   */
+  getCheckpointIgnoredPaths(input: { readonly checkpointId: string }): string[] | null;
   listBlobs(input: { readonly checkpointId: string }): CheckpointBlobRecord[];
   /** Oldest first. */
   listCheckpoints(input: { readonly threadId: string }): CheckpointRecord[];
@@ -227,6 +238,8 @@ function validateBlob(blob: CheckpointBlobInput): void {
  *   (`markRewindTree*`, `markRewindPaths*`; a done path never reverts to pending); path / legacy
  *   path progress is only recorded while an attempt is open; and `markRewound` /
  *   `clearRewindProgress` / `deleteCheckpoint` drop all of it in the same transaction.
+ * - The capture-time ignored-and-present listing (v33 `ignored_paths_json`) is written with the
+ *   row and never changed; `getCheckpointIgnoredPaths` returns it, or `null` when none was recorded.
  * - `deleteCheckpoint` removes the row, its blobs and its progress atomically (used only to discard
  *   a checkpoint no mutation was released against).
  * @consumers `sqlite-worker.ts` (`checkpointOp`), `createWorkerCheckpointStore`,
@@ -248,6 +261,8 @@ export function createCheckpointStore(db: Database, now: () => number = Date.now
     )
     .get();
   if (!hasLegacyProgress) m0032CheckpointRewindSteps.up(db);
+  // And the v33 capture-time ignored listing column (idempotent).
+  m0033CheckpointIgnoredAtCapture.up(db);
   const byTurn = db.query<CheckpointRow, [string, string]>(
     `${SELECT_CHECKPOINT} WHERE c.thread_id = ?1 AND c.turn_id = ?2`,
   );
@@ -267,11 +282,15 @@ export function createCheckpointStore(db: Database, now: () => number = Date.now
       string | null,
       number,
       number,
+      string | null,
     ]
   >(
     `INSERT OR IGNORE INTO turn_checkpoints (checkpoint_id, thread_id, turn_id, worktree_root, kind,
-  git_ref, tree_oid, head_oid, untracked_complete, created_at)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+  git_ref, tree_oid, head_oid, untracked_complete, created_at, ignored_paths_json)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+  );
+  const ignoredPathsStmt = db.query<{ ignored_paths_json: string | null }, [string]>(
+    'SELECT ignored_paths_json FROM turn_checkpoints WHERE checkpoint_id = ?1',
   );
   const insertBlob = db.query<
     never,
@@ -433,6 +452,7 @@ SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attempts WHERE c
           input.headOid,
           input.untrackedComplete ? 1 : 0,
           now(),
+          input.ignoredPaths ? JSON.stringify([...input.ignoredPaths].sort()) : null,
         );
         const created = res.changes === 1;
         if (created) writeBlobs(input.checkpointId, input.blobs);
@@ -446,6 +466,20 @@ SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attempts WHERE c
     },
     hasBlob({ checkpointId, relPath }) {
       return hasBlobStmt.get(checkpointId, relPath) !== null;
+    },
+    getCheckpointIgnoredPaths({ checkpointId }) {
+      const raw = ignoredPathsStmt.get(checkpointId)?.ignored_paths_json ?? null;
+      if (raw === null) return null;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new DbError('malformed', 'invalid checkpoint ignored listing');
+      }
+      if (!Array.isArray(parsed) || !parsed.every((p) => typeof p === 'string')) {
+        throw new DbError('malformed', 'invalid checkpoint ignored listing');
+      }
+      return parsed as string[];
     },
     listBlobs({ checkpointId }) {
       return listBlobStmt.all(checkpointId).map((row) => ({
@@ -547,6 +581,7 @@ const CHECKPOINT_METHODS: readonly (keyof CheckpointStore)[] = [
   'insertCheckpoint',
   'putBlobs',
   'hasBlob',
+  'getCheckpointIgnoredPaths',
   'listBlobs',
   'listCheckpoints',
   'markRewound',

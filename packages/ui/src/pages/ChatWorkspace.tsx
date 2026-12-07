@@ -187,7 +187,17 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
       return;
     }
     if (restored === 0 && removed === 0 && skipped === 0) {
-      spawnToast('info', t('chat.rewind.nothingCaptured'));
+      // "Nothing captured" only for a completed rewind or a turn with no checkpoint. Any other
+      // zero-count result that did not rewind (missing/unknown outcome, a partial with no paths)
+      // is still a failure and must not read as success.
+      if (result.rewound || result.refusalReason === 'no_checkpoint') {
+        spawnToast('info', t('chat.rewind.nothingCaptured'));
+      } else {
+        spawnToast(
+          'error',
+          t('chat.rewind.refused', { reason: result.refusalReason ?? 'unknown' }),
+        );
+      }
       return;
     }
     spawnToast(

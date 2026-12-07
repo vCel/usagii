@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, isAbsolute, join, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path';
 import {
   AGENT_EVENT_VERSION,
   type ApprovalDecision,
@@ -1860,7 +1860,12 @@ export class DurableChatService implements ContextChatDelegate {
   /**
    * AST-scoped rollback of one symbol to its state before `turnId` (Diff Walkthrough action).
    * `worktreePath` (the worktree the caller's diff was read from) must be the checkpoint's root or
-   * inside it, else `worktree_mismatch` is returned before any write.
+   * inside it, else `worktree_mismatch` is returned before any write. Independently of
+   * `worktreePath` (also when it is omitted), the target file — `filePath` under the checkpoint
+   * root, which may be the Git top level rather than the thread's folder — must lie inside the
+   * thread's bound folder (its worktree binding, else the configured default root), resolved
+   * through its nearest existing ancestor (junctions, symlinks); otherwise, or with no known bound
+   * folder, `worktree_mismatch` is returned before any write.
    */
   async rewindThreadSymbol(input: {
     readonly threadId: string;
@@ -1888,6 +1893,18 @@ export class DurableChatService implements ContextChatDelegate {
         // `unknown` (a failed Git probe) is refused too: identity must be proven before a write.
         return { reverted: false, reason: 'worktree_mismatch' };
       }
+      // The client picks the file relative to the checkpoint root (possibly the Git top level of a
+      // thread bound to a subfolder): it must not reach files outside the thread's own folder.
+      const binding = await this.worker
+        .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
+        .catch(() => null);
+      const boundRoot = binding?.rootPath ?? this.defaultWorktreeRoot;
+      if (
+        !boundRoot ||
+        !DurableChatService.symbolTargetInBoundRoot(shadow.worktreeRoot, input.filePath, boundRoot)
+      ) {
+        return { reverted: false, reason: 'worktree_mismatch' };
+      }
       reserved = await this.reserveRewindRoots(input.threadId, [shadow.worktreeRoot]);
       return await this.checkpointManager.rewindSymbol(
         input.threadId,
@@ -1899,6 +1916,48 @@ export class DurableChatService implements ContextChatDelegate {
     } finally {
       this.endRewind(input.threadId, reserved);
     }
+  }
+
+  /**
+   * True when `filePath` (relative to `checkpointRoot`) resolves inside `boundRoot`. The target's
+   * directory is resolved through its nearest existing ancestor and an existing leaf through its
+   * own link, so a junction or symlink cannot carry it out of the folder. A Linux-form
+   * `boundRoot` is read in the checkpoint's WSL distro, as in `checkoutRelation`.
+   */
+  private static symbolTargetInBoundRoot(
+    checkpointRoot: string,
+    filePath: string,
+    boundRoot: string,
+  ): boolean {
+    let bound = boundRoot;
+    try {
+      const rootClass = classifyPath(checkpointRoot);
+      if (rootClass.kind === 'wsl' && classifyPath(boundRoot).kind === 'posix') {
+        bound = toWslUnc(rootClass.distro, boundRoot);
+      }
+    } catch {
+      // Unclassifiable spellings fall through to the key comparison (which then fails).
+    }
+    const lexical = resolvePath(checkpointRoot, filePath);
+    const missing: string[] = [];
+    let cursor = dirname(lexical);
+    // No existing ancestor at all (e.g. an unreachable share): nothing on disk can redirect the
+    // path, so its lexical spelling is what any later write would use.
+    let realDir = dirname(lexical);
+    for (;;) {
+      try {
+        realDir = resolvePath(realpathSync.native(cursor), ...missing);
+        break;
+      } catch {
+        const parent = dirname(cursor);
+        if (parent === cursor) break;
+        missing.unshift(basename(cursor));
+        cursor = parent;
+      }
+    }
+    // `canonicalWorktreeKey` also resolves an existing leaf (a link is judged by its target).
+    const targetKey = canonicalWorktreeKey(join(realDir, basename(lexical)));
+    return worktreeKeyContains(canonicalWorktreeKey(bound), targetKey);
   }
 
   /**

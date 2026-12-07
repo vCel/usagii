@@ -43,6 +43,11 @@ export const CHECKPOINT_UNTRACKED_MAX_FILES = 5_000;
 export const CHECKPOINT_UNTRACKED_MAX_BYTES = 50 * 1024 * 1024;
 /** First-touch blobs larger than this are not stored (the rewind reports them as skipped). */
 export const CHECKPOINT_TOUCHED_MAX_BYTES = 16 * 1024 * 1024;
+/**
+ * Largest capture-time ignored-and-present listing a Git checkpoint records; beyond it the
+ * untracked capture counts as incomplete (rewind then never deletes uncaptured untracked paths).
+ */
+export const CHECKPOINT_IGNORED_MAX_ENTRIES = 20_000;
 /** Resolved checkpoints kept in memory so repeated mutations in one turn cost no worker round trip. */
 const RESOLVED_CACHE_MAX = 256;
 
@@ -490,17 +495,22 @@ function isMutatingStage(tokens: readonly string[], depth = 0): boolean {
  *   `gc`; no commit is made on any branch and the user's index, HEAD, stash and branches are never
  *   written. Untracked, non-ignored files are captured as blobs (`source = 'untracked'`) within
  *   `CHECKPOINT_UNTRACKED_MAX_FILES` / `_BYTES`; past a cap the capture is marked incomplete and a
- *   rewind then never deletes untracked files.
+ *   rewind then never deletes untracked files. A complete capture also records the paths that exist
+ *   but are ignored (v33 listing, ignored dirs collapsed, `CHECKPOINT_IGNORED_MAX_ENTRIES`); without
+ *   that listing it counts as incomplete. Capture-time presence is decided from this evidence
+ *   (shadow tree, untracked blobs, ignored listing), never from current ignore rules alone.
  * - Non-Git roots (or an unborn `HEAD`): `kind = 'blobs'`, first-touch pre-edit file blobs only
  *   (`capturePreEdit`); terminal side effects there cannot be undone.
  * - `rewindToTurn` restores through a temporary `GIT_INDEX_FILE` (`read-tree HEAD` → `add -A|-u`
- *   → drop capture-time untracked paths → `read-tree --reset -u <checkpoint>`), so only paths that
- *   differ are rewritten and the real index is untouched; then capture-time untracked blobs and
- *   first-touch blobs are restored — with a complete untracked capture, a path absent from the
- *   target tree is replayed only when the target's own first-touch blob holds it (capture-time
- *   evidence) or it is ignored (`git check-ignore --no-index`, judged after the tree restore, i.e.
- *   by the target's ignore files; fail closed), since a non-ignored path missing from both the
- *   tree and the untracked set was known absent. Every path is re-contained under the root
+ *   → drop capture-time untracked paths → drop removals the capture cannot prove absent →
+ *   `read-tree --reset -u <checkpoint>`), so only paths that differ are rewritten, the real index is
+ *   untouched and a file that existed ignored at capture is never deleted; then capture-time
+ *   untracked blobs and first-touch blobs are restored — with a complete untracked capture, a path
+ *   absent from the target tree is replayed only when the target's own first-touch blob holds it or
+ *   it is ignored (`git check-ignore --no-index`, judged after the tree restore, i.e. by the
+ *   target's ignore files; fail closed), since a non-ignored path missing from both the tree and the
+ *   untracked set was known absent; a target first-touch blob of a path the capture proves absent
+ *   is applied as a removal (the turn created that file before its first brokered write). Every path is re-contained under the root
  *   (`resolveExactContainedPath`: POSIX roots split on `/` only, missing components taken with the
  *   host `basename`; a `\` in a Git path under a Windows/WSL-UNC root is `unrepresentable_path`).
  * - Partial rewinds persist progress write-ahead (v31/v32 `CheckpointStore` rewind attempt rows):
@@ -528,14 +538,16 @@ function isMutatingStage(tokens: readonly string[], depth = 0): boolean {
  * - `rewindSymbol` splices exactly one tree-sitter node (function / class / method / component
  *   binding, matched by name and kind; `function` and `function_binding` are one kind) from the
  *   pre-turn content into the current file, keeping every sibling edit and the file's current
- *   line endings; ambiguity, absence or a span without exact offsets refuses and writes nothing.
+ *   line endings; ambiguity, absence, a changed lexical owner (enclosing declarations by name and
+ *   kind family) or a span without exact offsets refuses and writes nothing.
  * - Captures before a brokered write / native permission are provisional (`release: false`) until
  *   the caller commits the mutation (`markReleased`); `gitTopLevel` reports a path's checkout.
  * - Every git call is argv-only through `GitExecFn` (`git.exe` or `wsl.exe -d <distro> --exec`);
  *   WSL env (`GIT_INDEX_FILE`) is passed with `env K=V` inside the distro.
  * @consumers `DurableChatService` (pre-mutation hooks, `turn.rewind`, `checkpoint.list`),
  *   Subagent `isolated-worktree` runs, Multi-Run + Fusion, Chat-Linked Git Blame,
- *   `packages/engine/test/checkpoints-worktrees.test.ts`
+ *   `packages/engine/test/checkpoints-worktrees.test.ts`,
+ *   `packages/engine/test/checkpoints-worktrees-capture-evidence.test.ts`
  */
 export class CheckpointManager {
   private readonly store: AsyncCheckpointStore;
@@ -656,7 +668,8 @@ export class CheckpointManager {
   /**
    * True when a rewind of `record` restores `relPath` (`/`-separated, relative to
    * `record.worktreeRoot`) from its Git snapshot alone, without a blob: tracked in the shadow
-   * commit, or (complete untracked capture) a non-ignored path. Always `false` for `blobs`
+   * commit, or (complete untracked capture) a path that was not ignored-and-present at capture (per
+   * the recorded listing) and is not ignored now. Always `false` for `blobs`
    * checkpoints and when git fails (callers then fall back to per-file snapshots).
    */
   async coversPath(record: CheckpointRecord, relPath: string): Promise<boolean> {
@@ -934,6 +947,14 @@ export class CheckpointManager {
     }
     const targetBlobs = await this.store.listBlobs({ checkpointId: target.checkpointId });
     const touched = await this.earliestTouchedBlobs(downstream);
+    if (target.kind === 'git' && target.treeOid && target.untrackedComplete) {
+      // A target first-touch blob of a path the capture proves absent (not in the shadow tree, not
+      // captured untracked, not ignored-and-present) recorded a file the turn itself created before
+      // the brokered write (e.g. terminal output): the rewind removes that file instead.
+      const absent = await this.absentAtCaptureTargetBlobs(target, targetBlobs);
+      if (absent === null) return refused('git_failed');
+      for (const blob of absent) touched.set(blob.relPath, blob);
+    }
     if (prior && prior.pendingPaths.length > 0) {
       // A path whose restore started and was never recorded is never replayed: unless it already
       // is in its target state, the attempt is stuck and is reset before anything is written.
@@ -1003,8 +1024,9 @@ export class CheckpointManager {
       if (!ctx) return refused('not_a_git_repo');
       const untracked = targetBlobs.filter((b) => b.source === 'untracked');
       const untrackedPaths = new Set(untracked.map((b) => b.relPath));
-      // The target's own first-touch blobs observed each path's pre-turn state (capture-time
-      // evidence): an `existed` blob there is restored even when the turn changed ignore rules.
+      // The target's own first-touch blobs are kept even when the turn changed ignore rules: an
+      // `existed` blob there is restored only when the capture cannot prove the path absent (an
+      // absent one was turned into a removal above).
       const targetTouched = new Set(
         targetBlobs.filter((b) => b.source === 'touched').map((b) => b.relPath),
       );
@@ -1214,10 +1236,12 @@ export class CheckpointManager {
     };
     const named = (symbols: SymbolRange[]): SymbolRange[] =>
       symbols.filter((s) => s.name === symbolName);
-    const [oldNamed, newNamed] = await Promise.all([
-      extractFileOutline(rel, before, { includeFunctionBindings: true }).then(named),
-      extractFileOutline(rel, current, { includeFunctionBindings: true }).then(named),
+    const [oldOutline, newOutline] = await Promise.all([
+      extractFileOutline(rel, before, { includeFunctionBindings: true }),
+      extractFileOutline(rel, current, { includeFunctionBindings: true }),
     ]);
+    const oldNamed = named(oldOutline);
+    const newNamed = named(newOutline);
     const oldNode = outermostUnique(pick(oldNamed));
     const newNode = outermostUnique(pick(newNamed));
     if (oldNode === 'ambiguous' || newNode === 'ambiguous') {
@@ -1231,6 +1255,19 @@ export class CheckpointManager {
     const nestedInSameName = (node: SymbolRange, all: readonly SymbolRange[]): boolean =>
       all.some((o) => o !== node && symbolContains(o, node));
     if (nestedInSameName(oldNode, oldNamed) || nestedInSameName(newNode, newNamed)) {
+      return { reverted: false, reason: 'symbol_ambiguous' };
+    }
+    // Both selections must have the same lexical owner (the chain of enclosing declarations, by
+    // name and kind family): a top-level `f` never stands for a nested `f` inside `wrapper`, or the
+    // other way round. A changed owner is refused rather than guessed.
+    const ownerChain = (node: SymbolRange, outline: readonly SymbolRange[]): string =>
+      outline
+        .filter((o) => o !== node && symbolContains(o, node))
+        // Enclosing spans: outer first (earlier start, then later end).
+        .sort((a, b) => a.startLine - b.startLine || b.endLine - a.endLine)
+        .map((o) => `${kindFamily(o.kind)}:${o.name}`)
+        .join('\u0000');
+    if (ownerChain(oldNode, oldOutline) !== ownerChain(newNode, newOutline)) {
       return { reverted: false, reason: 'symbol_ambiguous' };
     }
     if (
@@ -1320,6 +1357,7 @@ export class CheckpointManager {
     let treeOid: string | null = null;
     let untrackedComplete = false;
     let blobs: CheckpointBlobInput[] = [];
+    let ignoredPaths: string[] | null = null;
 
     if (ctx && head) {
       const stash = await this.git(ctx.topRoute, ['stash', 'create']);
@@ -1354,6 +1392,15 @@ export class CheckpointManager {
           const captured = await this.captureUntracked(ctx);
           blobs = captured.blobs;
           untrackedComplete = captured.complete;
+          if (untrackedComplete) {
+            // Without the ignored-and-present listing a rewind cannot prove that an uncaptured
+            // path was absent at capture, so the capture does not vouch for absence at all.
+            ignoredPaths = await this.captureIgnored(ctx);
+            if (ignoredPaths === null) {
+              untrackedComplete = false;
+              this.log('ignored listing unavailable; rewind will not delete new untracked files');
+            }
+          }
         } else {
           this.log('update-ref failed; falling back to file blobs');
         }
@@ -1371,6 +1418,7 @@ export class CheckpointManager {
       headOid: head,
       untrackedComplete,
       blobs,
+      ignoredPaths,
     });
     if (created) {
       await this.emit({
@@ -1437,6 +1485,32 @@ export class CheckpointManager {
     if (!complete)
       this.log('untracked capture incomplete; rewind will not delete new untracked files');
     return { blobs, complete };
+  }
+
+  /**
+   * Capture-time evidence: the paths that exist but are ignored right now (`dir/` for an ignored
+   * directory, whose contents are not listed). `--directory` also reports a non-ignored untracked
+   * directory whose contents are all ignored (`src/` next to `src/t.log`); such an entry is dropped
+   * only when its ignored descendants are listed too, so evidence is never lost. `null` when git
+   * fails or the listing exceeds {@link CHECKPOINT_IGNORED_MAX_ENTRIES}.
+   */
+  private async captureIgnored(ctx: GitContext): Promise<string[] | null> {
+    const listed = await this.git(
+      ctx.topRoute,
+      ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'],
+      { env: READ_ENV },
+    );
+    if (listed.exitCode !== 0) return null;
+    // Sorted, a directory's descendants directly follow it (they share it as a prefix).
+    const entries = [...new Set(listed.stdout.split('\0').filter((p) => p.length > 0))].sort();
+    if (entries.length > CHECKPOINT_IGNORED_MAX_ENTRIES) return null;
+    const dirs = entries.filter((e) => e.endsWith('/'));
+    if (dirs.length === 0) return entries;
+    const ignoredDirs = await this.ignoredPaths(ctx, dirs);
+    if (ignoredDirs === null) return null;
+    return entries.filter(
+      (e, i) => !e.endsWith('/') || ignoredDirs.has(e) || !(entries[i + 1]?.startsWith(e) ?? false),
+    );
   }
 
   /** Earliest first-touch blob per path across `checkpoints` (oldest first). */
@@ -1610,6 +1684,21 @@ export class CheckpointManager {
       }
     }
 
+    // A removal deletes a file no blob can bring back, so it needs capture-time proof that the
+    // path was absent. Paths without it (e.g. a file that existed but was ignored at capture, whose
+    // rule the turn dropped so `add -A` staged it) leave the temporary index: the checkout then
+    // never touches them, and a first-touch blob, if any, restores their content afterwards.
+    const keep = await this.removalsWithoutEvidence(ctx, target, removed);
+    if (keep.size > 0) {
+      await this.mustGit(
+        ctx.topRoute,
+        ['update-index', '--force-remove', '-z', '--stdin'],
+        env,
+        [...keep].join('\0'),
+      );
+    }
+    const provenRemoved = removed.filter((p) => !keep.has(p));
+
     const conflict = await this.detectUntrackedCheckoutConflict(
       ctx,
       target,
@@ -1619,7 +1708,37 @@ export class CheckpointManager {
       env,
     );
     if (conflict) return { ok: false, reason: conflict };
-    return { ok: true, restored, removed };
+    return { ok: true, restored, removed: provenRemoved };
+  }
+
+  /**
+   * Paths of `removed` (in the temporary index, absent from the shadow tree) the checkpoint cannot
+   * prove absent at capture. With a complete capture and its ignored listing: those the listing
+   * shows may have existed, ignored. Without a listing: those not tracked in the capture-time
+   * `HEAD` (a tracked path missing from the shadow tree was deleted before capture). Throws when
+   * git fails (the caller refuses before checkout).
+   */
+  private async removalsWithoutEvidence(
+    ctx: GitContext,
+    target: CheckpointRecord,
+    removed: readonly string[],
+  ): Promise<Set<string>> {
+    if (removed.length === 0) return new Set();
+    const listing = target.untrackedComplete
+      ? await this.store.getCheckpointIgnoredPaths({ checkpointId: target.checkpointId })
+      : null;
+    if (listing !== null) {
+      const mayBeIgnored = ignoredAtCaptureMatcher(listing);
+      return new Set(removed.filter(mayBeIgnored));
+    }
+    if (!target.headOid) return new Set(removed);
+    const head = await this.mustGit(
+      ctx.topRoute,
+      ['ls-tree', '-r', '-z', '--name-only', '--full-tree', target.headOid],
+      READ_ENV,
+    );
+    const tracked = new Set(head.stdout.split('\0').filter(Boolean));
+    return new Set(removed.filter((p) => !tracked.has(p)));
   }
 
   /**
@@ -1727,7 +1846,10 @@ export class CheckpointManager {
 
   /**
    * True when a Git checkpoint's tree restore covers `rel` without a blob: tracked in the shadow
-   * commit, or (complete untracked capture) a non-ignored path the restore deletes/keeps exact.
+   * commit, or (complete untracked capture) a path the capture-time ignored listing shows was not
+   * ignored-and-present and that is not ignored now, so the restore deletes it or puts back its
+   * untracked blob. Capture-time state comes from the recorded listing, never from current ignore
+   * rules alone (a turn may have dropped the rule of a pre-existing ignored file).
    */
   private async coveredBySnapshot(record: CheckpointRecord, rel: string): Promise<boolean> {
     if (record.kind !== 'git' || !record.treeOid) return false;
@@ -1737,8 +1859,82 @@ export class CheckpointManager {
     if (inTree === null) return false;
     if (inTree.has(rel)) return true;
     if (!record.untrackedComplete) return false;
+    const listing = await this.store.getCheckpointIgnoredPaths({
+      checkpointId: record.checkpointId,
+    });
+    if (listing === null || ignoredAtCaptureMatcher(listing)(rel)) return false;
     const ignored = await this.ignoredPaths(ctx, [rel]);
     return ignored !== null && !ignored.has(rel);
+  }
+
+  /**
+   * The target's `existed` first-touch blobs whose path the capture proves absent, turned into
+   * removal blobs (`existed: false`): not captured untracked, not ignored-and-present per the
+   * recorded listing, and absent from the shadow tree (compared case-insensitively, so a tracked
+   * file whose case differs on disk is never taken as absent). `[]` without a listing; `null` when
+   * git fails.
+   */
+  private async absentAtCaptureTargetBlobs(
+    target: CheckpointRecord,
+    targetBlobs: readonly CheckpointBlobRecord[],
+  ): Promise<CheckpointBlobRecord[] | null> {
+    const listing = await this.store.getCheckpointIgnoredPaths({
+      checkpointId: target.checkpointId,
+    });
+    if (listing === null || !target.treeOid) return [];
+    const mayBeIgnored = ignoredAtCaptureMatcher(listing);
+    const untracked = new Set(
+      targetBlobs.filter((b) => b.source === 'untracked').map((b) => b.relPath),
+    );
+    const candidates = targetBlobs.filter(
+      (b) =>
+        b.source === 'touched' &&
+        b.existed &&
+        !untracked.has(b.relPath) &&
+        !mayBeIgnored(b.relPath),
+    );
+    if (candidates.length === 0) return [];
+    const ctx = await this.gitContext(target.worktreeRoot);
+    if (!ctx) return null;
+    const absent = await this.pathsAbsentFromTree(
+      ctx,
+      target.treeOid,
+      candidates.map((b) => b.relPath),
+    );
+    if (absent === null) return null;
+    return candidates
+      .filter((b) => absent.has(b.relPath))
+      .map((b) => ({ ...b, existed: false, sha256: null, content: null, byteLength: null }));
+  }
+
+  /**
+   * Subset of `paths` absent from `tree`, case-insensitively (exact pathspec lookup first, then a
+   * full listing only for the remainder); `null` when git fails.
+   */
+  private async pathsAbsentFromTree(
+    ctx: GitContext,
+    tree: string,
+    paths: readonly string[],
+  ): Promise<Set<string> | null> {
+    const exact = await this.pathsInTree(ctx, tree, paths);
+    if (exact === null) return null;
+    const rest = paths.filter((p) => !exact.has(p));
+    if (rest.length === 0) return new Set();
+    const all = await this.git(
+      ctx.topRoute,
+      ['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree],
+      {
+        env: READ_ENV,
+      },
+    );
+    if (all.exitCode !== 0) return null;
+    const lower = new Set(
+      all.stdout
+        .split('\0')
+        .filter(Boolean)
+        .map((p) => p.toLowerCase()),
+    );
+    return new Set(rest.filter((p) => !lower.has(p.toLowerCase())));
   }
 
   private async pathsInTree(
@@ -1820,6 +2016,36 @@ export class CheckpointManager {
     if (res.exitCode !== 0) throw new Error(`git ${args[0] ?? ''} failed`);
     return res;
   }
+}
+
+/**
+ * Predicate over a capture-time ignored listing (`CheckpointStore.getCheckpointIgnoredPaths`):
+ * `true` when `rel` may have existed, ignored, at capture — listed itself, inside a listed ignored
+ * directory, or a directory that held listed entries. Matching is case-insensitive, so a path whose
+ * case differs from the listing is never taken as absent.
+ */
+function ignoredAtCaptureMatcher(listing: readonly string[]): (rel: string) => boolean {
+  const entries = new Set<string>();
+  const dirEntries = new Set<string>();
+  const ancestors = new Set<string>();
+  for (const raw of listing) {
+    const isDir = raw.endsWith('/');
+    const entry = (isDir ? raw.slice(0, -1) : raw).toLowerCase();
+    if (!entry) continue;
+    entries.add(entry);
+    if (isDir) dirEntries.add(entry);
+    for (let i = entry.indexOf('/'); i > 0; i = entry.indexOf('/', i + 1)) {
+      ancestors.add(entry.slice(0, i));
+    }
+  }
+  return (rel) => {
+    const want = rel.toLowerCase();
+    if (entries.has(want) || ancestors.has(want)) return true;
+    for (let i = want.indexOf('/'); i > 0; i = want.indexOf('/', i + 1)) {
+      if (dirEntries.has(want.slice(0, i))) return true;
+    }
+    return false;
+  };
 }
 
 function cacheKey(threadId: string, turnId: string): string {
