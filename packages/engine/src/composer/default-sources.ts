@@ -18,6 +18,11 @@ import {
 } from './mention-resolver';
 
 const DIFF_MAX_BYTES = 256 * 1024;
+/**
+ * Never run a configured `diff.external` helper or a `.gitattributes`-selected textconv filter
+ * from a user-selected worktree (same safeguards as `snapshot-builder.ts` / `handoff-compiler.ts`).
+ */
+const SAFE_DIFF_FLAGS = ['--no-color', '--no-ext-diff', '--no-textconv'] as const;
 
 /** `DiffProvider` over git for one worktree (read-only; output capped, never throws). */
 export function createGitDiffProvider(input: {
@@ -41,10 +46,10 @@ export function createGitDiffProvider(input: {
     }
   };
   return {
-    workingDiff: async () => (await run(['diff', '--no-color'])) ?? '',
-    stagedDiff: async () => (await run(['diff', '--no-color', '--cached'])) ?? '',
-    commit: (sha) => run(['show', '--no-color', '--stat', '--patch', sha, '--']),
-    branchDiff: (name) => run(['diff', '--no-color', `${name}...HEAD`, '--']),
+    workingDiff: async () => (await run(['diff', ...SAFE_DIFF_FLAGS])) ?? '',
+    stagedDiff: async () => (await run(['diff', ...SAFE_DIFF_FLAGS, '--cached'])) ?? '',
+    commit: (sha) => run(['show', ...SAFE_DIFF_FLAGS, '--stat', '--patch', sha, '--']),
+    branchDiff: (name) => run(['diff', ...SAFE_DIFF_FLAGS, `${name}...HEAD`, '--']),
     listCommits: async (query) => {
       const out = (await run(['log', '-n', '100', '--format=%H%x09%s'])) ?? '';
       const q = query.toLowerCase();

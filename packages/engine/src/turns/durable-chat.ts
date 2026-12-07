@@ -74,7 +74,10 @@ import type { DiskBlobStore } from '../blobs/disk-store';
 import { createWorkerCacheBackend, LocalCache } from '../cache/local-cache';
 import { type RewindTurnResult, TurnCheckpointStore } from '../checkpoints/turn-checkpoint-store';
 import { createDefaultComposerResolver } from '../composer/default-sources';
-import type { ComposerMentionResolver } from '../composer/mention-resolver';
+import {
+  type ComposerMentionResolver,
+  sanitizeUserTurnEnvelope,
+} from '../composer/mention-resolver';
 import { AstWorkingSetLedger } from '../context/ast-ledger';
 import { BackgroundCompactor, type CompactionOutcome } from '../context/background-compactor';
 import {
@@ -164,6 +167,9 @@ import { DisplayController } from './display';
 import { modelForRoute, type PresetId, presetSnapshot, type Route } from './presets';
 import { ThinkTagSplitter } from './think-splitter';
 import { serializeQueuedFollowUps, TurnQueueController } from './turn-queue';
+
+/** `thread.send` / `startTurn` prompt limit (UTF-8 bytes); composer expansion must fit it. */
+const THREAD_SEND_PROMPT_MAX_BYTES = 16_384;
 
 /** Outcome of one bounded read: the text, a regular file over the cap, or no usable file. */
 type BoundedTextResult =
@@ -1340,6 +1346,8 @@ export class DurableChatService implements ContextChatDelegate {
     return createDefaultComposerResolver({
       threadId,
       root: binding?.rootPath ?? this.defaultWorktreeRoot ?? null,
+      // Linux-form WSL roots need the distro for the Windows Git route (`!diff` would be empty).
+      ...(binding?.distro ? { distro: binding.distro } : {}),
       tokenCounter: this.tokenCounter,
       handoffCompiler: this.handoffCompiler,
       astLedger: this.astLedger,
@@ -1868,16 +1876,35 @@ export class DurableChatService implements ContextChatDelegate {
       }
 
       case 'thread.send': {
+        // The turn a mid-stream send was admitted against, recorded before any await: a Stop that
+        // settles it while context resolves or hooks run cancels this send with the rest of the
+        // buffer instead of letting it start a fresh turn on the now-idle thread.
+        const admittedTurn = msg.payload.queueMode
+          ? this.activeTurns.get(msg.payload.threadId)
+          : undefined;
+        // What the user submitted, kept for queue replay and `queue.*` responses. Client-supplied
+        // `!file` / `!terminal` content is masked here, so it never persists or replays raw.
+        let submittedPayload = msg.payload;
         if (msg.payload.prompt.includes('<context ')) {
-          // Composer pills: expand bare envelope refs into the *user turn* (never the prefix).
+          const sanitized = sanitizeUserTurnEnvelope(msg.payload.prompt, {
+            maxBytes: THREAD_SEND_PROMPT_MAX_BYTES,
+          });
+          if (sanitized !== msg.payload.prompt) {
+            submittedPayload = { ...msg.payload, prompt: sanitized };
+          }
+          // Composer pills: expand bare envelope refs into the *user turn* (never the prefix),
+          // within the turn store's prompt limit. Any failure falls back to the sanitized text.
           const resolver =
             this.composerMentionResolver ??
             (await this.defaultComposerResolver(msg.payload.threadId).catch(() => null));
           const expanded = resolver
-            ? await resolver.expandUserTurnEnvelope(msg.payload.prompt).catch(() => null)
+            ? await resolver
+                .expandUserTurnEnvelope(sanitized, { maxBytes: THREAD_SEND_PROMPT_MAX_BYTES })
+                .catch(() => null)
             : null;
-          if (expanded && expanded.text !== msg.payload.prompt) {
-            msg = { ...msg, payload: { ...msg.payload, prompt: expanded.text } };
+          const prompt = expanded?.text ?? sanitized;
+          if (prompt !== msg.payload.prompt) {
+            msg = { ...msg, payload: { ...msg.payload, prompt } };
           }
         }
         const { threadId, presetId, route, parts, queueMode } = msg.payload;
@@ -1887,6 +1914,15 @@ export class DurableChatService implements ContextChatDelegate {
           // Steer notes are injected straight into the running turn, so hooks run now. Queued
           // follow-ups run hooks when they are dispatched as a fresh `thread.send`.
           if (queueMode === 'steer') preHooked = await this.applyPromptHooks(msg.payload.prompt);
+        }
+        if (admittedTurn?.stopRequested) {
+          // Stopped while this send was resolving: a stop clears everything buffered behind it.
+          return {
+            v: PROTOCOL_VERSION,
+            id: msg.id,
+            type: 'thread.accepted',
+            payload: { threadId, turnId: admittedTurn.turnId, firstSeq: '0', lastSeq: '0' },
+          };
         }
         // Re-checked after the (possibly async) hooks: if the turn ended meanwhile, the prompt
         // starts a fresh turn below instead of being buffered on an idle thread, where a steer
@@ -1902,7 +1938,7 @@ export class DurableChatService implements ContextChatDelegate {
             threadId,
             prompt: bufferedPrompt,
             mode: queueMode,
-            metadata: { payload: msg.payload },
+            metadata: { payload: submittedPayload },
           });
           if (!buffered.accepted) {
             throw new DurableChatError('thread_busy');

@@ -56,7 +56,8 @@ export function parseCommandFrontmatter(raw: string): {
   readonly arguments: readonly SlashCommandArgument[];
   readonly body: string;
 } {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw);
+  // Delimiters are whole `---` lines; the section between them may be empty (`---\n---\n`).
+  const match = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(raw);
   if (!match) return { arguments: [], body: raw };
   const lines = (match[1] ?? '').split(/\r?\n/);
   let description: string | undefined;
@@ -165,8 +166,16 @@ export function loadSlashCommands(options: LoadCommandsOptions = {}): SlashComma
       const rel = relative(realRoot, real).replace(/\.md$/i, '');
       const parts = rel.split(sep);
       const name = parts.length > 1 ? `${parts.slice(0, -1).join('-')}:${parts.at(-1)}` : rel;
-      if (byName.has(name)) continue;
-      const parsed = parseCommandFrontmatter(readFileSync(real, 'utf8'));
+      // Case-insensitive like the picker's matching: repo `Review.md` shadows home `review.md`.
+      const key = name.toLowerCase();
+      if (byName.has(key)) continue;
+      let parsed: ReturnType<typeof parseCommandFrontmatter>;
+      try {
+        parsed = parseCommandFrontmatter(readFileSync(real, 'utf8'));
+      } catch {
+        // Removed or unreadable since `statSync`: skip it, keep discovering the rest.
+        continue;
+      }
       const candidate = slashCommandDefSchema.safeParse({
         name,
         source: root.source,
@@ -174,7 +183,7 @@ export function loadSlashCommands(options: LoadCommandsOptions = {}): SlashComma
         template: parsed.body.trim(),
         ...(parsed.arguments.length > 0 ? { argumentsSchema: parsed.arguments.slice(0, 16) } : {}),
       });
-      if (candidate.success) byName.set(name, candidate.data);
+      if (candidate.success) byName.set(key, candidate.data);
     }
   }
   return [...byName.values()];

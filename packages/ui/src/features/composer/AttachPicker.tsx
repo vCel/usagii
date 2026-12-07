@@ -68,10 +68,10 @@ export function AttachPicker(props: AttachPickerProps): JSX.Element {
   createEffect(
     on([open, tab, query], ([isOpen, currentTab, q]) => {
       const mine = ++seq;
-      if (!isOpen || currentTab === 'media' || currentTab === '/') {
-        setRows([]);
-        return;
-      }
+      // Rows of the previous tab/query are dropped at once: they must never be selectable (a file
+      // row inserted from the thread tab) while this search is pending.
+      setRows([]);
+      if (!isOpen || currentTab === 'media' || currentTab === '/') return;
       void props.registry
         .search(currentTab, q)
         .then((list) => {
@@ -125,6 +125,7 @@ export function AttachPicker(props: AttachPickerProps): JSX.Element {
         align="start"
         originBloom
         shadow
+        width="lg"
         anchorEl={() => anchor}
       >
         <div class="ura-cmp-attach-picker" data-attach-tab={tab()}>

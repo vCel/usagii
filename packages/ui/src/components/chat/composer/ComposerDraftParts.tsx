@@ -192,37 +192,41 @@ export function ComposerDraftParts(props: ComposerDraftPartsProps): JSX.Element 
 
                 <Show when={part.kind === 'mention' ? part : null}>
                   {(mention) => (
-                    // biome-ignore lint/a11y/useSemanticElements: an inline atomic token, not a form control
                     <span
-                      role="button"
-                      tabIndex={0}
                       data-draft-part={mention().id}
                       data-mention-pill={mention().ref}
                       data-warning={(mention().secretWarnings ?? 0) > 0 ? 'true' : undefined}
                       class="ura-cmp-mention-pill"
-                      title={
-                        (mention().secretWarnings ?? 0) > 0
-                          ? t('composer.pill.secretsMasked', {
-                              count: mention().secretWarnings ?? 0,
-                            })
-                          : t('composer.pill.unwrapHint', { ref: mention().ref })
-                      }
-                      aria-label={t('composer.pill.unwrapHint', { ref: mention().ref })}
-                      onKeyDown={(ev) => {
-                        if (ev.key === 'Backspace' || ev.key === 'Delete') {
-                          ev.preventDefault();
-                          props.onUnwrapMention?.(mention().id);
-                        }
-                      }}
                     >
-                      <span>{mention().ref}</span>
-                      <Show when={(mention().tokenCount ?? 0) > 0}>
-                        <span class="ura-cmp-token-badge">
-                          {`· ${t('composer.trigger.tokens', {
-                            count: formatTokenBadge(mention().tokenCount ?? 0),
-                          })}`}
-                        </span>
-                      </Show>
+                      {/* Native unwrap control: click, Enter and Space unwrap; Backspace/Delete too. */}
+                      <button
+                        type="button"
+                        class="ura-cmp-mention-unwrap"
+                        title={
+                          (mention().secretWarnings ?? 0) > 0
+                            ? t('composer.pill.secretsMasked', {
+                                count: mention().secretWarnings ?? 0,
+                              })
+                            : t('composer.pill.unwrapHint', { ref: mention().ref })
+                        }
+                        aria-label={t('composer.pill.unwrapHint', { ref: mention().ref })}
+                        onClick={() => props.onUnwrapMention?.(mention().id)}
+                        onKeyDown={(ev) => {
+                          if (ev.key === 'Backspace' || ev.key === 'Delete') {
+                            ev.preventDefault();
+                            props.onUnwrapMention?.(mention().id);
+                          }
+                        }}
+                      >
+                        <span>{mention().ref}</span>
+                        <Show when={(mention().tokenCount ?? 0) > 0}>
+                          <span class="ura-cmp-token-badge">
+                            {`· ${t('composer.trigger.tokens', {
+                              count: formatTokenBadge(mention().tokenCount ?? 0),
+                            })}`}
+                          </span>
+                        </Show>
+                      </button>
                       <button
                         type="button"
                         aria-label={t('composer.pill.remove', { label: mention().label })}

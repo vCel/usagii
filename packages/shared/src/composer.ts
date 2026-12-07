@@ -148,15 +148,48 @@ export const COMPOSER_HARNESS_TARGETS = [
   { name: 'gemini', detail: 'Gemini CLI harness' },
 ] as const;
 
-/** Thread slug used for `#thread-name` (lowercase, dash-separated title, max 64 chars). */
+/**
+ * Thread slug used for `#thread-name` (lowercase, dash-separated title, max 64 chars). Always starts
+ * with a letter so the trigger grammar accepts it (`2026 Planning` → `t-2026-planning`). Slugs are
+ * for search and display only: a picked thread is referenced by {@link threadRef} (its stable id).
+ */
 export function threadSlug(title: string): string {
-  return (
-    title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 64) || 'thread'
-  );
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  if (!slug) return 'thread';
+  return /^[a-z]/.test(slug) ? slug : `t-${slug}`.slice(0, 64).replace(/-+$/, '');
+}
+
+/** Canonical ref of a picked thread: `#thread:<threadId>`, unambiguous across equal titles. */
+export function threadRef(threadId: string): string {
+  return `#thread:${encodeComposerRefArg(threadId)}`;
+}
+
+/**
+ * Encodes a scoped ref argument (`!file:<path>`, `!folder:<path>`, `!symbol:<path>#<name>`) so the
+ * whole value survives {@link scanComposerTriggers}: whitespace, `%` and `#` are percent-escaped,
+ * and so is any trailing punctuation the grammar would otherwise strip. Plain paths stay readable
+ * (`src/a.ts` → `src/a.ts`; `docs/Release Notes.md` → `docs/Release%20Notes.md`).
+ */
+export function encodeComposerRefArg(value: string): string {
+  // Interior `.`, `,`, `:` … are left alone; only the run at the very end needs escaping.
+  const tail = /[.,;:!?)\]}'"]+$/.exec(value)?.[0] ?? '';
+  const body = value.slice(0, value.length - tail.length);
+  const hex = (ch: string): string => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`;
+  return body.replace(/[%\s#]/g, (ch) => encodeURIComponent(ch)) + tail.replace(/./g, hex);
+}
+
+/** Inverse of {@link encodeComposerRefArg}; a malformed escape leaves the raw value unchanged. */
+export function decodeComposerRefArg(value: string): string {
+  if (!value.includes('%')) return value;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -164,8 +197,27 @@ export function threadSlug(title: string): string {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Returns `[start, end)` ranges of `text` that are code: fenced blocks (an unclosed fence runs to
- * the end) and inline backtick spans (an unclosed span runs to the end of its line).
+ * End of the fenced block opened by a run of `ticks` backticks at `from`: the end of the first
+ * later line that holds only a run of at least `ticks` backticks (CommonMark closing fence), or the
+ * end of the text when the fence is never closed.
+ */
+function fenceEnd(text: string, from: number, ticks: number): number {
+  const closeRe = new RegExp(`^[ \\t]{0,3}\`{${ticks},}[ \\t]*$`);
+  let lineStart = text.indexOf('\n', from);
+  while (lineStart >= 0) {
+    lineStart += 1;
+    const nl = text.indexOf('\n', lineStart);
+    const lineEnd = nl < 0 ? text.length : nl;
+    if (closeRe.test(text.slice(lineStart, lineEnd))) return lineEnd;
+    lineStart = nl;
+  }
+  return text.length;
+}
+
+/**
+ * Returns `[start, end)` ranges of `text` that are code: fenced blocks (closed only by a fence line
+ * at least as long as the opener; an unclosed fence runs to the end) and inline backtick spans (an
+ * unclosed span runs to the end of its line).
  */
 export function codeRanges(text: string): ReadonlyArray<readonly [number, number]> {
   const ranges: Array<readonly [number, number]> = [];
@@ -173,9 +225,9 @@ export function codeRanges(text: string): ReadonlyArray<readonly [number, number
   const n = text.length;
   while (i < n) {
     if (text.startsWith('```', i)) {
-      // Fence opener; an unclosed fence runs to the end of the text.
-      const close = text.indexOf('```', i + 3);
-      const end = close < 0 ? n : close + 3;
+      let ticks = 3;
+      while (text[i + ticks] === '`') ticks += 1;
+      const end = fenceEnd(text, i + ticks, ticks);
       ranges.push([i, end]);
       i = end;
       continue;
@@ -381,7 +433,9 @@ export function expandSlashCommandTemplate(
   const positional = (input.args ?? '').trim().split(/\s+/).filter(Boolean);
   const resolved = new Map<string, string>();
   declared.forEach((arg, idx) => {
-    const value = values[arg.name] ?? positional[idx] ?? arg.default;
+    // A cleared field falls back to the declared default rather than sending an empty value.
+    const filled = values[arg.name];
+    const value = (filled?.trim() ? filled : undefined) ?? positional[idx] ?? arg.default;
     if (value !== undefined) resolved.set(arg.name, value);
   });
   const allArgs =
@@ -390,12 +444,16 @@ export function expandSlashCommandTemplate(
       .map((a) => resolved.get(a.name))
       .filter(Boolean)
       .join(' ');
-  let out = template.replaceAll('$ARGUMENTS', allArgs);
-  for (const [name, value] of resolved) {
-    out = out.replace(new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`, 'g'), value);
-    out = out.replace(new RegExp(`\\$${name}\\b`, 'g'), value);
-  }
-  return out;
+  // One pass over the original template: exact names only (`$file` never eats `$file-name`),
+  // values inserted literally (no `$&` patterns) and never re-scanned for placeholders.
+  return template.replace(
+    /\$ARGUMENTS\b|\{\{\s*([A-Za-z][\w-]*)\s*\}\}|\$([A-Za-z][\w-]*)/g,
+    (match: string, braced: string | undefined, dollar: string | undefined) => {
+      if (match === '$ARGUMENTS') return allArgs;
+      const value = resolved.get((braced ?? dollar) as string);
+      return value ?? match;
+    },
+  );
 }
 
 /** Declared arguments the user has not filled (required and without default). */
@@ -404,7 +462,7 @@ export function missingRequiredArguments(
   values: Readonly<Record<string, string>>,
 ): readonly string[] {
   return (def.argumentsSchema ?? [])
-    .filter((a) => a.required && !values[a.name]?.trim() && a.default === undefined)
+    .filter((a) => a.required && !values[a.name]?.trim() && !a.default?.trim())
     .map((a) => a.name);
 }
 
@@ -517,8 +575,11 @@ export function parseUserTurnEnvelope(text: string): {
   let lastEnd = 0;
   BLOCK_RE.lastIndex = 0;
   for (let m = BLOCK_RE.exec(text); m; m = BLOCK_RE.exec(text)) {
-    // Envelope blocks must be contiguous at the head of the turn.
-    if (text.slice(lastEnd, m.index).trim() !== '') break;
+    // Envelope blocks are contiguous at the head of the turn, joined by exactly one newline; the
+    // blank line `serializeUserTurnEnvelope` writes before the prompt ends the envelope, so a
+    // literal `<attached_context>` example at the start of the prompt stays prompt text.
+    const gap = text.slice(lastEnd, m.index);
+    if (lastEnd === 0 ? gap.trim() !== '' : gap !== '\n') break;
     const slot = m[1] as UserTurnEnvelopeSlot;
     for (const entry of (m[2] ?? '').matchAll(ENTRY_RE)) {
       const attrs: Record<string, string> = {};

@@ -57,6 +57,7 @@ export function ComposerTriggerPopover(props: ComposerTriggerPopoverProps): JSX.
       align="start"
       originBloom
       shadow
+      width="md"
       anchorEl={props.anchorEl}
     >
       <div class="ura-cmp-trigger-menu" data-trigger-menu={props.prefix ?? ''}>

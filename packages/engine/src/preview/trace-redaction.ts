@@ -267,7 +267,12 @@ const PLACEHOLDER_RULES: readonly PlaceholderRule[] = [
   {
     id: 'credential-assignment',
     pattern:
-      /((?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|token)["']?\s*[=:]\s*["']?)([^\s&;,"'{}]{6,})/gi,
+      /((?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|token|session|cookie)["']?\s*[=:]\s*["']?)([^\s&;,"'{}]{6,})/gi,
+    group: 2,
+  },
+  {
+    id: 'credential-query-param',
+    pattern: /([?&](?:token|key|secret|auth|session|cookie)=)([^&\s"',}\\]{6,})/gi,
     group: 2,
   },
   { id: 'basic-auth-url', pattern: /(https?:\/\/[^:/\s]+:)([^@/\s]+)(@)/gi, group: 2 },
@@ -279,6 +284,25 @@ const PLACEHOLDER_RULES: readonly PlaceholderRule[] = [
 ];
 
 const PLACEHOLDER_RE = /^\{\{API_KEY_[0-9a-f]{8}\}\}$/;
+
+/** Offsets where each line of `text` starts (index once per rule pass, not per finding). */
+function indexLineStarts(text: string): number[] {
+  const starts = [0];
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+  return starts;
+}
+
+/** 1-based line containing `offset` (binary search over {@link indexLineStarts}). */
+function lineAt(starts: readonly number[], offset: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if ((starts[mid] ?? 0) <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo + 1;
+}
 
 function secretPlaceholder(value: string): string {
   const hash = new Bun.CryptoHasher('sha256').update(value).digest('hex').slice(0, 8);
@@ -305,13 +329,14 @@ export function maskSecretsWithPlaceholders(text: string): {
   let out = text;
   const findings: SecretMaskFinding[] = [];
   for (const rule of PLACEHOLDER_RULES) {
+    const lineStarts = indexLineStarts(out);
     out = out.replace(rule.pattern, (...args: unknown[]) => {
       const match = args[0] as string;
       const offset = args.find((a, i) => i > 0 && typeof a === 'number') as number;
       const secret = rule.group === 0 ? match : ((args[rule.group] as string | undefined) ?? '');
       if (!secret || PLACEHOLDER_RE.test(secret)) return match;
       const placeholder = secretPlaceholder(secret);
-      const line = out.slice(0, offset).split('\n').length;
+      const line = lineAt(lineStarts, offset);
       findings.push({ ruleId: rule.id, placeholder, line });
       if (rule.group === 0) return placeholder;
       const groups = args.slice(

@@ -83,6 +83,13 @@ export interface OrderedDraftState {
   readonly nextSeq: number;
 }
 
+/**
+ * Process-wide instance counter for mention pills. `nextSeq` restarts at 1 when a draft is cleared
+ * after a send, so a pill id built from it alone could be reused by the next pill, and a late
+ * resolution for the sent pill would land on the new one.
+ */
+let mentionInstanceSeq = 0;
+
 function nextId(state: OrderedDraftState, prefix: string): { id: string; nextSeq: number } {
   return {
     id: `${prefix}-${state.nextSeq}`,
@@ -347,7 +354,9 @@ export function insertMentionAt(
   mention: Omit<MentionDraftPart, 'id' | 'kind'>,
 ): OrderedDraftState {
   const target = state.parts[range.partIndex];
-  const { id, nextSeq } = nextId(state, 'mention');
+  const { id: seqId, nextSeq } = nextId(state, 'mention');
+  mentionInstanceSeq += 1;
+  const id = `${seqId}.${mentionInstanceSeq.toString(36)}`;
   const pill: MentionDraftPart = { id, kind: 'mention', ...mention };
   if (!target || target.kind !== 'text') {
     return insertPartAtPosition({ ...state, nextSeq }, pill, {
@@ -371,6 +380,23 @@ export function insertMentionAt(
   const parts = [...state.parts];
   parts.splice(range.partIndex, 1, ...replacement);
   return pushUndoSnapshot(state, parts, seq);
+}
+
+/**
+ * Replaces the draft's text with `text` (one leading text part) and keeps every non-text part
+ * (images, forge refs, mention pills) in order after it. Pushes an undo step.
+ */
+export function replaceDraftText(state: OrderedDraftState, text: string): OrderedDraftState {
+  const kept = state.parts.filter((p) => p.kind !== 'text');
+  if (kept.length === 0)
+    return pushUndoSnapshot(
+      state,
+      text ? [{ id: `text-${state.nextSeq}`, kind: 'text', text }] : [],
+      state.nextSeq + 1,
+    );
+  const { id, nextSeq } = nextId(state, 'text');
+  const parts: DraftPart[] = text ? [{ id, kind: 'text', text }, ...kept] : kept;
+  return pushUndoSnapshot(state, parts, nextSeq);
 }
 
 /** Records the engine's resolution of a pill (token count, masked-secret count, content). */
@@ -537,6 +563,19 @@ export function toMidStreamPrompt(state: OrderedDraftState): string {
     ...state,
     parts: state.parts.filter((p) => p.kind === 'text' || p.kind === 'mention'),
   });
+}
+
+/**
+ * Identity of what a mid-stream send carries (text parts and mention pills by id and ref), without
+ * resolution metadata: a pill that resolves after the send snapshot still counts as the same draft,
+ * while a real edit (typed text, an added or removed pill) does not.
+ */
+export function midStreamDraftIdentity(state: OrderedDraftState): string {
+  return JSON.stringify(
+    state.parts.flatMap((p) =>
+      p.kind === 'text' ? [['t', p.text]] : p.kind === 'mention' ? [['m', p.id, p.ref]] : [],
+    ),
+  );
 }
 
 export function toWireParts(state: OrderedDraftState): WireMessagePartDescriptor[] {

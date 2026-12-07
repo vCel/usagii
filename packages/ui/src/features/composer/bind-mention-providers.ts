@@ -1,4 +1,10 @@
-import { COMPOSER_HARNESS_TARGETS, DEFAULT_SUBAGENT_PROFILES, threadSlug } from '@usagii/shared';
+import {
+  COMPOSER_HARNESS_TARGETS,
+  DEFAULT_SUBAGENT_PROFILES,
+  encodeComposerRefArg,
+  threadRef,
+  threadSlug,
+} from '@usagii/shared';
 import type {
   MentionCandidate,
   MentionPrefix,
@@ -10,6 +16,11 @@ import type {
 export interface ComposerMentionSources {
   readonly agents?: () => readonly { readonly id: string; readonly name: string }[];
   readonly threads?: () => readonly { readonly threadId: string; readonly title: string }[];
+  /**
+   * Installed skills known to the webview. When set, `$` is bound: listed skills rank by name and
+   * the typed name is always offered as a literal row the engine resolves against its catalogue.
+   */
+  readonly skills?: () => readonly { readonly name: string; readonly description?: string }[];
   readonly projects?: () => readonly { readonly name: string; readonly rootPath?: string }[];
   /** Entries of the explorer's current folder (`!file` / `!folder` suggestions). */
   readonly explorerEntries?: () => readonly { readonly relPath: string; readonly isDir: boolean }[];
@@ -40,25 +51,49 @@ function named<T>(input: {
   readonly items: () => readonly T[];
   readonly nameOf: (item: T) => string;
   readonly detailOf?: (item: T) => string | undefined;
+  /** Canonical ref of a picked item (default `<prefix><name>`), e.g. `#thread:<id>`. */
+  readonly refOf?: (item: T) => string;
+  /** Listed but not pickable (the engine cannot resolve this kind yet). */
+  readonly disabled?: boolean;
+  /** Also offer the typed query as a literal row (resolved engine-side). */
+  readonly literal?: boolean;
 }): MentionProviderRegistration {
   return {
     prefix: input.prefix,
     kind: input.kind,
     mode: 'named',
     label: input.label,
-    search: (query) =>
-      rank(input.items(), query, input.nameOf).map((item): MentionCandidate => {
+    search: (query) => {
+      const rows = rank(input.items(), query, input.nameOf).map((item): MentionCandidate => {
         const name = input.nameOf(item);
         const detail = input.detailOf?.(item);
+        const ref = input.refOf?.(item) ?? `${input.prefix}${name}`;
         return {
-          id: `${input.prefix}${input.kind}:${name}`,
+          id: `${input.prefix}${input.kind}:${ref}`,
           prefix: input.prefix,
           kind: input.kind,
-          ref: `${input.prefix}${name}`,
+          ref,
           label: name,
           ...(detail ? { detail } : {}),
+          ...(input.disabled ? { disabled: true } : {}),
         };
-      }),
+      });
+      const typed = query.trim();
+      if (
+        input.literal &&
+        /^[A-Za-z][\w.-]*$/.test(typed) &&
+        !rows.some((r) => r.label === typed)
+      ) {
+        rows.push({
+          id: `${input.prefix}${input.kind}:${input.prefix}${typed}`,
+          prefix: input.prefix,
+          kind: input.kind,
+          ref: `${input.prefix}${typed}`,
+          label: typed,
+        });
+      }
+      return rows;
+    },
   };
 }
 
@@ -79,7 +114,8 @@ function scoped(input: {
           id: `!${input.kind}:${i.value}`,
           prefix: '!',
           kind: input.kind,
-          ref: `!${input.kind}:${i.value}`,
+          // Percent-escaped so paths with spaces survive the trigger grammar intact.
+          ref: `!${input.kind}:${encodeComposerRefArg(i.value)}`,
           label: i.value,
           ...(i.detail ? { detail: i.detail } : {}),
         }),
@@ -153,7 +189,20 @@ export function bindComposerMentionProviders(
       detailOf: (h) => h.detail,
     }),
   ];
-  const { threads, projects, explorerEntries, commits, branches, terminalOutput } = sources;
+  const { threads, projects, skills, explorerEntries, commits, branches, terminalOutput } = sources;
+  if (skills) {
+    regs.push(
+      named({
+        prefix: '$',
+        kind: 'skill',
+        label: 'Skills',
+        items: skills,
+        nameOf: (s) => s.name,
+        detailOf: (s) => s.description,
+        literal: true,
+      }),
+    );
+  }
   if (threads) {
     regs.push(
       named({
@@ -163,6 +212,8 @@ export function bindComposerMentionProviders(
         items: threads,
         nameOf: (t) => threadSlug(t.title),
         detailOf: (t) => t.title,
+        // The stable id, not the slug: equal titles must not resolve to the wrong thread.
+        refOf: (t) => threadRef(t.threadId),
       }),
     );
   }
@@ -175,6 +226,8 @@ export function bindComposerMentionProviders(
         items: projects,
         nameOf: (p) => threadSlug(p.name),
         detailOf: (p) => p.name,
+        // Listed as a hint only: the engine has no project source to resolve it yet.
+        disabled: true,
       }),
     );
   }
@@ -202,17 +255,18 @@ export function bindComposerMentionProviders(
       }),
     );
   }
-  if (branches) {
+  // Checked live (git status loads after binding); rows render disabled outside a repo.
+  const hasGitRepo = (): boolean => sources.hasGitRepo?.() ?? true;
+  if (branches || sources.hasGitRepo) {
+    // Without a branch list the typed name is still offered as a literal row (engine-resolved).
     regs.push(
       scoped({
         kind: 'branch',
         label: 'Branches',
-        items: () => branches().map((b) => ({ value: b })),
+        items: () => (branches && hasGitRepo() ? branches().map((b) => ({ value: b })) : []),
       }),
     );
   }
-  // Checked live (git status loads after binding); rows render disabled outside a repo.
-  const hasGitRepo = (): boolean => sources.hasGitRepo?.() ?? true;
   regs.push(
     single('diff', 'Working tree diff', hasGitRepo),
     single('staged', 'Staged diff', hasGitRepo),

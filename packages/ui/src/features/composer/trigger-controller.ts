@@ -29,6 +29,11 @@ export interface ComposerTriggerController {
   readonly candidates: Accessor<readonly MentionCandidate[]>;
   readonly activeIndex: Accessor<number>;
   readonly open: Accessor<boolean>;
+  /**
+   * True while {@link candidates} belong to an earlier query (a newer search is still pending).
+   * Stale rows stay visible to avoid flicker but can never be picked.
+   */
+  readonly stale: Accessor<boolean>;
   setActiveIndex(index: number): void;
   /** `Esc`: closes the popover until the text changes, never deleting text. */
   dismiss(): void;
@@ -42,6 +47,10 @@ export interface ComposerTriggerController {
  * suppression match the engine exactly, and queries the `MentionProviderRegistry` with a sequence
  * guard so a slow provider never overwrites newer results.
  */
+function keyOf(t: ActiveComposerTrigger): string {
+  return `${t.prefix}${t.start}:${t.query}`;
+}
+
 export function createComposerTriggerController(
   options: ComposerTriggerControllerOptions,
 ): ComposerTriggerController {
@@ -59,6 +68,8 @@ export function createComposerTriggerController(
     },
   );
   const [candidates, setCandidates] = createSignal<readonly MentionCandidate[]>([]);
+  /** Key (`prefix start:query`) of the search the current candidates came from. */
+  const [resultsFor, setResultsFor] = createSignal<string | null>(null);
   const [activeIndex, setActiveIndex] = createSignal(0);
   const [dismissedFor, setDismissedFor] = createSignal<string | null>(null);
   let seq = 0;
@@ -73,24 +84,31 @@ export function createComposerTriggerController(
       setActiveIndex(0);
       if (!trigger) {
         setCandidates([]);
+        setResultsFor(null);
         return;
       }
+      const key = keyOf(trigger);
       void options
         .registry()
         .search(trigger.prefix, trigger.query, options.limit ?? 50)
         .then((rows) => {
-          if (!disposed && mine === seq) setCandidates(rows);
+          if (disposed || mine !== seq) return;
+          setCandidates(rows);
+          setResultsFor(key);
         })
         .catch(() => {
-          if (!disposed && mine === seq) setCandidates([]);
+          if (disposed || mine !== seq) return;
+          setCandidates([]);
+          setResultsFor(key);
         });
     }),
   );
 
   const dismissKey = (): string | null => {
     const t = active();
-    return t ? `${t.prefix}${t.start}:${t.query}` : null;
+    return t ? keyOf(t) : null;
   };
+  const stale = (): boolean => resultsFor() !== dismissKey();
   const open = (): boolean =>
     active() !== null && candidates().length > 0 && dismissedFor() !== dismissKey();
 
@@ -99,6 +117,7 @@ export function createComposerTriggerController(
     candidates,
     activeIndex,
     open,
+    stale,
     setActiveIndex,
     dismiss() {
       setDismissedFor(dismissKey());
@@ -121,7 +140,8 @@ export function createComposerTriggerController(
         const candidate = candidates()[activeIndex()];
         if (!candidate) return { type: 'none' };
         event.preventDefault();
-        if (candidate.disabled) return { type: 'handled' };
+        // Rows from the previous query (`!file:src` while `!diff` is searching) are never picked.
+        if (candidate.disabled || stale()) return { type: 'handled' };
         return { type: 'pick', candidate };
       }
       return { type: 'none' };

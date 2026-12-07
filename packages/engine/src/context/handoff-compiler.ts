@@ -4,6 +4,7 @@ import {
   type ContextPin,
   type ContextTokenBreakdown,
   type McpServerRecord,
+  parseUserTurnEnvelope,
   resolveProviderCachePolicy,
   type SemanticSnapshot,
   type SwitchPreflight,
@@ -405,13 +406,18 @@ export class HandoffCompiler {
     );
     const counter = this.options.tokenCounter;
     const family = input.targetFamily;
-    const header = `Thread "${(input.title ?? input.threadId).replace(/\s+/g, ' ').slice(0, 120)}" (handoff slice)`;
+    const title = redactSensitiveText(input.title ?? input.threadId).replace(/\s+/g, ' ');
+    const header = `Thread "${title.slice(0, 120)}" (handoff slice)`;
     const items = buildReplayItemsFromRows(input.rows).filter(
       (item) => item.kind === 'turn' && item.text.trim().length > 0,
     );
+    // A stored user prompt may lead with an expanded `<attached_context>` envelope; keep only the
+    // visible request so attachment data cannot crowd the goal out of the per-line cap.
+    const visibleText = (item: HandoffReplayItem): string =>
+      item.role === 'user' ? parseUserTurnEnvelope(item.text).prompt : item.text;
     const lineOf = (item: HandoffReplayItem, label: string): string =>
       truncateToTokenLimit(
-        `${label}: ${item.text.replace(/\s+/g, ' ')}`,
+        `${label}: ${visibleText(item).replace(/\s+/g, ' ')}`,
         THREAD_SLICE_LINE_MAX_TOKENS,
         counter,
         family,

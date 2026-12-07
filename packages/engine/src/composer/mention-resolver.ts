@@ -1,10 +1,21 @@
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+} from 'node:fs';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import {
   COMPOSER_TRIGGER_KINDS,
   type ComposerMentionKind,
   type ComposerTriggerPrefix,
+  decodeComposerRefArg,
   type EnvelopePillInput,
+  encodeComposerRefArg,
   type ParsedEnvelopeRef,
   parseUserTurnEnvelope,
   RESOLVED_PILL_CONTENT_MAX_CHARS,
@@ -12,16 +23,17 @@ import {
   type SlashCommandDef,
   scanComposerTriggers,
   serializeUserTurnEnvelope,
+  threadRef,
   threadSlug,
 } from '@usagii/shared';
 import type { HandoffSourceRow } from '../acp/handoff';
 import type { AstWorkingSetLedger } from '../context/ast-ledger';
 import type { HandoffCompiler } from '../context/handoff-compiler';
 import { TokenCounter } from '../context/tokenizer';
-import { maskSecretsWithPlaceholders } from '../preview/trace-redaction';
+import { maskSecretsWithPlaceholders, redactSensitiveText } from '../preview/trace-redaction';
 import type { AggregatedSkill } from '../skills/skill-aggregator';
 
-export { threadSlug };
+export { threadRef, threadSlug };
 
 /** One picker row offered for a trigger query. */
 export interface ComposerCandidate {
@@ -245,24 +257,39 @@ export class ComposerMentionResolver {
     prefix: ComposerTriggerPrefix,
     name: string,
     arg: string | undefined,
+    kind: string | undefined,
   ): { readonly source: ComposerContextSource; readonly lookup: string }[] {
     const direct = this.sources.get(this.key(prefix, name));
-    if (direct?.mode === 'scoped' && arg !== undefined) return [{ source: direct, lookup: arg }];
-    if (direct?.mode === 'single' && arg === undefined) return [{ source: direct, lookup: name }];
+    // `#thread:<id>`: a named source addressed by its kind plus a stable id.
+    const viaKind = direct && (direct.mode === 'scoped' || direct.mode === 'named');
+    if (viaKind && arg !== undefined && (kind === undefined || kind === direct.kind)) {
+      return [{ source: direct, lookup: decodeComposerRefArg(arg) }];
+    }
+    if (direct?.mode === 'single' && arg === undefined && (kind === undefined || kind === name)) {
+      return [{ source: direct, lookup: name }];
+    }
     if (arg !== undefined) return [];
+    if (kind !== undefined) {
+      // A declared kind never falls back to another kind's source (`#billing` the project must
+      // not resolve to a `#billing` thread).
+      const declared = this.sources.get(this.key(prefix, kind));
+      return declared?.mode === 'named' ? [{ source: declared, lookup: name }] : [];
+    }
     return this.sourcesFor(prefix)
       .filter((s) => s.mode === 'named')
       .map((source) => ({ source, lookup: name }));
   }
 
   /**
-   * Resolves one raw token (`!file:src/a.ts`, `#thread-name`, `@explore`) into a pill with masked,
-   * capped content and a `gpt-tokenizer` count. `null` when no source recognizes it.
+   * Resolves one raw token (`!file:src/a.ts`, `#thread:<id>`, `@explore`) into a pill with masked,
+   * capped content and a `gpt-tokenizer` count. Scoped arguments are percent-decoded
+   * (`encodeComposerRefArg`). With `kind`, only that kind's source is consulted. `null` when no
+   * source recognizes it.
    */
-  async resolve(raw: string): Promise<ResolvedAttachmentPill | null> {
+  async resolve(raw: string, kind?: string): Promise<ResolvedAttachmentPill | null> {
     const match = scanComposerTriggers(raw.trim())[0];
     if (!match || match.start !== 0 || match.prefix === '/') return null;
-    for (const { source, lookup } of this.findSource(match.prefix, match.name, match.arg)) {
+    for (const { source, lookup } of this.findSource(match.prefix, match.name, match.arg, kind)) {
       const result = await source.resolve(lookup);
       if (!result) continue;
       return this.finalize(source, match.raw, result);
@@ -325,10 +352,15 @@ export class ComposerMentionResolver {
 
   /**
    * Expands bare `<context ref=…/>` entries of a user turn envelope into resolved, masked,
-   * token-counted content. Entries that already carry content are kept verbatim; unresolvable refs
-   * stay bare. Returns the rewritten *user turn* text plus the resolved pills.
+   * token-counted content. Entries that already carry content are kept (masked for masked kinds,
+   * capped to the source's `maxTokens`); unresolvable refs, and refs whose source throws, stay bare.
+   * With `maxBytes`, attachment content is trimmed so the whole turn fits that UTF-8 budget (the
+   * turn store's prompt limit). Returns the rewritten *user turn* text plus the resolved pills.
    */
-  async expandUserTurnEnvelope(text: string): Promise<{
+  async expandUserTurnEnvelope(
+    text: string,
+    options: { readonly maxBytes?: number } = {},
+  ): Promise<{
     readonly text: string;
     readonly pills: readonly ResolvedAttachmentPill[];
   }> {
@@ -339,10 +371,18 @@ export class ComposerMentionResolver {
     for (const ref of parsed.refs) {
       const prefix = ref.ref[0] as ComposerTriggerPrefix;
       if (ref.content !== undefined) {
-        // Client-supplied content never bypasses the outbound masker for masked kinds.
+        // Client-supplied content never bypasses the outbound masker for masked kinds, nor the
+        // source's token cap (a pre-filled `#thread` entry stays `< 400` tokens).
         const source = this.sources.get(this.key(prefix, ref.kind));
         const mask = ALWAYS_MASKED_KINDS.has(ref.kind) || source?.maskSecrets === true;
-        const content = mask ? maskSecretsWithPlaceholders(ref.content).text : ref.content;
+        let content = mask ? maskSecretsWithPlaceholders(ref.content).text : ref.content;
+        if (
+          source?.maxTokens !== undefined &&
+          this.tokenCounter.countTokens(content) > source.maxTokens
+        ) {
+          const capped = `${this.capTokens(content, source.maxTokens)}\n[… truncated]`;
+          content = this.capTokens(capped, source.maxTokens);
+        }
         inputs.push({
           ...this.inputFromParsed(ref, prefix),
           content,
@@ -350,7 +390,7 @@ export class ComposerMentionResolver {
         });
         continue;
       }
-      const resolved = await this.resolve(ref.ref);
+      const resolved = await this.resolve(ref.ref, ref.kind).catch(() => null);
       if (resolved) {
         pills.push(resolved);
         inputs.push({
@@ -365,7 +405,13 @@ export class ComposerMentionResolver {
         inputs.push(this.inputFromParsed(ref, prefix));
       }
     }
-    return { text: serializeUserTurnEnvelope({ prompt: parsed.prompt, pills: inputs }), pills };
+    const fitted =
+      options.maxBytes === undefined
+        ? inputs
+        : fitEnvelopeToBytes(parsed.prompt, inputs, options.maxBytes, (t) =>
+            this.tokenCounter.countTokens(t),
+          );
+    return { text: serializeUserTurnEnvelope({ prompt: parsed.prompt, pills: fitted }), pills };
   }
 
   private inputFromParsed(
@@ -380,6 +426,93 @@ export class ComposerMentionResolver {
       ...(ref.content !== undefined ? { content: ref.content } : {}),
     };
   }
+}
+
+const TRIMMED_MARKER = '\n[… trimmed to fit the prompt limit]';
+
+function utf8Bytes(text: string): number {
+  return Buffer.byteLength(text, 'utf8');
+}
+
+/** Cuts `text` to at most `maxBytes` UTF-8 bytes on a character boundary. */
+function truncateUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  if (utf8Bytes(text) <= maxBytes) return text;
+  return Buffer.from(text, 'utf8')
+    .subarray(0, maxBytes)
+    .toString('utf8')
+    .replace(/\uFFFD+$/, '');
+}
+
+/**
+ * Trims attachment content, largest entry first, until the serialized envelope fits `maxBytes`.
+ * Entries that cannot keep any content become bare refs; the prompt itself is never cut.
+ */
+function fitEnvelopeToBytes(
+  prompt: string,
+  inputs: readonly EnvelopePillInput[],
+  maxBytes: number,
+  countTokens?: (text: string) => number,
+): EnvelopePillInput[] {
+  const out = [...inputs];
+  const size = (): number => utf8Bytes(serializeUserTurnEnvelope({ prompt, pills: out }));
+  for (let guard = 0; guard < out.length * 2 + 2; guard += 1) {
+    const overflow = size() - maxBytes;
+    if (overflow <= 0) break;
+    let largest = -1;
+    for (let i = 0; i < out.length; i += 1) {
+      const c = out[i]?.content;
+      if (c !== undefined && (largest < 0 || c.length > (out[largest]?.content?.length ?? 0))) {
+        largest = i;
+      }
+    }
+    const entry = largest >= 0 ? out[largest] : undefined;
+    if (!entry || entry.content === undefined) break;
+    const keep = utf8Bytes(entry.content) - overflow - utf8Bytes(TRIMMED_MARKER) - 16;
+    if (keep <= 0) {
+      const { content: _content, tokenCount: _tokens, ...bare } = entry;
+      out[largest] = bare;
+      continue;
+    }
+    const content = `${truncateUtf8(entry.content, keep)}${TRIMMED_MARKER}`;
+    out[largest] = {
+      ...entry,
+      content,
+      ...(countTokens ? { tokenCount: countTokens(content) } : {}),
+    };
+  }
+  return out;
+}
+
+/**
+ * Masks the content of always-masked kinds (`!file`, `!terminal`) in a user turn envelope without
+ * resolving anything: the fallback when expansion cannot run, so client-supplied content never
+ * reaches persistence or a harness unmasked. Optionally fits `maxBytes` like expansion does.
+ */
+export function sanitizeUserTurnEnvelope(
+  text: string,
+  options: { readonly maxBytes?: number } = {},
+): string {
+  const parsed = parseUserTurnEnvelope(text);
+  if (parsed.refs.length === 0) return text;
+  const inputs: EnvelopePillInput[] = parsed.refs.map((ref) => {
+    const content =
+      ref.content !== undefined && ALWAYS_MASKED_KINDS.has(ref.kind)
+        ? maskSecretsWithPlaceholders(ref.content).text
+        : ref.content;
+    return {
+      prefix: ref.ref[0] as ComposerTriggerPrefix,
+      kind: ref.kind as ComposerMentionKind,
+      ref: ref.ref,
+      ...(ref.label ? { label: ref.label } : {}),
+      ...(content !== undefined ? { content } : {}),
+    };
+  });
+  const fitted =
+    options.maxBytes === undefined
+      ? inputs
+      : fitEnvelopeToBytes(parsed.prompt, inputs, options.maxBytes);
+  return serializeUserTurnEnvelope({ prompt: parsed.prompt, pills: fitted });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -480,12 +613,16 @@ export function createThreadSource(input: {
       rankByQuery(input.listThreads(), query, slugOf).map((t) => ({
         prefix: '#',
         kind: 'thread',
-        ref: `#${slugOf(t)}`,
+        // The stable id disambiguates equal slugs ("Build Notes" / "Build notes").
+        ref: threadRef(t.threadId),
         label: slugOf(t),
         detail: t.title,
       })),
     resolve: async (name) => {
-      const thread = input.listThreads().find((t) => slugOf(t) === name || t.threadId === name);
+      const threads = input.listThreads();
+      // An exact id (`#thread:<id>`) wins; a typed `#slug` takes the first matching title.
+      const thread =
+        threads.find((t) => t.threadId === name) ?? threads.find((t) => slugOf(t) === name);
       if (!thread) return null;
       const rows = await input.readThreadRows(thread.threadId);
       const slice = input.handoffCompiler.compileThreadSlice({
@@ -493,7 +630,7 @@ export function createThreadSource(input: {
         title: thread.title,
         rows,
       });
-      return { label: thread.title, content: slice.text };
+      return { label: redactSensitiveText(thread.title), content: slice.text };
     },
   };
 }
@@ -542,7 +679,8 @@ export async function listWorkspaceFiles(root: string, limit = 5_000): Promise<s
       if (name.startsWith('.') || name === 'node_modules') continue;
       const full = join(dir, name);
       try {
-        const st = statSync(full);
+        // lstat: never follow a symlink out of the worktree (directory or file).
+        const st = lstatSync(full);
         if (st.isDirectory()) walk(full, depth + 1);
         else if (st.isFile()) out.push(relative(root, full).split(sep).join('/'));
       } catch {
@@ -553,6 +691,28 @@ export async function listWorkspaceFiles(root: string, limit = 5_000): Promise<s
   };
   walk(root, 0);
   return out;
+}
+
+/** Reads at most `max` bytes of a regular file (never the whole file); `null` if not a file. */
+function readFileHead(
+  path: string,
+  max: number,
+): { readonly text: string; readonly size: number } | null {
+  const fd = openSync(path, 'r');
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    const buf = Buffer.alloc(Math.min(max, st.size));
+    let read = 0;
+    while (read < buf.length) {
+      const n = readSync(fd, buf, read, buf.length - read, read);
+      if (n <= 0) break;
+      read += n;
+    }
+    return { text: buf.subarray(0, read).toString('utf8'), size: st.size };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** `!file:<path>`: ripgrep-indexed, realpath-contained, size-bounded, secret-masked. */
@@ -578,22 +738,21 @@ export function createFileSource(input: {
       rankByQuery(await files(), query, (f) => f).map((f) => ({
         prefix: '!',
         kind: 'file',
-        ref: `!file:${f}`,
+        ref: `!file:${encodeComposerRefArg(f)}`,
         label: f,
       })),
     resolve: (rel) => {
       const real = containedPath(input.root, rel);
       if (!real) return null;
       try {
-        const st = statSync(real);
-        if (!st.isFile()) return null;
         const max = input.maxFileBytes ?? DEFAULT_FILE_MAX_BYTES;
-        const buf = readFileSync(real);
-        const text = buf.subarray(0, max).toString('utf8');
+        const read = readFileHead(real, max);
+        if (!read) return null;
+        const { text, size } = read;
         if (text.includes('\0')) return { label: rel, content: '[binary file omitted]' };
         return {
           label: rel,
-          content: st.size > max ? `${text}\n[… ${st.size - max} bytes omitted]` : text,
+          content: size > max ? `${text}\n[… ${size - max} bytes omitted]` : text,
         };
       } catch {
         return null;
@@ -625,7 +784,7 @@ export function createFolderSource(input: {
       rankByQuery(await folders(), query, (f) => f).map((f) => ({
         prefix: '!',
         kind: 'folder',
-        ref: `!folder:${f}`,
+        ref: `!folder:${encodeComposerRefArg(f)}`,
         label: `${f}/`,
       })),
     resolve: async (rel) => {
@@ -658,14 +817,24 @@ export function createSymbolSource(input: {
       rankByQuery(symbols(), query, (s) => s.symbolName).map((s) => ({
         prefix: '!',
         kind: 'symbol',
-        ref: `!symbol:${s.symbolName}`,
+        // File-qualified identity: two `parse` rows from different files stay distinct.
+        ref: `!symbol:${encodeComposerRefArg(s.filePath)}#${encodeComposerRefArg(s.symbolName)}`,
         label: s.symbolName,
         detail: `${s.filePath}:${s.lineStart}`,
       })),
-    resolve: (name) => {
-      const sym = symbols().find((s) => s.symbolName === name);
+    resolve: (lookup) => {
+      // `<path>#<name>` (decoded by the resolver; `#` inside a path arrives as a literal only
+      // after decoding, so split on the last one). A bare `<name>` still resolves by name.
+      const hash = lookup.lastIndexOf('#');
+      const filePath = hash >= 0 ? lookup.slice(0, hash) : undefined;
+      const name = hash >= 0 ? lookup.slice(hash + 1) : lookup;
+      const sym = symbols().find(
+        (s) => s.symbolName === name && (filePath === undefined || s.filePath === filePath),
+      );
       if (!sym) return null;
-      const real = containedPath(input.root, relative(input.root, sym.filePath) || sym.filePath);
+      // Ledger paths are relative to the worktree root, not the engine's working directory.
+      const abs = isAbsolute(sym.filePath) ? sym.filePath : join(input.root, sym.filePath);
+      const real = containedPath(input.root, relative(input.root, abs));
       if (!real) return sym.signature ? { label: name, content: sym.signature } : null;
       try {
         const lines = readFileSync(real, 'utf8').split('\n');

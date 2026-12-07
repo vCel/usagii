@@ -7,6 +7,7 @@ import { PrimitiveI18nProvider } from '../src/components/primitives';
 import { AttachPicker } from '../src/features/composer/AttachPicker';
 import { bindComposerMentionProviders } from '../src/features/composer/bind-mention-providers';
 import {
+  applyArgumentDefaults,
   ComposerArgumentsBar,
   initialArgumentValues,
   missingArgumentNames,
@@ -27,6 +28,9 @@ import {
   createOrderedDraft,
   draftMentions,
   insertMentionAt,
+  midStreamDraftIdentity,
+  replaceDraftText,
+  setMentionResolution,
   toMidStreamPrompt,
   toPlainPrompt,
   unwrapMentionPart,
@@ -76,10 +80,29 @@ describe('MentionProviderRegistry trigger providers', () => {
     expect(files.map((r) => r.ref)).toEqual(['!file:src/auth.ts', '!file:auth']);
   });
 
-  test('# slugs thread titles', async () => {
+  test('# lists threads by slug and references the picked thread by id', async () => {
     const { registry } = makeRegistry();
     const rows = await registry.search('#', 'auth');
-    expect(rows[0]?.ref).toBe('#auth-refactor-plan');
+    expect(rows[0]?.label).toBe('auth-refactor-plan');
+    expect(rows[0]?.ref).toBe('#thread:t-1');
+  });
+
+  test('$ offers the typed skill as a literal row; projects are disabled hints; branches bind in git', async () => {
+    const registry = createMentionProviderRegistry();
+    bindComposerMentionProviders(registry, {
+      skills: () => [],
+      projects: () => [{ name: 'Build Tools' }],
+      explorerEntries: () => [{ relPath: 'docs/Release Notes.md', isDir: false }],
+      hasGitRepo: () => true,
+    });
+    expect((await registry.search('$', 'deploy')).map((r) => r.ref)).toContain('$deploy');
+    const project = (await registry.search('#', 'build')).find((r) => r.kind === 'project');
+    expect(project?.disabled).toBe(true);
+    expect((await registry.search('!', 'branch:feature/a')).map((r) => r.ref)).toContain(
+      '!branch:feature/a',
+    );
+    const [file] = await registry.search('!', 'file:Release');
+    expect(file?.ref).toBe('!file:docs/Release%20Notes.md');
   });
 
   test('!diff is disabled outside a git repo; disposer unregisters everything', async () => {
@@ -121,6 +144,52 @@ describe('createComposerTriggerController', () => {
       dispose,
     };
   }
+
+  test('stale candidates from the previous query are never picked', async () => {
+    const registry = createMentionProviderRegistry();
+    let release!: () => void;
+    registry.register({
+      prefix: '!',
+      kind: 'file',
+      mode: 'scoped',
+      label: 'Files',
+      search: (q) =>
+        q === 'src'
+          ? [{ id: 'f', prefix: '!', kind: 'file', ref: '!file:src/a.ts', label: 'src/a.ts' }]
+          : [],
+    });
+    registry.register({
+      prefix: '!',
+      kind: 'diff',
+      mode: 'single',
+      label: 'Diff',
+      search: () =>
+        new Promise((r) => {
+          release = () => r([{ id: 'd', prefix: '!', kind: 'diff', ref: '!diff', label: 'diff' }]);
+        }),
+    });
+    const [text, setText] = createSignal('!file:src');
+    let dispose!: () => void;
+    const controller = createRoot((d) => {
+      dispose = d;
+      return createComposerTriggerController({
+        registry: () => registry,
+        text,
+        caret: () => text().length,
+      });
+    });
+    await tick();
+    expect(controller.candidates()[0]?.ref).toBe('!file:src/a.ts');
+    setText('!diff');
+    await tick();
+    expect(controller.stale()).toBe(true);
+    const result = controller.handleKey(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(result.type).not.toBe('pick');
+    release();
+    await tick();
+    expect(controller.stale()).toBe(false);
+    dispose();
+  });
 
   test('opens on a word-boundary trigger and picks with Enter', async () => {
     const h = withController('ask @exp');
@@ -229,6 +298,64 @@ describe('atomic mention pills in the ordered draft', () => {
   test('a draft without pills stays a plain prompt', () => {
     expect(toPlainPrompt(createOrderedDraft('  hello  '))).toBe('hello');
   });
+
+  test('a late resolution for a sent pill never lands on the next pill', () => {
+    // First pill, resolution still pending; the send clears the draft (nextSeq restarts).
+    const first = insertMentionAt(
+      createOrderedDraft('!fi'),
+      { partIndex: 0, start: 0, end: 3 },
+      mention,
+    );
+    const firstId = draftMentions(first)[0]?.id ?? '';
+    const second = insertMentionAt(
+      createOrderedDraft('!fi'),
+      { partIndex: 0, start: 0, end: 3 },
+      { ...mention, ref: '!file:src/other.ts', label: 'src/other.ts' },
+    );
+    expect(draftMentions(second)[0]?.id).not.toBe(firstId);
+    const released = setMentionResolution(second, firstId, {
+      tokenCount: 9,
+      secretWarnings: 0,
+      content: 'first file body',
+    });
+    expect(released).toBe(second);
+    expect(draftMentions(released)[0]?.content).toBeUndefined();
+  });
+
+  test('mid-stream draft identity ignores resolution metadata but not edits', () => {
+    const draft = insertMentionAt(
+      createOrderedDraft('see !fi'),
+      { partIndex: 0, start: 4, end: 7 },
+      mention,
+    );
+    const id = draftMentions(draft)[0]?.id ?? '';
+    const sent = midStreamDraftIdentity(draft);
+    const resolved = setMentionResolution(draft, id, {
+      tokenCount: 3,
+      secretWarnings: 0,
+      content: 'x',
+    });
+    expect(toMidStreamPrompt(resolved)).not.toBe(toMidStreamPrompt(draft));
+    expect(midStreamDraftIdentity(resolved)).toBe(sent);
+    const edited = {
+      ...resolved,
+      parts: resolved.parts.map((p) =>
+        p.kind === 'text' && p.text.startsWith(' ') ? { ...p, text: `${p.text} more` } : p,
+      ),
+    };
+    expect(midStreamDraftIdentity(edited)).not.toBe(sent);
+  });
+
+  test('replaceDraftText keeps attachments while swapping the text', () => {
+    const draft = insertMentionAt(
+      createOrderedDraft('x !fi'),
+      { partIndex: 0, start: 2, end: 5 },
+      mention,
+    );
+    const next = replaceDraftText(draft, '/review ');
+    expect(next.parts.map((p) => p.kind)).toEqual(['text', 'mention']);
+    expect(next.parts[0]?.kind === 'text' ? next.parts[0].text : '').toBe('/review ');
+  });
 });
 
 describe('custom /commands and the $ARGUMENTS bar', () => {
@@ -286,13 +413,31 @@ describe('custom /commands and the $ARGUMENTS bar', () => {
     ));
     const bar = container.querySelector('[data-arguments-bar="review:pr"]') as HTMLElement;
     expect(bar).toBeTruthy();
-    fireEvent.keyDown(bar, { key: 'Enter' });
+    const input = bar.querySelector('input') as HTMLInputElement;
+    fireEvent.keyDown(input, { key: 'Enter' });
     expect(submitted).toHaveLength(0);
     setValues((v) => ({ ...v, target: 'src' }));
-    fireEvent.keyDown(bar, { key: 'Enter' });
+    // IME confirmation Enter never submits.
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    expect(submitted).toHaveLength(0);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(submitted).toHaveLength(1);
+    // Enter on a button keeps the button's own action (Cancel must not submit).
+    const cancel = [...bar.querySelectorAll('button')].find((b) =>
+      /cancel/i.test(b.textContent ?? ''),
+    );
+    if (cancel) fireEvent.keyDown(cancel, { key: 'Enter' });
     expect(submitted).toHaveLength(1);
     fireEvent.keyDown(bar, { key: 'Escape' });
     expect(cancelled).toHaveLength(1);
+  });
+
+  test('a cleared required field with a default runs with the default', () => {
+    const withDefault = [{ name: 'dir', required: true, default: 'src' }];
+    expect(missingArgumentNames(withDefault, { dir: '' })).toEqual([]);
+    expect(applyArgumentDefaults(withDefault, { dir: '' })).toEqual({ dir: 'src' });
+    expect(applyArgumentDefaults(withDefault, { dir: 'lib' })).toEqual({ dir: 'lib' });
   });
 });
 

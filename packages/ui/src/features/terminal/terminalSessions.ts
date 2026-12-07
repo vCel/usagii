@@ -405,6 +405,10 @@ export function createTerminalSessions(options: TerminalSessionsOptions) {
     clear(): void {
       active()?.screen.clear();
     },
+    /** Recent plain-text scrollback of the active session ('' when none or unsupported). */
+    activeScrollback(maxLines = 400): string {
+      return active()?.screen.readScrollback?.(maxLines) ?? '';
+    },
     /** Sends a key-row key to the active session (consuming armed modifiers). */
     sendKey(key: Parameters<typeof keySequence>[0]): void {
       const s = active();

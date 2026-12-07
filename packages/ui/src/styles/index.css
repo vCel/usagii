@@ -317,6 +317,15 @@
   pointer-events: auto;
 }
 
+/* `<GlassPopover width />` presets: the single home of responsive popover widths. */
+.ura-popover-portal-surface[data-width="md"] {
+  width: min(380px, calc(100vw - var(--ura-space-8)));
+}
+
+.ura-popover-portal-surface[data-width="lg"] {
+  width: min(420px, calc(100vw - var(--ura-space-8)));
+}
+
 @container (max-width: 560px) {
   .ura-emulation-bar {
     gap: var(--ura-space-1_5);
@@ -11486,7 +11495,6 @@ span.ura-thinking-detail {
 
 /* ===== 5-trigger composer grammar (`@` `/` `$` `#` `!`): popovers, pills, `$ARGUMENTS` bar, `⊕` picker ===== */
 .ura-cmp-trigger-menu {
-  width: min(380px, calc(100vw - var(--ura-space-8)));
   padding: var(--ura-space-1);
 }
 
@@ -11535,7 +11543,22 @@ span.ura-thinking-detail {
   animation: uraChipPop 260ms var(--ura-ease-spring-soft) backwards;
 }
 
-.ura-cmp-mention-pill:focus-visible {
+/* The pill's unwrap control is a native button styled as the pill's own label. */
+.ura-cmp-mention-unwrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ura-space-1_5);
+  min-width: 0;
+  border: 0;
+  border-radius: var(--ura-radius-pill);
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ura-cmp-mention-unwrap:focus-visible {
   outline: var(--ura-focus-ring-width) solid var(--ura-safety-focus-ring);
   outline-offset: 2px;
 }
@@ -11585,7 +11608,6 @@ span.ura-thinking-detail {
   display: flex;
   flex-direction: column;
   gap: var(--ura-space-2);
-  width: min(420px, calc(100vw - var(--ura-space-8)));
   padding: var(--ura-space-2);
 }
 

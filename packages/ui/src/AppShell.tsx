@@ -392,8 +392,8 @@ export function AppShell(props: AppShellProps): JSX.Element {
       onStarted: (threadId, runId) => watchDispatchApprovals(threadId, runId),
     });
   }
-  // Built-in composer trigger providers (`@` agents/targets, `#` threads/projects, `!` workspace
-  // context) over live session data; pills carry refs the engine expands and masks on send.
+  // Built-in composer trigger providers (`@` agents/targets, `$` skills, `#` threads/projects, `!`
+  // workspace context) over live session data; pills carry refs the engine expands and masks on send.
   onCleanup(
     bindComposerMentionProviders(mentionProviderRegistry, {
       agents: () => subagentSettings.settings().profiles,
@@ -402,6 +402,10 @@ export function AppShell(props: AppShellProps): JSX.Element {
       explorerEntries: () => workspaceSession.explorerEntries(),
       commits: () => workspaceSession.commits(),
       hasGitRepo: () => workspaceSession.gitStatus() !== null,
+      // Active terminal's scrollback; the engine masks `!terminal` content before dispatch.
+      terminalOutput: () => terminalSessions.activeScrollback(),
+      // `$skill` names resolve engine-side against the installed skill catalogue.
+      skills: () => [],
     }),
   );
   /**

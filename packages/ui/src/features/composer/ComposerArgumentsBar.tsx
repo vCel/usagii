@@ -1,6 +1,7 @@
 import { For, type JSX } from 'solid-js';
 import { Input } from '../../components/primitives/Input';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
+import { isIMECompositionEvent } from '../../lib/ime';
 import { PillButton } from '../../primitives/controls/PillButton';
 import type { SlashCommandArgumentSpec } from '../../registries/slashCommandRegistry';
 
@@ -14,14 +15,29 @@ export interface ComposerArgumentsBarProps {
   readonly onCancel: () => void;
 }
 
-/** Required declared arguments that are still empty (and have no default). */
+/** Required declared arguments that are still empty and have no non-empty default to fall back on. */
 export function missingArgumentNames(
   specs: readonly SlashCommandArgumentSpec[],
   values: Readonly<Record<string, string>>,
 ): readonly string[] {
   return specs
-    .filter((s) => s.required && !values[s.name]?.trim() && s.default === undefined)
+    .filter((s) => s.required && !values[s.name]?.trim() && !s.default?.trim())
     .map((s) => s.name);
+}
+
+/**
+ * Values to validate and run with: a cleared field falls back to its declared `default`, so an
+ * emptied required field with a default never runs with `""`.
+ */
+export function applyArgumentDefaults(
+  specs: readonly SlashCommandArgumentSpec[],
+  values: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const out: Record<string, string> = { ...values };
+  for (const spec of specs) {
+    if (!out[spec.name]?.trim() && spec.default?.trim()) out[spec.name] = spec.default;
+  }
+  return out;
 }
 
 /** Initial values: each argument's `default`, else empty. */
@@ -54,7 +70,13 @@ export function ComposerArgumentsBar(props: ComposerArgumentsBarProps): JSX.Elem
           event.preventDefault();
           event.stopPropagation();
           props.onCancel();
-        } else if (event.key === 'Enter' && !event.shiftKey) {
+        } else if (
+          event.key === 'Enter' &&
+          !event.shiftKey &&
+          // IME confirmation Enter is not a submit; Enter on Cancel/Run keeps its native action.
+          !isIMECompositionEvent(event) &&
+          (event.target as HTMLElement | null)?.tagName === 'INPUT'
+        ) {
           event.preventDefault();
           event.stopPropagation();
           if (missing().length === 0) props.onSubmit();

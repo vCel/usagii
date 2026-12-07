@@ -24,6 +24,12 @@ export interface GlassPopoverProps {
   readonly align?: 'start' | 'end';
   readonly originBloom?: boolean;
   readonly shadow?: boolean;
+  /**
+   * Responsive width preset owned by the primitive (consumers never set viewport widths):
+   * `'md'` = `min(380px, 100vw - space-8)` (trigger menus), `'lg'` = `min(420px, 100vw - space-8)`
+   * (tabbed pickers). Omitted: the surface sizes to its content.
+   */
+  readonly width?: 'md' | 'lg';
   readonly anchorEl?: () => HTMLElement | undefined;
   /** Pointer entered the surface; hover-intent consumers cancel their pending close here. */
   readonly onPointerEnter?: () => void;
@@ -45,9 +51,11 @@ export interface GlassPopoverProps {
  * - `placement="left"` delegates to `<PopoverPortal />` (beside the anchor, vertically centred, flips right when cramped).
  * - `onPointerEnter` / `onPointerLeave` fire for the surface itself so hover-intent consumers can bridge the
  *   anchor-to-surface gap; they never change open state on their own.
+ * - `width="md" | "lg"` is the only responsive width policy for popover content (`min(380px|420px,
+ *   100vw - space-8)`); feature content fills the surface instead of defining viewport widths.
  * - `role="tooltip"` surfaces are descriptions, not dialogs: consumers pass `id`, link the anchor through
  *   `aria-describedby`, and keep interactive controls out of the surface.
- * @consumers `<PaneTabBar />` `+` / `More` menus, `<SplitMenuButton />`, `<InspectorContent />` branch menu, `<InspectorTitlebarButton />` narrow Inspector popover, quota ring popovers, Model/Harness switcher, `<SubagentInspectorCard />` step tooltip (`role="tooltip"`, `placement="left"`, pointer hover bridge)
+ * @consumers `<ComposerTriggerPopover />` (`width="md"`), `<AttachPicker />` (`width="lg"`), `<PaneTabBar />` `+` / `More` menus, `<SplitMenuButton />`, `<InspectorContent />` branch menu, `<InspectorTitlebarButton />` narrow Inspector popover, quota ring popovers, Model/Harness switcher, `<SubagentInspectorCard />` step tooltip (`role="tooltip"`, `placement="left"`, pointer hover bridge)
  */
 export function GlassPopover(props: GlassPopoverProps): JSX.Element {
   const [panelEl, setPanelEl] = createSignal<HTMLDivElement>();
@@ -132,6 +140,7 @@ export function GlassPopover(props: GlassPopoverProps): JSX.Element {
         aria-label={props.ariaLabel}
         data-popover-surface="true"
         data-shadow={props.shadow ? 'true' : undefined}
+        data-width={props.width}
         data-placement={props.placement ?? 'down'}
         data-align={props.align === 'end' ? 'end' : 'start'}
         onPointerEnter={() => props.onPointerEnter?.()}
