@@ -39,9 +39,9 @@ describe('openProfileDb', () => {
     }
     expect(first.applied).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-      27, 28, 29,
+      27, 28, 29, 30, 31, 32, 33,
     ]);
-    expect([first.schemaVersion, again.schemaVersion]).toEqual([29, 29]);
+    expect([first.schemaVersion, again.schemaVersion]).toEqual([33, 33]);
   });
 
   test('configures journal pragmas on both the first open and reopen', () => {
@@ -145,9 +145,9 @@ describe('production open expectations through v16', () => {
     try {
       expect(applied).toEqual([
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-        26, 27, 28, 29,
+        26, 27, 28, 29, 30, 31, 32, 33,
       ]);
-      expect(schemaVersion).toBe(29);
+      expect(schemaVersion).toBe(33);
     } finally {
       db.close();
     }
@@ -160,7 +160,7 @@ describe('production open expectations through v16', () => {
     const again = openProfileDb(path);
     try {
       expect(again.applied).toEqual([]);
-      expect(again.schemaVersion).toBe(29);
+      expect(again.schemaVersion).toBe(33);
     } finally {
       again.db.close();
     }

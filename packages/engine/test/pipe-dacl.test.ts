@@ -9,11 +9,13 @@ import { runMigrations } from '../src/db/migrations';
 import { MIGRATIONS } from '../src/db/migrations/index';
 import {
   applyPipeDacl,
+  canonicalTrustees,
   currentProcessSid,
   daclTrustees,
   isOwnerOnlyDacl,
   ownerOnlySddl,
   PipeDaclError,
+  printedUserTrustee,
   readPipeDacl,
 } from '../src/ipc/pipe-dacl';
 import { PrivateKeyPipeServer } from '../src/ipc/private-key-server';
@@ -125,5 +127,44 @@ describe('DACL helpers', () => {
     expect(isOwnerOnlyDacl(`D:(A;;FA;;;SY)(A;;FA;;;${me})`, me)).toBe(false);
     expect(isOwnerOnlyDacl(`D:P(A;;FA;;;SY)(A;;FA;;;${me})(A;;FR;;;WD)`, me)).toBe(false);
     expect(isOwnerOnlyDacl('D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-9-9-9-1002)', me)).toBe(false);
+  });
+
+  // Windows prints the built-in Administrator account (RID 500; GitHub's hosted runner) as the alias `LA`.
+  describe('SDDL aliases for the current user', () => {
+    const admin = 'S-1-5-21-1-2-3-500';
+
+    test('the alias the OS printed for the user is accepted, and only that one', () => {
+      expect(isOwnerOnlyDacl('D:P(A;;FA;;;SY)(A;;FA;;;LA)', admin, 'LA')).toBe(true);
+      expect(isOwnerOnlyDacl(`D:P(A;;FA;;;SY)(A;;FA;;;${admin})`, admin, 'LA')).toBe(true);
+      // An alias nobody confirmed for this user is not trusted.
+      expect(isOwnerOnlyDacl('D:P(A;;FA;;;SY)(A;;FA;;;LA)', admin, admin)).toBe(false);
+      expect(isOwnerOnlyDacl('D:P(A;;FA;;;SY)(A;;FA;;;LG)', admin, 'LA')).toBe(false);
+    });
+
+    test('an alias never widens the rule: still exactly SY plus the user, protected', () => {
+      expect(isOwnerOnlyDacl('D:P(A;;FA;;;SY)(A;;FA;;;LA)(A;;FR;;;WD)', admin, 'LA')).toBe(false);
+      expect(isOwnerOnlyDacl('D:P(A;;FA;;;SY)(A;;FA;;;BA)', admin, 'LA')).toBe(false);
+      expect(isOwnerOnlyDacl('D:(A;;FA;;;SY)(A;;FA;;;LA)', admin, 'LA')).toBe(false);
+      expect(isOwnerOnlyDacl('D:P(A;;FA;;;LA)', admin, 'LA')).toBe(false);
+      expect(isOwnerOnlyDacl('D:P(A;;FA;;;SY)(A;;FA;;;SY)', admin, 'LA')).toBe(false);
+      expect(isOwnerOnlyDacl('D:P(A;;FA;;;LA)(A;;FA;;;LA)', admin, 'LA')).toBe(false);
+    });
+  });
+});
+
+describe.skipIf(process.platform !== 'win32')('DACL trustees as the OS prints them', () => {
+  test('canonicalTrustees reflects Windows aliasing, and the user form matches the read-back', async () => {
+    const sid = currentProcessSid();
+    const printed = printedUserTrustee(sid);
+    // Either the SID itself or a two-letter SDDL alias; never anything else.
+    expect(printed === sid || /^[A-Z]{2}$/.test(printed)).toBe(true);
+    expect(canonicalTrustees(ownerOnlySddl(sid))).toEqual(['SY', printed]);
+
+    const path = pipe('printed');
+    const server = net.createServer(() => undefined);
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    applyPipeDacl(path, ownerOnlySddl(sid));
+    expect(daclTrustees(readPipeDacl(path))).toEqual(['SY', printed]);
   });
 });

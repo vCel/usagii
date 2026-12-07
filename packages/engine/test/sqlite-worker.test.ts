@@ -13,7 +13,7 @@ test('opens the profile database inside the SQLite worker with WAL and schema 22
   try {
     expect<OpenedInWorker>(await client.open(join(dir, 'worker.db'))).toEqual({
       journalMode: 'wal',
-      schemaVersion: 29,
+      schemaVersion: 33,
     });
   } finally {
     await client.close();
@@ -58,7 +58,7 @@ test('the worker opens a v16 profile with the durable, provider, parallel, and e
   try {
     expect<OpenedInWorker>(await client.open(join(dir, 'v4-worker.db'))).toEqual({
       journalMode: 'wal',
-      schemaVersion: 29,
+      schemaVersion: 33,
     });
   } finally {
     await client.close();

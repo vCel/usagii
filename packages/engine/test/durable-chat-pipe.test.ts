@@ -401,12 +401,21 @@ describe('Step 4 real durable chat engine + SQLite + disk blobs + FTS5 + private
         true,
       );
 
-      // Holding the OpenRouter key does not revive the direct route.
-      const stillDenied = await client.sendRequest(
-        'thread.send',
-        { threadId, prompt: 'Test direct', presetId: 'builder', route: 'openrouter' },
-        'cmd-send-withkey',
-      );
+      // Holding the OpenRouter key does not revive the direct route. The retried turn may still
+      // hold the thread (its adapter teardown settles after the turn ends), so wait until the
+      // send is no longer refused with thread_busy; the route check then decides.
+      let stillDenied: Message | undefined;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        stillDenied = await client.sendRequest(
+          'thread.send',
+          { threadId, prompt: 'Test direct', presetId: 'builder', route: 'openrouter' },
+          `cmd-send-withkey-${attempt}`,
+        );
+        if ((stillDenied as Extract<Message, { type: 'error' }>).payload?.code !== 'thread_busy') {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
       expect((stillDenied as Extract<Message, { type: 'error' }>).payload.code).toBe(
         'harness_unavailable',
       );

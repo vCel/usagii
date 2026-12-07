@@ -55,6 +55,9 @@
   --ura-status-info-bg: #eaf2fb;
   --ura-status-info-fg: #1b5ea6;
   --ura-status-info-border: #2d7cd1;
+  --ura-diff-add-bg: #e8f5ee;
+  --ura-diff-add-fg: #146c43;
+  --ura-diff-remove-bg: #fbe9e6;
   --ura-safety-warning-bg: #fcf0d9d9;
   --ura-safety-warning-fg: #6e4300;
   --ura-safety-warning-border: #b06a0a;
@@ -209,6 +212,9 @@
   --ura-status-info-bg: #eaf2fb;
   --ura-status-info-fg: #1b5ea6;
   --ura-status-info-border: #2d7cd1;
+  --ura-diff-add-bg: #e8f5ee;
+  --ura-diff-add-fg: #146c43;
+  --ura-diff-remove-bg: #fbe9e6;
   --ura-safety-warning-bg: #fcf0d9d9;
   --ura-safety-warning-fg: #6e4300;
   --ura-safety-warning-border: #b06a0a;
@@ -266,6 +272,9 @@
   --ura-status-info-bg: #111e2f;
   --ura-status-info-fg: #60a5fa;
   --ura-status-info-border: #3b82ce;
+  --ura-diff-add-bg: #11251b;
+  --ura-diff-add-fg: #4ade80;
+  --ura-diff-remove-bg: #2e1513;
   --ura-safety-warning-bg: #2b1f08d9;
   --ura-safety-warning-fg: #fbbf24;
   --ura-safety-warning-border: #c9951f;
@@ -319,6 +328,9 @@
   --ura-status-info-bg: #000000;
   --ura-status-info-fg: #8cc8ff;
   --ura-status-info-border: #8cc8ff;
+  --ura-diff-add-bg: #000000;
+  --ura-diff-add-fg: #75ffb0;
+  --ura-diff-remove-bg: #000000;
   --ura-safety-warning-bg: #000000;
   --ura-safety-warning-fg: #ffe066;
   --ura-safety-warning-border: #ffe066;
@@ -809,6 +821,9 @@
     --ura-status-info-bg: Canvas;
     --ura-status-info-fg: CanvasText;
     --ura-status-info-border: CanvasText;
+    --ura-diff-add-bg: Canvas;
+    --ura-diff-add-fg: CanvasText;
+    --ura-diff-remove-bg: Canvas;
     --ura-safety-warning-bg: Canvas;
     --ura-safety-warning-fg: CanvasText;
     --ura-safety-warning-border: CanvasText;

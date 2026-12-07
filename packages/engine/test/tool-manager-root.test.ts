@@ -9,13 +9,23 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, relative } from 'node:path';
+import { basename, join, parse, relative } from 'node:path';
 import { resolveDefaultToolsRootDir, TOOLS_ROOT_MARKER_FILE } from '../src/tools/tool-manager';
 
 const tempDirs: string[] = [];
 
+/**
+ * Fixtures live under the temp dir, unless that is on another drive than the cwd: `path.relative` cannot express
+ * a relative path across drives (it returns the absolute one), which would make the 'relative path' case below
+ * test nothing. CI runners keep the checkout on `D:` and the temp dir on `C:`.
+ */
+function fixtureBase(): string {
+  const sameDrive = parse(tmpdir()).root.toLowerCase() === parse(process.cwd()).root.toLowerCase();
+  return sameDrive ? tmpdir() : process.cwd();
+}
+
 function makeLocalAppData(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'usagii-tools-root-'));
+  const dir = mkdtempSync(join(fixtureBase(), 'usagii-tools-root-'));
   tempDirs.push(dir);
   return dir;
 }

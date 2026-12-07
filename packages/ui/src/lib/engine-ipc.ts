@@ -154,6 +154,9 @@ export interface ChatSessionIpc {
     listener: (payload: PayloadOf<'ui_spec_patch'>, frameId?: string) => void,
   ): () => void;
   rewindTurn?(input: PayloadOf<'turn.rewind'>): Promise<PayloadOf<'turn.rewind.result'>>;
+  rewindSymbol?(
+    input: PayloadOf<'turn.rewind.symbol'>,
+  ): Promise<PayloadOf<'turn.rewind.symbol.result'>>;
   /** Turn ids with captured pre-edit files (the only turns a rewind can restore). */
   listCheckpoints?(threadId: string): Promise<PayloadOf<'checkpoint.list.result'>>;
   listQueue?(threadId: string): Promise<PayloadOf<'queue.items'>>;
@@ -688,6 +691,12 @@ export function createEngineIpc(invoke: InvokeFn, listen?: ListenFn): EngineIpc 
 
     rewindTurn(input: PayloadOf<'turn.rewind'>): Promise<PayloadOf<'turn.rewind.result'>> {
       return request('turn.rewind', input, 'turn.rewind.result');
+    },
+
+    rewindSymbol(
+      input: PayloadOf<'turn.rewind.symbol'>,
+    ): Promise<PayloadOf<'turn.rewind.symbol.result'>> {
+      return request('turn.rewind.symbol', input, 'turn.rewind.symbol.result');
     },
 
     listCheckpoints(threadId: string): Promise<PayloadOf<'checkpoint.list.result'>> {

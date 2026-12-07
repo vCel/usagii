@@ -9,4 +9,5 @@ export {
   PropertyRow,
   type PropertyRowProps,
 } from './PropertyRow';
+export { StickyActionBar, type StickyActionBarProps } from './StickyActionBar';
 export { StickySaveBar, type StickySaveBarProps } from './StickySaveBar';

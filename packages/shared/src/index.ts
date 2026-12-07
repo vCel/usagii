@@ -161,6 +161,28 @@ export {
 } from './extensions';
 export * from './generative-ui';
 export {
+  CHECKPOINT_REF_PREFIX,
+  CHECKPOINT_REWOUND_TURNS_CAP,
+  type CheckpointKind,
+  checkpointCreatedFieldsSchema,
+  checkpointKindSchema,
+  checkpointRewoundFieldsSchema,
+  DIFF_COMMENT_BATCH_CAP,
+  type DiffLineComment,
+  type DiffLineCommentBatch,
+  type DiffSide,
+  diffLineCommentBatchSchema,
+  diffLineCommentSchema,
+  diffSideSchema,
+  gitRelativePathSchema,
+  type RewindMode,
+  rewindModeSchema,
+  type TurnCheckpoint,
+  turnCheckpointSchema,
+  type WorktreeInfo,
+  worktreeInfoSchema,
+} from './git';
+export {
   digestJournalBatch,
   type JournalBatchInput,
   type JournalEntry,

@@ -5,6 +5,8 @@ import { createFakeAdapter } from '../src/adapters/fake/adapter';
 import { mulberry32 } from '../src/adapters/fake/rng';
 import { type DisplayBatch, DisplayBatchScheduler } from '../src/stream/scheduler';
 
+// Integration suite: `mock.module` below replaces env-access / fs-access process-wide, so this file must run in its own
+// global (`bun run test:integration` passes `--isolate`) and never in the shared-global parallel default suite.
 const readEnvSpy = mock(() => undefined);
 const readTextFileSpy = mock(() => '');
 const fileExistsSpy = mock(() => false);
