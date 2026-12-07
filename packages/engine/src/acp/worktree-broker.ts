@@ -287,6 +287,7 @@ interface ManagedTerminal {
   truncated: boolean;
   exitCode: number | null;
   signal: string | null;
+  reaping?: boolean;
   readonly exited: Promise<{ exitCode: number | null; signal: string | null }>;
 }
 
@@ -604,6 +605,9 @@ export class WorktreeBroker {
           env: childEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
+          // On native POSIX, spawn in a dedicated process group so `killAndReapProcess` can
+          // terminate surviving descendants too (Windows uses Job Objects).
+          ...(process.platform !== 'win32' ? { detached: true } : {}),
         });
       } finally {
         try {
@@ -669,6 +673,16 @@ export class WorktreeBroker {
     proc.stdout?.on('data', (d: Buffer) => appendChunk(Buffer.from(d)));
     proc.stderr?.on('data', (d: Buffer) => appendChunk(Buffer.from(d)));
     proc.once('exit', (code, sig) => {
+      // On POSIX, if this terminal is being killed/reaped, immediately reap any surviving
+      // descendants in the detached process group at exit (never later on a retained handle, and
+      // never on a normal shell exit so intentional background jobs are not killed prematurely).
+      if (managed.reaping && process.platform !== 'win32' && proc.pid) {
+        try {
+          process.kill(-proc.pid, 'SIGKILL');
+        } catch {
+          // Process group already gone (ESRCH) or not permitted.
+        }
+      }
       managed.exitCode = code;
       managed.signal = sig ? String(sig) : null;
       resolveExit({ exitCode: managed.exitCode, signal: managed.signal });
@@ -811,6 +825,7 @@ export class WorktreeBroker {
 
   /** Kills and reaps `term`, tracked in `pendingReaps` until done; records a surviving process. */
   private reap(term: ManagedTerminal): Promise<void> {
+    term.reaping = true;
     const run = killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' })
       .then((res) => {
         if (res.exited) this.clearSurvivor(term);

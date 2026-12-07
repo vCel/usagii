@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import {
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -28,6 +31,7 @@ import type {
   CheckpointBlobRecord,
   CheckpointRecord,
   CheckpointRefIntent,
+  OpenRewindAttempt,
   RewindProgressRecord,
 } from '../db/checkpoint-store';
 import { buildDistroArgv } from '../wsl/cli';
@@ -167,6 +171,12 @@ function refSegment(raw: string): string {
 }
 
 /** `refs/usagii-checkpoints/<threadId>/<turnId>`; never a branch, tag or stash entry. */
+/**
+ * Stable ref pinning a turn's shadow commit: `refs/usagii-checkpoints/<threadId>/<turnId>`.
+ * Lives in Git's ref namespace so GC keeps the snapshot reachable; to push all refs while keeping
+ * uncommitted snapshots local, use an explicit refspec with negative exclusion (Git 2.53+):
+ * `git push origin 'refs/*:refs/*' '^refs/usagii-checkpoints/*'` (never combine with `--mirror`).
+ */
 export function checkpointRefName(threadId: string, turnId: string): string {
   return `${CHECKPOINT_REF_PREFIX}/${refSegment(threadId)}/${refSegment(turnId)}`;
 }
@@ -504,8 +514,10 @@ function isMutatingStage(tokens: readonly string[], depth = 0): boolean {
  *   (`capturePreEdit`); terminal side effects there cannot be undone.
  * - `rewindToTurn` restores through a temporary `GIT_INDEX_FILE` (`read-tree HEAD` → `add -A|-u`
  *   → drop capture-time untracked paths → drop removals the capture cannot prove absent →
- *   `read-tree --reset -u <checkpoint>`), so only paths that differ are rewritten, the real index is
- *   untouched and a file that existed ignored at capture is never deleted; then capture-time
+ *   `read-tree <checkpoint>` into the temporary index → remove only planned removals →
+ *   `checkout-index --force` only planned restores), so only planned paths are rewritten, the real
+ *   index is untouched, unrelated external edits during `beforeCheckout` survive, and a file that
+ *   existed ignored at capture is never deleted; then capture-time
  *   untracked blobs and first-touch blobs are restored — with a complete untracked capture, a path
  *   absent from the target tree is replayed only when the target's own first-touch blob holds it or
  *   it is ignored (`git check-ignore --no-index`, judged after the tree restore, i.e. by the
@@ -653,6 +665,11 @@ export class CheckpointManager {
   /** The unfinished rewind attempt of `checkpointId` (its target, steps, legacy paths), if any. */
   getRewindProgress(checkpointId: string): Promise<RewindProgressRecord | null> {
     return this.store.getRewindProgress({ checkpointId });
+  }
+
+  /** All unfinished rewind attempts persisted in the store (survives restarts). */
+  listOpenRewindAttempts(): Promise<OpenRewindAttempt[]> {
+    return this.store.listOpenRewindAttempts();
   }
 
   /**
@@ -1539,22 +1556,7 @@ export class CheckpointManager {
     let ignoredPaths: string[] | null = null;
 
     if (ctx && head) {
-      const stash = await this.git(ctx.topRoute, ['stash', 'create']);
-      let shadow: string | null = null;
-      if (stash.exitCode === 0) {
-        shadow = firstOid(stash.stdout) ?? head;
-      } else if (stash.stderr.trim() === '') {
-        // `git stash create` exits 1 with empty stderr when a tracked file is stat-dirty only
-        // (e.g. atomic replace with identical bytes). Confirm the tracked tree is truly clean.
-        const clean = await this.git(
-          ctx.topRoute,
-          ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'],
-          { env: READ_ENV },
-        );
-        if (clean.exitCode === 0 && clean.stdout.length === 0) {
-          shadow = head;
-        }
-      }
+      const shadow = await this.captureShadowOid(ctx, head);
       if (!shadow) {
         // Non-zero exit with tracked/unmerged changes (e.g. merge conflicts): never pin HEAD.
         this.log('git stash create failed; falling back to file blobs');
@@ -1662,6 +1664,49 @@ export class CheckpointManager {
       await this.git(ctx.topRoute, ['update-ref', record.gitRef, record.treeOid]);
     }
     return { record, created };
+  }
+
+  /**
+   * Captures the tracked working-tree + staged snapshot OID using `git stash create` against a
+   * temporary copy of `.git/index`, so the user's real index is never refreshed or rewritten even
+   * when tracked files are stat-dirty. Returns `null` on failure (e.g. unmerged conflicts).
+   */
+  private async captureShadowOid(ctx: GitContext, head: string): Promise<string | null> {
+    const tmpIndex = joinGitPath(ctx, `usagii-capture-${randomUUID()}.index`);
+    const tmpIndexFs = fsGitPath(ctx, tmpIndex);
+    const realIndexFs = fsGitPath(ctx, joinGitPath(ctx, 'index'));
+    try {
+      const env = { GIT_INDEX_FILE: tmpIndex };
+      // Verify the runner honours `GIT_INDEX_FILE` before running `stash create` so a runner that
+      // drops `env` can never refresh or mutate the user's real `.git/index`.
+      const probe = await this.git(ctx.topRoute, ['rev-parse', '--git-path', 'index'], { env });
+      if (
+        probe.exitCode !== 0 ||
+        normalizeGitPath(probe.stdout.trim()) !== normalizeGitPath(tmpIndex)
+      ) {
+        this.log('temporary index not honoured during capture; falling back to file blobs');
+        return null;
+      }
+      if (existsSync(realIndexFs)) copyFileSync(realIndexFs, tmpIndexFs);
+      const stash = await this.git(ctx.topRoute, ['stash', 'create'], { env });
+      if (stash.exitCode === 0) return firstOid(stash.stdout) ?? head;
+      if (stash.stderr.trim() === '') {
+        // `git stash create` exits 1 with empty stderr when a tracked file is stat-dirty only
+        // (e.g. atomic replace with identical bytes). Confirm the tracked tree is truly clean.
+        const clean = await this.git(
+          ctx.topRoute,
+          ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'],
+          { env: { ...READ_ENV, ...env } },
+        );
+        if (clean.exitCode === 0 && clean.stdout.length === 0) return head;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      rmSync(tmpIndexFs, { force: true });
+      rmSync(`${tmpIndexFs}.lock`, { force: true });
+    }
   }
 
   private async captureUntracked(
@@ -1818,11 +1863,11 @@ export class CheckpointManager {
 
   /**
    * Moves tracked (and post-capture untracked) files back to `target.treeOid` through a temporary
-   * index, rewriting only paths that differ. The user's index is never read or written. Refuses
-   * before checkout if `read-tree --reset -u` would overwrite or delete uncaptured untracked or
-   * ignored files/directories. `dryRun` only reports what differs (no conflict check, no
-   * checkout). A git failure before the checkout throws {@link TreeRestoreRefused} (nothing was
-   * written); a failure of the checkout itself throws a plain error (outcome unknown).
+   * index, applying only planned removals and `checkout-index --force` restores. The user's index
+   * is never read or written. Refuses before checkout on untracked/ignored collisions or populated
+   * directories (such as submodules) at a planned file path. `dryRun` only reports what differs (no
+   * checkout). A git failure before any working-tree write throws {@link TreeRestoreRefused}
+   * (nothing was written); a failure during apply throws a plain error (outcome unknown).
    */
   private async restoreTree(
     ctx: GitContext,
@@ -1859,7 +1904,113 @@ export class CheckpointManager {
         env,
       ).catch(() => 'git_failed');
       if (lateConflict) return { ok: false, reason: lateConflict };
-      await this.mustGit(ctx.topRoute, ['read-tree', '--reset', '-u', tree], env);
+      // Validate containment (and refuse any directory at a planned restore path that contains
+      // entries not covered by `plan.removed`, such as empty subdirectories or submodule contents)
+      // and load `<tree>` into the temporary index BEFORE mutating the working tree at all.
+      const removedSet = new Set(plan.removed);
+      const removedDirPrefixes = new Set<string>();
+      for (const r of plan.removed) {
+        for (let i = r.indexOf('/'); i > 0; i = r.indexOf('/', i + 1)) {
+          removedDirPrefixes.add(r.slice(0, i));
+        }
+      }
+      const hasUnremovedEntries = (dirAbs: string, dirRel: string): boolean => {
+        try {
+          for (const entry of readdirSync(dirAbs, { withFileTypes: true })) {
+            const childRel = `${dirRel}/${entry.name}`;
+            if (entry.isDirectory()) {
+              // An empty subdir or submodule dir has no planned removals under it → refuse.
+              if (!removedDirPrefixes.has(childRel)) return true;
+              if (hasUnremovedEntries(join(dirAbs, entry.name), childRel)) return true;
+            } else if (!removedSet.has(childRel)) {
+              return true;
+            }
+          }
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      for (const rel of plan.restored) {
+        let abs: string;
+        try {
+          abs = resolveExactContainedPath(ctx.fsTop, rel, { forWrite: false, noFollowFinal: true });
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (code === 'ENOENT' || code === 'ENOTDIR') {
+            try {
+              resolveExactContainedPath(ctx.fsTop, rel, { forWrite: true });
+              continue;
+            } catch {
+              return { ok: false, reason: 'invalid_path' };
+            }
+          }
+          return { ok: false, reason: 'invalid_path' };
+        }
+        const st = lstatSync(abs, { throwIfNoEntry: false });
+        if (st?.isDirectory() && hasUnremovedEntries(abs, rel)) {
+          return { ok: false, reason: 'untracked_conflict' };
+        }
+      }
+      await this.mustGit(ctx.topRoute, ['read-tree', tree], env).catch((err: unknown) => {
+        throw new TreeRestoreRefused(err instanceof Error ? err.message : 'git failed');
+      });
+      // Apply ONLY the planned paths instead of `read-tree --reset -u`: an unrelated tracked file
+      // saved by an external editor while `beforeCheckout` was awaited is never overwritten.
+      // Re-resolve each removal right at deletion time (never using a pre-await path string) so an
+      // ancestor swapped during `read-tree` cannot redirect deletion outside the checkout.
+      let mutated = false;
+      for (const rel of plan.removed) {
+        let abs: string;
+        try {
+          abs = resolveExactContainedPath(ctx.fsTop, rel, { forWrite: false, noFollowFinal: true });
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+          if (mutated) throw new Error('invalid_path', { cause: err });
+          return { ok: false, reason: 'invalid_path' };
+        }
+        const st = lstatSync(abs, { throwIfNoEntry: false });
+        if (!st || st.isDirectory()) continue;
+        rmSync(abs, { force: true });
+        mutated = true;
+        pruneEmptyParents(dirname(abs), ctx.fsTop);
+      }
+      if (plan.restored.length > 0) {
+        // Clear only an EMPTY directory sitting at a planned file path right before checkout. If
+        // anything fails after removals already mutated the tree, throw (instead of returning
+        // `ok: false`) so `rewindToTurn` keeps `tree_pending = 1` rather than clearing progress.
+        for (const rel of plan.restored) {
+          let abs: string;
+          try {
+            abs = resolveExactContainedPath(ctx.fsTop, rel, {
+              forWrite: false,
+              noFollowFinal: true,
+            });
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException | null)?.code;
+            if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+            if (mutated) throw new Error('invalid_path', { cause: err });
+            return { ok: false, reason: 'invalid_path' };
+          }
+          const st = lstatSync(abs, { throwIfNoEntry: false });
+          if (st?.isDirectory()) {
+            try {
+              rmdirSync(abs);
+              mutated = true;
+            } catch (err) {
+              if (mutated) throw new Error('untracked_conflict', { cause: err });
+              return { ok: false, reason: 'untracked_conflict' };
+            }
+          }
+        }
+        await this.mustGit(
+          ctx.topRoute,
+          ['checkout-index', '--force', '-z', '--stdin'],
+          env,
+          `${plan.restored.join('\0')}\0`,
+        );
+      }
       return { ok: true, restored: plan.restored, removed: plan.removed };
     } finally {
       rmSync(fsGitPath(ctx, tmpIndex), { force: true });
@@ -2442,6 +2593,22 @@ function resolveExactContainedPath(
   }
   if (!isInside(targetReal)) throw new Error('invalid_path');
   return targetReal;
+}
+
+/** Removes empty directories from `startDir` upward, stopping strictly inside `rootDir`. */
+function pruneEmptyParents(startDir: string, rootDir: string): void {
+  const rootKey = canonicalWorktreeKey(rootDir);
+  let cursor = startDir;
+  while (cursor && canonicalWorktreeKey(cursor) !== rootKey) {
+    try {
+      rmdirSync(cursor);
+    } catch {
+      break;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
 }
 
 /** A tree restore that failed before its checkout, so it wrote nothing. */
