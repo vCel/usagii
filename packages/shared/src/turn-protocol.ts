@@ -671,8 +671,18 @@ const turnRewindResult = durableEnvelope(
     threadId,
     turnId,
     rewound: z.boolean(),
-    /** Optional outcome distinguishing a completed rewind from a partial or auto-reset attempt. */
-    outcome: z.enum(['completed', 'partial', 'reset', 'reset_failed']).optional(),
+    /**
+     * Optional outcome: `completed` (everything restored), `partial` (some paths restored, others
+     * skipped; retry resumes), `refused` (refused before any write, see `refusalReason`), `reset`
+     * (an interrupted attempt was cleared without writing; files may be partly restored, so run a
+     * fresh rewind) or `reset_failed` (clearing that attempt failed; nothing changed).
+     */
+    outcome: z.enum(['completed', 'partial', 'refused', 'reset', 'reset_failed']).optional(),
+    /** Engine reason code when the rewind was refused before any write (`outcome: 'refused'`). */
+    refusalReason: z
+      .string()
+      .regex(/^[a-z][a-z0-9_]{0,63}$/)
+      .optional(),
     restoredFiles: z.array(relativeWorktreePath).max(REWIND_FILE_LIST_CAP),
     removedFiles: z.array(relativeWorktreePath).max(REWIND_FILE_LIST_CAP),
     skippedFiles: z.array(relativeWorktreePath).max(REWIND_FILE_LIST_CAP),

@@ -25,7 +25,8 @@ function hasColumn(db: Database, table: string, column: string): boolean {
  *
  * Idempotent (columns are added only when missing, tables `IF NOT EXISTS`) because
  * `createCheckpointStore` also applies it to in-memory databases. `down` drops the legacy table
- * and the added columns.
+ * and the added columns, and is refused (before any DDL) while an unfinished attempt holds a
+ * pending step, a pending tree restore or legacy progress, which v31 cannot represent.
  */
 export const m0032CheckpointRewindSteps: Migration = {
   version: 32,
@@ -51,6 +52,30 @@ export const m0032CheckpointRewindSteps: Migration = {
 ) STRICT`);
   },
   down(db) {
+    // v31 cannot represent a pending step, a pending tree restore or legacy progress: dropping them
+    // would turn a pending path into a "completed" one (or forget restored legacy paths), so a v31
+    // retry could skip or rewrite the wrong files. Refuse before any DDL while such an attempt is
+    // open; a database without one rolls back normally.
+    const count = (sql: string): number => db.query<{ n: number }, []>(sql).get()?.n ?? 0;
+    const unrepresentable =
+      (hasColumn(db, 'checkpoint_rewind_progress', 'state')
+        ? count(`SELECT COUNT(*) AS n FROM checkpoint_rewind_progress WHERE state = 'pending'`)
+        : 0) +
+      (hasColumn(db, 'checkpoint_rewind_attempts', 'tree_pending')
+        ? count('SELECT COUNT(*) AS n FROM checkpoint_rewind_attempts WHERE tree_pending = 1')
+        : 0) +
+      (db
+        .query<{ name: string }, []>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'checkpoint_rewind_legacy_progress'",
+        )
+        .get()
+        ? count('SELECT COUNT(*) AS n FROM checkpoint_rewind_legacy_progress')
+        : 0);
+    if (unrepresentable > 0) {
+      throw new Error(
+        'migration 32 rollback refused: an unfinished rewind attempt holds state v31 cannot represent; finish or reset it first',
+      );
+    }
     db.run('DROP TABLE IF EXISTS checkpoint_rewind_legacy_progress');
     if (hasColumn(db, 'checkpoint_rewind_progress', 'state')) {
       db.run('ALTER TABLE checkpoint_rewind_progress DROP COLUMN state');

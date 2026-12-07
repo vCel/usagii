@@ -1394,7 +1394,7 @@ export class DurableChatService implements ContextChatDelegate {
       | undefined;
     if (!queued) return;
     if (!queuedPayload || typeof queuedPayload !== 'object') {
-      this.turnQueue.settleQueuedTurn(threadId, queued.id);
+      this.turnQueue.settleQueuedTurn(threadId, queued);
       return;
     }
     const epochAtSend = this.rewindEpoch;
@@ -1411,16 +1411,24 @@ export class DurableChatService implements ContextChatDelegate {
       .then((reply) => {
         if (reply.type !== 'error' || reply.payload.code !== 'thread_busy') {
           // Admitted (or failed for good): its cap slot is free now.
-          this.turnQueue.settleQueuedTurn(threadId, queued.id);
+          this.turnQueue.settleQueuedTurn(threadId, queued);
           return;
         }
-        // Back at the front in its own slot (no extra reservation).
-        this.turnQueue.unshiftQueuedTurn(queued);
+        // Back at the front in its own slot (no extra reservation). Dropped when its reservation
+        // is gone (the queue was cleared by a stop meanwhile): a cancelled prompt never returns.
+        if (!this.turnQueue.unshiftQueuedTurn(queued)) return;
         this.deferredQueueThreads.add(threadId);
-        // The blocking rewind may have released while this send was in flight.
-        if (this.rewindEpoch !== epochAtSend) this.resumeDeferredQueues();
+        // The blocker may have released while this send was in flight (a rewind, or a launch hold
+        // whose failure ran `resumeDeferredQueues` before this thread was deferred). Re-dispatch
+        // only when nothing still blocks it: an active or launching turn dispatches on finish, and
+        // a rewind resumes deferred queues in `endRewind`, so this never repeats `thread_busy`.
+        const unblocked =
+          !this.isThreadOccupied(threadId) &&
+          !this.rewindingThreads.has(threadId) &&
+          this.rewindingRoots.size === 0;
+        if (this.rewindEpoch !== epochAtSend || unblocked) this.resumeDeferredQueues();
       })
-      .catch(() => this.turnQueue.settleQueuedTurn(threadId, queued.id));
+      .catch(() => this.turnQueue.settleQueuedTurn(threadId, queued));
   }
 
   /** Re-dispatches follow-ups deferred by a rewind on threads that are idle again. */
@@ -1869,8 +1877,13 @@ export class DurableChatService implements ContextChatDelegate {
       if (!shadow) return { reverted: false, reason: 'no_checkpoint' };
       if (
         input.worktreePath &&
-        !(await this.isSameCheckout(shadow.worktreeRoot, input.worktreePath, shadow.kind === 'git'))
+        (await this.checkoutRelation(
+          shadow.worktreeRoot,
+          input.worktreePath,
+          shadow.kind === 'git',
+        )) !== 'same'
       ) {
+        // `unknown` (a failed Git probe) is refused too: identity must be proven before a write.
         return { reverted: false, reason: 'worktree_mismatch' };
       }
       reserved = await this.reserveRewindRoots(input.threadId, [shadow.worktreeRoot]);
@@ -1887,17 +1900,20 @@ export class DurableChatService implements ContextChatDelegate {
   }
 
   /**
-   * True when `callerPath` (the worktree a diff was read from) is `checkpointRoot` or a directory
-   * of the same checkout under it. A Linux-form `callerPath` is read in the checkpoint's WSL distro
-   * (its `\\wsl.localhost\<distro>` spelling). Inside the root, the caller's Git top-level must be
-   * the checkpoint's own (both absent for a non-Git root), so a distinct nested checkout (nested
-   * repository, submodule, linked worktree placed inside) is refused; Git failures refuse too.
+   * `same` when `callerPath` (the worktree a diff was read from) is `checkpointRoot` or a
+   * directory of the same checkout under it. A Linux-form `callerPath` is read in the checkpoint's
+   * WSL distro (its `\\wsl.localhost\<distro>` spelling). An exact canonical match needs no Git
+   * probe. Inside the root, the caller's Git top-level must be the checkpoint's own (both confirmed
+   * non-Git for a non-Git root), so a distinct nested checkout (nested repository, submodule,
+   * linked worktree placed inside) is `different`. When either probe fails, or a Git checkpoint's
+   * root is not a confirmed repository, identity cannot be established: `unknown`, which callers
+   * must refuse rather than treat as either answer.
    */
-  private async isSameCheckout(
+  private async checkoutRelation(
     checkpointRoot: string,
     callerPath: string,
     requireGit = false,
-  ): Promise<boolean> {
+  ): Promise<'same' | 'different' | 'unknown'> {
     let caller = callerPath;
     try {
       const rootClass = classifyPath(checkpointRoot);
@@ -1909,17 +1925,22 @@ export class DurableChatService implements ContextChatDelegate {
     }
     const rootKey = canonicalWorktreeKey(checkpointRoot);
     const callerKey = canonicalWorktreeKey(caller);
-    if (rootKey === callerKey) return true;
-    if (!worktreeKeyContains(rootKey, callerKey)) {
-      return false;
-    }
+    if (rootKey === callerKey) return 'same';
+    if (!worktreeKeyContains(rootKey, callerKey)) return 'different';
+    const unknown = { state: 'unknown' } as const;
     const [rootTop, callerTop] = await Promise.all([
-      this.checkpointManager.gitTopLevel(checkpointRoot).catch(() => null),
-      this.checkpointManager.gitTopLevel(caller).catch(() => null),
+      this.checkpointManager.probeGitTopLevel(checkpointRoot).catch(() => unknown),
+      this.checkpointManager.probeGitTopLevel(caller).catch(() => unknown),
     ]);
-    if (requireGit && (!rootTop || !callerTop)) return false;
-    const key = (top: string | null): string | null => (top ? canonicalWorktreeKey(top) : null);
-    return key(rootTop) === key(callerTop);
+    if (rootTop.state === 'unknown' || callerTop.state === 'unknown') return 'unknown';
+    if (requireGit && rootTop.state !== 'repo') return 'unknown';
+    if (rootTop.state === 'none' && callerTop.state === 'none') return 'same';
+    if (rootTop.state === 'repo' && callerTop.state === 'repo') {
+      return canonicalWorktreeKey(rootTop.top) === canonicalWorktreeKey(callerTop.top)
+        ? 'same'
+        : 'different';
+    }
+    return 'different';
   }
 
   /** Rewinds pre-edit file snapshots for `(threadId, turnId)` without mutating Git history. */
@@ -1977,7 +1998,9 @@ export class DurableChatService implements ContextChatDelegate {
    *   `skippedReasons._ = 'no_checkpoint'`, nothing written (also hidden by
    *   `listCheckpointTurnIds`).
    * - Legacy snapshots are merged only when the bound root lies in the shadow checkpoint's own
-   *   checkout (`isSameCheckout`: a subdirectory is fine, a distinct nested checkout is not).
+   *   checkout (`checkoutRelation`: a subdirectory is fine, a distinct nested checkout is not). When
+   *   a Git probe fails so that relation is unknown, the rewind is refused before any write
+   *   (`rewound: false`, `skippedReasons._ = 'checkout_unknown'`).
    * - The shadow restore runs with `deferCompletion` and the requested `turnId` as the attempt's
    *   target. A refusal before any write (`_` reason, including `conflicting_rewind_attempt` when
    *   an unfinished attempt of the same shadow checkpoint targets another turn) returns without
@@ -2019,10 +2042,22 @@ export class DurableChatService implements ContextChatDelegate {
       // First shadow checkpoint of the range: the target's own, else (legacy-only target: pre-v30
       // or failed capture) the first later, not-yet-rewound one of the bound root's own checkout.
       let shadowStart: CheckpointRecord | null = targetShadow;
+      // Set when a Git probe failed, so whether the bound root shares the shadow checkout is not
+      // known: the rewind is refused before any write rather than guessing either way.
+      let checkoutUnknown = false;
       if (!shadowStart && targetLegacy && legacyRoot && scope !== 'conversation') {
         for (const c of allShadow) {
           if (c.rewoundAt !== null || c.createdAt < targetLegacy.createdAt) continue;
-          if (await this.isSameCheckout(c.worktreeRoot, legacyRoot, c.kind === 'git')) {
+          const relation = await this.checkoutRelation(
+            c.worktreeRoot,
+            legacyRoot,
+            c.kind === 'git',
+          );
+          if (relation === 'unknown') {
+            checkoutUnknown = true;
+            break;
+          }
+          if (relation === 'same') {
             shadowStart = c;
             break;
           }
@@ -2030,14 +2065,27 @@ export class DurableChatService implements ContextChatDelegate {
       }
       // Legacy snapshots are merged only when the bound root lies in the shadow checkpoint's own
       // checkout (a subdirectory of it is fine; a distinct nested or unrelated checkout is not).
-      const legacyInCheckout =
-        shadowStart !== null &&
-        legacyRoot !== undefined &&
-        (await this.isSameCheckout(
-          shadowStart.worktreeRoot,
-          legacyRoot,
-          shadowStart.kind === 'git',
-        ));
+      const relation =
+        shadowStart !== null && legacyRoot !== undefined
+          ? await this.checkoutRelation(
+              shadowStart.worktreeRoot,
+              legacyRoot,
+              shadowStart.kind === 'git',
+            )
+          : 'different';
+      if (relation === 'unknown') checkoutUnknown = true;
+      const legacyInCheckout = relation === 'same';
+      if (checkoutUnknown) {
+        return {
+          rewound: false,
+          restoredFiles: [],
+          removedFiles: [],
+          skippedFiles: [],
+          skippedReasons: { _: 'checkout_unknown' },
+          scope,
+          turnsIncluded: 0,
+        };
+      }
       reserved = await this.reserveRewindRoots(input.threadId, [
         shadowStart?.worktreeRoot,
         legacyRoot,
@@ -3816,14 +3864,26 @@ export class DurableChatService implements ContextChatDelegate {
           Math.min(restored.length, REWIND_FILE_LIST_CAP) < result.restoredFiles.length ||
           Math.min(removed.length, REWIND_FILE_LIST_CAP) < result.removedFiles.length ||
           Math.min(skipped.length, REWIND_FILE_LIST_CAP) < skippedTotal;
+        const refusal = result.skippedReasons?._;
+        const refusedBeforeWrite =
+          !result.rewound &&
+          refusal !== undefined &&
+          result.restoredFiles.length === 0 &&
+          result.removedFiles.length === 0;
         const outcome =
-          result.skippedReasons?._ === 'rewind_attempt_reset'
+          refusal === 'rewind_attempt_reset'
             ? ('reset' as const)
-            : result.skippedReasons?._ === 'rewind_attempt_reset_failed'
+            : refusal === 'rewind_attempt_reset_failed'
               ? ('reset_failed' as const)
               : result.rewound
                 ? ('completed' as const)
-                : ('partial' as const);
+                : refusedBeforeWrite
+                  ? ('refused' as const)
+                  : ('partial' as const);
+        const refusalReason =
+          outcome === 'refused' && refusal && /^[a-z][a-z0-9_]{0,63}$/.test(refusal)
+            ? refusal
+            : undefined;
         return {
           v: PROTOCOL_VERSION,
           id: msg.id,
@@ -3833,6 +3893,7 @@ export class DurableChatService implements ContextChatDelegate {
             turnId,
             rewound: result.rewound,
             outcome,
+            ...(refusalReason ? { refusalReason } : {}),
             restoredFiles: restored.slice(0, REWIND_FILE_LIST_CAP),
             removedFiles: removed.slice(0, REWIND_FILE_LIST_CAP),
             skippedFiles: skipped.slice(0, REWIND_FILE_LIST_CAP),
@@ -6678,7 +6739,20 @@ export class DurableChatService implements ContextChatDelegate {
           }
           // Not awaited (turn end stays fast), but rewinds of an overlapping root wait for it via
           // the `settle` hold taken below, so they never race broker terminals still shutting down.
-          adapterTeardown = adapter.dispose().catch(() => undefined);
+          // A terminal that survived termination may still write to the root: then the teardown
+          // never settles, so the `settle` hold stays and rewinds of that root keep refusing.
+          const disposing = adapter;
+          adapterTeardown = disposing
+            .dispose()
+            .catch(() => undefined)
+            .then(() => {
+              if (disposing.survivingTerminalCount > 0) {
+                console.warn(
+                  `[durable-chat] ${disposing.survivingTerminalCount} brokered terminal(s) survived teardown; rewinds of this worktree stay blocked`,
+                );
+                return new Promise<void>(() => undefined);
+              }
+            });
         }
         if (active.flushTimer) clearInterval(active.flushTimer);
         if (active.displayTimer) clearInterval(active.displayTimer);

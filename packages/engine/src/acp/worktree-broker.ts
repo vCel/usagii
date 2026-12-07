@@ -313,6 +313,11 @@ const DEFAULT_MAX_ACTIVE_TERMINALS = 4;
  *   (checked before and after `onBeforeWrite`): it throws `write_cancelled` instead. The
  *   `WritePreparation` `onBeforeWrite` returned is cancelled then, and committed (synchronously,
  *   with no await between the final check and the write) only once the write is attempted.
+ * - `disposeAll()` resolves only after every terminal reap it started *and* every reap a concurrent
+ *   `terminalRelease` / `terminalKill` started (a release unregisters the terminal before its reap
+ *   finishes). A terminal whose process survived termination stays counted in
+ *   `survivingTerminalCount` until a later reap confirms its exit, so callers (rewind holds) never
+ *   treat the worktree as quiescent while it may still be written to.
  * @consumers `AcpAdapter`, `CheckpointManager` (via `DurableChatService` hooks), `TurnCheckpointStore`
  */
 export class WorktreeBroker {
@@ -332,6 +337,10 @@ export class WorktreeBroker {
   private readonly sessionKey: string;
   private readonly collapsePassingChecks: boolean;
   private readonly terminals = new Map<string, ManagedTerminal>();
+  /** Reaps still running, including those of terminals already removed from `terminals`. */
+  private readonly pendingReaps = new Set<Promise<void>>();
+  /** Terminals whose process survived its last reap (possible orphans still writing). */
+  private readonly survivingTerminals = new Set<ManagedTerminal>();
   private pendingTerminalSlots = 0;
   private disposeEpoch = 0;
   private nextTerminalNum = 1;
@@ -732,7 +741,7 @@ export class WorktreeBroker {
       throw new WorktreeBrokerError('terminal_not_found');
     }
     // A surviving pid is logged by killAndReapProcess; the ACP reply stays `{}` either way.
-    await killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' });
+    await this.reap(term);
     return {};
   }
 
@@ -742,13 +751,38 @@ export class WorktreeBroker {
       return {};
     }
     this.terminals.delete(terminalId);
-    await killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' });
+    await this.reap(term);
     return {};
+  }
+
+  /** Terminals whose process survived termination (they may still write to the worktree). */
+  get survivingTerminalCount(): number {
+    return this.survivingTerminals.size;
   }
 
   async disposeAll(): Promise<void> {
     this.disposeEpoch += 1;
     const ids = [...this.terminals.keys()];
-    await Promise.all(ids.map((id) => this.terminalRelease(id)));
+    // Each release registers its reap synchronously, so the snapshot below includes them.
+    const releases = ids.map((id) => this.terminalRelease(id));
+    await Promise.all([...releases, ...this.pendingReaps]);
+  }
+
+  /** Kills and reaps `term`, tracked in `pendingReaps` until done; records a surviving process. */
+  private reap(term: ManagedTerminal): Promise<void> {
+    const run = killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' })
+      .then((res) => {
+        if (res.exited) this.survivingTerminals.delete(term);
+        else this.survivingTerminals.add(term);
+      })
+      .catch(() => {
+        // killAndReapProcess never throws; treat an unexpected failure as a possible survivor.
+        this.survivingTerminals.add(term);
+      })
+      .finally(() => {
+        this.pendingReaps.delete(run);
+      });
+    this.pendingReaps.add(run);
+    return run;
   }
 }

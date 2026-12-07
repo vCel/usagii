@@ -1236,6 +1236,7 @@ export const ZH_HANT_CATALOG = {
   'chat.rewind.cancel': '取消',
   'chat.rewind.summary':
     '已回退 {turns} 個輪次：還原 {restored} 個，刪除 {removed} 個，略過 {skipped} 個。',
+  'chat.rewind.refused': '無法執行回退（{reason}）。未修改任何檔案。',
   'chat.rewind.nothingCaptured': '此輪次未擷取到可回退的檔案修改。',
   'chat.rewind.attemptReset':
     '上次中斷的回退已重設，部分檔案可能已還原。請再次執行回退以從檢查點還原。',

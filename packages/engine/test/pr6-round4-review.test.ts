@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import {
   existsSync,
   mkdirSync,
@@ -22,7 +23,7 @@ import {
 } from '../src/adapters/acp/acp-adapter';
 import { DiskBlobStore } from '../src/blobs/disk-store';
 import { TurnCheckpointStore } from '../src/checkpoints/turn-checkpoint-store';
-import { extractOutlineFallback } from '../src/context/ast-ledger';
+import { extractFileOutline, extractOutlineFallback } from '../src/context/ast-ledger';
 import {
   type AsyncCheckpointStore,
   asAsyncCheckpointStore,
@@ -31,6 +32,7 @@ import {
   createCheckpointStore,
 } from '../src/db/checkpoint-store';
 import { runMigrations } from '../src/db/migrations';
+import { m0032CheckpointRewindSteps } from '../src/db/migrations/0032-checkpoint-rewind-steps';
 import { MIGRATIONS } from '../src/db/migrations/index';
 import type { SqliteWorkerClient } from '../src/db/worker-client';
 import { CheckpointManager } from '../src/git/checkpoint-manager';
@@ -751,9 +753,9 @@ describe('round 4: DurableChatService rewind durability', () => {
     const seen: string[] = [];
     const stub = {
       getCheckpoint: async () => ({ worktreeRoot: unc }) as CheckpointRecord,
-      gitTopLevel: async (p: string) => {
+      probeGitTopLevel: async (p: string) => {
         seen.push(p);
-        return unc;
+        return { state: 'repo', top: unc };
       },
       rewindSymbol: async () => ({
         reverted: true,
@@ -911,5 +913,161 @@ describe('round 4: WSL worktree keys', () => {
     expect(canonicalWorktreeKey('\\\\wsl.localhost\\Ubuntu\\home\\u\\x\\..\\repo')).toBe(k);
     expect(canonicalWorktreeKey('\\\\wsl.localhost\\Ubuntu\\home\\u\\Repo')).not.toBe(k);
     expect(canonicalWorktreeKey('\\\\wsl.localhost\\Debian\\home\\u\\repo')).not.toBe(k);
+  });
+});
+
+// The nested-binding case needs the tree-sitter grammar (the line fallback reports no `function_binding`).
+const hasBindingParser = (
+  await extractFileOutline('probe.ts', 'const Foo = () => 1;\n', { includeFunctionBindings: true })
+).some((s) => s.kind === 'function_binding');
+
+describe('round 6: review fixes', () => {
+  test.skipIf(!hasBindingParser)(
+    'rewindSymbol refuses when the kind filter selects a binding nested in a same-name declaration',
+    async () => {
+      const root = tempDir('usagii-r6-nested-');
+      const file = join(root, 'mod.ts');
+      writeFileSync(file, 'function Foo() {\n  const Foo = () => 1;\n  return Foo();\n}\n');
+      const store = freshStore();
+      const manager = managerOver(store);
+      await manager.capturePreEdit({
+        threadId: THREAD,
+        turnId: T1,
+        worktreeRoot: root,
+        filePath: file,
+      });
+      const current = 'const Foo = () => {\n  const Foo = () => 2;\n  return Foo();\n};\n';
+      writeFileSync(file, current);
+      const res = await manager.rewindSymbol(THREAD, T1, 'mod.ts', 'Foo', {
+        kind: 'function_binding',
+      });
+      expect(res).toMatchObject({ reverted: false, reason: 'symbol_ambiguous' });
+      expect(readFileSync(file, 'utf8')).toBe(current);
+    },
+  );
+
+  test('WorktreeBroker.disposeAll waits for a release that already unregistered its terminal', async () => {
+    const root = tempDir('usagii-r6-release-');
+    const broker = new WorktreeBroker({
+      worktreeRoot: root,
+      authorizeMutation: async () => true,
+      baseEnv: process.env,
+    });
+    // A fake child (terminal spawning is Windows/WSL-only) that exits 50 ms after being killed.
+    const proc = new EventEmitter() as EventEmitter & {
+      pid: undefined;
+      exitCode: number | null;
+      kill: () => boolean;
+    };
+    proc.pid = undefined;
+    proc.exitCode = null;
+    proc.kill = () => {
+      setTimeout(() => {
+        proc.exitCode = 137;
+        proc.emit('exit', 137, null);
+      }, 50);
+      return true;
+    };
+    const terminalId = 'term-1';
+    (broker as unknown as { terminals: Map<string, unknown> }).terminals.set(terminalId, {
+      id: terminalId,
+      command: 'fake',
+      args: [],
+      proc,
+      job: null,
+      chunks: [],
+      totalBytes: 0,
+      truncated: false,
+      exitCode: null,
+      signal: null,
+      exited: new Promise(() => undefined),
+    });
+    let releaseDone = false;
+    const release = broker.terminalRelease(terminalId).then(() => {
+      releaseDone = true;
+    });
+    await broker.disposeAll();
+    expect(releaseDone).toBe(true);
+    expect(broker.survivingTerminalCount).toBe(0);
+    await release;
+  });
+
+  test('a queued send refused while a since-released hold blocked it is re-dispatched', async () => {
+    const root = tempDir('usagii-r6-stall-');
+    const { chat, priv } = makeChat(root);
+    const payload = { threadId: THREAD, presetId: 'builder', route: 'fake', prompt: 'follow-up' };
+    priv.turnQueue.enqueue({
+      id: 'q1',
+      threadId: THREAD,
+      prompt: 'follow-up',
+      mode: 'queue',
+      createdAt: 1,
+      metadata: { payload },
+    });
+    const replies = ['thread_busy', 'ok'];
+    const sends: number[] = [];
+    (chat as unknown as { handleCommand: (m: unknown) => Promise<unknown> }).handleCommand =
+      async () => {
+        sends.push(sends.length);
+        const next = replies.shift();
+        return next === 'thread_busy'
+          ? { type: 'error', payload: { code: 'thread_busy' } }
+          : { type: 'thread.accepted', payload: {} };
+      };
+    (priv as unknown as { dispatchNextQueuedTurn(t: string): void }).dispatchNextQueuedTurn(THREAD);
+    for (let i = 0; i < 50 && sends.length < 2; i += 1) await sleep(5);
+    expect(sends).toHaveLength(2);
+    expect(priv.turnQueue.list(THREAD).queue).toEqual([]);
+  });
+
+  test('v32 rollback is refused before any DDL while an attempt holds a pending step', () => {
+    const db = new Database(':memory:', { strict: true });
+    db.run('PRAGMA foreign_keys = OFF');
+    runMigrations(db, MIGRATIONS);
+    db.run(
+      `INSERT INTO checkpoint_rewind_attempts (checkpoint_id, downstream_json, started_at, updated_at)
+       VALUES ('cp', '[]', 1, 1)`,
+    );
+    db.run(
+      `INSERT INTO checkpoint_rewind_progress (checkpoint_id, rel_path, completed_at, state)
+       VALUES ('cp', 'a.txt', 1, 'pending')`,
+    );
+    expect(() => m0032CheckpointRewindSteps.down(db)).toThrow(/rollback refused/);
+    const cols = db
+      .query<{ name: string }, []>(
+        `SELECT name FROM pragma_table_info('checkpoint_rewind_progress')`,
+      )
+      .all()
+      .map((c) => c.name);
+    expect(cols).toContain('state');
+    db.run(`UPDATE checkpoint_rewind_progress SET state = 'done'`);
+    expect(() => m0032CheckpointRewindSteps.down(db)).not.toThrow();
+    db.close();
+  });
+
+  test('TurnQueue drops a late requeue whose reservation a clear (or a newer dispatch) took', () => {
+    const queue = new TurnQueue();
+    const item = (id: string) => ({
+      id,
+      threadId: 't',
+      prompt: id,
+      mode: 'queue' as const,
+      createdAt: 1,
+    });
+    queue.enqueue(item('a'));
+    const first = queue.shiftQueuedTurn('t');
+    if (!first) throw new Error('expected an item');
+    queue.clear('t');
+    expect(queue.unshiftQueuedTurn(first)).toBe(false);
+    expect(queue.list('t').queue).toEqual([]);
+
+    // Same id re-queued and shifted again: the old dispatch's callbacks cannot touch the new slot.
+    queue.enqueue(item('a'));
+    const second = queue.shiftQueuedTurn('t');
+    if (!second) throw new Error('expected an item');
+    expect(queue.settleQueuedTurn('t', first)).toBe(false);
+    expect(queue.unshiftQueuedTurn(first)).toBe(false);
+    expect(queue.unshiftQueuedTurn(second)).toBe(true);
+    expect(queue.list('t').queue.map((q) => q.id)).toEqual(['a']);
   });
 });

@@ -40,8 +40,13 @@ export interface TurnQueuePersistence {
 
 export class TurnQueue {
   private readonly threads = new Map<string, ThreadQueues>();
-  /** Follow-ups shifted for dispatch and not yet settled; they still count against the cap. */
-  private readonly inFlight = new Map<string, Set<string>>();
+  /**
+   * Follow-ups shifted for dispatch and not yet settled; they still count against the cap. Keyed
+   * by item id, the value is the exact object `shiftQueuedTurn` returned: it is the dispatch's
+   * reservation token, so a late callback of an older dispatch (after `clear`, or after the same id
+   * was re-queued and shifted again) can never consume a newer reservation.
+   */
+  private readonly inFlight = new Map<string, Map<string, QueuedTurnInput>>();
   private onChange?: (threadId: string) => void;
 
   constructor(
@@ -180,8 +185,8 @@ export class TurnQueue {
       this.threads.delete(threadId);
     }
     if (next) {
-      const flying = this.inFlight.get(threadId) ?? new Set<string>();
-      flying.add(next.id);
+      const flying = this.inFlight.get(threadId) ?? new Map<string, QueuedTurnInput>();
+      flying.set(next.id, next);
       this.inFlight.set(threadId, flying);
       this.persist((p) => p.delete(next.id));
       this.notify(threadId);
@@ -189,12 +194,20 @@ export class TurnQueue {
     return next;
   }
 
-  /** Releases the in-flight slot of a shifted follow-up that was admitted or abandoned. */
-  settleQueuedTurn(threadId: string, itemId: string): void {
+  /**
+   * Releases the in-flight slot of a shifted follow-up that was admitted or abandoned. Pass the
+   * object `shiftQueuedTurn` returned: the slot is released only while that dispatch still holds
+   * it (an id alone releases whichever reservation the id has). Returns whether a slot was held.
+   */
+  settleQueuedTurn(threadId: string, item: string | QueuedTurnInput): boolean {
     const flying = this.inFlight.get(threadId);
-    if (!flying) return;
-    flying.delete(itemId);
+    if (!flying) return false;
+    const id = typeof item === 'string' ? item : item.id;
+    const held = flying.get(id);
+    if (!held || (typeof item !== 'string' && held !== item)) return false;
+    flying.delete(id);
     if (flying.size === 0) this.inFlight.delete(threadId);
+    return true;
   }
 
   private inFlightCount(threadId: string): number {
@@ -206,15 +219,19 @@ export class TurnQueue {
    * channel (and re-persists it) when it could not be admitted, e.g. while a rewind holds the
    * thread or its worktree. A duplicate id is ignored. It reuses its own in-flight slot (no extra
    * reservation), so the buffered + in-flight total never exceeds the cap `restore` enforces.
+   * `item` must be the object `shiftQueuedTurn` returned and still hold its reservation: a late
+   * refusal after the thread's queue was cleared (an explicit stop) or after the reservation was
+   * settled is dropped, so a cancelled prompt never comes back. Returns whether it was restored.
    */
-  unshiftQueuedTurn(item: QueuedTurnInput): void {
-    this.settleQueuedTurn(item.threadId, item.id);
+  unshiftQueuedTurn(item: QueuedTurnInput): boolean {
+    if (!this.settleQueuedTurn(item.threadId, item)) return false;
     const entry = this.getOrCreate(item.threadId);
-    if (entry.queue.some((q) => q.id === item.id)) return;
+    if (entry.queue.some((q) => q.id === item.id)) return false;
     const restored = { ...item, mode: 'queue' as const };
     entry.queue.unshift(restored);
     this.persist((p) => p.put(restored));
     this.notify(item.threadId);
+    return true;
   }
 
   /** Lists pending `'steer'` and `'queue'` items for `threadId` without mutating state. */

@@ -180,6 +180,12 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
     const restored = result.restoredCount;
     const removed = result.removedCount;
     const skipped = result.skippedCount;
+    // A refusal (e.g. an uncaptured directory conflicting with a checkpoint file) also has all
+    // counts at zero: report it as the failure it is, with the reason, never as "nothing captured".
+    if (result.outcome === 'refused' && result.refusalReason !== 'no_checkpoint') {
+      spawnToast('error', t('chat.rewind.refused', { reason: result.refusalReason ?? 'unknown' }));
+      return;
+    }
     if (restored === 0 && removed === 0 && skipped === 0) {
       spawnToast('info', t('chat.rewind.nothingCaptured'));
       return;

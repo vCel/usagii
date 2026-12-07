@@ -136,6 +136,8 @@ interface GitContext {
 
 const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const READ_ENV = { GIT_OPTIONAL_LOCKS: '0' } as const;
+/** `READ_ENV` plus the C locale, so Git's "not a git repository" message is never translated. */
+const PROBE_ENV = { ...READ_ENV, LC_ALL: 'C', LANGUAGE: 'C' } as const;
 
 function firstOid(stdout: string): string | null {
   const line = stdout.trim().split(/\r?\n/)[0]?.trim() ?? '';
@@ -589,6 +591,43 @@ export class CheckpointManager {
       return (await this.gitContext(path, distro))?.fsTop ?? null;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Like `gitTopLevel`, but tells a confirmed non-Git directory (`none`: Git ran and reported
+   * "not a git repository") apart from a failed lookup (`unknown`: no route, spawn failure, or any
+   * other Git error), so callers can refuse when checkout identity cannot be established.
+   */
+  async probeGitTopLevel(
+    path: string,
+    distro?: string,
+  ): Promise<
+    | { readonly state: 'repo'; readonly top: string }
+    | { readonly state: 'none' }
+    | { readonly state: 'unknown' }
+  > {
+    let route: GitRoute;
+    try {
+      route = this.resolveRoute(path, distro);
+    } catch {
+      return { state: 'unknown' };
+    }
+    const res = await this.git(route, ['rev-parse', '--show-toplevel'], { env: PROBE_ENV }).catch(
+      () => null,
+    );
+    if (!res) return { state: 'unknown' };
+    if (res.exitCode !== 0) {
+      return /not a git repository/i.test(res.stderr) ? { state: 'none' } : { state: 'unknown' };
+    }
+    const gitTop = res.stdout.split(/\r?\n/, 1)[0]?.trim();
+    if (!gitTop) return { state: 'unknown' };
+    try {
+      const top =
+        route.env === 'wsl' ? toWslUnc(route.distro, gitTop) : safeRealpath(normalize(gitTop));
+      return { state: 'repo', top };
+    } catch {
+      return { state: 'unknown' };
     }
   }
 
@@ -1165,25 +1204,34 @@ export class CheckpointManager {
 
     // Exact kind takes precedence; `function` ↔ `function_binding` fallback only when no exact match exists.
     const kindFamily = (kind: string): string => (kind === 'function_binding' ? 'function' : kind);
-    const pick = (symbols: SymbolRange[]): SymbolRange[] => {
-      const byName = symbols.filter((s) => s.name === symbolName);
+    const pick = (byName: SymbolRange[]): SymbolRange[] => {
       if (!options.kind) return byName;
       const exact = byName.filter((s) => s.kind === options.kind);
       if (exact.length > 0) return exact;
       const wantFamily = kindFamily(options.kind);
       return byName.filter((s) => kindFamily(s.kind) === wantFamily);
     };
-    const [oldMatches, newMatches] = await Promise.all([
-      extractFileOutline(rel, before, { includeFunctionBindings: true }).then(pick),
-      extractFileOutline(rel, current, { includeFunctionBindings: true }).then(pick),
+    const named = (symbols: SymbolRange[]): SymbolRange[] =>
+      symbols.filter((s) => s.name === symbolName);
+    const [oldNamed, newNamed] = await Promise.all([
+      extractFileOutline(rel, before, { includeFunctionBindings: true }).then(named),
+      extractFileOutline(rel, current, { includeFunctionBindings: true }).then(named),
     ]);
-    const oldNode = outermostUnique(oldMatches);
-    const newNode = outermostUnique(newMatches);
+    const oldNode = outermostUnique(pick(oldNamed));
+    const newNode = outermostUnique(pick(newNamed));
     if (oldNode === 'ambiguous' || newNode === 'ambiguous') {
       return { reverted: false, reason: 'symbol_ambiguous' };
     }
     if (!oldNode) return { reverted: false, reason: 'symbol_not_in_checkpoint' };
     if (!newNode) return { reverted: false, reason: 'symbol_not_found' };
+    // The kind filter can drop an enclosing same-name declaration of another kind (e.g. an outer
+    // `function Foo` around a nested `const Foo`). Then the two selections need not denote the same
+    // lexical declaration, so refuse rather than write a nested binding over a whole declaration.
+    const nestedInSameName = (node: SymbolRange, all: readonly SymbolRange[]): boolean =>
+      all.some((o) => o !== node && symbolContains(o, node));
+    if (nestedInSameName(oldNode, oldNamed) || nestedInSameName(newNode, newNamed)) {
+      return { reverted: false, reason: 'symbol_ambiguous' };
+    }
     if (
       oldNode.startIndex === undefined ||
       oldNode.endIndex === undefined ||
@@ -1880,23 +1928,28 @@ function refused(reason: string): CheckpointRewindResult {
 }
 
 /** The single outermost match (nested same-name nodes collapse to their container). */
+const symbolHasOffsets = (s: SymbolRange): boolean =>
+  s.startIndex !== undefined && s.endIndex !== undefined;
+
+/** True when `outer` strictly encloses `inner` (byte offsets when both have them, else lines). */
+function symbolContains(outer: SymbolRange, inner: SymbolRange): boolean {
+  if (symbolHasOffsets(outer) && symbolHasOffsets(inner)) {
+    const os = outer.startIndex as number;
+    const oe = outer.endIndex as number;
+    const is = inner.startIndex as number;
+    const ie = inner.endIndex as number;
+    return os <= is && oe >= ie && (os < is || oe > ie);
+  }
+  return (
+    outer.startLine <= inner.startLine &&
+    outer.endLine >= inner.endLine &&
+    (outer.startLine < inner.startLine || outer.endLine > inner.endLine)
+  );
+}
+
 function outermostUnique(matches: readonly SymbolRange[]): SymbolRange | null | 'ambiguous' {
-  const hasOffsets = (s: SymbolRange): boolean =>
-    s.startIndex !== undefined && s.endIndex !== undefined;
-  const contains = (outer: SymbolRange, inner: SymbolRange): boolean => {
-    if (hasOffsets(outer) && hasOffsets(inner)) {
-      const os = outer.startIndex as number;
-      const oe = outer.endIndex as number;
-      const is = inner.startIndex as number;
-      const ie = inner.endIndex as number;
-      return os <= is && oe >= ie && (os < is || oe > ie);
-    }
-    return (
-      outer.startLine <= inner.startLine &&
-      outer.endLine >= inner.endLine &&
-      (outer.startLine < inner.startLine || outer.endLine > inner.endLine)
-    );
-  };
+  const hasOffsets = symbolHasOffsets;
+  const contains = symbolContains;
   const sameSpan = (a: SymbolRange, b: SymbolRange): boolean => {
     if (hasOffsets(a) && hasOffsets(b)) {
       return a.startIndex === b.startIndex && a.endIndex === b.endIndex;

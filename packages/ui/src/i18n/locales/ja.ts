@@ -1292,6 +1292,8 @@ export const JA_CATALOG = {
   'chat.rewind.cancel': 'キャンセル',
   'chat.rewind.summary':
     '{turns} ターンを巻き戻しました: 復元 {restored} 件、削除 {removed} 件、スキップ {skipped} 件。',
+  'chat.rewind.refused':
+    '巻き戻しを実行できませんでした（{reason}）。ファイルは変更されていません。',
   'chat.rewind.nothingCaptured': 'このターンで記録されたファイル編集はありません。',
   'chat.rewind.attemptReset':
     '前回の巻き戻しが中断されていたためリセットしました。ファイルが一部戻っている場合があります。チェックポイントから復元するにはもう一度巻き戻しを実行してください。',

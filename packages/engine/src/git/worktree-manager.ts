@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 import { classifyPath, toWslUnc } from '../wsl/paths';
 import {
@@ -178,12 +178,15 @@ export class WorktreeManager {
   private readonly execGit: GitExecFn;
   private readonly pathExists: (targetPath: string) => boolean;
   private readonly resolveRoute: (repoPath: string, distro?: string) => GitRoute;
+  private readonly readTextFile: (targetPath: string) => string | null;
   private readonly pollsInFlight = new Map<string, Promise<WorktreeStatusSnapshot>>();
 
   constructor(
     options: {
       readonly execGit?: GitExecFn;
       readonly pathExists?: (targetPath: string) => boolean;
+      /** Reads a small text file through a Windows-visible path; `null` when it does not exist. */
+      readonly readTextFile?: (targetPath: string) => string | null;
       /** Git argv route for a path; defaults to `resolveGit` (`git.exe` or `wsl.exe -d <distro>`). */
       readonly resolveRoute?: (repoPath: string, distro?: string) => GitRoute;
     } = {},
@@ -191,6 +194,7 @@ export class WorktreeManager {
     this.execGit = options.execGit ?? defaultGitExec;
     this.pathExists = options.pathExists ?? existsSync;
     this.resolveRoute = options.resolveRoute ?? resolveGit;
+    this.readTextFile = options.readTextFile ?? readTextFileOrNull;
   }
 
   private route(repoPath: string, distro?: string): GitRoute {
@@ -339,6 +343,16 @@ export class WorktreeManager {
       if (records.some((r, i) => i !== idx && r.branch === ref)) {
         throw new GitServiceError('invalid_worktree');
       }
+      // A worktree paused in a rebase or bisect lists as detached, yet Git still treats the branch
+      // as in use there and would refuse `branch -D` after the removal: check those too, and refuse
+      // when ownership cannot be established.
+      for (let i = 0; i < records.length; i += 1) {
+        const record = records[i];
+        if (i === idx || !record || record.branch !== null) continue;
+        if (await this.worktreeMayUseBranch(route, baseArgv, record.path, input.deleteBranch)) {
+          throw new GitServiceError('invalid_worktree');
+        }
+      }
     }
     const res = await this.execGit(
       [
@@ -355,6 +369,47 @@ export class WorktreeManager {
       const del = await this.execGit([...baseArgv, 'branch', '-D', input.deleteBranch]);
       if (del.exitCode !== 0) throw new GitServiceError('git_failed');
     }
+  }
+
+  /**
+   * True when the detached worktree at `worktreePath` is rebasing or bisecting `branch` (Git's own
+   * `branch -D` ownership rule), or when that cannot be established (a failed probe or read).
+   */
+  private async worktreeMayUseBranch(
+    route: GitRoute,
+    baseArgv: readonly string[],
+    worktreePath: string,
+    branch: string,
+  ): Promise<boolean> {
+    const markers = ['rebase-merge/head-name', 'rebase-apply/head-name', 'BISECT_START'];
+    const res = await this.execGit([
+      ...baseArgv,
+      '-C',
+      worktreePath,
+      'rev-parse',
+      '--path-format=absolute',
+      ...markers.flatMap((m) => ['--git-path', m]),
+    ]).catch(() => null);
+    if (res?.exitCode !== 0) return true;
+    const gitPaths = res.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    if (gitPaths.length !== markers.length) return true;
+    for (const gitPath of gitPaths) {
+      let content: string | null;
+      try {
+        content = this.readTextFile(
+          route.env === 'wsl' ? toWslUnc(route.distro, gitPath) : gitPath,
+        );
+      } catch {
+        return true;
+      }
+      if (content === null) continue;
+      const name = content.trim();
+      if (name === `refs/heads/${branch}` || name === branch) return true;
+    }
+    return false;
   }
 
   /**
@@ -477,5 +532,14 @@ export class WorktreeManager {
       await this.execGit([...baseArgv, 'branch', '-D', created.branch]).catch(() => undefined);
       throw error;
     }
+  }
+}
+
+function readTextFileOrNull(targetPath: string): string | null {
+  try {
+    return readFileSync(targetPath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
   }
 }

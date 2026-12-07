@@ -1275,6 +1275,7 @@ export const EN_CATALOG = {
   'chat.rewind.cancel': 'Cancel',
   'chat.rewind.summary':
     'Rewound {turns} turn(s): {restored} restored, {removed} removed, {skipped} skipped.',
+  'chat.rewind.refused': 'Rewind could not run ({reason}). No files were changed.',
   'chat.rewind.nothingCaptured': 'No brokered file edits were captured for this turn.',
   'chat.rewind.attemptReset':
     'A previous rewind was interrupted and has been reset. Files may be partly restored — run Rewind again to restore from the checkpoint.',

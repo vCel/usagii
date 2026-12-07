@@ -725,6 +725,14 @@ export class AcpAdapter implements AdapterContract {
     return this.settlePromise;
   }
 
+  /**
+   * Brokered terminals whose process survived termination (possible orphans). Non-zero after
+   * `dispose()` means the worktree may still be written to, so rewinds must keep waiting.
+   */
+  get survivingTerminalCount(): number {
+    return this.broker.survivingTerminalCount;
+  }
+
   async dispose(): Promise<void> {
     this.options.approvals.cancelAllPending('shutdown');
     this.peer?.close();
