@@ -688,17 +688,15 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     're-import refreshes a profile that was %s without letting the repo switch it off',
     (_state, enabled) => {
       const profile = getDefaultProfile('review');
-      const current = {
-        ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
-        profiles: [enabled === undefined ? profile : { ...profile, enabled }],
-      };
+      const existing = enabled === undefined ? profile : { ...profile, enabled };
+      const current = { ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS, profiles: [existing] };
       const updated = importRepoAgents(
         [{ ...profile, name: 'Updated reviewer', enabled: false }],
         current,
       );
 
-      expect(updated.profiles).toEqual([{ ...current.profiles[0], name: 'Updated reviewer' }]);
-      expect(current.profiles[0]?.name).toBe(profile.name);
+      expect(updated.profiles).toEqual([{ ...existing, name: 'Updated reviewer' }]);
+      expect(existing.name).toBe(profile.name);
     },
   );
 
