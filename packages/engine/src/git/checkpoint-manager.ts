@@ -1822,7 +1822,7 @@ function resolveExactContainedPath(
     throw new Error('unrepresentable_path');
   }
   const isWinStyle = rootClass.kind === 'windows' || rootClass.kind === 'wsl';
-  const rootReal = realpathSync(worktreeRoot);
+  const rootReal = realpathSync.native(worktreeRoot);
   const lexicalTarget = resolve(rootReal, ...segments);
   const isInside = (candidate: string): boolean => {
     const rel = isWinStyle ? win32.relative(rootReal, candidate) : relative(rootReal, candidate);
@@ -1843,10 +1843,10 @@ function resolveExactContainedPath(
       missing.unshift(basename(cursor));
       cursor = parent;
     }
-    const baseReal = realpathSync(cursor);
+    const baseReal = realpathSync.native(cursor);
     targetReal = missing.length === 0 ? baseReal : resolve(baseReal, ...missing);
   } else {
-    targetReal = realpathSync(lexicalTarget);
+    targetReal = realpathSync.native(lexicalTarget);
   }
   if (!isInside(targetReal)) throw new Error('invalid_path');
   return targetReal;
@@ -1938,7 +1938,7 @@ function normalizeGitPath(p: string): string {
 
 function safeRealpath(target: string): string {
   try {
-    return realpathSync(target);
+    return realpathSync.native(target);
   } catch {
     return target;
   }
@@ -1946,7 +1946,7 @@ function safeRealpath(target: string): string {
 
 function safeRealpathOrAncestor(target: string): string {
   try {
-    return realpathSync(target);
+    return realpathSync.native(target);
   } catch {
     const missing: string[] = [];
     let cursor = target;
@@ -1957,7 +1957,7 @@ function safeRealpathOrAncestor(target: string): string {
       cursor = parent;
     }
     try {
-      const base = realpathSync(cursor);
+      const base = realpathSync.native(cursor);
       return missing.length === 0 ? base : resolve(base, ...missing);
     } catch {
       return target;
