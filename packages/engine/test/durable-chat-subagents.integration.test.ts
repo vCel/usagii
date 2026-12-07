@@ -110,6 +110,8 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
 
   async function setup(options?: {
     readonly childHold?: Deferred<void>;
+    /** Holds the fake `prepareWorktree` after it records the path, until resolved. */
+    readonly worktreeHold?: Deferred<void>;
     readonly withPipeServer?: boolean;
     /**
      * Persisted `enableSubagents` setting, saved at setup. Defaults to `true` (also the engine
@@ -194,6 +196,7 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
               prepareWorktree: async ({ runId }: { readonly runId: string }) => {
                 const wt = join(dir, `wt-${runId}`);
                 preparedWorktrees.push(wt);
+                await options?.worktreeHold?.promise;
                 return { worktreePath: wt, branchName: `usagii-sub-${runId}` };
               },
               cleanupWorktree: async ({ worktreePath }: { readonly worktreePath: string }) => {
@@ -1283,6 +1286,42 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
     expect(preparedWorktrees).toHaveLength(0);
     expect(launches.length).toBe(launchesBefore);
     await ask.finishParent();
+  });
+
+  test('a role switched off during worktree setup never launches its child and its worktree is cleaned up', async () => {
+    const worktreeHold = new Deferred<void>();
+    const { chat, preparedWorktrees, cleanedWorktrees, startParentTurn, launches } = await setup({
+      worktreeHold,
+    });
+    const full = await startParentTurn('full');
+    const launchesBefore = launches.length;
+    const spawnPromise = chat.handleCommand(
+      cmd('subagent.spawn', {
+        token: full.token,
+        profileId: 'implement',
+        task: 'Edit after setup-time disable',
+        claimFilePaths: ['src/f.ts'],
+      }),
+    );
+    // The launch recheck has passed and executeRun is inside worktree setup.
+    await waitUntil(() => preparedWorktrees.length === 1);
+    await chat.handleCommand(
+      cmd('subagents.settings.set', {
+        settings: {
+          ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+          enableSubagents: true,
+          profiles: DEFAULT_SUBAGENT_PROFILES.map((p) =>
+            p.id === 'implement' ? { ...p, enabled: false } : p,
+          ),
+        },
+      }),
+    );
+    worktreeHold.resolve();
+    const res = payloadOf(await spawnPromise, 'subagent.spawn.result');
+    expect(res.ok).toBe(false);
+    expect(launches.length).toBe(launchesBefore);
+    expect(cleanedWorktrees).toEqual(preparedWorktrees);
+    await full.finishParent();
   });
 
   describe('write worker worktree merge-back (real git)', () => {
