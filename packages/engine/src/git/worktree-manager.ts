@@ -167,10 +167,10 @@ function linuxView(path: string): string {
 }
 
 function samePath(a: string, b: string, wsl: boolean): boolean {
-  const norm = (p: string) => {
-    const x = p.replaceAll('\\', '/').replace(/\/+$/, '');
-    return wsl ? x : x.toLowerCase();
-  };
+  // WSL paths are Linux coordinates: `\` is a filename character and case matters, so only
+  // trailing `/` are dropped. Native Windows paths fold separators and case.
+  const norm = (p: string) =>
+    wsl ? p.replace(/\/+$/, '') : p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
   return norm(a) === norm(b);
 }
 

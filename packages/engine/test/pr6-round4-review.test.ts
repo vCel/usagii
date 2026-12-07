@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,9 +37,11 @@ import { m0032CheckpointRewindSteps } from '../src/db/migrations/0032-checkpoint
 import { MIGRATIONS } from '../src/db/migrations/index';
 import type { SqliteWorkerClient } from '../src/db/worker-client';
 import { CheckpointManager } from '../src/git/checkpoint-manager';
+import { resolveEditorconfigEol } from '../src/git/line-endings';
 import type { GitExecFn } from '../src/git/service';
 import type { GitRoute } from '../src/git/which-git';
 import { canonicalWorktreeKey } from '../src/git/worktree-key';
+import { WorktreeManager } from '../src/git/worktree-manager';
 import { MAX_PENDING_PER_THREAD, TurnQueue } from '../src/orchestrator/turn-queue';
 import { DurableChatService } from '../src/turns/durable-chat';
 
@@ -1069,5 +1072,157 @@ describe('round 6: review fixes', () => {
     expect(queue.unshiftQueuedTurn(first)).toBe(false);
     expect(queue.unshiftQueuedTurn(second)).toBe(true);
     expect(queue.list('t').queue.map((q) => q.id)).toEqual(['a']);
+  });
+});
+
+describe('round 7: review fixes', () => {
+  function fakeTerminal(broker: WorktreeBroker, survive: boolean) {
+    const proc = new EventEmitter() as EventEmitter & {
+      pid: undefined;
+      exitCode: number | null;
+      kill: () => boolean;
+    };
+    proc.pid = undefined;
+    proc.exitCode = null;
+    proc.kill = () => {
+      if (!survive) {
+        setTimeout(() => {
+          proc.exitCode = 137;
+          proc.emit('exit', 137, null);
+        }, 10);
+      }
+      return true;
+    };
+    let resolveExit: (v: { exitCode: number | null; signal: string | null }) => void = () => {};
+    const term = {
+      id: 't1',
+      command: 'fake',
+      args: [],
+      proc,
+      job: null,
+      chunks: [],
+      totalBytes: 0,
+      truncated: false,
+      exitCode: null as number | null,
+      signal: null,
+      exited: new Promise((r) => {
+        resolveExit = r;
+      }),
+    };
+    proc.once('exit', (code: number) => {
+      term.exitCode = code;
+      resolveExit({ exitCode: code, signal: null });
+    });
+    (broker as unknown as { terminals: Map<string, unknown> }).terminals.set('t1', term);
+    return { proc, term };
+  }
+
+  test('a surviving terminal is cleared, and waiters released, once it later exits', async () => {
+    const broker = new WorktreeBroker({
+      worktreeRoot: tempDir('usagii-r7-survivor-'),
+      authorizeMutation: async () => true,
+      baseEnv: process.env,
+    });
+    const { proc } = fakeTerminal(broker, true);
+    // Survives both reap deadlines (no exit event, no pid to probe -> treated as gone by the OS
+    // probe), so mark it a survivor directly through the private reap result path.
+    (broker as unknown as { markSurvivor(t: unknown): void }).markSurvivor(
+      (broker as unknown as { terminals: Map<string, unknown> }).terminals.get('t1'),
+    );
+    expect(broker.survivingTerminalCount).toBe(1);
+    let released = false;
+    const wait = broker.whenNoSurvivingTerminals().then(() => {
+      released = true;
+    });
+    await sleep(5);
+    expect(released).toBe(false);
+    proc.exitCode = 0;
+    proc.emit('exit', 0, null);
+    await wait;
+    expect(released).toBe(true);
+    expect(broker.survivingTerminalCount).toBe(0);
+  });
+
+  test('a restore never writes through a symlink that replaced the captured file', async () => {
+    if (process.platform === 'win32') return;
+    const root = tempDir('usagii-r7-symlink-');
+    const a = join(root, 'a.txt');
+    writeFileSync(a, 'captured');
+    writeFileSync(join(root, 'b.txt'), 'sibling');
+    const store = freshStore();
+    const manager = managerOver(store);
+    await manager.capturePreEdit({ threadId: THREAD, turnId: T1, worktreeRoot: root, filePath: a });
+    rmSync(a);
+    symlinkSync(join(root, 'b.txt'), a);
+    const res = await manager.rewindToTurn(THREAD, T1);
+    expect(res.restoredFiles).not.toContain('a.txt');
+    expect(readFileSync(join(root, 'b.txt'), 'utf8')).toBe('sibling');
+  });
+
+  test('a skipped path named `__proto__` stays reported (null-prototype reasons)', async () => {
+    if (process.platform === 'win32') return;
+    const root = tempDir('usagii-r7-proto-');
+    const p = join(root, '__proto__');
+    writeFileSync(p, 'x');
+    const store = freshStore();
+    const manager = managerOver(store);
+    await manager.capturePreEdit({ threadId: THREAD, turnId: T1, worktreeRoot: root, filePath: p });
+    rmSync(p);
+    mkdirSync(p);
+    const res = await manager.rewindToTurn(THREAD, T1);
+    expect(res.skippedFiles).toContain('__proto__');
+    expect(res.rewound).toBe(false);
+  });
+
+  test('TurnQueue.enqueue is idempotent for an id that is buffered or in flight', () => {
+    const queue = new TurnQueue();
+    const item = { id: 'dup', threadId: 't', prompt: 'p', mode: 'queue' as const, createdAt: 1 };
+    expect(queue.enqueue(item).accepted).toBe(true);
+    expect(queue.enqueue(item)).toMatchObject({ accepted: true, position: 0 });
+    expect(queue.list('t').queue).toHaveLength(1);
+    const shifted = queue.shiftQueuedTurn('t');
+    if (!shifted) throw new Error('expected an item');
+    expect(queue.enqueue(item).accepted).toBe(true);
+    expect(queue.list('t').queue).toHaveLength(0);
+    expect(queue.unshiftQueuedTurn(shifted)).toBe(true);
+  });
+
+  test('WSL worktree removal keeps a literal backslash distinct from a separator', async () => {
+    const calls: string[][] = [];
+    const manager = new WorktreeManager({
+      execGit: async (argv) => {
+        calls.push([...argv]);
+        if (argv.includes('list')) {
+          return {
+            exitCode: 0,
+            stdout:
+              'worktree /work/main\0HEAD a\0branch refs/heads/main\0\0worktree /work/team/feature\0HEAD b\0\0worktree /work/team\\feature\0HEAD c\0\0',
+            stderr: '',
+          };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      resolveRoute: () => ({ env: 'wsl', distro: 'Ubuntu', command: ['git', '-C', '/work/main'] }),
+    });
+    await manager.removeWorktree({
+      repoPath: '/work/main',
+      worktreePath: '/work/team\\feature',
+      distro: 'Ubuntu',
+    });
+    const remove = calls.find((argv) => argv.includes('remove'));
+    expect(remove?.at(-1)).toBe('/work/team\\feature');
+  });
+
+  test('.editorconfig that is not a bounded regular file is skipped', () => {
+    const fs = {
+      existsSync: () => true,
+      readFileSync: () => {
+        throw new Error('must not read');
+      },
+      statSync: () => ({ size: 10, isFile: () => false }),
+    };
+    expect(resolveEditorconfigEol('/r', '/r/a.txt', fs)).toBeNull();
+    const big = { ...fs, statSync: () => ({ size: 10 * 1024 * 1024, isFile: () => true }) };
+    expect(resolveEditorconfigEol('/r', '/r/a.txt', big)).toBeNull();
   });
 });

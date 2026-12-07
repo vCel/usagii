@@ -186,7 +186,7 @@ export class TurnCheckpointStore {
     const restoredFiles: string[] = [];
     const removedFiles: string[] = [];
     const skippedFiles: string[] = [];
-    const skippedReasons: Record<string, string> = {};
+    const skippedReasons: Record<string, string> = Object.create(null);
     const skip = (path: string, reason: string): void => {
       skippedFiles.push(path);
       skippedReasons[path] = reason;
@@ -430,7 +430,7 @@ export class TurnCheckpointStore {
     const restoredFiles: string[] = [];
     const removedFiles: string[] = [];
     const skippedFiles: string[] = [];
-    const skippedReasons: Record<string, string> = {};
+    const skippedReasons: Record<string, string> = Object.create(null);
     let saved = prior !== null;
     for (const snap of earliestByPath.values()) {
       if (completed.has(snap.relativePath)) continue;

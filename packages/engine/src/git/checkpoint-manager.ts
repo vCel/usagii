@@ -21,7 +21,6 @@ import {
   win32,
 } from 'node:path';
 import { CHECKPOINT_REF_PREFIX, type CheckpointKind, gitRelativePathSchema } from '@usagii/shared';
-import { resolveContainedPath } from '../acp/worktree-broker';
 import { extractFileOutline, type SymbolRange } from '../context/ast-ledger';
 import type {
   AsyncCheckpointStore,
@@ -965,7 +964,7 @@ export class CheckpointManager {
 
     const restored = new Set<string>();
     const removed = new Set<string>();
-    const skippedReasons: Record<string, string> = {};
+    const skippedReasons: Record<string, string> = Object.create(null);
     const checkpointId = target.checkpointId;
     const apply = async (blob: CheckpointBlobRecord): Promise<void> => {
       if (completed.has(blob.relPath)) return;
@@ -1193,7 +1192,9 @@ export class CheckpointManager {
     }
     let absPath: string;
     try {
-      absPath = resolveContainedPath(record.worktreeRoot, rel, { forWrite: true });
+      // Exact resolution: a name the host cannot represent (e.g. a leading/trailing space) is
+      // refused rather than trimmed onto another file.
+      absPath = resolveExactContainedPath(record.worktreeRoot, rel, { forWrite: true });
     } catch {
       return { reverted: false, reason: 'invalid_path' };
     }
@@ -1891,8 +1892,15 @@ function resolveExactContainedPath(
       missing.unshift(basename(cursor));
       cursor = parent;
     }
-    const baseReal = realpathSync.native(cursor);
-    targetReal = missing.length === 0 ? baseReal : resolve(baseReal, ...missing);
+    if (missing.length === 0) {
+      // Never write through a symlink at the final entry: a restore would land on whatever file
+      // it points to (even one inside the worktree) while reporting the captured path restored.
+      const entry = resolve(realpathSync.native(dirname(lexicalTarget)), basename(lexicalTarget));
+      if (lstatSync(entry).isSymbolicLink()) throw new Error('symlink_entry');
+      targetReal = entry;
+    } else {
+      targetReal = resolve(realpathSync.native(cursor), ...missing);
+    }
   } else {
     targetReal = realpathSync.native(lexicalTarget);
   }

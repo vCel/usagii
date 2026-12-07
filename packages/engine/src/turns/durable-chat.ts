@@ -1424,6 +1424,7 @@ export class DurableChatService implements ContextChatDelegate {
         // a rewind resumes deferred queues in `endRewind`, so this never repeats `thread_busy`.
         const unblocked =
           !this.isThreadOccupied(threadId) &&
+          !this.switchingThreads.has(threadId) &&
           !this.rewindingThreads.has(threadId) &&
           this.rewindingRoots.size === 0;
         if (this.rewindEpoch !== epochAtSend || unblocked) this.resumeDeferredQueues();
@@ -1434,8 +1435,9 @@ export class DurableChatService implements ContextChatDelegate {
   /** Re-dispatches follow-ups deferred by a rewind on threads that are idle again. */
   private resumeDeferredQueues(): void {
     for (const threadId of [...this.deferredQueueThreads]) {
-      // An active or launching turn dispatches the queue itself when it finishes.
-      if (this.isThreadOccupied(threadId)) continue;
+      // An active or launching turn dispatches the queue itself when it finishes; a harness
+      // switch resumes deferred queues when it releases its fence.
+      if (this.isThreadOccupied(threadId) || this.switchingThreads.has(threadId)) continue;
       this.deferredQueueThreads.delete(threadId);
       this.dispatchNextQueuedTurn(threadId);
     }
@@ -2031,8 +2033,22 @@ export class DurableChatService implements ContextChatDelegate {
         this.worker
           .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
           .catch(() => null),
-        this.checkpointManager.listCheckpoints(input.threadId).catch(() => []),
+        // `null` = the shadow inventory could not be read (never mistaken for "no checkpoints").
+        this.checkpointManager.listCheckpoints(input.threadId).catch(() => null),
       ]);
+      if (allShadow === null) {
+        // Refused before either store writes: a legacy-only restore would otherwise run while
+        // later shadow checkpoints of the range stay unrestored.
+        return {
+          rewound: false,
+          restoredFiles: [],
+          removedFiles: [],
+          skippedFiles: [],
+          skippedReasons: { _: 'checkpoint_read_failed' },
+          scope,
+          turnsIncluded: 0,
+        };
+      }
       const legacyRoot = binding?.rootPath ?? this.defaultWorktreeRoot;
       const legacyManifests = legacyRoot
         ? this.checkpointStore.listTurnCheckpoints(input.threadId, legacyRoot)
@@ -2117,15 +2133,29 @@ export class DurableChatService implements ContextChatDelegate {
         };
       }
 
-      const plan = await this.planLegacyFallback({
-        threadId: input.threadId,
-        turnId: input.turnId,
-        shadowStart,
-        allShadow,
-        legacyRoot: legacyInCheckout ? legacyRoot : undefined,
-        legacyManifests: legacyInCheckout ? legacyManifests : [],
-        targetLegacy: legacyInCheckout ? targetLegacy : null,
-      });
+      let plan: Awaited<ReturnType<DurableChatService['planLegacyFallback']>>;
+      try {
+        plan = await this.planLegacyFallback({
+          threadId: input.threadId,
+          turnId: input.turnId,
+          shadowStart,
+          allShadow,
+          legacyRoot: legacyInCheckout ? legacyRoot : undefined,
+          legacyManifests: legacyInCheckout ? legacyManifests : [],
+          targetLegacy: legacyInCheckout ? targetLegacy : null,
+        });
+      } catch {
+        // A checkpoint read failed while planning: refuse before either store writes.
+        return {
+          rewound: false,
+          restoredFiles: [],
+          removedFiles: [],
+          skippedFiles: [],
+          skippedReasons: { _: 'checkpoint_read_failed' },
+          scope,
+          turnsIncluded: 0,
+        };
+      }
 
       // The attempt is bound to the requested target: a stuck attempt (another target, a new
       // downstream checkpoint, an unverifiable pending step) is reset before anything is written,
@@ -2161,7 +2191,7 @@ export class DurableChatService implements ContextChatDelegate {
       // retry (also after a restart) never rewrites a legacy path an earlier attempt finished.
       const legacyRestored: string[] = [];
       const legacyRemoved: string[] = [];
-      const legacySkipped: Record<string, string> = {};
+      const legacySkipped: Record<string, string> = Object.create(null);
       for (const snap of legacyRoot ? plan.toApply : []) {
         const one = this.checkpointStore.restoreSelectedSnapshots(legacyRoot as string, [snap]);
         legacyRestored.push(...one.restoredFiles);
@@ -2193,7 +2223,11 @@ export class DurableChatService implements ContextChatDelegate {
           ...legacyResult.removedFiles.map(toShadowCoords),
         ]),
       ].sort();
-      const skippedReasons: Record<string, string> = { ...shadowResult.skippedReasons };
+      // Null prototype: a path named `__proto__` must stay an own key.
+      const skippedReasons: Record<string, string> = Object.assign(
+        Object.create(null),
+        shadowResult.skippedReasons,
+      );
       for (const [rel, reason] of Object.entries(legacyResult.skippedReasons ?? {})) {
         skippedReasons[toShadowCoords(rel)] = reason;
       }
@@ -2337,9 +2371,9 @@ export class DurableChatService implements ContextChatDelegate {
     if (earliest.size > 0 && offset !== null) {
       for (const cp of downstream) {
         if (cp.blobCount === 0) continue;
-        const blobs = await this.checkpointManager
-          .listCheckpointBlobs(cp.checkpointId)
-          .catch(() => []);
+        // A failed read propagates (the rewind is refused before any write): treating it as
+        // "no shadow coverage" would let a legacy snapshot overwrite the shadow restore.
+        const blobs = await this.checkpointManager.listCheckpointBlobs(cp.checkpointId);
         for (const blob of blobs) {
           const id = ident(blob.relPath);
           if (!shadowFirst.has(id)) shadowFirst.set(id, cp.turnId);
@@ -3703,6 +3737,8 @@ export class DurableChatService implements ContextChatDelegate {
           };
         } finally {
           this.switchingThreads.delete(threadId);
+          // Follow-ups deferred while the switch fenced the thread resume now (also on failure).
+          this.resumeDeferredQueues();
         }
       }
 
@@ -4746,6 +4782,8 @@ export class DurableChatService implements ContextChatDelegate {
     // own: refuse while a rewind holds the thread/root, and hold the root for the whole run so a
     // rewind cannot start underneath it (released on every outcome below).
     let releaseWriteHold: (() => void) | undefined;
+    // Terminals of a write child that survived disposal: the hold stays until they exit.
+    const survivingWriters: Promise<void>[] = [];
     if (isWriteRole) {
       const rootKey = DurableChatService.normalizeWorktreeKey(bridge.worktreeRoot);
       if (this.isRewindBlocking(bridge.threadId, rootKey)) {
@@ -4844,6 +4882,9 @@ export class DurableChatService implements ContextChatDelegate {
           ): Promise<void> => {
             if (adapter instanceof AcpAdapter) {
               await adapter.dispose().catch(() => undefined);
+              if (adapter.survivingTerminalCount > 0) {
+                survivingWriters.push(adapter.whenNoSurvivingTerminals());
+              }
               return;
             }
             const maybeDisposable = adapter as AdapterContract & {
@@ -5104,7 +5145,13 @@ export class DurableChatService implements ContextChatDelegate {
         summary: err instanceof Error ? err.message : 'Subagent execution failed.',
       };
     } finally {
-      releaseWriteHold?.();
+      if (releaseWriteHold && survivingWriters.length > 0) {
+        // A surviving terminal may still write to the root: keep the hold until it exits.
+        const release = releaseWriteHold;
+        void Promise.all(survivingWriters).then(release, release);
+      } else {
+        releaseWriteHold?.();
+      }
     }
   }
 
@@ -6739,8 +6786,9 @@ export class DurableChatService implements ContextChatDelegate {
           }
           // Not awaited (turn end stays fast), but rewinds of an overlapping root wait for it via
           // the `settle` hold taken below, so they never race broker terminals still shutting down.
-          // A terminal that survived termination may still write to the root: then the teardown
-          // never settles, so the `settle` hold stays and rewinds of that root keep refusing.
+          // A terminal that survived termination may still write to the root: the teardown then
+          // settles only once that process exits, so the `settle` hold (and rewinds of the root)
+          // waits for the last possible writer.
           const disposing = adapter;
           adapterTeardown = disposing
             .dispose()
@@ -6748,10 +6796,10 @@ export class DurableChatService implements ContextChatDelegate {
             .then(() => {
               if (disposing.survivingTerminalCount > 0) {
                 console.warn(
-                  `[durable-chat] ${disposing.survivingTerminalCount} brokered terminal(s) survived teardown; rewinds of this worktree stay blocked`,
+                  `[durable-chat] ${disposing.survivingTerminalCount} brokered terminal(s) survived teardown; rewinds of this worktree wait for them to exit`,
                 );
-                return new Promise<void>(() => undefined);
               }
+              return disposing.whenNoSurvivingTerminals();
             });
         }
         if (active.flushTimer) clearInterval(active.flushTimer);

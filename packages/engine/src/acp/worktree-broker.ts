@@ -45,7 +45,7 @@ export class WorktreeBrokerError extends Error {
 export interface WorktreeFsPort {
   readonly realpathSync: (path: string) => string;
   readonly existsSync: (path: string) => boolean;
-  readonly statSync: (path: string) => { size: number };
+  readonly statSync: (path: string) => { size: number; isFile?: () => boolean };
   readonly readFileSync: (path: string, encoding: 'utf8') => string;
   readonly writeFileSync: (path: string, data: string, encoding: 'utf8') => void;
   readonly mkdirSync: (path: string, opts: { recursive: boolean }) => void;
@@ -316,8 +316,9 @@ const DEFAULT_MAX_ACTIVE_TERMINALS = 4;
  * - `disposeAll()` resolves only after every terminal reap it started *and* every reap a concurrent
  *   `terminalRelease` / `terminalKill` started (a release unregisters the terminal before its reap
  *   finishes). A terminal whose process survived termination stays counted in
- *   `survivingTerminalCount` until a later reap confirms its exit, so callers (rewind holds) never
- *   treat the worktree as quiescent while it may still be written to.
+ *   `survivingTerminalCount` until its process exits (or a later reap confirms it), and
+ *   `whenNoSurvivingTerminals()` resolves once none is left, so callers (rewind holds) wait for the
+ *   last possible writer instead of treating the worktree as quiescent or blocking it forever.
  * @consumers `AcpAdapter`, `CheckpointManager` (via `DurableChatService` hooks), `TurnCheckpointStore`
  */
 export class WorktreeBroker {
@@ -341,6 +342,8 @@ export class WorktreeBroker {
   private readonly pendingReaps = new Set<Promise<void>>();
   /** Terminals whose process survived its last reap (possible orphans still writing). */
   private readonly survivingTerminals = new Set<ManagedTerminal>();
+  /** Resolvers waiting for `survivingTerminals` to become empty. */
+  private survivorWaiters: (() => void)[] = [];
   private pendingTerminalSlots = 0;
   private disposeEpoch = 0;
   private nextTerminalNum = 1;
@@ -519,11 +522,12 @@ export class WorktreeBroker {
     if (!this.preserveLineEndings || !content.includes('\n')) return content;
     let existing: string | null = null;
     try {
-      if (
-        this.fsPort.existsSync(safePath) &&
-        this.fsPort.statSync(safePath).size <= this.maxFileBytes
-      ) {
-        existing = this.fsPort.readFileSync(safePath, 'utf8');
+      if (this.fsPort.existsSync(safePath)) {
+        // Only a bounded regular file: a FIFO/device would block the synchronous read.
+        const st = this.fsPort.statSync(safePath);
+        if ((!st.isFile || st.isFile()) && st.size <= this.maxFileBytes) {
+          existing = this.fsPort.readFileSync(safePath, 'utf8');
+        }
       }
     } catch {
       existing = null;
@@ -760,6 +764,35 @@ export class WorktreeBroker {
     return this.survivingTerminals.size;
   }
 
+  /**
+   * Resolves once no terminal that survived termination is still alive (immediately when there is
+   * none). A survivor leaves the set when its process later exits, also after it was released.
+   */
+  whenNoSurvivingTerminals(): Promise<void> {
+    if (this.survivingTerminals.size === 0) return Promise.resolve();
+    return new Promise<void>((done) => this.survivorWaiters.push(done));
+  }
+
+  private markSurvivor(term: ManagedTerminal): void {
+    const exited = (): boolean =>
+      term.exitCode !== null || term.signal !== null || term.proc.exitCode !== null;
+    // An exit that already happened (before this check) can never be missed.
+    if (exited()) {
+      this.clearSurvivor(term);
+      return;
+    }
+    if (this.survivingTerminals.has(term)) return;
+    this.survivingTerminals.add(term);
+    void term.exited.then(() => this.clearSurvivor(term));
+  }
+
+  private clearSurvivor(term: ManagedTerminal): void {
+    if (!this.survivingTerminals.delete(term) || this.survivingTerminals.size > 0) return;
+    const waiters = this.survivorWaiters;
+    this.survivorWaiters = [];
+    for (const done of waiters) done();
+  }
+
   async disposeAll(): Promise<void> {
     this.disposeEpoch += 1;
     const ids = [...this.terminals.keys()];
@@ -772,12 +805,12 @@ export class WorktreeBroker {
   private reap(term: ManagedTerminal): Promise<void> {
     const run = killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' })
       .then((res) => {
-        if (res.exited) this.survivingTerminals.delete(term);
-        else this.survivingTerminals.add(term);
+        if (res.exited) this.clearSurvivor(term);
+        else this.markSurvivor(term);
       })
       .catch(() => {
         // killAndReapProcess never throws; treat an unexpected failure as a possible survivor.
-        this.survivingTerminals.add(term);
+        this.markSurvivor(term);
       })
       .finally(() => {
         this.pendingReaps.delete(run);

@@ -733,6 +733,11 @@ export class AcpAdapter implements AdapterContract {
     return this.broker.survivingTerminalCount;
   }
 
+  /** Resolves once no brokered terminal that survived termination is still alive. */
+  whenNoSurvivingTerminals(): Promise<void> {
+    return this.broker.whenNoSurvivingTerminals();
+  }
+
   async dispose(): Promise<void> {
     this.options.approvals.cancelAllPending('shutdown');
     this.peer?.close();

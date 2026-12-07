@@ -130,13 +130,26 @@ export class TurnQueue {
 
   /**
    * Buffers a mid-stream user prompt under `'steer'` or `'queue'`.
-   * Rejects (`accepted: false`) once the thread reaches `MAX_PENDING_PER_THREAD`.
+   * Rejects (`accepted: false`) once the thread reaches `MAX_PENDING_PER_THREAD`. Idempotent per
+   * id: a replay of an id already buffered or in flight on the thread reuses the original
+   * acceptance (no second item, so no second reservation can replace the first).
    */
   enqueue(item: QueuedTurnInput): {
     readonly accepted: boolean;
     readonly position: number;
     readonly mode: SendQueueMode;
   } {
+    const existing = this.threads.get(item.threadId);
+    for (const [mode, list] of [
+      ['steer', existing?.steer ?? []],
+      ['queue', existing?.queue ?? []],
+    ] as const) {
+      const at = list.findIndex((q) => q.id === item.id);
+      if (at >= 0) return { accepted: true, position: at, mode };
+    }
+    if (this.inFlight.get(item.threadId)?.has(item.id)) {
+      return { accepted: true, position: 0, mode: item.mode };
+    }
     const entry = this.getOrCreate(item.threadId);
     const total = entry.steer.length + entry.queue.length + this.inFlightCount(item.threadId);
     if (total >= MAX_PENDING_PER_THREAD) {
