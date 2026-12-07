@@ -82,7 +82,7 @@ export const m0033CheckpointIgnoredAtCapture: Migration = {
       : 0;
     if (intents > 0) {
       throw new Error(
-        'migration 33 rollback refused: checkpoint ref intents remain (unowned refs to clean up); start the engine once to reconcile them first',
+        'migration 33 rollback refused: checkpoint ref intents remain (unowned refs to clean up); run a mutating turn to reconcile them first',
       );
     }
     if (hasColumn(db, 'checkpoint_rewind_legacy_progress', 'state')) {

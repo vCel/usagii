@@ -195,13 +195,14 @@ export class TurnCheckpointStore {
   isAtSnapshot(worktreeRoot: string, snap: PreEditFileSnapshot): boolean {
     try {
       // Containment as for a restore (also of the parent directories).
-      resolveContainedPath(worktreeRoot, snap.relativePath, { forWrite: true });
+      resolveContainedPath(worktreeRoot, snap.relativePath, { forWrite: true, exact: true });
       // The recorded entry itself, never what a link there points at: a final-entry link (even to
       // a file with the saved digest) is not the recorded regular file / absence. Its parent is
       // resolved on its own, so a final link into another directory is never followed.
       const parentRel = dirname(snap.relativePath);
       const parent = resolveContainedPath(worktreeRoot, parentRel === '' ? '.' : parentRel, {
         forWrite: true,
+        exact: true,
       });
       const entry = join(parent, basename(snap.relativePath));
       let st: ReturnType<typeof lstatSync> | null;
@@ -240,7 +241,10 @@ export class TurnCheckpointStore {
 
     for (const snap of snaps) {
       try {
-        const safePath = resolveContainedPath(worktreeRoot, snap.relativePath, { forWrite: true });
+        const safePath = resolveContainedPath(worktreeRoot, snap.relativePath, {
+          forWrite: true,
+          exact: true,
+        });
         if (snap.existed) {
           if (!snap.sha256) {
             skip(snap.relativePath, 'missing_digest: manifest entry has no sha256');
@@ -336,7 +340,11 @@ export class TurnCheckpointStore {
     readonly worktreeRoot: string;
     readonly filePath: string;
   }): { readonly snapshot: PreEditFileSnapshot; readonly created: boolean } {
-    const safePath = resolveContainedPath(input.worktreeRoot, input.filePath, { forWrite: true });
+    // Exact: a name is kept verbatim (`notes.txt ` is never trimmed onto `notes.txt`).
+    const safePath = resolveContainedPath(input.worktreeRoot, input.filePath, {
+      forWrite: true,
+      exact: true,
+    });
     const rootReal = realpathSync(input.worktreeRoot);
     const relPath = relative(rootReal, safePath).replaceAll('\\', '/');
 

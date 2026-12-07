@@ -251,7 +251,7 @@ describe('round 4: provisional checkpoints until the mutation commits', () => {
   test('native permissions capture the named files for Git checkpoints too (an ignored file is restorable)', async () => {
     const repo = makeRepo({ 'a.txt': 'a\n', '.gitignore': 'secret.env\n' });
     writeFileSync(join(repo, 'secret.env'), 'S0');
-    const { chat, priv } = makeChat(repo);
+    const { chat, priv } = makeChat(repo, { checkpointManager: managerOver(freshStore()) });
     const hooks = priv.buildCheckpointHooks({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
     const call = editCall('c1', [join(repo, 'secret.env')]);
     await hooks.onBeforeApprovedPermission(call);
@@ -706,7 +706,10 @@ describe('round 4: DurableChatService rewind durability', () => {
     mkdirSync(nested);
     git(nested, 'init', '-q', '-b', 'main');
     writeFileSync(join(nested, 'x.txt'), 'x0');
-    const { chat, priv } = makeChat(repo, { worker: stubWorker({ bindingRoot: nested }) });
+    const { chat, priv } = makeChat(repo, {
+      worker: stubWorker({ bindingRoot: nested }),
+      checkpointManager: managerOver(freshStore()),
+    });
     const cp = await priv.checkpointManager.ensureCheckpoint({
       threadId: THREAD,
       turnId: T1,
@@ -949,7 +952,7 @@ describe('round 4: TurnQueue in-flight follow-ups', () => {
 
     const again = queue.shiftQueuedTurn('t');
     if (!again) throw new Error('expected an item');
-    queue.settleQueuedTurn('t', again.id);
+    queue.settleQueuedTurn('t', again);
     expect(queue.enqueue(item('extra')).accepted).toBe(true);
   });
 });

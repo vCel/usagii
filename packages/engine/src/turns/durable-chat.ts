@@ -1809,7 +1809,7 @@ export class DurableChatService implements ContextChatDelegate {
     if (kind === 'edit' || kind === 'delete' || kind === 'move') return true;
     if (kind === 'execute') {
       const title = typeof call.arguments.title === 'string' ? call.arguments.title : '';
-      const quoted = /`([^`]+)`/.exec(title)?.[1];
+      const quoted = title.match(/`([^`]+)`/)?.[1];
       return isMutatingCommand(quoted ?? title);
     }
     return isFileWriteTool(call.name);

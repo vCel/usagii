@@ -27,6 +27,7 @@ import type {
   CheckpointBlobInput,
   CheckpointBlobRecord,
   CheckpointRecord,
+  CheckpointRefIntent,
   RewindProgressRecord,
 } from '../db/checkpoint-store';
 import { buildDistroArgv } from '../wsl/cli';
@@ -770,42 +771,50 @@ export class CheckpointManager {
       this.log('ref intent listing failed');
       return;
     }
-    for (const intent of intents) {
-      try {
-        const owner = await this.store.getCheckpoint({
-          threadId: intent.threadId,
-          turnId: intent.turnId,
-        });
-        if (owner?.gitRef === intent.gitRef) {
-          await this.store.deleteRefIntent({ gitRef: intent.gitRef });
-          continue;
-        }
-        const ctx = await this.gitContext(intent.worktreeRoot);
-        if (!ctx) continue;
-        const lookup = await this.git(ctx.topRoute, ['rev-parse', '--verify', '-q', intent.gitRef]);
-        // `--verify -q` exits 1 with no output exactly when the ref is absent; any other outcome
-        // (an error exit, unexpected output) cannot confirm absence, so the intent is kept.
-        const current = lookup.exitCode === 0 ? firstOid(lookup.stdout) : null;
-        const confirmedAbsent =
-          lookup.exitCode === 1 && lookup.stdout.trim() === '' && lookup.stderr.trim() === '';
-        if (current === null && !confirmedAbsent) continue;
-        if (current !== null && current !== intent.treeOid) continue;
-        if (current !== null) {
-          const res = await this.git(ctx.topRoute, [
-            'update-ref',
-            '-d',
-            intent.gitRef,
-            intent.treeOid,
-          ]);
-          if (res.exitCode !== 0) {
-            this.log('update-ref -d failed while reconciling a checkpoint ref');
-            continue;
-          }
-        }
+    for (const intent of intents) await this.reconcileRefIntent(intent);
+  }
+
+  /**
+   * Resolves one ref intent (see {@link reconcileRefIntents}); `true` when the intent is gone
+   * (owned by a row, or the ref confirmed absent / deleted). Never throws.
+   */
+  private async reconcileRefIntent(intent: CheckpointRefIntent): Promise<boolean> {
+    try {
+      const owner = await this.store.getCheckpoint({
+        threadId: intent.threadId,
+        turnId: intent.turnId,
+      });
+      if (owner?.gitRef === intent.gitRef) {
         await this.store.deleteRefIntent({ gitRef: intent.gitRef });
-      } catch {
-        this.log('checkpoint ref reconcile failed');
+        return true;
       }
+      const ctx = await this.gitContext(intent.worktreeRoot);
+      if (!ctx) return false;
+      const lookup = await this.git(ctx.topRoute, ['rev-parse', '--verify', '-q', intent.gitRef]);
+      // `--verify -q` exits 1 with no output exactly when the ref is absent; any other outcome
+      // (an error exit, unexpected output) cannot confirm absence, so the intent is kept.
+      const current = lookup.exitCode === 0 ? firstOid(lookup.stdout) : null;
+      const confirmedAbsent =
+        lookup.exitCode === 1 && lookup.stdout.trim() === '' && lookup.stderr.trim() === '';
+      if (current === null && !confirmedAbsent) return false;
+      if (current !== null && current !== intent.treeOid) return false;
+      if (current !== null) {
+        const res = await this.git(ctx.topRoute, [
+          'update-ref',
+          '-d',
+          intent.gitRef,
+          intent.treeOid,
+        ]);
+        if (res.exitCode !== 0) {
+          this.log('update-ref -d failed while reconciling a checkpoint ref');
+          return false;
+        }
+      }
+      await this.store.deleteRefIntent({ gitRef: intent.gitRef });
+      return true;
+    } catch {
+      this.log('checkpoint ref reconcile failed');
+      return false;
     }
   }
 
@@ -1165,11 +1174,18 @@ export class CheckpointManager {
       if (inTree === null) return refused('git_failed');
       const notInTree = candidates.filter((b) => !inTree.has(b.relPath));
       const later = notInTree.filter((b) => !targetTouched.has(b.relPath));
-      // Fail closed before any write when ignore rules cannot be read at all (the decision itself
-      // is taken after the tree restore, below).
+      // Capture-time ignored listing (v33) decides whether a later blob's path existed (ignored)
+      // at the target, independent of later edits to `.git/info/exclude` or `core.excludesFile`.
+      // Only pre-v33 rows (no listing) fall back to live `check-ignore` — and fail closed before
+      // any write if `check-ignore` cannot run at all.
+      const ignoredListing =
+        target.untrackedComplete && later.length > 0
+          ? await this.store.getCheckpointIgnoredPaths({ checkpointId })
+          : null;
       if (
         target.untrackedComplete &&
         later.length > 0 &&
+        ignoredListing === null &&
         (await this.ignoredPaths(
           ctx,
           later.map((b) => b.relPath),
@@ -1221,24 +1237,33 @@ export class CheckpointManager {
       for (const blob of untracked) await apply(blob);
 
       let replay = notInTree;
-      if (target.untrackedComplete) {
-        // Complete capture: a non-ignored path absent from both the tree and the untracked set did
-        // not exist at the target, and the tree restore already handled it; replaying a later
-        // first-touch blob would resurrect it. Ignore status is judged after the tree and untracked
-        // restore, i.e. by the target checkpoint's own ignore files, never by rules the rewound
-        // turns changed. The target's own blobs are kept regardless (see `targetTouched`).
-        const ignored = await this.ignoredPaths(
-          ctx,
-          later.map((b) => b.relPath),
-        );
-        if (ignored === null) {
-          // Fail closed per path (the tree is already restored, so this is no whole refusal).
-          for (const b of later) {
-            if (!completed.has(b.relPath)) skippedReasons[b.relPath] = 'git_failed';
-          }
-          replay = replay.filter((b) => targetTouched.has(b.relPath));
+      if (target.untrackedComplete && later.length > 0) {
+        if (ignoredListing !== null) {
+          // Capture-time evidence: a later blob whose path was ignored-and-present at capture is
+          // replayed even if `.git/info/exclude` or `core.excludesFile` changed since. A path
+          // proved absent at capture was already turned into a removal (`!existed`) above and is
+          // kept so ignored files created after the target are deleted; any other `existed` later
+          // blob (e.g. case alias of a tracked file) is dropped.
+          const mayHaveExisted = ignoredAtCaptureMatcher(ignoredListing);
+          replay = replay.filter(
+            (b) => targetTouched.has(b.relPath) || mayHaveExisted(b.relPath) || !b.existed,
+          );
         } else {
-          replay = replay.filter((b) => targetTouched.has(b.relPath) || ignored.has(b.relPath));
+          // Pre-v33 fallback (no capture-time listing): judge by the target's restored ignore
+          // files after the tree and untracked restore.
+          const ignored = await this.ignoredPaths(
+            ctx,
+            later.map((b) => b.relPath),
+          );
+          if (ignored === null) {
+            // Fail closed per path (the tree is already restored, so this is no whole refusal).
+            for (const b of later) {
+              if (!completed.has(b.relPath)) skippedReasons[b.relPath] = 'git_failed';
+            }
+            replay = replay.filter((b) => targetTouched.has(b.relPath));
+          } else {
+            replay = replay.filter((b) => targetTouched.has(b.relPath) || ignored.has(b.relPath));
+          }
         }
       }
       for (const blob of replay) await apply(blob);
@@ -1529,9 +1554,21 @@ export class CheckpointManager {
         this.log('git stash create failed; falling back to file blobs');
       } else {
         const ref = checkpointRefName(input.threadId, input.turnId);
+        // An unresolved intent for this ref (an earlier interrupted capture, or a discard whose ref
+        // delete failed) is the only record of the snapshot the ref may still pin: it is resolved
+        // first and never replaced while unresolved — the capture then falls back to file blobs.
+        const earlier = isValidBranchName(ref)
+          ? await this.store.listRefIntents().catch(() => null)
+          : [];
+        const prior = earlier?.find((i) => i.gitRef === ref);
+        const refFree =
+          earlier !== null && (prior === undefined || (await this.reconcileRefIntent(prior)));
+        if (!refFree)
+          this.log('an unresolved checkpoint ref intent blocks this ref; using file blobs');
         // Write-ahead: the intent names the ref before it exists, so a stop or failed insert
         // after pinning never leaves an unowned snapshot of uncommitted contents behind.
         const intended =
+          refFree &&
           isValidBranchName(ref) &&
           (await this.store
             .recordRefIntent({
@@ -1645,9 +1682,14 @@ export class CheckpointManager {
         break;
       }
       try {
-        const abs = resolveExactContainedPath(ctx.fsTop, rel, { forWrite: false });
+        // Never follow a symlink at the final entry: a symlink to an in-worktree regular file
+        // must not be captured as a regular file (it marks the capture incomplete instead).
+        const abs = resolveExactContainedPath(ctx.fsTop, rel, {
+          forWrite: false,
+          noFollowFinal: true,
+        });
         const st = lstatSync(abs);
-        if (!st.isFile()) {
+        if (!st.isFile() || st.isSymbolicLink()) {
           complete = false;
           continue;
         }
@@ -1800,8 +1842,19 @@ export class CheckpointManager {
       );
       if (options.dryRun || !plan.ok) return plan;
       await options.beforeCheckout?.();
+      // Re-check planned restore paths right before checkout: an untracked file or directory
+      // created at a restore path while `beforeCheckout` was awaited must not be clobbered.
+      const lateConflict = await this.detectUntrackedCheckoutConflict(
+        ctx,
+        target,
+        plan.restored,
+        plan.restoredStatuses,
+        captureUntracked,
+        env,
+      ).catch(() => 'git_failed');
+      if (lateConflict) return { ok: false, reason: lateConflict };
       await this.mustGit(ctx.topRoute, ['read-tree', '--reset', '-u', tree], env);
-      return plan;
+      return { ok: true, restored: plan.restored, removed: plan.removed };
     } finally {
       rmSync(fsGitPath(ctx, tmpIndex), { force: true });
       rmSync(`${fsGitPath(ctx, tmpIndex)}.lock`, { force: true });
@@ -1815,7 +1868,12 @@ export class CheckpointManager {
     captureUntracked: ReadonlySet<string>,
     env: Readonly<Record<string, string>>,
   ): Promise<
-    | { readonly ok: true; readonly restored: string[]; readonly removed: string[] }
+    | {
+        readonly ok: true;
+        readonly restored: string[];
+        readonly removed: string[];
+        readonly restoredStatuses: ReadonlyMap<string, string>;
+      }
     | { readonly ok: false; readonly reason: string }
   > {
     const tree = target.treeOid as string;
@@ -1894,7 +1952,7 @@ export class CheckpointManager {
       env,
     );
     if (conflict) return { ok: false, reason: conflict };
-    return { ok: true, restored, removed: provenRemoved };
+    return { ok: true, restored, removed: provenRemoved, restoredStatuses };
   }
 
   /**
@@ -1992,12 +2050,15 @@ export class CheckpointManager {
 
       if (st.isDirectory()) {
         if (!target.untrackedComplete) return 'untracked_conflict';
-        const ignoredUnderDir = await this.git(
+        // Against the temporary index (no `--exclude-standard`), `--others` lists every file under
+        // `rel` not staged during planning — both ignored files and untracked files created while
+        // `beforeCheckout` was awaited. Any of them would be deleted by `read-tree --reset -u`.
+        const unindexedUnderDir = await this.git(
           ctx.topRoute,
-          ['ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', rel],
-          { env: READ_ENV },
+          ['ls-files', '--others', '-z', '--', rel],
+          { env: tmpIndexEnv },
         );
-        if (ignoredUnderDir.exitCode !== 0 || ignoredUnderDir.stdout.length > 0) {
+        if (unindexedUnderDir.exitCode !== 0 || unindexedUnderDir.stdout.length > 0) {
           return 'untracked_conflict';
         }
       } else {
@@ -2095,8 +2156,9 @@ export class CheckpointManager {
   }
 
   /**
-   * Subset of `paths` absent from `tree`, case-insensitively (exact pathspec lookup first, then a
-   * full listing only for the remainder); `null` when git fails.
+   * Subset of `paths` absent from `tree` (exact match on case-sensitive checkouts; case-folded on
+   * case-insensitive checkouts so a tracked file whose case differs on disk is never taken as
+   * absent); `null` when git fails.
    */
   private async pathsAbsentFromTree(
     ctx: GitContext,
@@ -2107,6 +2169,7 @@ export class CheckpointManager {
     if (exact === null) return null;
     const rest = paths.filter((p) => !exact.has(p));
     if (rest.length === 0) return new Set();
+    if (!(await this.isCaseInsensitiveWorktree(ctx))) return new Set(rest);
     const all = await this.git(
       ctx.topRoute,
       ['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree],
@@ -2122,6 +2185,27 @@ export class CheckpointManager {
         .map((p) => p.toLowerCase()),
     );
     return new Set(rest.filter((p) => !lower.has(p.toLowerCase())));
+  }
+
+  /**
+   * True when the checkout's filesystem may alias paths differing only by case (`core.ignorecase`
+   * when set, else Windows roots default to case-insensitive and POSIX/WSL to case-sensitive; Git
+   * errors default conservatively to case-insensitive).
+   */
+  private async isCaseInsensitiveWorktree(ctx: GitContext): Promise<boolean> {
+    const res = await this.git(ctx.topRoute, ['config', '--bool', '--get', 'core.ignorecase'], {
+      env: READ_ENV,
+    }).catch(() => null);
+    if (!res) return true;
+    if (res.exitCode === 0) return res.stdout.trim() === 'true';
+    if (res.exitCode === 1) {
+      try {
+        return classifyPath(ctx.fsTop).kind === 'windows';
+      } catch {
+        return true;
+      }
+    }
+    return true;
   }
 
   private async pathsInTree(
@@ -2265,7 +2349,7 @@ function sameWorktreeRoot(a: string, b: string): boolean {
 function resolveExactContainedPath(
   worktreeRoot: string,
   relPath: string,
-  options: { readonly forWrite: boolean },
+  options: { readonly forWrite: boolean; readonly noFollowFinal?: boolean },
 ): string {
   if (!relPath || relPath.includes('\0')) {
     throw new Error('invalid_path');
@@ -2320,6 +2404,12 @@ function resolveExactContainedPath(
     } else {
       targetReal = resolve(realpathSync.native(cursor), ...missing);
     }
+  } else if (options.noFollowFinal) {
+    // Resolve the parent chain (catches symlinked ancestor directories escaping the root) without
+    // following a symlink at the final entry, so the caller can inspect the entry itself via lstat.
+    const parentReal = realpathSync.native(dirname(lexicalTarget));
+    if (!isInside(parentReal)) throw new Error('invalid_path');
+    targetReal = resolve(parentReal, basename(lexicalTarget));
   } else {
     targetReal = realpathSync.native(lexicalTarget);
   }

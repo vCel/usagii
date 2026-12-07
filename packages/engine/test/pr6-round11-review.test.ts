@@ -32,7 +32,6 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const THREAD = '11111111-1111-4111-8111-111111111111';
 const T1 = '22222222-2222-4222-8222-222222222221';
 const RECEIPT = { firstSeq: '1', lastSeq: '2', revision: 1 };
@@ -209,18 +208,21 @@ describe('round 11: queued follow-up recovery through the service', () => {
       createdAt: 1,
       metadata: { payload },
     });
-    // Admission blocks forever (the "stop"): the durable row must still be there.
+    // Admission blocks forever (the "stop"): capture and await the real command promise without
+    // releasing the wrapper's reply, so the durable row must still be there.
     first.priv.turnQueue.setOnChange(undefined);
     const firstChat = first.chat as unknown as {
       handleCommand: (m: { id: string; payload: unknown }) => Promise<unknown>;
     };
     const original = firstChat.handleCommand.bind(first.chat);
+    let firstCommandDone: Promise<unknown> | null = null;
     firstChat.handleCommand = (m) => {
-      void original(m);
+      firstCommandDone = original(m);
       return new Promise(() => undefined);
     };
     first.priv.dispatchNextQueuedTurn(THREAD);
-    await sleep(20);
+    if (!firstCommandDone) throw new Error('expected handleCommand to be invoked');
+    await firstCommandDone;
     expect(first.launched).toEqual([T1]);
     const q1Ops = threadOps
       .filter(([, i]) => (i as { itemId?: string } | null)?.itemId === 'q1')
@@ -230,23 +232,34 @@ describe('round 11: queued follow-up recovery through the service', () => {
     // Process 2: recovery loads the saved row through the worker and re-dispatches it. The store
     // reports the command as already started and its turn ended (recovery closed it).
     const recoveredOps: Array<[string, unknown]> = [];
-    const second = makeChat(
-      root,
-      worker({
-        threadOps: recoveredOps,
-        queued: [row],
-        turn: async (m, input) => {
-          if (m !== 'startTurn') return null;
-          commandIds.push((input as { commandId: string }).commandId);
-          return { turnId: T1, receipt: RECEIPT, replayed: true, open: false };
-        },
-      }),
-    );
+    let markRowDeleted: (() => void) | undefined;
+    const rowDeleted = new Promise<void>((res) => {
+      markRowDeleted = res;
+    });
+    const baseSecondWorker = worker({
+      threadOps: recoveredOps,
+      queued: [row],
+      turn: async (m, input) => {
+        if (m !== 'startTurn') return null;
+        commandIds.push((input as { commandId: string }).commandId);
+        return { turnId: T1, receipt: RECEIPT, replayed: true, open: false };
+      },
+    });
+    const baseThreadOp = baseSecondWorker.threadOp.bind(baseSecondWorker);
+    (
+      baseSecondWorker as unknown as { threadOp: (m: string, i: unknown) => Promise<unknown> }
+    ).threadOp = async (m, i) => {
+      const res = await baseThreadOp(m, i);
+      if (m === 'deleteQueuedFollowup' && (i as { itemId?: string } | null)?.itemId === 'q1') {
+        markRowDeleted?.();
+      }
+      return res;
+    };
+    const second = makeChat(root, baseSecondWorker);
     await second.priv.restoreQueuedFollowups();
     expect(second.priv.turnQueue.list(THREAD).queue.map((q) => q.id)).toEqual(['q1']);
     second.priv.dispatchNextQueuedTurn(THREAD);
-    for (let i = 0; i < 50 && commandIds.length < 2; i += 1) await sleep(5);
-    await sleep(10);
+    await rowDeleted;
     expect(commandIds).toHaveLength(2);
     expect(commandIds[1]).toBe(commandIds[0]);
     expect(second.launched).toEqual([]);

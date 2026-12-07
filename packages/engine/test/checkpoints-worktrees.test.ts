@@ -252,6 +252,7 @@ describe('CheckpointManager (real git)', () => {
     writeFileSync(join(repo, 'src', 'new.ts'), 'export {};\n');
     writeFileSync(join(repo, 'tracked-new.txt'), 'staged by agent\n');
     git(repo, 'add', 'tracked-new.txt');
+    const indexBeforeRewind = git(repo, 'ls-files', '--stage');
 
     // Turn 2 (a terminal mutation) deletes the original tracked file.
     await manager.ensureCheckpoint({ threadId: THREAD, turnId: TURN_2, worktreeRoot: repo });
@@ -270,12 +271,13 @@ describe('CheckpointManager (real git)', () => {
       expect.arrayContaining(['a.txt', 'notes.md', 'ignored.log']),
     );
 
-    // No history, stash or branch pollution; the only index change is the user's own `git add`.
+    // No history, stash or branch pollution; the real index is untouched (the staged entry stays).
     const after = userGitState(repo);
     expect(after.log).toBe(before.log);
     expect(after.stash).toBe('');
     expect(after.head).toBe(before.head);
     expect(after.branches).toBe(before.branches);
+    expect(git(repo, 'ls-files', '--stage')).toBe(indexBeforeRewind);
     expect(readdirSync(join(repo, '.git')).filter((f) => f.startsWith('usagii-rewind-'))).toEqual(
       [],
     );
@@ -573,10 +575,21 @@ describe('line ending preservation on brokered writes', () => {
   });
 
   test('a mutating terminal command reaches onBeforeTerminal after approval and before it spawns', async () => {
-    const root = tempDir('usagii-term-');
+    // Use a Windows-form root with a stubbed fs port so `buildWorktreeSpawnSpec` succeeds on both
+    // Windows and POSIX hosts and the test proves the full `approved → hook → spawn` sequence.
+    const root = 'C:\\usagii-term-test';
+    const stubFs = {
+      existsSync: () => true,
+      realpathSync: (p: string) => p,
+      readFileSync: () => '',
+      writeFileSync: () => undefined,
+      mkdirSync: () => undefined,
+      statSync: () => ({ size: 0, isFile: () => false, isDirectory: () => true }) as never,
+    };
     const order: string[] = [];
     const broker = new WorktreeBroker({
       worktreeRoot: root,
+      fs: stubFs,
       authorizeMutation: async () => {
         order.push('approved');
         return true;
@@ -589,22 +602,38 @@ describe('line ending preservation on brokered writes', () => {
         throw new Error('spawn stubbed');
       }) as never,
     });
-    // On a Linux host the spawn spec refuses a POSIX root (Windows/WSL only) after the hook ran.
-    await broker.terminalCreate({ command: 'git', args: ['--version'] }).catch(() => undefined);
-    expect(order.slice(0, 2)).toEqual(['approved', 'hook:git --version']);
+    await expect(broker.terminalCreate({ command: 'git', args: ['--version'] })).rejects.toThrow(
+      /spawn stubbed/,
+    );
+    expect(order).toEqual(['approved', 'hook:git --version', 'spawn']);
   });
 
   test('terminalCreate does not spawn if disposeAll or abort signal fires during onBeforeTerminal', async () => {
-    const root = tempDir('usagii-term-stop-');
+    const root = 'C:\\usagii-term-stop-test';
+    const stubFs = {
+      existsSync: () => true,
+      realpathSync: (p: string) => p,
+      readFileSync: () => '',
+      writeFileSync: () => undefined,
+      mkdirSync: () => undefined,
+      statSync: () => ({ size: 0, isFile: () => false, isDirectory: () => true }) as never,
+    };
     let spawned = false;
     let releaseHook: (() => void) | undefined;
+    let hookEntered: (() => void) | undefined;
+    const atHook = new Promise<void>((res) => {
+      hookEntered = res;
+    });
     const broker = new WorktreeBroker({
       worktreeRoot: root,
+      fs: stubFs,
       authorizeMutation: async () => true,
-      onBeforeTerminal: () =>
-        new Promise<void>((res) => {
+      onBeforeTerminal: () => {
+        hookEntered?.();
+        return new Promise<void>((res) => {
           releaseHook = res;
-        }),
+        });
+      },
       spawnImpl: (() => {
         spawned = true;
         throw new Error('should not spawn');
@@ -616,8 +645,7 @@ describe('line ending preservation on brokered writes', () => {
       { command: 'git', args: ['status'] },
       { signal: ac.signal },
     );
-    // Wait until onBeforeTerminal is awaiting, then dispose + abort.
-    await new Promise((r) => setTimeout(r, 10));
+    await atHook;
     await broker.disposeAll();
     ac.abort();
     releaseHook?.();
@@ -1386,9 +1414,15 @@ describe('PR #6 round 2/3 — checkpoint-manager', () => {
     expect(readFileSync(join(repo, 'ignored.log'), 'utf8')).toBe('ig-turn0\n');
   });
 
-  test('#4 check-ignore failure refuses the rewind before any write', async () => {
+  test('#4 check-ignore failure refuses the rewind before any write (pre-v33 checkpoint without ignored listing)', async () => {
     const repo = makeRepo();
-    const store = freshStore();
+    const baseStore = freshStore();
+    // Simulate a pre-v33 row (no capture-time ignored listing) so rewind must fall back to live
+    // `git check-ignore` and fail closed when it cannot run.
+    const store: CheckpointStore = {
+      ...baseStore,
+      getCheckpointIgnoredPaths: () => null,
+    };
     let failCheckIgnore = false;
     const manager = turn2IncompleteManager(store, () => failCheckIgnore);
     await manager.ensureCheckpoint({ threadId: THREAD, turnId: TURN_1, worktreeRoot: repo });

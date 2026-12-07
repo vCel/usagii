@@ -218,11 +218,12 @@ export class TurnQueue {
   }
 
   /**
-   * Releases the in-flight slot of a shifted follow-up that was admitted or abandoned. Pass the
-   * object `shiftQueuedTurn` returned: the slot is released only while that dispatch still holds
-   * it (an id alone releases the oldest reservation with that id). Returns whether a slot was held.
+   * Releases the in-flight slot of a shifted follow-up that was admitted or abandoned. `item` must
+   * be the exact delivery object `shiftQueuedTurn` returned: the slot is released only while that
+   * dispatch still holds it, so a stale callback can never settle a newer delivery sharing the id.
+   * Returns whether a slot was held.
    */
-  settleQueuedTurn(threadId: string, item: string | QueuedTurnInput): boolean {
+  settleQueuedTurn(threadId: string, item: QueuedTurnInput): boolean {
     const held = this.releaseSlot(threadId, item);
     if (!held) return false;
     this.persist((p) => p.delete(held.id));
@@ -230,27 +231,12 @@ export class TurnQueue {
   }
 
   /** Drops the in-flight reservation of `item` (no persistence); returns the released item. */
-  private releaseSlot(
-    threadId: string,
-    item: string | QueuedTurnInput,
-  ): QueuedTurnInput | undefined {
+  private releaseSlot(threadId: string, item: QueuedTurnInput): QueuedTurnInput | undefined {
     const flying = this.inFlight.get(threadId);
-    if (!flying) return undefined;
-    let held: QueuedTurnInput | undefined;
-    if (typeof item === 'string') {
-      for (const f of flying) {
-        if (f.id === item) {
-          held = f;
-          break;
-        }
-      }
-    } else if (flying.has(item)) {
-      held = item;
-    }
-    if (!held) return undefined;
-    flying.delete(held);
+    if (!flying || !flying.has(item)) return undefined;
+    flying.delete(item);
     if (flying.size === 0) this.inFlight.delete(threadId);
-    return held;
+    return item;
   }
 
   private inFlightCount(threadId: string): number {

@@ -330,6 +330,24 @@ export function createTurnStore(
     title?: string,
     failAfterWrite = false,
   ): Promise<Receipt> {
+    return (
+      await appendDetailed(principal, commandId, threadId, preset, entries, title, failAfterWrite)
+    ).receipt;
+  }
+
+  /**
+   * {@link append}, plus `reused: true` when `commandId` already holds a receipt (nothing was
+   * appended) — also when a concurrent identical call committed first while this one was hashing.
+   */
+  async function appendDetailed(
+    principal: string,
+    commandId: string,
+    threadId: string,
+    preset: { id: 'builder' | 'reviewer'; version: 1 },
+    entries: readonly Entry[],
+    title?: string,
+    failAfterWrite = false,
+  ): Promise<{ receipt: Receipt; reused: boolean }> {
     if (commandId.startsWith(INTERNAL_PREFIX) || commandId.length === 0 || commandId.length > 64) {
       throw invalid();
     }
@@ -337,7 +355,7 @@ export function createTurnStore(
     const existingDigest = storedDigest(principal, commandId);
     if (existingDigest !== undefined) {
       if (existingDigest !== digestValue) throw conflict();
-      return storedReceipt(principal, commandId) as Receipt;
+      return { receipt: storedReceipt(principal, commandId) as Receipt, reused: true };
     }
     const createdAt = now();
     if (!Number.isSafeInteger(createdAt)) throw failed();
@@ -462,7 +480,23 @@ export function createTurnStore(
         return { firstSeq, lastSeq, revision };
       })
       .immediate();
-    return result;
+    return { receipt: result, reused: false };
+  }
+
+  /**
+   * Whether `turnId` has started and not ended, from that turn's own lifecycle events (never a
+   * page of the thread, so a long thread cannot hide either event).
+   */
+  function isTurnOpen(threadId: string, turnId: string): boolean {
+    const rows = db
+      .query<{ kind: string }, [string, string]>(
+        `SELECT DISTINCT kind FROM event_log WHERE thread_id = ?1 AND turn_id = ?2
+         AND kind IN ('turn.started', 'turn.ended')`,
+      )
+      .all(threadId, turnId);
+    return (
+      rows.some((r) => r.kind === 'turn.started') && !rows.some((r) => r.kind === 'turn.ended')
+    );
   }
 
   return {
@@ -531,7 +565,7 @@ export function createTurnStore(
             turnId: replayedTurnId,
             receipt: r,
             replayed: true,
-            open: openTurns(threadId).includes(replayedTurnId),
+            open: isTurnOpen(threadId, replayedTurnId),
           };
         }
       }
@@ -583,13 +617,17 @@ export function createTurnStore(
           },
         },
       });
-      const receipt = await append(
+      const { receipt, reused } = await appendDetailed(
         principalId,
         commandId,
         threadId,
         { id: presetId, version: 1 },
         entries,
       );
+      // A concurrent identical call committed first while this one was hashing: a replay too.
+      if (reused) {
+        return { turnId, receipt, replayed: true, open: isTurnOpen(threadId, turnId) };
+      }
       return { turnId, receipt };
     },
 
