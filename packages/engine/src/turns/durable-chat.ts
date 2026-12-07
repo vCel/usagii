@@ -3798,6 +3798,18 @@ export class DurableChatService implements ContextChatDelegate {
           if (ctx.signal.aborted || !parent.isActive()) {
             throw new Error('Parent turn ended before child worker launched.');
           }
+          // Last check before the child starts: executeRun awaited file claims and worktree setup
+          // after the launch recheck above, so a switch-off during setup fails the run here and the
+          // orchestrator's normal teardown releases its claims and worktree.
+          const entryGate = await this.resolveSubagentGate('request');
+          const entryProfile = entryGate.enabled
+            ? await this.resolveSubagentProfile(input.profileId)
+            : undefined;
+          if (!entryProfile || !isSubagentProfileEnabled(entryProfile)) {
+            throw new Error(
+              'Subagent or its profile was disabled before the child worker launched.',
+            );
+          }
           const childRoot = ctx.worktreePath ?? bridge.worktreeRoot;
           const readOnlyChild = ctx.route.sandboxPolicy === 'read-only';
           // Read-only roles deny every mutation; write roles route approvals through the PARENT
