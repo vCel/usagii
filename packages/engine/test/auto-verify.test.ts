@@ -276,4 +276,20 @@ describe('createProcessRunnerExec', () => {
     expect(result.exitCode).toBeNull();
     expect(result.timedOut).toBe(false);
   });
+  test('secret-named env vars are withheld and their values redacted from output', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    const exec = createProcessRunnerExec(fake.runner, {
+      PATH: '/usr/bin',
+      OPENAI_API_KEY: 'sk-live-0123456789abcdef',
+      GITHUB_TOKEN: 'ghp_supersecretvalue',
+    });
+    const pending = exec({ command: 'bun test', worktreeRoot: '/repo', timeoutMs: 60_000 });
+    fake.proc.stdout.emit('data', Buffer.from('leaked ghp_supersecretvalue and Bearer abc.def\n'));
+    fake.proc.emit('close', 1);
+    const result = await pending;
+    expect(fake.spawns[0]?.env).toEqual({ PATH: '/usr/bin' });
+    expect(result.output).not.toContain('ghp_supersecretvalue');
+    expect(result.output).not.toContain('abc.def');
+    expect(result.output).toContain('[REDACTED]');
+  });
 });

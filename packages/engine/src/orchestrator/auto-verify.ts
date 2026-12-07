@@ -3,6 +3,8 @@ import {
   type AutoVerifyResultPayload,
   isAutoVerifyActive,
 } from '@usagii/shared';
+import { isSecretEnvName } from '../acp/transport/process-tree';
+import { redactSensitiveText } from '../preview/trace-redaction';
 import { ProcessRunner } from '../process/process-runner';
 import { collapsePassingCheckOutput, stripAnsiSafe } from '../tools/output-collapser';
 
@@ -18,8 +20,11 @@ import { collapsePassingCheckOutput, stripAnsiSafe } from '../tools/output-colla
  *   `config.timeoutMs` and the turn's abort signal; the child tree is killed on timeout/abort and
  *   the run settles once termination completes, even if the child never closes. The Job Object is
  *   released on every exit path. Output is capped at `MAX_CAPTURE_BYTES` (head kept).
+ * - The child never receives secret-named environment variables (`isSecretEnvName`), and captured
+ *   output is scrubbed (`redactSensitiveText`, plus the withheld secret values) before it is stored
+ *   or fed back to the harness.
  * - Exit `0` collapses to a 1-line receipt (`collapsePassingCheckOutput`). Non-zero / timeout keeps
- *   ANSI-stripped diagnostics truncated to `MAX_DIAGNOSTIC_CHARS` (head + tail around a marker).
+ *   ANSI-stripped, redacted diagnostics truncated to `MAX_DIAGNOSTIC_CHARS` (head + tail around a marker).
  * - `attempt` is 1-based: attempt 1 verifies the user's turn; attempt `n + 1` verifies self-heal
  *   turn `n`. `willRetry` is true while `attempt <= config.maxRetries`; the caller then feeds
  *   `healPrompt` back into the active harness. Once retries are exhausted the caller settles the
@@ -111,8 +116,17 @@ export function createProcessRunnerExec(
 ): AutoVerifyExec {
   return ({ command, worktreeRoot, distro, timeoutMs, signal }) =>
     new Promise<AutoVerifyExecResult>((resolve) => {
+      // The command may run code the turn just edited: never hand it the engine's secrets.
       const env: Record<string, string> = {};
-      for (const [k, v] of Object.entries(baseEnv)) if (typeof v === 'string') env[k] = v;
+      const secretValues: string[] = [];
+      for (const [k, v] of Object.entries(baseEnv)) {
+        if (typeof v !== 'string') continue;
+        if (isSecretEnvName(k)) {
+          if (v.length >= 8) secretValues.push(v);
+        } else {
+          env[k] = v;
+        }
+      }
       // Drive-letter roots run natively (`buildWorktreeSpawnSpec` ignores `distro` for them).
       const isWindowsRoot = /^[A-Za-z]:[\\/]/.test(worktreeRoot);
       const handle = runner.spawnManaged({
@@ -154,7 +168,7 @@ export function createProcessRunnerExec(
         }
         resolve({
           exitCode,
-          output: Buffer.concat(chunks).toString('utf8') + extra,
+          output: redactSensitiveText(Buffer.concat(chunks).toString('utf8') + extra, secretValues),
           timedOut,
         });
       };
@@ -241,7 +255,11 @@ export class AutoVerifyRunner {
       };
     }
 
-    const diagnostics = truncateMiddle(stripAnsiSafe(result.output).trim(), MAX_DIAGNOSTIC_CHARS);
+    // Diagnostics are stored in the chat and fed back to the model: scrub credentials first.
+    const diagnostics = truncateMiddle(
+      redactSensitiveText(stripAnsiSafe(result.output)).trim(),
+      MAX_DIAGNOSTIC_CHARS,
+    );
     const willRetry = input.attempt <= config.maxRetries;
     const why = result.timedOut
       ? `timed out after ${formatDuration(config.timeoutMs)}`

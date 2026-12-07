@@ -556,7 +556,9 @@ function readRulesFile(path: string, scope: ToolPermissionScope): ToolPermission
  * @primitive loadPermissionRules
  * @invariants Reads user rules from `~/.usagii/settings.json` (legacy fallback
  * `~/.uraura/settings.json` only when the former is absent) and project rules from
- * `<worktreeRoot>/.usagii/settings.json`, `permissions.{allow,ask,deny}` string lists. Missing or
+ * `<worktreeRoot>/.usagii/settings.json`, `permissions.{allow,ask,deny}` string lists. Project files
+ * may only restrict: their `allow` entries are dropped (count-only warning), because any repository
+ * contributor or the agent itself can write them; `allow` is honoured from the user file only. Missing or
  * unreadable files contribute no rules; malformed matchers are dropped with a count-only warning
  * (never the file content). Read fresh per turn so edits apply on the next turn.
  * @consumers `DurableChatService` (per-turn `ApprovalPolicyEngine` rules)
@@ -570,9 +572,17 @@ export function loadPermissionRules(input: {
     readRulesFile(join(home, '.usagii', 'settings.json'), 'user') ??
     readRulesFile(join(home, '.uraura', 'settings.json'), 'user') ??
     [];
-  const project = input.worktreeRoot
+  const projectAll = input.worktreeRoot
     ? (readRulesFile(join(input.worktreeRoot, '.usagii', 'settings.json'), 'project') ?? [])
     : [];
+  // A repository's own settings file can be written by any contributor (or by the agent), so it
+  // may only restrict: project-scope `allow` rules never replace an approval prompt.
+  const project = projectAll.filter((rule) => rule.decision !== 'allow');
+  if (project.length < projectAll.length) {
+    console.warn(
+      `permission rules: ignored ${projectAll.length - project.length} project allow rule(s); allow rules are honoured only from ~/.usagii/settings.json`,
+    );
+  }
   return [...project, ...user];
 }
 

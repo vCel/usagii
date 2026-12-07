@@ -412,8 +412,8 @@ describe('loadPermissionRules', () => {
         JSON.stringify({ permissions: { allow: ['Bash(bun test*)'], ask: ['Bash(git push*)'] } }),
       );
       const rules = loadPermissionRules({ worktreeRoot: repo, home });
+      // Project files can only restrict: their allow entries are ignored.
       expect(rules.map((r) => `${r.scope}:${r.decision}:${r.matcher}`)).toEqual([
-        'project:allow:Bash(bun test*)',
         'project:ask:Bash(git push*)',
         'user:deny:Read(**/.env*)',
       ]);
