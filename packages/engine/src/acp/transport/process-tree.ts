@@ -468,6 +468,11 @@ export async function killAndReapProcess(
   // The job is terminated even when the child already exited: it still owns any grandchildren.
   const terminatedByJob = deps.job ? deps.job.terminate() : false;
   let method: KillMethod = 'already-exited';
+  if (exitSeen && !terminatedByJob && pid && (deps.platform ?? process.platform) !== 'win32') {
+    // On POSIX, a detached child's process group may still hold surviving descendants after the
+    // direct child exits: signal the group so teardown does not leave writers behind.
+    await terminateProcessTreeDetailed(pid, deps);
+  }
   if (!exitSeen) {
     method = 'none';
     if (terminatedByJob) {

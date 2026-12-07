@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import {
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -28,6 +30,7 @@ import type {
   CheckpointBlobRecord,
   CheckpointRecord,
   CheckpointRefIntent,
+  OpenRewindAttempt,
   RewindProgressRecord,
 } from '../db/checkpoint-store';
 import { buildDistroArgv } from '../wsl/cli';
@@ -167,6 +170,12 @@ function refSegment(raw: string): string {
 }
 
 /** `refs/usagii-checkpoints/<threadId>/<turnId>`; never a branch, tag or stash entry. */
+/**
+ * Stable ref pinning a turn's shadow commit: `refs/usagii-checkpoints/<threadId>/<turnId>`.
+ * Lives in Git's ref namespace so GC keeps the snapshot reachable; repositories pushed with
+ * `--mirror` or an all-refs refspec should exclude `^refs/usagii-checkpoints/*` if uncommitted
+ * snapshots should stay local.
+ */
 export function checkpointRefName(threadId: string, turnId: string): string {
   return `${CHECKPOINT_REF_PREFIX}/${refSegment(threadId)}/${refSegment(turnId)}`;
 }
@@ -653,6 +662,11 @@ export class CheckpointManager {
   /** The unfinished rewind attempt of `checkpointId` (its target, steps, legacy paths), if any. */
   getRewindProgress(checkpointId: string): Promise<RewindProgressRecord | null> {
     return this.store.getRewindProgress({ checkpointId });
+  }
+
+  /** All unfinished rewind attempts persisted in the store (survives restarts). */
+  listOpenRewindAttempts(): Promise<OpenRewindAttempt[]> {
+    return this.store.listOpenRewindAttempts();
   }
 
   /**
@@ -1539,22 +1553,7 @@ export class CheckpointManager {
     let ignoredPaths: string[] | null = null;
 
     if (ctx && head) {
-      const stash = await this.git(ctx.topRoute, ['stash', 'create']);
-      let shadow: string | null = null;
-      if (stash.exitCode === 0) {
-        shadow = firstOid(stash.stdout) ?? head;
-      } else if (stash.stderr.trim() === '') {
-        // `git stash create` exits 1 with empty stderr when a tracked file is stat-dirty only
-        // (e.g. atomic replace with identical bytes). Confirm the tracked tree is truly clean.
-        const clean = await this.git(
-          ctx.topRoute,
-          ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'],
-          { env: READ_ENV },
-        );
-        if (clean.exitCode === 0 && clean.stdout.length === 0) {
-          shadow = head;
-        }
-      }
+      const shadow = await this.captureShadowOid(ctx, head);
       if (!shadow) {
         // Non-zero exit with tracked/unmerged changes (e.g. merge conflicts): never pin HEAD.
         this.log('git stash create failed; falling back to file blobs');
@@ -1662,6 +1661,39 @@ export class CheckpointManager {
       await this.git(ctx.topRoute, ['update-ref', record.gitRef, record.treeOid]);
     }
     return { record, created };
+  }
+
+  /**
+   * Captures the tracked working-tree + staged snapshot OID using `git stash create` against a
+   * temporary copy of `.git/index`, so the user's real index is never refreshed or rewritten even
+   * when tracked files are stat-dirty. Returns `null` on failure (e.g. unmerged conflicts).
+   */
+  private async captureShadowOid(ctx: GitContext, head: string): Promise<string | null> {
+    const tmpIndex = joinGitPath(ctx, `usagii-capture-${randomUUID()}.index`);
+    const tmpIndexFs = fsGitPath(ctx, tmpIndex);
+    const realIndexFs = fsGitPath(ctx, joinGitPath(ctx, 'index'));
+    try {
+      if (existsSync(realIndexFs)) copyFileSync(realIndexFs, tmpIndexFs);
+      const env = { GIT_INDEX_FILE: tmpIndex };
+      const stash = await this.git(ctx.topRoute, ['stash', 'create'], { env });
+      if (stash.exitCode === 0) return firstOid(stash.stdout) ?? head;
+      if (stash.stderr.trim() === '') {
+        // `git stash create` exits 1 with empty stderr when a tracked file is stat-dirty only
+        // (e.g. atomic replace with identical bytes). Confirm the tracked tree is truly clean.
+        const clean = await this.git(
+          ctx.topRoute,
+          ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'],
+          { env: { ...READ_ENV, ...env } },
+        );
+        if (clean.exitCode === 0 && clean.stdout.length === 0) return head;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      rmSync(tmpIndexFs, { force: true });
+      rmSync(`${tmpIndexFs}.lock`, { force: true });
+    }
   }
 
   private async captureUntracked(
@@ -1859,7 +1891,42 @@ export class CheckpointManager {
         env,
       ).catch(() => 'git_failed');
       if (lateConflict) return { ok: false, reason: lateConflict };
-      await this.mustGit(ctx.topRoute, ['read-tree', '--reset', '-u', tree], env);
+      // Apply ONLY the planned paths instead of `read-tree --reset -u`: an unrelated tracked file
+      // saved by an external editor while `beforeCheckout` was awaited is never overwritten.
+      await this.mustGit(ctx.topRoute, ['read-tree', tree], env);
+      for (const rel of plan.removed) {
+        const abs = resolveExactContainedPath(ctx.fsTop, rel, {
+          forWrite: false,
+          noFollowFinal: true,
+        });
+        const st = lstatSync(abs, { throwIfNoEntry: false });
+        if (!st || st.isDirectory()) continue;
+        rmSync(abs, { force: true });
+        pruneEmptyParents(dirname(abs), ctx.fsTop);
+      }
+      if (plan.restored.length > 0) {
+        // Clear any directory sitting at a planned file path (verified to have no unindexed files
+        // by `detectUntrackedCheckoutConflict` above) before `checkout-index --force` writes it.
+        for (const rel of plan.restored) {
+          let abs: string;
+          try {
+            abs = resolveExactContainedPath(ctx.fsTop, rel, {
+              forWrite: false,
+              noFollowFinal: true,
+            });
+          } catch {
+            continue;
+          }
+          const st = lstatSync(abs, { throwIfNoEntry: false });
+          if (st?.isDirectory()) rmSync(abs, { recursive: true, force: true });
+        }
+        await this.mustGit(
+          ctx.topRoute,
+          ['checkout-index', '--force', '-z', '--stdin'],
+          env,
+          `${plan.restored.join('\0')}\0`,
+        );
+      }
       return { ok: true, restored: plan.restored, removed: plan.removed };
     } finally {
       rmSync(fsGitPath(ctx, tmpIndex), { force: true });
@@ -2442,6 +2509,22 @@ function resolveExactContainedPath(
   }
   if (!isInside(targetReal)) throw new Error('invalid_path');
   return targetReal;
+}
+
+/** Removes empty directories from `startDir` upward, stopping strictly inside `rootDir`. */
+function pruneEmptyParents(startDir: string, rootDir: string): void {
+  const rootKey = canonicalWorktreeKey(rootDir);
+  let cursor = startDir;
+  while (cursor && canonicalWorktreeKey(cursor) !== rootKey) {
+    try {
+      rmdirSync(cursor);
+    } catch {
+      break;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
 }
 
 /** A tree restore that failed before its checkout, so it wrote nothing. */

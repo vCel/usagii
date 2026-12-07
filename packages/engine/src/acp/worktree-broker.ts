@@ -604,6 +604,9 @@ export class WorktreeBroker {
           env: childEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
+          // On native POSIX, spawn in a dedicated process group so `killAndReapProcess` can
+          // terminate surviving descendants too (Windows uses Job Objects).
+          ...(process.platform !== 'win32' ? { detached: true } : {}),
         });
       } finally {
         try {

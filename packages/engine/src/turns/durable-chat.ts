@@ -1863,6 +1863,31 @@ export class DurableChatService implements ContextChatDelegate {
   }
 
   /**
+   * True when an unfinished durable rewind attempt (`checkpoint_rewind_attempts`, which survives
+   * partial returns and restarts) holds `threadId` or a root overlapping `rootKey`. Fails closed
+   * if the store read throws.
+   */
+  private async isDurableRewindBlocking(
+    threadId: string | undefined,
+    rootKey: string | undefined,
+  ): Promise<boolean> {
+    if (typeof this.checkpointManager.listOpenRewindAttempts !== 'function') return false;
+    let open: Awaited<ReturnType<CheckpointManager['listOpenRewindAttempts']>>;
+    try {
+      open = await this.checkpointManager.listOpenRewindAttempts();
+    } catch {
+      return true;
+    }
+    for (const attempt of open) {
+      if (threadId && attempt.threadId === threadId) return true;
+      if (rootKey && worktreeKeysOverlap(canonicalWorktreeKey(attempt.worktreeRoot), rootKey)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * True when an in-progress rewind, an active turn, or a launch / settle / subagent hold claims a
    * root overlapping any of `rootKeys` (same root, or one an ancestor of the other).
    */
@@ -2299,6 +2324,40 @@ export class DurableChatService implements ContextChatDelegate {
         shadowStart?.worktreeRoot,
         legacyRoot,
       ]);
+      // Re-read the thread's bound folder under the reservation: a rebind that completed while the
+      // reservation was awaited must not leave this restore authorized against the old checkout.
+      const heldLookup = await this.worker
+        .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
+        .then(
+          (b) => ({ ok: true as const, binding: b }),
+          () => ({ ok: false as const, binding: null }),
+        );
+      if (!heldLookup.ok) {
+        return {
+          rewound: false,
+          restoredFiles: [],
+          removedFiles: [],
+          skippedFiles: [],
+          skippedReasons: { _: 'checkout_unknown' },
+          scope,
+          turnsIncluded: 0,
+        };
+      }
+      const heldRoot = heldLookup.binding?.rootPath ?? this.defaultWorktreeRoot;
+      const rootChanged =
+        (heldRoot ? canonicalWorktreeKey(heldRoot) : undefined) !==
+        (legacyRoot ? canonicalWorktreeKey(legacyRoot) : undefined);
+      if (rootChanged) {
+        return {
+          rewound: false,
+          restoredFiles: [],
+          removedFiles: [],
+          skippedFiles: [],
+          skippedReasons: { _: 'worktree_mismatch' },
+          scope,
+          turnsIncluded: 0,
+        };
+      }
 
       if (!shadowStart) {
         return this.rewindFromTurn({
@@ -3122,12 +3181,17 @@ export class DurableChatService implements ContextChatDelegate {
           activeSkillPaths: msg.payload.activeSkillPaths,
           renderMode: controls.renderMode,
         });
-        // Admission before anything durable: a send that loses to a rewind leaves no turn row,
-        // and a rewind cannot start while this turn is between here and active registration.
-        const releaseAdmission = this.admitTurnLaunch(
-          threadId,
-          prepared.worktreeRoot ?? this.defaultWorktreeRoot,
-        );
+        // Admission before anything durable: refuse if an unfinished rewind (live or durable from
+        // a partial return / restart) holds this thread or workspace, and pin the worktree key so
+        // a junction retarget during `startTurn` / `persistInitialTurnState` cannot slip past.
+        const admittedRoot = prepared.worktreeRoot ?? this.defaultWorktreeRoot;
+        const admittedRootKey = admittedRoot
+          ? DurableChatService.normalizeWorktreeKey(admittedRoot)
+          : undefined;
+        if (await this.isDurableRewindBlocking(threadId, admittedRootKey)) {
+          throw new DurableChatError('thread_busy');
+        }
+        const releaseAdmission = this.admitTurnLaunch(threadId, admittedRoot);
         let started: { turnId: string; receipt: Receipt; replayed?: boolean; open?: boolean };
         try {
           started = await this.worker.turn<{
@@ -3188,6 +3252,7 @@ export class DurableChatService implements ContextChatDelegate {
             committedSeq: started.receipt.lastSeq,
             activeSkillPaths: msg.payload.activeSkillPaths,
             controls,
+            ...(admittedRootKey ? { pinnedWorktreeRootKey: admittedRootKey } : {}),
             ...prepared,
           });
           this.noteTurnLaunched(started.turnId);
@@ -3266,10 +3331,14 @@ export class DurableChatService implements ContextChatDelegate {
           modelId: meta.modelId,
           activeSkillPaths: meta.activeSkillPaths,
         });
-        const releaseAdmission = this.admitTurnLaunch(
-          threadId,
-          prepared.worktreeRoot ?? this.defaultWorktreeRoot,
-        );
+        const retryRoot = prepared.worktreeRoot ?? this.defaultWorktreeRoot;
+        const retryRootKey = retryRoot
+          ? DurableChatService.normalizeWorktreeKey(retryRoot)
+          : undefined;
+        if (await this.isDurableRewindBlocking(threadId, retryRootKey)) {
+          throw new DurableChatError('thread_busy');
+        }
+        const releaseAdmission = this.admitTurnLaunch(threadId, retryRoot);
         let started: { turnId: string; receipt: Receipt };
         try {
           started = await this.worker.turn<{ turnId: string; receipt: Receipt }>('startTurn', {
@@ -3299,6 +3368,7 @@ export class DurableChatService implements ContextChatDelegate {
             committedSeq: started.receipt.lastSeq,
             controls: retryControls,
             activeSkillPaths: meta.activeSkillPaths,
+            ...(retryRootKey ? { pinnedWorktreeRootKey: retryRootKey } : {}),
             ...prepared,
           });
         } finally {
@@ -3733,6 +3803,14 @@ export class DurableChatService implements ContextChatDelegate {
 
       case 'thread.worktree.set': {
         const { threadId, rootPath } = msg.payload;
+        // Serialize rebinding with in-flight and unfinished durable rewinds on this thread so a
+        // rebind cannot race with a rewind's bound-folder authorization.
+        if (
+          this.rewindingThreads.has(threadId) ||
+          (await this.isDurableRewindBlocking(threadId, undefined))
+        ) {
+          throw new DurableChatError('thread_busy');
+        }
         let spec: ReturnType<typeof buildWorktreeSpawnSpec>;
         try {
           spec = buildWorktreeSpawnSpec({ worktreeRoot: rootPath, command: 'noop', args: [] });
@@ -5169,7 +5247,10 @@ export class DurableChatService implements ContextChatDelegate {
     const survivingWriters: Promise<void>[] = [];
     if (isWriteRole) {
       const rootKey = DurableChatService.normalizeWorktreeKey(bridge.worktreeRoot);
-      if (this.isRewindBlocking(bridge.threadId, rootKey)) {
+      if (
+        this.isRewindBlocking(bridge.threadId, rootKey) ||
+        (await this.isDurableRewindBlocking(bridge.threadId, rootKey))
+      ) {
         return {
           ok: false,
           status: 'refused',
@@ -6166,7 +6247,22 @@ export class DurableChatService implements ContextChatDelegate {
     readonly mcpServers?: readonly AcpMcpServerEntry[];
     /** Resolved per turn by `prepareTurnLaunch`; absent/`enabled: false` => no spawn bridge. */
     readonly subagentGate?: { readonly enabled: boolean; readonly maxParallel: number };
+    /** Canonical worktree key pinned at `admitTurnLaunch`; re-verified before launching the adapter. */
+    readonly pinnedWorktreeRootKey?: string;
   }): void {
+    const turnRoot = input.worktreeRoot ?? this.defaultWorktreeRoot;
+    const worktreeRootKey = turnRoot
+      ? DurableChatService.normalizeWorktreeKey(turnRoot)
+      : undefined;
+    // If a junction moved between admission and registration into a root currently held by a
+    // rewind, refuse before starting the adapter so the two never overlap.
+    if (
+      input.pinnedWorktreeRootKey !== undefined &&
+      worktreeRootKey !== input.pinnedWorktreeRootKey &&
+      this.isRewindBlocking(input.threadId, worktreeRootKey)
+    ) {
+      throw new DurableChatError('thread_busy');
+    }
     let approvals: ApprovalPolicyEngine | undefined;
     let adapter: AdapterContract;
     let acpSessionKey: string | null = null;
@@ -6432,11 +6528,8 @@ export class DurableChatService implements ContextChatDelegate {
       });
     }
 
-    const turnRoot = input.worktreeRoot ?? this.defaultWorktreeRoot;
-    const worktreeRootKey = turnRoot
-      ? DurableChatService.normalizeWorktreeKey(turnRoot)
-      : undefined;
-    // Rewind exclusion is decided by `admitTurnLaunch` before `startTurn`; the caller's launch
+    // Rewind exclusion is decided by `admitTurnLaunch` before `startTurn` (and re-verified above
+    // against `pinnedWorktreeRootKey` in case a junction retargeted meanwhile); the caller's launch
     // hold is released only after the active registration below (no await in between).
     /** The ACP adapter's `dispose()` once the turn ends (awaited by overlapping rewinds). */
     let adapterTeardown: Promise<void> | undefined;

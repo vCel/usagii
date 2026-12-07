@@ -171,6 +171,17 @@ export interface CheckpointStore {
   listRefIntents(): CheckpointRefIntent[];
   /** Drops the intent for `gitRef`; returns the number of rows removed. */
   deleteRefIntent(input: { readonly gitRef: string }): number;
+  /** Unfinished rewind attempts joined with their owning checkpoint's thread and worktree root. */
+  listOpenRewindAttempts(): OpenRewindAttempt[];
+}
+
+/** An unfinished rewind attempt persisted in `checkpoint_rewind_attempts`. */
+export interface OpenRewindAttempt {
+  readonly checkpointId: string;
+  readonly threadId: string;
+  readonly worktreeRoot: string;
+  readonly targetTurnId: string | null;
+  readonly startedAt: number;
 }
 
 /** A `refs/usagii-checkpoints/…` ref the engine is pinning or deleting (v33 `checkpoint_ref_intents`). */
@@ -442,6 +453,21 @@ SELECT ?1, ?2, ?3, 'pending' WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attem
   const deleteIntentStmt = db.query<never, [string]>(
     'DELETE FROM checkpoint_ref_intents WHERE git_ref = ?1',
   );
+  const listOpenAttemptsStmt = db.query<
+    {
+      checkpoint_id: string;
+      thread_id: string;
+      worktree_root: string;
+      target_turn_id: string | null;
+      started_at: number;
+    },
+    []
+  >(
+    `SELECT a.checkpoint_id, c.thread_id, c.worktree_root, a.target_turn_id, a.started_at
+     FROM checkpoint_rewind_attempts a
+     JOIN turn_checkpoints c ON c.checkpoint_id = a.checkpoint_id
+     ORDER BY a.started_at, a.rowid`,
+  );
 
   const readProgress = (checkpointId: string): RewindProgressRecord | null => {
     const row = attemptStmt.get(checkpointId);
@@ -677,6 +703,15 @@ SELECT ?1, ?2, ?3, 'pending' WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attem
     deleteRefIntent({ gitRef }) {
       return deleteIntentStmt.run(gitRef).changes;
     },
+    listOpenRewindAttempts() {
+      return listOpenAttemptsStmt.all().map((r) => ({
+        checkpointId: r.checkpoint_id,
+        threadId: r.thread_id,
+        worktreeRoot: r.worktree_root,
+        targetTurnId: r.target_turn_id,
+        startedAt: r.started_at,
+      }));
+    },
   };
 }
 
@@ -703,6 +738,7 @@ const CHECKPOINT_METHODS: readonly (keyof CheckpointStore)[] = [
   'recordRefIntent',
   'listRefIntents',
   'deleteRefIntent',
+  'listOpenRewindAttempts',
 ];
 
 /** True when `method` is a {@link CheckpointStore} method the worker may dispatch. */
