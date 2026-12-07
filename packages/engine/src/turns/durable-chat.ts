@@ -1019,6 +1019,11 @@ export class DurableChatService implements ContextChatDelegate {
   private readonly rebindingThreads = new Set<string>();
   /** Command IDs of queued follow-up sends currently inside `handleCommand` (replayable on busy). */
   private readonly queuedSendCommandIds = new Set<string>();
+  /** Unlaunched open turns retained for same-command queue replay, keyed by queued send command ID. */
+  private readonly retainedQueuedTurns = new Map<
+    string,
+    { readonly threadId: string; readonly turnId: string }
+  >();
   /** Threads whose next queued follow-up waits for a rewind to release its reservation. */
   private readonly deferredQueueThreads = new Set<string>();
   /**
@@ -2281,6 +2286,9 @@ export class DurableChatService implements ContextChatDelegate {
       }
       const binding = bindingLookup.binding;
       const legacyRoot = binding?.rootPath ?? this.defaultWorktreeRoot;
+      // Snapshot the canonical key from this binding read so a symlink retarget during
+      // `reserveRewindRoots` is detected even when the raw binding string stays the same.
+      const legacyRootKey = legacyRoot ? canonicalWorktreeKey(legacyRoot) : undefined;
       const legacyManifests = legacyRoot
         ? this.checkpointStore.listTurnCheckpoints(input.threadId, legacyRoot)
         : [];
@@ -2371,9 +2379,7 @@ export class DurableChatService implements ContextChatDelegate {
         };
       }
       const heldRoot = heldLookup.binding?.rootPath ?? this.defaultWorktreeRoot;
-      const rootChanged =
-        (heldRoot ? canonicalWorktreeKey(heldRoot) : undefined) !==
-        (legacyRoot ? canonicalWorktreeKey(legacyRoot) : undefined);
+      const rootChanged = (heldRoot ? canonicalWorktreeKey(heldRoot) : undefined) !== legacyRootKey;
       if (rootChanged) {
         return {
           rewound: false,
@@ -2831,7 +2837,27 @@ export class DurableChatService implements ContextChatDelegate {
 
   /** Cancels a buffered `'steer'` or `'queue'` follow-up for `threadId`. */
   cancelQueuedTurn(threadId: string, itemId: string): boolean {
-    return this.turnQueue.cancel(threadId, itemId);
+    const cancelled = this.turnQueue.cancel(threadId, itemId);
+    if (cancelled) {
+      const cmdId = DurableChatService.queuedSendCommandId(itemId);
+      const retained = this.retainedQueuedTurns.get(cmdId);
+      if (retained && retained.threadId === threadId) {
+        this.retainedQueuedTurns.delete(cmdId);
+        void this.worker
+          .turn('finishTurn', {
+            principalId: this.principalId,
+            threadId,
+            turnId: retained.turnId,
+            commandId: `${cmdId}:cancel`.slice(0, 64),
+            status: 'stopped',
+            needsReview: false,
+            reason: 'interrupted',
+            usage: null,
+          })
+          .catch(() => undefined);
+      }
+    }
+    return cancelled;
   }
 
   /** Lists pending buffered `'steer'` and `'queue'` follow-ups for `threadId`. */
@@ -3291,7 +3317,9 @@ export class DurableChatService implements ContextChatDelegate {
               this.queuedSendCommandIds.has(msg.id) &&
               launchErr instanceof DurableChatError &&
               launchErr.code === 'thread_busy';
-            if (!keepOpenForQueueReplay) {
+            if (keepOpenForQueueReplay) {
+              this.retainedQueuedTurns.set(msg.id, { threadId, turnId: started.turnId });
+            } else {
               await this.worker
                 .turn('finishTurn', {
                   principalId: this.principalId,
@@ -3307,6 +3335,7 @@ export class DurableChatService implements ContextChatDelegate {
             }
             throw launchErr;
           }
+          this.retainedQueuedTurns.delete(msg.id);
           this.noteTurnLaunched(started.turnId);
         } finally {
           releaseAdmission();
