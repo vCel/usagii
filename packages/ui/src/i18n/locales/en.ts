@@ -1374,6 +1374,10 @@ export const EN_CATALOG = {
   'subagents.settings.role.defaultName': 'New subagent',
   'subagents.settings.role.defaultDescription': 'Custom subagent role',
   'subagents.settings.role.delete': 'Delete',
+  'subagents.settings.role.statusHeading': 'Status',
+  'subagents.settings.role.enabled.label': 'Enabled',
+  'subagents.settings.role.enabled.description':
+    'When off, this role stays saved but never runs: the agent is refused if it asks for it, and /spawn:role is hidden.',
   'subagents.settings.about.heading': 'About',
   'subagents.settings.about.nameLabel': 'Name',
   'subagents.settings.about.descriptionLabel': 'Description',

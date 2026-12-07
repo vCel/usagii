@@ -18,16 +18,40 @@ import { WorkspaceService } from '../src/workspace/service';
 const tempDirs: string[] = [];
 const workers: SqliteWorkerClient[] = [];
 
+// Teardown removes up to two directories (repo + worktree), each allowed up to
+// DIR_RELEASE_DEADLINE_MS, after closing the SQLite workers; Bun's default hook budget is 5 s.
+const DIR_RELEASE_DEADLINE_MS = 5_000;
+const TEARDOWN_TIMEOUT_MS = 20_000;
+
 afterEach(async () => {
   while (workers.length > 0) {
     await workers.pop()?.close();
   }
   for (const dir of tempDirs.splice(0)) {
-    if (existsSync(dir)) {
+    await removeDirWhenReleased(dir, DIR_RELEASE_DEADLINE_MS);
+  }
+}, TEARDOWN_TIMEOUT_MS);
+
+/**
+ * Windows refuses to delete a directory a just-killed terminal child still holds as its cwd
+ * (`EBUSY`/`EPERM`) until the process has fully exited, which is asynchronous to `kill()`.
+ * Retry briefly instead of failing teardown; any other error, or a lock that outlives the
+ * deadline, still fails the test.
+ */
+async function removeDirWhenReleased(dir: string, deadlineMs: number): Promise<void> {
+  const deadline = Date.now() + deadlineMs;
+  for (;;) {
+    if (!existsSync(dir)) return;
+    try {
       rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if ((code !== 'EBUSY' && code !== 'EPERM') || Date.now() > deadline) throw error;
+      await new Promise((r) => setTimeout(r, 100));
     }
   }
-});
+}
 
 function sendPipeRequest(
   pipeName: string,

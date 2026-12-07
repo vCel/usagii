@@ -1331,6 +1331,10 @@ export const ZH_HANS_CATALOG = {
   'subagents.settings.role.defaultName': '新建子代理',
   'subagents.settings.role.defaultDescription': '自定义子代理角色',
   'subagents.settings.role.delete': '删除',
+  'subagents.settings.role.statusHeading': '状态',
+  'subagents.settings.role.enabled.label': '启用',
+  'subagents.settings.role.enabled.description':
+    '关闭后，此角色仍会保留但不会运行：代理请求它时会被拒绝，/spawn:role 也会隐藏。',
   'subagents.settings.about.heading': '基本信息',
   'subagents.settings.about.nameLabel': '名称',
   'subagents.settings.about.descriptionLabel': '描述',

@@ -110,12 +110,15 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
 
   async function setup(options?: {
     readonly childHold?: Deferred<void>;
+    /** Holds the fake `prepareWorktree` after it records the path, until resolved. */
+    readonly worktreeHold?: Deferred<void>;
     readonly withPipeServer?: boolean;
     /**
-     * Persisted `enableSubagents` setting, saved at setup. Defaults to `true` (the engine default is off;
-     * see the gating test). `false` leaves settings unsaved (pristine, `isDefault: true`).
+     * Persisted `enableSubagents` setting, saved at setup. Defaults to `true` (also the engine
+     * default). `false` saves an explicit off; `'pristine'` leaves settings unsaved
+     * (`isDefault: true`, which reads as on).
      */
-    readonly subagentsEnabled?: boolean;
+    readonly subagentsEnabled?: boolean | 'pristine';
     /** Dev-only `USAGII_SUBAGENTS=1` force-on override. Defaults to `false`. */
     readonly envOverride?: boolean;
     /** Real git repo root: uses the built-in git worktree lifecycle instead of the fake seam. */
@@ -153,10 +156,10 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
       ...(options?.hookExecutor ? { hookExecutor: options.hookExecutor } : {}),
     });
     await orchestrator.startupMaintenance();
-    if (options?.subagentsEnabled !== false) {
+    if (options?.subagentsEnabled !== 'pristine') {
       await orchestrator.saveSettings({
         ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
-        enableSubagents: true,
+        enableSubagents: options?.subagentsEnabled !== false,
       });
     }
 
@@ -193,6 +196,7 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
               prepareWorktree: async ({ runId }: { readonly runId: string }) => {
                 const wt = join(dir, `wt-${runId}`);
                 preparedWorktrees.push(wt);
+                await options?.worktreeHold?.promise;
                 return { worktreePath: wt, branchName: `usagii-sub-${runId}` };
               },
               cleanupWorktree: async ({ worktreePath }: { readonly worktreePath: string }) => {
@@ -491,6 +495,64 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
       expect(await pendingApprovals()).toEqual([]);
     });
 
+    test('an active full-permission dispatch does not auto-approve a later write dispatch after the thread moves to ask', async () => {
+      let releaseFirst!: () => void;
+      const firstHold = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let childIndex = 0;
+      const { chat, threadId, updates, launchParent, waitForPending, pendingApprovals } =
+        await setup({
+          childScript: async function* () {
+            const idx = childIndex++;
+            if (idx === 0) {
+              yield { kind: 'text', text: 'exploring', tokenIndex: 0 };
+              await firstHold;
+            }
+            yield { kind: 'text', text: `done-${idx}`, tokenIndex: idx };
+          },
+        });
+
+      const fullParent = await launchParent('full');
+      await fullParent.finishParent();
+
+      const first = payloadOf(
+        await chat.handleCommand(
+          cmd('subagent.dispatch', { threadId, profileId: 'explore', task: 'Hold full engine' }),
+        ),
+        'subagent.dispatch.result',
+      );
+      expect(first.status).toBe('started');
+      await waitUntil(() => childIndex === 1);
+
+      // Thread moves to `ask` while the earlier `full` read-only dispatch is still active.
+      const askParent = await launchParent('ask');
+      await askParent.finishParent();
+
+      const second = payloadOf(
+        await chat.handleCommand(
+          cmd('subagent.dispatch', { threadId, profileId: 'implement', task: 'Needs prompt' }),
+        ),
+        'subagent.dispatch.result',
+      );
+      expect(second.status).toBe('started');
+
+      // The write dispatch must still prompt rather than reusing the active `full` engine.
+      const gate = await waitForPending((item) => item.toolCallId.startsWith('subspawn-'));
+      const resolved = payloadOf(
+        await chat.handleCommand(
+          cmd('approval.respond', { threadId, requestId: gate.requestId, decision: 'allow_once' }),
+        ),
+        'approval.resolved',
+      );
+      expect(resolved.applied).toBe(true);
+      releaseFirst();
+
+      expect((await settledRun(updates, first.runId))?.status).toBe('completed');
+      expect((await settledRun(updates, second.runId))?.status).toBe('completed');
+      expect(await pendingApprovals()).toEqual([]);
+    });
+
     test('observed tool calls get the built-in blocks: read-only shell and MCP-qualified Task stop the run', async () => {
       for (const blocked of [
         { toolKind: 'execute', title: 'bun test', expect: 'read-only' },
@@ -645,6 +707,54 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
       expect(runMid?.status).toBe('failed');
       expect(runMid?.returnEnvelope).toContain('stream broke mid-turn');
       expect(launches.slice(beforeMid).map((l) => l.harnessId)).toEqual(['claude-code']);
+    });
+
+    test('fallback models: a role switched off while the primary was starting never launches a fallback', async () => {
+      let switchOff: (() => Promise<unknown>) | undefined;
+      const { chat, threadId, updates, launches, launchParent } = await setup({
+        childScript: async function* ({ harnessId }) {
+          if (harnessId === 'claude-code') {
+            // Saving Off does not abort the run: the primary still fails afterwards.
+            await switchOff?.();
+            throw new Error('claude-code failed to start');
+          }
+          yield { kind: 'text', text: `ran on ${harnessId}`, tokenIndex: 0 };
+        },
+      });
+      const explore = DEFAULT_SUBAGENT_PROFILES.find((p) => p.id === 'explore');
+      if (!explore) throw new Error('missing explore profile');
+      const scout = {
+        ...explore,
+        id: 'scout-off',
+        name: 'Scout Off',
+        harnessId: 'claude-code',
+        fallbackModels: [{ harnessId: 'codex', providerId: 'openai', modelId: 'gpt-5' }],
+      };
+      const saveScout = (enabled: boolean) =>
+        chat.handleCommand(
+          cmd('subagents.settings.set', {
+            settings: {
+              ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+              profiles: [...DEFAULT_SUBAGENT_PROFILES, { ...scout, enabled }],
+            },
+          }),
+        );
+      await saveScout(true);
+      switchOff = () => saveScout(false);
+      const parent = await launchParent('full');
+      await parent.finishParent();
+
+      const before = launches.length;
+      const res = payloadOf(
+        await chat.handleCommand(
+          cmd('subagent.dispatch', { threadId, profileId: 'scout-off', task: 'Look' }),
+        ),
+        'subagent.dispatch.result',
+      );
+      const run = await settledRun(updates, res.runId);
+      expect(run?.status).toBe('failed');
+      expect(run?.returnEnvelope).toContain('disabled before a fallback launched');
+      expect(launches.slice(before).map((l) => l.harnessId)).toEqual(['claude-code']);
     });
 
     test('subagentModelCandidates deduplicates inherit candidates regardless of modelId', () => {
@@ -849,7 +959,7 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
     await parent.finishParent();
   });
 
-  test('bridge gating: persisted enabled=false (default) => no token, no MCP entry', async () => {
+  test('bridge gating: persisted enabled=false => no token, no MCP entry', async () => {
     const off = await setup({ subagentsEnabled: false });
     const offParent = await off.launchParent('full');
     expect(offParent.parentLaunch).toBeDefined();
@@ -933,6 +1043,29 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
     expect(res.status).toBe('refused');
     expect(res.errorCode).toBe('subagents_disabled');
     expect(launches.length).toBe(launchesBefore);
+    await parent.finishParent();
+  });
+
+  test('bridge gating: pristine settings (never saved) are on by default', async () => {
+    const pristine = await setup({ subagentsEnabled: 'pristine' });
+    const parent = await pristine.launchParent('full');
+    expect(parent.bridgeEntry).toBeDefined();
+    await parent.finishParent();
+  });
+
+  test('bridge gating: every profile switched off => no spawn MCP entry', async () => {
+    const { chat, launchParent } = await setup();
+    await chat.handleCommand(
+      cmd('subagents.settings.set', {
+        settings: {
+          ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+          enableSubagents: true,
+          profiles: DEFAULT_SUBAGENT_PROFILES.map((p) => ({ ...p, enabled: false })),
+        },
+      }),
+    );
+    const parent = await launchParent('full');
+    expect(parent.bridgeEntry).toBeUndefined();
     await parent.finishParent();
   });
 
@@ -1090,7 +1223,10 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
 
   test('profiles: defaults only until settings are saved, then unknown/removed profiles are refused', async () => {
     // Pristine settings (isDefault: true) with the dev override, so built-in defaults apply.
-    const { chat, startParentTurn } = await setup({ subagentsEnabled: false, envOverride: true });
+    const { chat, startParentTurn } = await setup({
+      subagentsEnabled: 'pristine',
+      envOverride: true,
+    });
     const parent = await startParentTurn('full');
     const spawn = async (profileId: string) =>
       payloadOf(
@@ -1118,6 +1254,182 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
     expect(removed.errorCode).toBe('unknown_profile');
     expect((await spawn('explore')).ok).toBe(true);
     await parent.finishParent();
+  });
+
+  test('a profile switched off in Settings is refused with profile_disabled and lists enabled roles', async () => {
+    const { chat, startParentTurn } = await setup();
+    const parent = await startParentTurn('full');
+    const spawn = async (profileId: string) =>
+      payloadOf(
+        await chat.handleCommand(
+          cmd('subagent.spawn', { token: parent.token, profileId, task: 'Look around' }),
+        ),
+        'subagent.spawn.result',
+      );
+    await chat.handleCommand(
+      cmd('subagents.settings.set', {
+        settings: {
+          enableSubagents: true,
+          maxConcurrency: 2,
+          profiles: DEFAULT_SUBAGENT_PROFILES.map((p) =>
+            p.id === 'verify' ? { ...p, enabled: false } : p,
+          ),
+        },
+      }),
+    );
+    const disabled = await spawn('verify');
+    expect(disabled.ok).toBe(false);
+    expect(disabled.status).toBe('refused');
+    expect(disabled.errorCode).toBe('profile_disabled');
+    expect(disabled.summary).toContain('explore');
+    expect(disabled.summary).not.toMatch(/Enabled profiles:[^.]*verify/);
+    expect((await spawn('explore')).ok).toBe(true);
+    await parent.finishParent();
+  });
+
+  test('a bridge minted before every profile was switched off still gets profile_disabled, not subagents_disabled', async () => {
+    const { chat, startParentTurn, launches } = await setup();
+    const parent = await startParentTurn('full');
+    await chat.handleCommand(
+      cmd('subagents.settings.set', {
+        settings: {
+          ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+          enableSubagents: true,
+          profiles: DEFAULT_SUBAGENT_PROFILES.map((p) => ({ ...p, enabled: false })),
+        },
+      }),
+    );
+    const launchesBefore = launches.length;
+    const res = payloadOf(
+      await chat.handleCommand(
+        cmd('subagent.spawn', { token: parent.token, profileId: 'explore', task: 'Look' }),
+      ),
+      'subagent.spawn.result',
+    );
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe('refused');
+    expect(res.errorCode).toBe('profile_disabled');
+    expect(res.summary).toContain('No subagent profiles are enabled.');
+    expect(launches.length).toBe(launchesBefore);
+    await parent.finishParent();
+  });
+
+  test.each([
+    ['switched off', 'profile_disabled'],
+    ['removed', 'unknown_profile'],
+  ] as const)(
+    'a write role %s while approval is pending never starts after approval',
+    async (change, errorCode) => {
+      const { chat, threadId, preparedWorktrees, startParentTurn, launches, waitForPending } =
+        await setup();
+      const ask = await startParentTurn('ask');
+      const launchesBefore = launches.length;
+      const spawnPromise = chat.handleCommand(
+        cmd('subagent.spawn', {
+          token: ask.token,
+          profileId: 'implement',
+          task: 'Edit an approved file',
+          claimFilePaths: ['src/d.ts'],
+        }),
+      );
+      try {
+        const { requestId } = await waitForPending((p) => p.toolCallId.startsWith('subspawn-'));
+        const profiles =
+          change === 'removed'
+            ? DEFAULT_SUBAGENT_PROFILES.filter((p) => p.id !== 'implement')
+            : DEFAULT_SUBAGENT_PROFILES.map((p) =>
+                p.id === 'implement' ? { ...p, enabled: false } : p,
+              );
+        await chat.handleCommand(
+          cmd('subagents.settings.set', {
+            settings: { ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS, profiles },
+          }),
+        );
+        await chat.handleCommand(
+          cmd('approval.respond', { threadId, requestId, decision: 'allow_once' }),
+        );
+        const res = payloadOf(await spawnPromise, 'subagent.spawn.result');
+        expect(res).toMatchObject({ ok: false, status: 'refused', errorCode });
+        expect(preparedWorktrees).toHaveLength(0);
+        expect(launches).toHaveLength(launchesBefore);
+      } finally {
+        await ask.finishParent();
+        await spawnPromise;
+      }
+    },
+  );
+
+  test('subagents switched off entirely while a write approval is pending never start after approval', async () => {
+    const { chat, threadId, preparedWorktrees, startParentTurn, launches } = await setup();
+    const ask = await startParentTurn('ask');
+    const launchesBefore = launches.length;
+    const spawnPromise = chat.handleCommand(
+      cmd('subagent.spawn', {
+        token: ask.token,
+        profileId: 'implement',
+        task: 'Edit after master off',
+        claimFilePaths: ['src/e.ts'],
+      }),
+    );
+    let requestId = '';
+    await waitUntil(() => {
+      void chat.handleCommand(cmd('approval.list', { threadId })).then((m) => {
+        const list = payloadOf(m, 'approval.list.result').pending;
+        if (list[0]) requestId = list[0].requestId;
+      });
+      return requestId.length > 0;
+    });
+    await chat.handleCommand(
+      cmd('subagents.settings.set', {
+        settings: { ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS, enableSubagents: false },
+      }),
+    );
+    await chat.handleCommand(
+      cmd('approval.respond', { threadId, requestId, decision: 'allow_once' }),
+    );
+    const res = payloadOf(await spawnPromise, 'subagent.spawn.result');
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe('refused');
+    expect(res.errorCode).toBe('subagents_disabled');
+    expect(preparedWorktrees).toHaveLength(0);
+    expect(launches.length).toBe(launchesBefore);
+    await ask.finishParent();
+  });
+
+  test('a role switched off during worktree setup never launches its child and its worktree is cleaned up', async () => {
+    const worktreeHold = new Deferred<void>();
+    const { chat, preparedWorktrees, cleanedWorktrees, startParentTurn, launches } = await setup({
+      worktreeHold,
+    });
+    const full = await startParentTurn('full');
+    const launchesBefore = launches.length;
+    const spawnPromise = chat.handleCommand(
+      cmd('subagent.spawn', {
+        token: full.token,
+        profileId: 'implement',
+        task: 'Edit after setup-time disable',
+        claimFilePaths: ['src/f.ts'],
+      }),
+    );
+    // The launch recheck has passed and executeRun is inside worktree setup.
+    await waitUntil(() => preparedWorktrees.length === 1);
+    await chat.handleCommand(
+      cmd('subagents.settings.set', {
+        settings: {
+          ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+          enableSubagents: true,
+          profiles: DEFAULT_SUBAGENT_PROFILES.map((p) =>
+            p.id === 'implement' ? { ...p, enabled: false } : p,
+          ),
+        },
+      }),
+    );
+    worktreeHold.resolve();
+    const res = payloadOf(await spawnPromise, 'subagent.spawn.result');
+    expect(res.ok).toBe(false);
+    expect(launches.length).toBe(launchesBefore);
+    expect(cleanedWorktrees).toEqual(preparedWorktrees);
+    await full.finishParent();
   });
 
   describe('write worker worktree merge-back (real git)', () => {
