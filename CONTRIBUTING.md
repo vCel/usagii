@@ -2,8 +2,6 @@
 
 Thank you for your interest in contributing to Usagii! This guide outlines our development workflow, architectural boundaries, and verification checks so your pull requests land smoothly.
 
-All participants are expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
-
 ---
 
 ## Development Setup

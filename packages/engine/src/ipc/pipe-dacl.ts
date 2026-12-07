@@ -13,6 +13,10 @@ import { dlopen, FFIType, ptr, toArrayBuffer } from 'bun:ffi';
  * - Applying it opens one short-lived client handle to the pipe (servers see one empty
  *   connection). The result is read back and checked; any failure throws `PipeDaclError` and the
  *   caller must refuse to serve (fail closed).
+ * - SDDL prints some well-known SIDs as two-letter aliases (the built-in Administrator account, RID 500,
+ *   as `LA`: GitHub's hosted runner runs as it). Verification therefore compares the read-back against the
+ *   trustees Windows itself prints for the requested SID (`printedUserTrustee`), never a hand-written alias
+ *   table, and still requires exactly two trustees: `SY` and the current user.
  * - Only Windows named pipes are affected; elsewhere the functions are no-ops.
  * @consumers `EnginePipeServer` (v1), `AhpPipeTransport` (`-ahp-v1`), `PrivateKeyPipeServer`
  *   (`-private-v1`); packages/engine/test/pipe-dacl.test.ts.
@@ -268,11 +272,67 @@ export function daclTrustees(sddl: string): string[] {
   return [...sddl.matchAll(/\(([^)]*)\)/g)].map((m) => (m[1] as string).split(';')[5] ?? '');
 }
 
-/** True when the DACL is protected and names exactly LocalSystem and `sid`. */
-export function isOwnerOnlyDacl(sddl: string, sid: string): boolean {
+/** Trustees Windows itself prints for `sddl` (it aliases some well-known SIDs, e.g. RID 500 -> `LA`). */
+export function canonicalTrustees(sddl: string): string[] {
+  const { k32, adv } = load();
+  const created = new BigUint64Array(1);
+  if (
+    !adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+      ptr(wide(sddl)),
+      SDDL_REVISION_1,
+      ptr(created),
+      null,
+    )
+  ) {
+    throw new PipeDaclError('sddl_invalid');
+  }
+  const descriptor = created[0] as bigint;
+  try {
+    const out = new BigUint64Array(1);
+    const length = new Uint32Array(1);
+    if (
+      !adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        Number(descriptor) as never,
+        SDDL_REVISION_1,
+        DACL_SECURITY_INFORMATION,
+        ptr(out),
+        ptr(length),
+      )
+    ) {
+      throw new PipeDaclError('sddl_conversion');
+    }
+    return daclTrustees(takeWide(out[0] as bigint));
+  } finally {
+    k32.LocalFree(descriptor);
+  }
+}
+
+/**
+ * How a DACL read-back names the user `sid`: the SID itself, or the alias Windows prints for it. Off
+ * Windows there is no aliasing, so it is `sid`.
+ */
+export function printedUserTrustee(sid: string): string {
+  if (process.platform !== 'win32') return sid;
+  const printed = canonicalTrustees(ownerOnlySddl(sid)).filter((trustee) => trustee !== 'SY');
+  if (printed.length !== 1) throw new PipeDaclError('sddl_conversion');
+  return printed[0] as string;
+}
+
+/**
+ * True when the DACL is protected and names exactly LocalSystem and the user: `sid`, or `printedSid`, the
+ * form the OS prints for it. `printedSid` defaults to `printedUserTrustee(sid)`; it is a parameter so the
+ * rule is testable on any OS.
+ */
+export function isOwnerOnlyDacl(
+  sddl: string,
+  sid: string,
+  printedSid: string = printedUserTrustee(sid),
+): boolean {
   if (!sddl.startsWith('D:P')) return false;
   const trustees = daclTrustees(sddl);
-  return trustees.length === 2 && trustees.includes('SY') && trustees.includes(sid);
+  if (trustees.length !== 2 || !trustees.includes('SY')) return false;
+  const user = trustees.find((trustee) => trustee !== 'SY');
+  return user !== undefined && (user === sid || user === printedSid);
 }
 
 /**

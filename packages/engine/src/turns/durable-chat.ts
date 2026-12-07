@@ -430,7 +430,7 @@ export function withTurnArgs(
  * `subagent:<runId>`, `toolCallId` `subagent:<runId>:<id>`, `requestId` `apr-sub-<runId>-<uuid>`.
  * `cancelAllPending` (child stop/dispose) rejects only this child's own open requests, never the
  * parent's. Read-only subagents do not use it (they keep a `deny` engine).
- * @consumers `DurableChatService.handleSubagentSpawn`, `packages/engine/test/durable-chat-subagents.test.ts`
+ * @consumers `DurableChatService.handleSubagentSpawn`, `packages/engine/test/durable-chat-subagents.integration.test.ts`
  */
 export class SubagentApprovalScope extends ApprovalPolicyEngine {
   private readonly ownRequestIds = new Set<string>();

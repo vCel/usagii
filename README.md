@@ -117,7 +117,7 @@ bun run tauri dev
 
 ## Contributing, Security, Trademarks & License
 
-- **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
+- **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **Security:** Report vulnerabilities privately — see [`SECURITY.md`](SECURITY.md).
 - **Trademarks:** **Usagii** and the bunny-and-moon logo are trademarks of the Usagii project; all vendor names/logos belong to their respective owners. See [`TRADEMARKS.md`](TRADEMARKS.md).
 - **License:** MIT — see [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

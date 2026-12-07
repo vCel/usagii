@@ -95,11 +95,15 @@ Individual checks:
 
 | Command | What It Checks |
 | :--- | :--- |
-| `bun run check:ui-tokens` | Enforces zero raw hex/px literals in UI components and motion import boundaries |
+| `bun run check:ui-tokens` | Enforces zero raw hex/px literals, raw controls and restricted imports in UI features, and primitive import boundaries |
+| `bun run check:motion-boundaries` | Enforces the motion import boundaries (run separately from `check:ui-tokens`; `verify` and `build` run both) |
 | `bun run lint:oxlint` | Type-aware Oxlint + `@shadcn/lint` rules on `packages/ui/src/features/**` |
 | `bun run lint` | Biome formatting and linting (`biome ci .`) |
 | `bun run typecheck` | Strict `tsc -b` across `shared`, `engine`, and `ui` |
-| `bun test` | All Bun tests (including WCAG AA contrast, protocol parity, and `tests/architecture.test.ts`) |
+| `bun run test` | Default suite (WCAG AA contrast, protocol parity, `tests/architecture.test.ts`, ...), ~100 s: `test:core` (shared globals) then `test:ui` (isolated files). Skips `*.integration.test.ts` |
+| `bun run test:integration` | Real-process suite, run serially in isolated globals: real `git`/`wsl.exe`/ConPTY, compiled exes, the subagent permission and worktree merge-back checks, and `fake-adapter` |
+| `bun run test:all` | Default + integration suites; every suite runs even if an earlier one fails, and the exit code is non-zero if any failed |
+| `bun run verify` | Final gate: UI token and motion checks, oxlint, Biome, `tsc -b`, and `test:all` |
 | `cargo test --manifest-path src-tauri/Cargo.toml` | Rust host unit and protocol parity tests |
 
 ---

@@ -110,7 +110,7 @@ const unreadableReplyIdSchema = z.object({
  * - Per-line cap from `resolveMaxLineBytes` (default 8 MiB); oversized replies reject only their
  *   request, oversized notifications are dropped with a diagnostic.
  * - Never echoes raw frames in errors; close rejects every pending request exactly once.
- * @consumers `AcpAdapter`, `acp-transport.test.ts`, `acp-transport-hardening.test.ts`
+ * @consumers `AcpAdapter`, `acp-transport.test.ts`, `acp-transport.integration.test.ts`, `acp-transport-hardening.test.ts`
  */
 export class AcpJsonRpcPeer {
   private readonly maxLineBytes: number;
