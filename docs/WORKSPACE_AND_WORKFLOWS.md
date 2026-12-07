@@ -58,7 +58,8 @@ Usagii embeds native **WebView2** browser panes directly inside the Right Split 
 
 Usagii supports parallel, role-based subagents (`Settings → Subagents`):
 
-- **Opt-In & Concurrency:** Disabled by default (`enableSubagents: false`); when enabled, supports 1–4 concurrent workers.
+- **On by Default & Concurrency:** Enabled by default (`enableSubagents: true`); turn it off in Settings › Subagents › Overview. Supports 1–4 concurrent workers.
+- **Per-Role Switch:** Each role has its own **Enabled** switch (on by default). A switched-off role stays saved and editable, but the agent is refused (`profile_disabled`) if it asks for it and its `/spawn:<role>` command is hidden. With every role off, turns get no `spawn_subagent` tool.
 - **Profiles & Roles:** Configure profiles with `roleKind` (`explore`, `verify`, `implement`, `review`), `modelTier` (`lightweight` or `flagship`), allowed canonical tools, sandbox/approval policy, custom instructions, lifecycle hooks (`onBeforeToolCall`, `onFileMutated`, `onTurnCompleted`), and up to 4 ordered **fallback models**.
 - **Explicit Invocation:** Trigger a specific role directly from the composer with `/spawn:<role> <prompt>`.
 - **Repo Agent Import:** Import agent definitions directly from `.usagii/agents` (canonical) as well as `.claude/agents`, `.opencode/agent`, `.gemini/agents`, and `.cursor/agents` with conflict previews.

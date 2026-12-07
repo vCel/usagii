@@ -1330,6 +1330,10 @@ export const ZH_HANT_CATALOG = {
   'subagents.settings.role.defaultName': '新增子代理',
   'subagents.settings.role.defaultDescription': '自訂子代理角色',
   'subagents.settings.role.delete': '刪除',
+  'subagents.settings.role.statusHeading': '狀態',
+  'subagents.settings.role.enabled.label': '啟用',
+  'subagents.settings.role.enabled.description':
+    '關閉後，此角色仍會保留但不會執行：代理請求它時會被拒絕，/spawn:role 也會隱藏。',
   'subagents.settings.about.heading': '基本資訊',
   'subagents.settings.about.nameLabel': '名稱',
   'subagents.settings.about.descriptionLabel': '說明',

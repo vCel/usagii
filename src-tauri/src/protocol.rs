@@ -1967,6 +1967,8 @@ fn validate_subagent_profile(p: &serde_json::Map<String, Value>) -> Result<(), P
             "instructions",
             "sourcePath",
             "fallbackModels",
+            // Per-profile on/off switch (absent = on).
+            "enabled",
         ],
     )?;
     if !bounded_chars(p.get("id"), 1, 64)
@@ -2033,6 +2035,11 @@ fn validate_subagent_profile(p: &serde_json::Map<String, Value>) -> Result<(), P
     }
     if p.get("sourcePath").is_some() && !bounded_chars(p.get("sourcePath"), 1, 512) {
         return Err(durable_rejected());
+    }
+    if let Some(enabled) = p.get("enabled") {
+        if !matches!(enabled, Value::Bool(_)) {
+            return Err(durable_rejected());
+        }
     }
     if let Some(hooks) = p.get("hooks") {
         let rules = hooks.as_array().ok_or_else(durable_rejected)?;
@@ -3277,6 +3284,20 @@ mod tests {
             "subagents.settings.set",
             &settings(&[profile("explore"), profile("verify"), profile("explore")]),
         );
+    }
+
+    #[test]
+    fn subagents_settings_set_accepts_boolean_profile_enabled_only() {
+        let settings = |extra: &str| {
+            format!(
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8{extra}}}]}}}}"#
+            )
+        };
+        accepts("subagents.settings.set", &settings(""));
+        accepts("subagents.settings.set", &settings(r#","enabled":false"#));
+        accepts("subagents.settings.set", &settings(r#","enabled":true"#));
+        rejects("subagents.settings.set", &settings(r#","enabled":"no""#));
+        rejects("subagents.settings.set", &settings(r#","enabled":0"#));
     }
 
     #[test]

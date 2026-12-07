@@ -475,6 +475,7 @@ export {
   DEFAULT_SUBAGENT_PROFILES,
   inferSubagentRoleKind,
   isSubagentInheritHarnessId,
+  isSubagentProfileEnabled,
   LEGACY_SUBAGENT_DIRECT_API_HARNESS_ID,
   normalizeSubagentHarnessId,
   parseSpawnSlashCommand,

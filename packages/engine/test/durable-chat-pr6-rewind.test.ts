@@ -376,7 +376,8 @@ describe('PR #6 round 4: rewind reservations (#2, #9, #10, #14)', () => {
     const orchestrator = {
       subscribeUpdates: () => () => undefined,
       getStoredProfile: async () => profile,
-      getSettings: async () => ({ isDefault: false }),
+      getSettings: async () => ({ isDefault: false, settings: { enableSubagents: true } }),
+      getEffectiveMaxParallel: () => 2,
       abortRunsForTurn: async () => undefined,
       executeRun: async () => {
         runs += 1;
