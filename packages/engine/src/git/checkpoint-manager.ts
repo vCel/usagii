@@ -565,6 +565,8 @@ export class CheckpointManager {
   private readonly createdHere = new Set<string>();
   /** Discards in progress; `ensureCheckpoint` waits for them before capturing again. */
   private readonly discarding = new Map<string, Promise<boolean>>();
+  /** First capture of this process replays ref intents a stopped process left behind. */
+  private reconciled: Promise<void> | null = null;
 
   constructor(options: CheckpointManagerOptions) {
     this.store = options.store;
@@ -648,7 +650,7 @@ export class CheckpointManager {
   }
 
   /**
-   * Durably records legacy-store paths (bound-root coordinates) a mixed rewind restored under the
+   * Durably records legacy-store paths (shadow-root coordinates) a mixed rewind restored under the
    * open attempt of `checkpointId`, so a retry — also after a restart — skips them. Dropped with
    * the attempt (`completeRewind`).
    */
@@ -658,6 +660,37 @@ export class CheckpointManager {
   ): Promise<void> {
     if (relPaths.length === 0) return;
     await this.store.markRewindLegacyPathsCompleted({ checkpointId, relPaths });
+  }
+
+  /**
+   * Write-ahead for a legacy restore (shadow-root coordinates): recorded before the file is
+   * touched, so a retry after a stop can tell "maybe applied" from "never started".
+   */
+  async recordLegacyRewindPending(
+    checkpointId: string,
+    relPaths: readonly string[],
+  ): Promise<void> {
+    if (relPaths.length === 0) return;
+    await this.store.markRewindLegacyPathsPending({ checkpointId, relPaths });
+  }
+
+  /** Drops pending legacy steps whose restore was skipped before it touched the file. */
+  async clearLegacyRewindPending(checkpointId: string, relPaths: readonly string[]): Promise<void> {
+    if (relPaths.length === 0) return;
+    await this.store.clearRewindLegacyPathsPending({ checkpointId, relPaths });
+  }
+
+  /**
+   * Drops the open rewind attempt of `checkpointId` without writing any file (a stuck attempt whose
+   * interrupted step cannot be verified). `false` when the reset itself failed.
+   */
+  async resetRewindAttempt(checkpointId: string): Promise<boolean> {
+    try {
+      await this.store.clearRewindProgress({ checkpointId });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Blobs stored for `checkpointId` (used when merging shadow and legacy rewind coverage). */
@@ -720,6 +753,55 @@ export class CheckpointManager {
   }
 
   /**
+   * Replays write-ahead ref intents (`checkpoint_ref_intents`): an intent whose ref a checkpoint
+   * row owns is dropped; otherwise the ref (still at the recorded snapshot) is deleted and then the
+   * intent. A ref that moved, or a delete that fails, keeps its intent for the next start. Runs
+   * once per process before the first capture; callable directly. Never throws.
+   */
+  async reconcileRefIntents(): Promise<void> {
+    let intents: Awaited<ReturnType<AsyncCheckpointStore['listRefIntents']>>;
+    try {
+      intents = await this.store.listRefIntents();
+    } catch {
+      this.log('ref intent listing failed');
+      return;
+    }
+    for (const intent of intents) {
+      try {
+        const owner = await this.store.getCheckpoint({
+          threadId: intent.threadId,
+          turnId: intent.turnId,
+        });
+        if (owner?.gitRef === intent.gitRef) {
+          await this.store.deleteRefIntent({ gitRef: intent.gitRef });
+          continue;
+        }
+        const ctx = await this.gitContext(intent.worktreeRoot);
+        if (!ctx) continue;
+        const current = firstOid(
+          (await this.git(ctx.topRoute, ['rev-parse', '--verify', '-q', intent.gitRef])).stdout,
+        );
+        if (current !== null && current !== intent.treeOid) continue;
+        if (current !== null) {
+          const res = await this.git(ctx.topRoute, [
+            'update-ref',
+            '-d',
+            intent.gitRef,
+            intent.treeOid,
+          ]);
+          if (res.exitCode !== 0) {
+            this.log('update-ref -d failed while reconciling a checkpoint ref');
+            continue;
+          }
+        }
+        await this.store.deleteRefIntent({ gitRef: intent.gitRef });
+      } catch {
+        this.log('checkpoint ref reconcile failed');
+      }
+    }
+  }
+
+  /**
    * Records that a mutation of `(threadId, turnId)` was released (e.g. a native permission was
    * granted), so its checkpoint is a real baseline and `discardIfUnreleased` keeps it.
    */
@@ -750,17 +832,28 @@ export class CheckpointManager {
     const run = (async (): Promise<boolean> => {
       const record = cached ?? (await this.store.getCheckpoint({ threadId, turnId }));
       if (!record || record.rewoundAt !== null) return false;
+      const ref = record.gitRef && record.treeOid ? record.gitRef : null;
+      // Write-ahead: once the row is gone only the intent still names the ref, so a failed delete
+      // or a stop in between is replayed by `reconcileRefIntents` on the next start.
+      if (ref && record.treeOid) {
+        await this.store.recordRefIntent({
+          gitRef: ref,
+          threadId,
+          turnId,
+          worktreeRoot: record.worktreeRoot,
+          treeOid: record.treeOid,
+        });
+      }
       const deleted = await this.store.deleteCheckpoint({ checkpointId: record.checkpointId });
-      if (deleted && record.gitRef && record.treeOid) {
+      if (ref && record.treeOid) {
         const ctx = await this.gitContext(record.worktreeRoot);
-        if (ctx) {
-          const res = await this.git(ctx.topRoute, [
-            'update-ref',
-            '-d',
-            record.gitRef,
-            record.treeOid,
-          ]);
-          if (res.exitCode !== 0) this.log('update-ref -d failed for a discarded checkpoint');
+        const res = ctx
+          ? await this.git(ctx.topRoute, ['update-ref', '-d', ref, record.treeOid])
+          : null;
+        if (res?.exitCode === 0) {
+          await this.store.deleteRefIntent({ gitRef: ref });
+        } else {
+          this.log('update-ref -d failed for a discarded checkpoint; retried on next start');
         }
       }
       return deleted;
@@ -1341,6 +1434,8 @@ export class CheckpointManager {
     readonly worktreeRoot: string;
     readonly distro?: string;
   }): Promise<{ readonly record: CheckpointRecord; readonly created: boolean }> {
+    this.reconciled ??= this.reconcileRefIntents();
+    await this.reconciled;
     const existing = await this.store.getCheckpoint(input);
     if (existing) return { record: existing, created: false };
 
@@ -1381,9 +1476,25 @@ export class CheckpointManager {
         this.log('git stash create failed; falling back to file blobs');
       } else {
         const ref = checkpointRefName(input.threadId, input.turnId);
-        const pinned =
+        // Write-ahead: the intent names the ref before it exists, so a stop or failed insert
+        // after pinning never leaves an unowned snapshot of uncommitted contents behind.
+        const intended =
           isValidBranchName(ref) &&
-          (await this.git(ctx.topRoute, ['update-ref', ref, shadow])).exitCode === 0;
+          (await this.store
+            .recordRefIntent({
+              gitRef: ref,
+              threadId: input.threadId,
+              turnId: input.turnId,
+              worktreeRoot: ctx.fsTop,
+              treeOid: shadow,
+            })
+            .then(
+              () => true,
+              () => false,
+            ));
+        const pinned =
+          intended && (await this.git(ctx.topRoute, ['update-ref', ref, shadow])).exitCode === 0;
+        if (intended && !pinned) await this.store.deleteRefIntent({ gitRef: ref }).catch(() => 0);
         if (pinned) {
           kind = 'git';
           root = ctx.fsTop;
@@ -1407,19 +1518,34 @@ export class CheckpointManager {
       }
     }
 
-    const { record, created } = await this.store.insertCheckpoint({
-      checkpointId: randomUUID(),
-      threadId: input.threadId,
-      turnId: input.turnId,
-      worktreeRoot: root,
-      kind,
-      gitRef,
-      treeOid,
-      headOid: head,
-      untrackedComplete,
-      blobs,
-      ignoredPaths,
-    });
+    let inserted: Awaited<ReturnType<AsyncCheckpointStore['insertCheckpoint']>>;
+    try {
+      inserted = await this.store.insertCheckpoint({
+        checkpointId: randomUUID(),
+        threadId: input.threadId,
+        turnId: input.turnId,
+        worktreeRoot: root,
+        kind,
+        gitRef,
+        treeOid,
+        headOid: head,
+        untrackedComplete,
+        blobs,
+        ignoredPaths,
+      });
+    } catch (err) {
+      // No row owns the pinned ref: delete it (and then the intent). A failed delete keeps the
+      // intent so the next start removes the ref.
+      if (ctx && gitRef && treeOid) {
+        const res = await this.git(ctx.topRoute, ['update-ref', '-d', gitRef, treeOid]);
+        if (res.exitCode === 0) await this.store.deleteRefIntent({ gitRef }).catch(() => 0);
+      }
+      throw err;
+    }
+    const { record, created } = inserted;
+    if (gitRef && (created || record.gitRef === gitRef)) {
+      await this.store.deleteRefIntent({ gitRef }).catch(() => 0);
+    }
     if (created) {
       await this.emit({
         kind: 'checkpoint_created',

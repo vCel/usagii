@@ -18,8 +18,14 @@ function hasColumn(db: Database, table: string, column: string): boolean {
  *   shadow tree and the untracked blobs it lets a rewind tell a path that was absent at capture
  *   from one that was present but ignored, independent of ignore rules the rewound turns changed.
  *
- * Idempotent (the column is added only when missing) because `createCheckpointStore` also applies
- * it to in-memory databases. `down` drops the column.
+ * - `checkpoint_ref_intents`: write-ahead record of a `refs/usagii-checkpoints/…` ref this engine
+ *   is about to pin (capture) or delete (discard). Written before the ref changes and removed once
+ *   a `turn_checkpoints` row owns the ref or the ref is gone, so a ref left behind by a stop or a
+ *   failed insert / delete is found and deleted on the next start instead of pinning a snapshot of
+ *   uncommitted contents that no row owns.
+ *
+ * Idempotent (column added only when missing, table `IF NOT EXISTS`) because
+ * `createCheckpointStore` also applies it to in-memory databases. `down` drops both.
  */
 export const m0033CheckpointIgnoredAtCapture: Migration = {
   version: 33,
@@ -28,8 +34,37 @@ export const m0033CheckpointIgnoredAtCapture: Migration = {
     if (!hasColumn(db, 'turn_checkpoints', 'ignored_paths_json')) {
       db.run('ALTER TABLE turn_checkpoints ADD COLUMN ignored_paths_json TEXT');
     }
+    if (!hasColumn(db, 'checkpoint_rewind_legacy_progress', 'state')) {
+      db.run(`ALTER TABLE checkpoint_rewind_legacy_progress ADD COLUMN state TEXT NOT NULL
+  DEFAULT 'done' CHECK(state IN ('pending', 'done'))`);
+    }
+    db.run(`CREATE TABLE IF NOT EXISTS checkpoint_ref_intents (
+  git_ref TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  worktree_root TEXT NOT NULL,
+  tree_oid TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT`);
   },
   down(db) {
+    // v32 cannot represent a pending legacy step: dropping `state` would turn it into a completed
+    // path a retry skips. Refuse before any DDL while one is open.
+    if (hasColumn(db, 'checkpoint_rewind_legacy_progress', 'state')) {
+      const pending =
+        db
+          .query<{ n: number }, []>(
+            `SELECT COUNT(*) AS n FROM checkpoint_rewind_legacy_progress WHERE state = 'pending'`,
+          )
+          .get()?.n ?? 0;
+      if (pending > 0) {
+        throw new Error(
+          'migration 33 rollback refused: an unfinished rewind attempt holds a pending legacy step; finish or reset it first',
+        );
+      }
+      db.run('ALTER TABLE checkpoint_rewind_legacy_progress DROP COLUMN state');
+    }
+    db.run('DROP TABLE IF EXISTS checkpoint_ref_intents');
     if (hasColumn(db, 'turn_checkpoints', 'ignored_paths_json')) {
       db.run('ALTER TABLE turn_checkpoints DROP COLUMN ignored_paths_json');
     }

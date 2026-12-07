@@ -755,11 +755,13 @@ describe('PR #6 round 4: queued follow-ups vs rewinds (#7)', () => {
     await sleep(5);
     expect(sent).toEqual(['first']);
     expect(priv.turnQueue.list(THREAD).queue.map((q) => q.id)).toEqual(['q1', 'q2']);
-    // q1's durable mirror: enqueued, deleted when shifted for the send, re-put by the retry.
-    const q1Ops = threadOps
-      .filter(([, i]) => (i as { itemId?: string } | null)?.itemId === 'q1')
-      .map(([m]) => m);
-    expect(q1Ops).toEqual(['putQueuedFollowup', 'deleteQueuedFollowup', 'putQueuedFollowup']);
+    // q1's durable mirror is kept while its send waits for admission (a restart then re-seeds it);
+    // a thread_busy refusal leaves the row as is.
+    const q1Ops = () =>
+      threadOps
+        .filter(([, i]) => (i as { itemId?: string } | null)?.itemId === 'q1')
+        .map(([m]) => m);
+    expect(q1Ops()).toEqual(['putQueuedFollowup']);
 
     // Releasing the rewind re-dispatches the deferred follow-up, in order.
     busy = false;
@@ -768,13 +770,73 @@ describe('PR #6 round 4: queued follow-ups vs rewinds (#7)', () => {
     await sleep(5);
     expect(sent).toEqual(['first', 'first']);
     expect(priv.turnQueue.list(THREAD).queue.map((q) => q.id)).toEqual(['q2']);
+    // Admitted: only now is the durable row removed.
+    expect(q1Ops()).toEqual(['putQueuedFollowup', 'deleteQueuedFollowup']);
   });
 
-  test('TurnQueue.unshiftQueuedTurn restores an item at the front and persists it', () => {
+  test('a follow-up whose send is waiting for admission survives a restart; its re-dispatch reuses the command id', async () => {
+    const root = tempDir('usagii-queue-restart-');
+    const threadOps: Array<[string, unknown]> = [];
+    const { chat, priv } = makeChat(root, { worker: stubWorker({ threadOps }) });
+    priv.turnQueue.enqueue({
+      id: 'q1',
+      threadId: THREAD,
+      prompt: 'first',
+      mode: 'queue',
+      createdAt: 1,
+      metadata: {
+        payload: { threadId: THREAD, presetId: 'builder', route: 'fake', prompt: 'first' },
+      },
+    });
+    const ids: string[] = [];
+    let admit: (() => void) | undefined;
+    (chat as unknown as { handleCommand: (m: { id: string }) => unknown }).handleCommand = (m) => {
+      ids.push(m.id);
+      return new Promise((resolve) => {
+        admit = () => resolve({ v: 1, id: m.id, type: 'thread.accepted', payload: {} });
+      });
+    };
+    priv.dispatchNextQueuedTurn(THREAD);
+    await sleep(5);
+    // "Engine stops" here: the send is waiting for admission and the durable row still exists.
+    const ops = threadOps
+      .filter(([, i]) => (i as { itemId?: string } | null)?.itemId === 'q1')
+      .map(([m]) => m);
+    expect(ops).toEqual(['putQueuedFollowup']);
+
+    // A restarted engine re-seeds the row and dispatches it with the same command id, so an
+    // admission that had already committed replays instead of starting a second turn.
+    const second = makeChat(root, { worker: stubWorker({ threadOps: [] }) });
+    second.priv.turnQueue.restore([
+      {
+        id: 'q1',
+        threadId: THREAD,
+        prompt: 'first',
+        mode: 'queue',
+        createdAt: 1,
+        metadata: {
+          payload: { threadId: THREAD, presetId: 'builder', route: 'fake', prompt: 'first' },
+        },
+      },
+    ]);
+    (second.chat as unknown as { handleCommand: (m: { id: string }) => unknown }).handleCommand =
+      async (m) => {
+        ids.push(m.id);
+        return { v: 1, id: m.id, type: 'thread.accepted', payload: {} };
+      };
+    second.priv.dispatchNextQueuedTurn(THREAD);
+    await sleep(5);
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]);
+    admit?.();
+  });
+
+  test('TurnQueue.unshiftQueuedTurn restores an item at the front; its durable row is never dropped', () => {
     const puts: string[] = [];
+    const deletes: string[] = [];
     const queue = new TurnQueue({
       put: (item) => puts.push(item.id),
-      delete: () => undefined,
+      delete: (id) => deletes.push(id),
       clear: () => undefined,
     });
     queue.enqueue({ id: 'a', threadId: 't', prompt: 'a', mode: 'queue', createdAt: 1 });
@@ -784,7 +846,12 @@ describe('PR #6 round 4: queued follow-ups vs rewinds (#7)', () => {
     queue.unshiftQueuedTurn(shifted);
     queue.unshiftQueuedTurn(shifted);
     expect(queue.list('t').queue.map((q) => q.id)).toEqual(['a', 'b']);
-    expect(puts).toEqual(['a', 'b', 'a']);
+    expect(puts).toEqual(['a', 'b']);
+    expect(deletes).toEqual([]);
+    const again = queue.shiftQueuedTurn('t');
+    if (!again) throw new Error('expected an item');
+    queue.settleQueuedTurn('t', again);
+    expect(deletes).toEqual(['a']);
   });
 });
 
@@ -912,5 +979,55 @@ describe('PR #6 review: symbol rewind stays inside the thread bound folder', () 
     });
     expect(res).toMatchObject({ reverted: false, reason: 'worktree_mismatch' });
     expect(readFileSync(file, 'utf8')).toBe(SRC2);
+  });
+});
+
+describe('round 10: provisional legacy snapshots of brokered writes', () => {
+  function hooksWithUncapturedShadow(root: string) {
+    const record = { checkpointId: 'cp-1', kind: 'blobs' } as unknown as CheckpointRecord;
+    const manager = {
+      ensureCheckpoint: async () => record,
+      capturePreEditDetailed: async () => ({ record, captured: false }),
+      discardIfUnreleased: async () => true,
+      markReleased: () => undefined,
+    } as unknown as CheckpointManager;
+    const { chat, priv } = makeChat(root, { checkpointManager: manager });
+    return {
+      chat,
+      hooks: priv.buildCheckpointHooks({ threadId: THREAD, turnId: T1, worktreeRoot: root }),
+    };
+  }
+
+  test('a cancelled write removes the legacy snapshot it captured', async () => {
+    const root = tempDir('usagii-r10-legacy-cancel-');
+    writeFileSync(join(root, 'a.txt'), 'a0');
+    const { chat, hooks } = hooksWithUncapturedShadow(root);
+    const prep = await hooks.onBeforeWrite(join(root, 'a.txt'));
+    expect(chat.getCheckpointStore().hasTurnCheckpoint(THREAD, T1, root)).toBe(true);
+    await prep.cancel?.();
+    expect(chat.getCheckpointStore().hasTurnCheckpoint(THREAD, T1, root)).toBe(false);
+  });
+
+  test('a snapshot shared with a committed write survives the other write being cancelled', async () => {
+    const root = tempDir('usagii-r10-legacy-shared-');
+    writeFileSync(join(root, 'a.txt'), 'a0');
+    const { chat, hooks } = hooksWithUncapturedShadow(root);
+    const first = await hooks.onBeforeWrite(join(root, 'a.txt'));
+    const second = await hooks.onBeforeWrite(join(root, 'a.txt'));
+    first.commit?.();
+    await second.cancel?.();
+    expect(chat.getCheckpointStore().hasTurnCheckpoint(THREAD, T1, root)).toBe(true);
+  });
+
+  test('cancelling one of two pending writes keeps the snapshot for the other', async () => {
+    const root = tempDir('usagii-r10-legacy-two-');
+    writeFileSync(join(root, 'a.txt'), 'a0');
+    const { chat, hooks } = hooksWithUncapturedShadow(root);
+    const first = await hooks.onBeforeWrite(join(root, 'a.txt'));
+    const second = await hooks.onBeforeWrite(join(root, 'a.txt'));
+    await first.cancel?.();
+    expect(chat.getCheckpointStore().hasTurnCheckpoint(THREAD, T1, root)).toBe(true);
+    second.commit?.();
+    expect(chat.getCheckpointStore().hasTurnCheckpoint(THREAD, T1, root)).toBe(true);
   });
 });

@@ -7,7 +7,7 @@ import type { SendQueueMode } from '@usagii/shared';
  * - `'steer'` notes drain cleanly at tool-call boundaries without aborting the active stream.
  * - `'queue'` follow-ups pop one-by-one in FIFO order only after the active turn settles.
  * - Enforces a bounded per-thread cap (`MAX_PENDING_PER_THREAD = 32`) so memory cannot grow unboundedly.
- * - `'queue'` follow-ups are mirrored to an optional `TurnQueuePersistence` port (enqueue/shift/unshift/promote/cancel/clear) and re-seeded with `restore`; `unshiftQueuedTurn` puts a shifted follow-up that could not be admitted back at the front; a shifted follow-up keeps counting against the cap (in flight) until `settleQueuedTurn` or `unshiftQueuedTurn`, so buffered + in-flight never exceeds `MAX_PENDING_PER_THREAD`; each in-flight reservation belongs to one delivery (the object `shiftQueuedTurn` returned, never just its id), so a repeated id can never replace or release another delivery's slot, and `enqueue`/`restore` are idempotent per id across buffered and in-flight items; `'steer'` notes are never persisted, and leftovers are moved to the front of the queue via `requeueSteerNotes` when their turn ends.
+ * - `'queue'` follow-ups are mirrored to an optional `TurnQueuePersistence` port (enqueue/settle/promote/cancel/clear; a shifted follow-up keeps its row until it settles, so a restart during admission re-seeds it) and re-seeded with `restore`; `unshiftQueuedTurn` puts a shifted follow-up that could not be admitted back at the front; a shifted follow-up keeps counting against the cap (in flight) until `settleQueuedTurn` or `unshiftQueuedTurn`, so buffered + in-flight never exceeds `MAX_PENDING_PER_THREAD`; each in-flight reservation belongs to one delivery (the object `shiftQueuedTurn` returned, never just its id), so a repeated id can never replace or release another delivery's slot, and `enqueue`/`restore` are idempotent per id across buffered and in-flight items; `'steer'` notes are never persisted, and leftovers are moved to the front of the queue via `requeueSteerNotes` when their turn ends.
  * - `onChange` (constructor arg or `setOnChange`) fires synchronously, once per mutation (enqueue, shift, promote, cancel, clear, requeue, restore) with the affected `threadId`; listener errors are swallowed so a failing subscriber never breaks queue state. `DurableChatService` uses it to push `queue.updated` before the RPC reply.
  * @consumers `DurableChatService`, `packages/engine/test/turn-queue.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
  */
@@ -207,7 +207,8 @@ export class TurnQueue {
       const flying = this.inFlight.get(threadId) ?? new Set<QueuedTurnInput>();
       flying.add(next);
       this.inFlight.set(threadId, flying);
-      this.persist((p) => p.delete(next.id));
+      // The durable row stays until the send settles (admitted or abandoned): a restart while
+      // the send waits for admission re-seeds it instead of losing the follow-up.
       this.notify(threadId);
     }
     return next;
@@ -219,8 +220,19 @@ export class TurnQueue {
    * it (an id alone releases the oldest reservation with that id). Returns whether a slot was held.
    */
   settleQueuedTurn(threadId: string, item: string | QueuedTurnInput): boolean {
+    const held = this.releaseSlot(threadId, item);
+    if (!held) return false;
+    this.persist((p) => p.delete(held.id));
+    return true;
+  }
+
+  /** Drops the in-flight reservation of `item` (no persistence); returns the released item. */
+  private releaseSlot(
+    threadId: string,
+    item: string | QueuedTurnInput,
+  ): QueuedTurnInput | undefined {
     const flying = this.inFlight.get(threadId);
-    if (!flying) return false;
+    if (!flying) return undefined;
     let held: QueuedTurnInput | undefined;
     if (typeof item === 'string') {
       for (const f of flying) {
@@ -232,10 +244,10 @@ export class TurnQueue {
     } else if (flying.has(item)) {
       held = item;
     }
-    if (!held) return false;
+    if (!held) return undefined;
     flying.delete(held);
     if (flying.size === 0) this.inFlight.delete(threadId);
-    return true;
+    return held;
   }
 
   private inFlightCount(threadId: string): number {
@@ -259,12 +271,13 @@ export class TurnQueue {
    * settled is dropped, so a cancelled prompt never comes back. Returns whether it was restored.
    */
   unshiftQueuedTurn(item: QueuedTurnInput): boolean {
-    if (!this.settleQueuedTurn(item.threadId, item)) return false;
+    if (!this.releaseSlot(item.threadId, item)) return false;
     const entry = this.getOrCreate(item.threadId);
     if (entry.queue.some((q) => q.id === item.id)) return false;
     const restored = { ...item, mode: 'queue' as const };
     entry.queue.unshift(restored);
-    this.persist((p) => p.put(restored));
+    // Its durable row was kept while in flight (a clear drops the reservation too, so a cleared
+    // item never gets here): nothing to re-persist.
     this.notify(item.threadId);
     return true;
   }

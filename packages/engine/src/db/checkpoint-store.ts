@@ -71,8 +71,13 @@ export interface RewindProgressRecord {
   readonly completedPaths: readonly string[];
   /** Paths whose blob restore started and whose outcome was never recorded, sorted (v32). */
   readonly pendingPaths: readonly string[];
-  /** Legacy-store paths (bound-root coordinates) a mixed rewind already restored, sorted (v32). */
+  /**
+   * Legacy-store paths a mixed rewind already restored, sorted, in the shadow checkpoint root's
+   * coordinates (so a thread rebound to another folder never matches them).
+   */
   readonly legacyCompletedPaths: readonly string[];
+  /** Legacy paths (shadow coordinates) whose restore started and was never recorded (v33). */
+  readonly legacyPendingPaths: readonly string[];
   readonly startedAt: number;
 }
 
@@ -141,6 +146,16 @@ export interface CheckpointStore {
     readonly checkpointId: string;
     readonly relPaths: readonly string[];
   }): number;
+  /** Write-ahead: legacy paths of the open attempt about to be restored (never downgrades done). */
+  markRewindLegacyPathsPending(input: {
+    readonly checkpointId: string;
+    readonly relPaths: readonly string[];
+  }): number;
+  /** Drops pending legacy steps whose restore was skipped without touching the file. */
+  clearRewindLegacyPathsPending(input: {
+    readonly checkpointId: string;
+    readonly relPaths: readonly string[];
+  }): number;
   /** Records legacy-store paths of the open attempt a mixed rewind restored; returns new rows. */
   markRewindLegacyPathsCompleted(input: {
     readonly checkpointId: string;
@@ -150,6 +165,21 @@ export interface CheckpointStore {
   clearRewindProgress(input: { readonly checkpointId: string }): number;
   /** Deletes the checkpoint row, its blobs and any rewind progress; `true` when a row existed. */
   deleteCheckpoint(input: { readonly checkpointId: string }): boolean;
+  /** Write-ahead record of a checkpoint ref about to be pinned or deleted (replaces by ref). */
+  recordRefIntent(input: CheckpointRefIntent): void;
+  /** All recorded ref intents, oldest first. */
+  listRefIntents(): CheckpointRefIntent[];
+  /** Drops the intent for `gitRef`; returns the number of rows removed. */
+  deleteRefIntent(input: { readonly gitRef: string }): number;
+}
+
+/** A `refs/usagii-checkpoints/…` ref the engine is pinning or deleting (v33 `checkpoint_ref_intents`). */
+export interface CheckpointRefIntent {
+  readonly gitRef: string;
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly worktreeRoot: string;
+  readonly treeOid: string;
 }
 
 /** Promise view of {@link CheckpointStore}, used by `CheckpointManager`. */
@@ -240,6 +270,10 @@ function validateBlob(blob: CheckpointBlobInput): void {
  *   `clearRewindProgress` / `deleteCheckpoint` drop all of it in the same transaction.
  * - The capture-time ignored-and-present listing (v33 `ignored_paths_json`) is written with the
  *   row and never changed; `getCheckpointIgnoredPaths` returns it, or `null` when none was recorded.
+ * - Legacy progress (v33 `state`) is write-ahead like path progress: `pending` before the file is
+ *   touched, `done` after (never downgraded); paths are in the shadow root's coordinates.
+ * - `checkpoint_ref_intents` (v33) names every checkpoint ref being pinned or deleted until a row
+ *   owns it or it is gone; `CheckpointManager.reconcileRefIntents` replays leftovers.
  * - `deleteCheckpoint` removes the row, its blobs and its progress atomically (used only to discard
  *   a checkpoint no mutation was released against).
  * @consumers `sqlite-worker.ts` (`checkpointOp`), `createWorkerCheckpointStore`,
@@ -328,8 +362,8 @@ FROM checkpoint_rewind_attempts WHERE checkpoint_id = ?1`,
     `SELECT rel_path, state FROM checkpoint_rewind_progress WHERE checkpoint_id = ?1
 ORDER BY rel_path`,
   );
-  const legacyPathsStmt = db.query<{ rel_path: string }, [string]>(
-    `SELECT rel_path FROM checkpoint_rewind_legacy_progress WHERE checkpoint_id = ?1
+  const legacyPathsStmt = db.query<{ rel_path: string; state: string }, [string]>(
+    `SELECT rel_path, state FROM checkpoint_rewind_legacy_progress WHERE checkpoint_id = ?1
 ORDER BY rel_path`,
   );
   const insertAttemptStmt = db.query<never, [string, string, number, string | null]>(
@@ -359,8 +393,18 @@ SELECT ?1, ?2, ?3, 'pending' WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attem
 AND state = 'pending'`,
   );
   const insertLegacyStmt = db.query<never, [string, string, number]>(
-    `INSERT OR IGNORE INTO checkpoint_rewind_legacy_progress (checkpoint_id, rel_path, completed_at)
-SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attempts WHERE checkpoint_id = ?1)`,
+    `INSERT INTO checkpoint_rewind_legacy_progress (checkpoint_id, rel_path, completed_at, state)
+SELECT ?1, ?2, ?3, 'done' WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attempts WHERE checkpoint_id = ?1)
+ON CONFLICT (checkpoint_id, rel_path) DO UPDATE SET state = 'done', completed_at = excluded.completed_at
+WHERE checkpoint_rewind_legacy_progress.state = 'pending'`,
+  );
+  const deleteLegacyPendingStmt = db.query<never, [string, string]>(
+    `DELETE FROM checkpoint_rewind_legacy_progress WHERE checkpoint_id = ?1 AND rel_path = ?2
+AND state = 'pending'`,
+  );
+  const insertLegacyPendingStmt = db.query<never, [string, string, number]>(
+    `INSERT OR IGNORE INTO checkpoint_rewind_legacy_progress (checkpoint_id, rel_path, completed_at, state)
+SELECT ?1, ?2, ?3, 'pending' WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attempts WHERE checkpoint_id = ?1)`,
   );
   const deleteProgressStmt = db.query<never, [string]>(
     'DELETE FROM checkpoint_rewind_progress WHERE checkpoint_id = ?1',
@@ -377,6 +421,27 @@ SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attempts WHERE c
   const deleteCheckpointStmt = db.query<never, [string]>(
     'DELETE FROM turn_checkpoints WHERE checkpoint_id = ?1',
   );
+  const upsertIntentStmt = db.query<never, [string, string, string, string, string, number]>(
+    `INSERT OR REPLACE INTO checkpoint_ref_intents
+       (git_ref, thread_id, turn_id, worktree_root, tree_oid, created_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
+  );
+  const listIntentsStmt = db.query<
+    {
+      git_ref: string;
+      thread_id: string;
+      turn_id: string;
+      worktree_root: string;
+      tree_oid: string;
+    },
+    []
+  >(
+    `SELECT git_ref, thread_id, turn_id, worktree_root, tree_oid FROM checkpoint_ref_intents
+     ORDER BY created_at, rowid`,
+  );
+  const deleteIntentStmt = db.query<never, [string]>(
+    'DELETE FROM checkpoint_ref_intents WHERE git_ref = ?1',
+  );
 
   const readProgress = (checkpointId: string): RewindProgressRecord | null => {
     const row = attemptStmt.get(checkpointId);
@@ -391,6 +456,7 @@ SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attempts WHERE c
       throw new DbError('malformed', 'invalid rewind attempt downstream set');
     }
     const paths = progressPathsStmt.all(checkpointId);
+    const legacyPaths = legacyPathsStmt.all(checkpointId);
     return {
       checkpointId,
       downstreamCheckpointIds: downstream as string[],
@@ -399,7 +465,8 @@ SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attempts WHERE c
       treePending: row.tree_pending === 1 && row.tree_restored === 0,
       completedPaths: paths.filter((r) => r.state === 'done').map((r) => r.rel_path),
       pendingPaths: paths.filter((r) => r.state === 'pending').map((r) => r.rel_path),
-      legacyCompletedPaths: legacyPathsStmt.all(checkpointId).map((r) => r.rel_path),
+      legacyCompletedPaths: legacyPaths.filter((r) => r.state === 'done').map((r) => r.rel_path),
+      legacyPendingPaths: legacyPaths.filter((r) => r.state === 'pending').map((r) => r.rel_path),
       startedAt: row.started_at,
     };
   };
@@ -552,6 +619,25 @@ SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attempts WHERE c
         return added;
       })();
     },
+    markRewindLegacyPathsPending({ checkpointId, relPaths }) {
+      const at = now();
+      return db.transaction(() => {
+        let added = 0;
+        for (const rel of relPaths) {
+          validProgressPath(rel);
+          added += insertLegacyPendingStmt.run(checkpointId, rel, at).changes;
+        }
+        return added;
+      })();
+    },
+    clearRewindLegacyPathsPending({ checkpointId, relPaths }) {
+      return db.transaction(() => {
+        let removed = 0;
+        for (const rel of relPaths)
+          removed += deleteLegacyPendingStmt.run(checkpointId, rel).changes;
+        return removed;
+      })();
+    },
     markRewindLegacyPathsCompleted({ checkpointId, relPaths }) {
       const at = now();
       return db.transaction(() => {
@@ -573,6 +659,24 @@ SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM checkpoint_rewind_attempts WHERE c
         return deleteCheckpointStmt.run(checkpointId).changes === 1;
       })();
     },
+    recordRefIntent({ gitRef, threadId, turnId, worktreeRoot, treeOid }) {
+      if (!gitRef.startsWith('refs/usagii-checkpoints/') || !treeOid) {
+        throw new DbError('malformed', 'invalid checkpoint ref intent');
+      }
+      upsertIntentStmt.run(gitRef, threadId, turnId, worktreeRoot, treeOid, now());
+    },
+    listRefIntents() {
+      return listIntentsStmt.all().map((r) => ({
+        gitRef: r.git_ref,
+        threadId: r.thread_id,
+        turnId: r.turn_id,
+        worktreeRoot: r.worktree_root,
+        treeOid: r.tree_oid,
+      }));
+    },
+    deleteRefIntent({ gitRef }) {
+      return deleteIntentStmt.run(gitRef).changes;
+    },
   };
 }
 
@@ -591,9 +695,14 @@ const CHECKPOINT_METHODS: readonly (keyof CheckpointStore)[] = [
   'markRewindTreeRestored',
   'markRewindPathsPending',
   'markRewindPathsCompleted',
+  'markRewindLegacyPathsPending',
+  'clearRewindLegacyPathsPending',
   'markRewindLegacyPathsCompleted',
   'clearRewindProgress',
   'deleteCheckpoint',
+  'recordRefIntent',
+  'listRefIntents',
+  'deleteRefIntent',
 ];
 
 /** True when `method` is a {@link CheckpointStore} method the worker may dispatch. */

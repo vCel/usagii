@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -1400,9 +1400,11 @@ export class DurableChatService implements ContextChatDelegate {
     const epochAtSend = this.rewindEpoch;
     void this.handleCommand({
       v: PROTOCOL_VERSION,
-      // A fresh command id: reusing the queued item's id could collide with the idempotency key
-      // of the original (buffered) `thread.send` frame.
-      id: randomUUID(),
+      // Derived from (not equal to) the queued item's id: reusing the id itself could collide with
+      // the idempotency key of the original (buffered) `thread.send` frame, while a stable id makes
+      // a re-dispatch after a restart (the durable row is removed only once the send settles)
+      // replay the admitted turn instead of starting it twice.
+      id: DurableChatService.queuedSendCommandId(queued.id),
       type: 'thread.send',
       // The original payload (not `queued.prompt`): requeued steer notes stored their hook-expanded
       // text, and hooks re-run on this send anyway.
@@ -1619,11 +1621,33 @@ export class DurableChatService implements ContextChatDelegate {
         .catch(() => ({ record: null, captured: false }));
       return res.record !== null && res.captured;
     };
-    const captureLegacy = (filePath: string): void => {
+    /** `true` when this call created the legacy entry (it did not exist for the turn yet). */
+    const captureLegacy = (filePath: string): boolean => {
       try {
-        this.checkpointStore.capturePreEdit({ ...base, filePath });
+        return this.checkpointStore.capturePreEditDetailed({ ...base, filePath }).created;
       } catch {
         // Best effort: the write proceeds; rewind will report the file as not captured.
+        return false;
+      }
+    };
+    /**
+     * Legacy entries captured for brokered writes not yet committed, per path: the entry is
+     * published for good once any write holding it commits, and removed when the last holder is
+     * cancelled without a commit (the broker never wrote, so a rewind must not restore it).
+     */
+    const legacyProvisional = new Map<string, { holders: number; committed: boolean }>();
+    const releaseLegacy = (filePath: string, committed: boolean): void => {
+      const entry = legacyProvisional.get(filePath);
+      if (!entry) return;
+      entry.holders -= 1;
+      if (committed) entry.committed = true;
+      if (entry.holders > 0) return;
+      legacyProvisional.delete(filePath);
+      if (entry.committed) return;
+      try {
+        this.checkpointStore.discardPreEdit({ ...base, filePath });
+      } catch {
+        // Best effort: a leftover entry only means rewind may restore pre-edit bytes.
       }
     };
     /** Provisional writes / native requests prepared but neither committed nor cancelled. */
@@ -1672,9 +1696,30 @@ export class DurableChatService implements ContextChatDelegate {
     return {
       onBeforeWrite: async (safePath) => {
         pending += 1;
-        // The legacy fallback runs before the write: it must hold the pre-edit bytes.
-        if (!(await captureProvisional(safePath))) captureLegacy(safePath);
-        return { commit, cancel };
+        // The legacy fallback runs before the write: it must hold the pre-edit bytes. It stays
+        // provisional until the broker commits this write.
+        let holdsLegacy = false;
+        if (!(await captureProvisional(safePath))) {
+          const created = captureLegacy(safePath);
+          const entry = legacyProvisional.get(safePath);
+          if (entry) {
+            entry.holders += 1;
+            holdsLegacy = true;
+          } else if (created) {
+            legacyProvisional.set(safePath, { holders: 1, committed: false });
+            holdsLegacy = true;
+          }
+        }
+        return {
+          commit: () => {
+            if (holdsLegacy) releaseLegacy(safePath, true);
+            commit();
+          },
+          cancel: async () => {
+            if (holdsLegacy) releaseLegacy(safePath, false);
+            await cancel();
+          },
+        };
       },
       onBeforeTerminal: async (commandLine) => {
         if (!isMutatingCommand(commandLine)) return undefined;
@@ -1716,6 +1761,19 @@ export class DurableChatService implements ContextChatDelegate {
   }
 
   /** True when a native (non-brokered) tool call is about to edit files or run a mutating command. */
+  /**
+   * Stable `thread.send` command id for a queued follow-up: a UUID v4-shaped digest of the queued
+   * item's id, so every dispatch of the same item (also after a restart) is one idempotent command.
+   */
+  private static queuedSendCommandId(itemId: string): string {
+    const hex = createHash('sha256').update(`queued-followup-send:${itemId}`).digest('hex');
+    const variant = '89ab'[Number.parseInt(hex[16] ?? '8', 16) % 4] ?? '8';
+    return (
+      `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-` +
+      `${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+    );
+  }
+
   private static isMutatingToolCall(call: {
     readonly name: string;
     readonly arguments: Record<string, unknown>;
@@ -2216,6 +2274,22 @@ export class DurableChatService implements ContextChatDelegate {
         };
       }
 
+      // A legacy restore was interrupted and the file no longer matches its snapshot: the user may
+      // have edited it since, so nothing is written; the attempt is reset and the next request
+      // runs fresh (with the usual confirmation).
+      if (plan.unverifiedPending.length > 0) {
+        const reset = await this.checkpointManager.resetRewindAttempt(shadowStart.checkpointId);
+        return {
+          rewound: false,
+          restoredFiles: [],
+          removedFiles: [],
+          skippedFiles: reset ? [...plan.unverifiedPending].sort() : [],
+          skippedReasons: { _: reset ? 'rewind_attempt_reset' : 'rewind_attempt_reset_failed' },
+          scope,
+          turnsIncluded: 0,
+        };
+      }
+
       // The attempt is bound to the requested target: a stuck attempt (another target, a new
       // downstream checkpoint, an unverifiable pending step) is reset before anything is written,
       // dropping its legacy progress too; the next request runs a fresh attempt.
@@ -2230,10 +2304,7 @@ export class DurableChatService implements ContextChatDelegate {
         // also lists the cleared attempt's legacy paths (in shadow coordinates).
         const skippedFiles =
           shadowResult.skippedReasons._ === 'rewind_attempt_reset'
-            ? rewindResetPaths(
-                shadowResult.skippedFiles,
-                plan.priorLegacyPaths.map((rel) => plan.toShadowRel(rel) ?? rel),
-              )
+            ? rewindResetPaths(shadowResult.skippedFiles, plan.priorLegacyPaths)
             : shadowResult.skippedFiles;
         return {
           rewound: false,
@@ -2251,15 +2322,26 @@ export class DurableChatService implements ContextChatDelegate {
       const legacyRestored: string[] = [];
       const legacyRemoved: string[] = [];
       const legacySkipped: Record<string, string> = Object.create(null);
+      // Interrupted steps already at their snapshot finished before the stop: record them.
+      await this.checkpointManager.recordLegacyRewindProgress(
+        shadowStart.checkpointId,
+        plan.verifiedPending,
+      );
+      // Write-ahead per snapshot: pending (durable) before the file is touched, done after. A failed
+      // pending write aborts before the file changes; a failed done write leaves it pending, which a
+      // retry verifies against the snapshot instead of rewriting blindly.
       for (const snap of legacyRoot ? plan.toApply : []) {
+        const key = plan.toShadowRel(snap.relativePath) ?? snap.relativePath;
+        await this.checkpointManager.recordLegacyRewindPending(shadowStart.checkpointId, [key]);
         const one = this.checkpointStore.restoreSelectedSnapshots(legacyRoot as string, [snap]);
         legacyRestored.push(...one.restoredFiles);
         legacyRemoved.push(...one.removedFiles);
         Object.assign(legacySkipped, one.skippedReasons ?? {});
         if ((one.skippedFiles ?? []).length === 0) {
-          await this.checkpointManager.recordLegacyRewindProgress(shadowStart.checkpointId, [
-            snap.relativePath,
-          ]);
+          await this.checkpointManager.recordLegacyRewindProgress(shadowStart.checkpointId, [key]);
+        } else {
+          // Skipped before the file changed (missing blob, atomic write failed, ...).
+          await this.checkpointManager.clearLegacyRewindPending(shadowStart.checkpointId, [key]);
         }
       }
       const legacyResult: RewindTurnResult = {
@@ -2361,8 +2443,12 @@ export class DurableChatService implements ContextChatDelegate {
     readonly toApply: PreEditFileSnapshot[];
     readonly legacyTurnIds: readonly string[];
     readonly toShadowRel: (legacyRel: string) => string | null;
-    /** Legacy paths (bound-root coordinates) the shadow attempt's stored progress lists, any target. */
+    /** Legacy paths (shadow coordinates) the shadow attempt's stored progress lists, any target. */
     readonly priorLegacyPaths: readonly string[];
+    /** Pending legacy steps (shadow coordinates) already at their snapshot: finished. */
+    readonly verifiedPending: readonly string[];
+    /** Pending legacy steps whose interrupted outcome cannot be verified: reset the attempt. */
+    readonly unverifiedPending: readonly string[];
   }> {
     const { shadowStart } = input;
     const shadowKey = canonicalWorktreeKey(shadowStart.worktreeRoot);
@@ -2419,13 +2505,32 @@ export class DurableChatService implements ContextChatDelegate {
 
     // Legacy paths an unfinished attempt for this same target already restored (durable, keyed by
     // the shadow checkpoint's attempt and its target turn; another target's attempt is refused by
-    // `rewindToTurn` before anything is applied).
+    // `rewindToTurn` before anything is applied). Progress is in shadow-root coordinates, so a
+    // thread rebound to another folder of the same checkout never matches a path it did not write.
     const progress = await this.checkpointManager.getRewindProgress(shadowStart.checkpointId);
-    const done = new Set(
-      progress && (progress.targetTurnId === null || progress.targetTurnId === input.turnId)
-        ? progress.legacyCompletedPaths
-        : [],
-    );
+    const sameTarget =
+      progress !== null &&
+      (progress.targetTurnId === null || progress.targetTurnId === input.turnId);
+    const done = new Set(sameTarget ? progress.legacyCompletedPaths.map(ident) : []);
+    // Write-ahead pending steps: at the snapshot already => finished; otherwise the outcome is
+    // unknown (the user may have edited the file since) and the attempt must be reset unwritten.
+    const verifiedPending: string[] = [];
+    const unverifiedPending: string[] = [];
+    if (sameTarget) {
+      for (const rel of progress.legacyPendingPaths) {
+        const pick = earliest.get(ident(rel));
+        if (
+          pick &&
+          input.legacyRoot !== undefined &&
+          this.checkpointStore.isAtSnapshot(input.legacyRoot, pick.snap)
+        ) {
+          verifiedPending.push(rel);
+          done.add(ident(rel));
+        } else {
+          unverifiedPending.push(rel);
+        }
+      }
+    }
     const shadowFirst = new Map<string, string>();
     if (earliest.size > 0 && offset !== null) {
       for (const cp of downstream) {
@@ -2441,7 +2546,7 @@ export class DurableChatService implements ContextChatDelegate {
     }
     const toApply: PreEditFileSnapshot[] = [];
     for (const [id, pick] of earliest) {
-      if (done.has(pick.snap.relativePath)) continue;
+      if (pick.shadowRel !== null && done.has(ident(pick.shadowRel))) continue;
       let shadowTurn: string | undefined;
       if (pick.shadowRel !== null) {
         shadowTurn =
@@ -2462,7 +2567,12 @@ export class DurableChatService implements ContextChatDelegate {
       toApply,
       legacyTurnIds: relevant.map((m) => m.turnId),
       toShadowRel,
-      priorLegacyPaths: progress?.legacyCompletedPaths ?? [],
+      priorLegacyPaths: [
+        ...(progress?.legacyCompletedPaths ?? []),
+        ...(progress?.legacyPendingPaths ?? []),
+      ],
+      verifiedPending,
+      unverifiedPending,
     };
   }
 
@@ -2928,9 +3038,13 @@ export class DurableChatService implements ContextChatDelegate {
           threadId,
           prepared.worktreeRoot ?? this.defaultWorktreeRoot,
         );
-        let started: { turnId: string; receipt: Receipt };
+        let started: { turnId: string; receipt: Receipt; replayed?: boolean };
         try {
-          started = await this.worker.turn<{ turnId: string; receipt: Receipt }>('startTurn', {
+          started = await this.worker.turn<{
+            turnId: string;
+            receipt: Receipt;
+            replayed?: boolean;
+          }>('startTurn', {
             principalId: this.principalId,
             threadId,
             commandId: msg.id,
@@ -2942,6 +3056,22 @@ export class DurableChatService implements ContextChatDelegate {
             activeSkillPaths: msg.payload.activeSkillPaths,
             ...controls,
           });
+          // The same command already started this turn (a retried frame, or a queued follow-up
+          // re-dispatched after a restart that hit between admission and its row's removal): the
+          // turn is never started a second time; the reply repeats the original acceptance.
+          if (started.replayed) {
+            return {
+              v: PROTOCOL_VERSION,
+              id: msg.id,
+              type: 'thread.accepted',
+              payload: {
+                threadId,
+                turnId: started.turnId,
+                firstSeq: started.receipt.firstSeq,
+                lastSeq: started.receipt.lastSeq,
+              },
+            };
+          }
           await this.persistInitialTurnState({
             threadId,
             turnId: started.turnId,

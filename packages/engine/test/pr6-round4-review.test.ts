@@ -1310,3 +1310,65 @@ describe('round 7: review fixes', () => {
     expect(reads).toBe(1);
   });
 });
+
+describe('round 10: write-ahead legacy steps of a mixed rewind', () => {
+  async function interrupted(root: string) {
+    const a = join(root, 'a.txt');
+    const c = join(root, 'c.txt');
+    writeFileSync(a, 'a0');
+    writeFileSync(c, 'c0');
+    const store = freshStore();
+    const base = asAsyncCheckpointStore(store);
+    // The legacy restore of c.txt lands, then recording it fails (as if the engine stopped).
+    const flaky: AsyncCheckpointStore = {
+      ...base,
+      markRewindLegacyPathsCompleted: async () => {
+        throw new Error('disk full');
+      },
+    };
+    const first = makeChat(root, { checkpointManager: managerOverAsync(flaky) });
+    await first.priv.checkpointManager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      filePath: a,
+    });
+    first.priv.checkpointStore.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      filePath: c,
+    });
+    writeFileSync(a, 'a1');
+    writeFileSync(c, 'c1');
+    await first.chat.rewindThreadFromTurn({ threadId: THREAD, turnId: T1 }).catch(() => null);
+    expect(readFileSync(c, 'utf8')).toBe('c0');
+    const cp = (await managerOver(store).getCheckpoint(THREAD, T1)) as CheckpointRecord;
+    expect(store.getRewindProgress({ checkpointId: cp.checkpointId })?.legacyPendingPaths).toEqual([
+      'c.txt',
+    ]);
+    return { store, c };
+  }
+
+  test('a pending legacy path the user edited since resets the attempt without writing', async () => {
+    const root = tempDir('usagii-r10-pending-edit-');
+    const { store, c } = await interrupted(root);
+    writeFileSync(c, 'c-user');
+    const second = makeChat(root, { checkpointManager: managerOver(store) });
+    const res = await second.chat.rewindThreadFromTurn({ threadId: THREAD, turnId: T1 });
+    expect(res.rewound).toBe(false);
+    expect(res.skippedReasons?._).toBe('rewind_attempt_reset');
+    expect(res.skippedFiles).toEqual(['c.txt']);
+    expect(readFileSync(c, 'utf8')).toBe('c-user');
+  });
+
+  test('a pending legacy path already at its snapshot counts as done on retry', async () => {
+    const root = tempDir('usagii-r10-pending-ok-');
+    const { store, c } = await interrupted(root);
+    const second = makeChat(root, { checkpointManager: managerOver(store) });
+    const res = await second.chat.rewindThreadFromTurn({ threadId: THREAD, turnId: T1 });
+    expect(res.rewound).toBe(true);
+    expect(readFileSync(c, 'utf8')).toBe('c0');
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a0');
+  });
+});

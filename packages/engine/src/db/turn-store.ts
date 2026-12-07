@@ -58,7 +58,12 @@ export interface TurnStorePort {
     providerId?: string | null;
     effort?: ReasoningEffort | null;
     permission?: PermissionLevel | null;
-  }): Promise<{ turnId: string; receipt: Receipt }>;
+  }): Promise<{
+    turnId: string;
+    receipt: Receipt;
+    /** `true` when `commandId` already started this turn (nothing was appended). */
+    replayed?: boolean;
+  }>;
   appendText(input: {
     principalId: string;
     threadId: string;
@@ -518,7 +523,9 @@ export function createTurnStore(
       if (commandId.startsWith(INTERNAL_PREFIX)) throw invalid();
       if (storedReceipt(principalId, commandId)) {
         const r = storedReceipt(principalId, commandId);
-        if (r) return { turnId: uuid(`turn:${principalId}:${commandId}`), receipt: r };
+        if (r) {
+          return { turnId: uuid(`turn:${principalId}:${commandId}`), receipt: r, replayed: true };
+        }
       }
       const turnId = uuid(`turn:${principalId}:${commandId}`);
       const entries: Entry[] = [];
