@@ -173,6 +173,10 @@ jobs:
         with:
           workspaces: src-tauri
 
+      # tests/supervisor_lifecycle.rs starts the real engine from source (`bun packages/engine/src/main.ts`),
+      # which cannot resolve `@usagii/shared` and the other workspace packages without an install.
+      - run: bun install --frozen-lockfile
+
       # tauri-build needs the externalBin sidecar file to exist. The Rust tests never run it, so an empty
       # stand-in keeps PR CI from building the engine. (Verified: `cargo test --locked` passes with only this.)
       - name: Stand-in for the engine sidecar
