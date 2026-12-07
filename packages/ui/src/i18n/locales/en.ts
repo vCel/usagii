@@ -1276,6 +1276,10 @@ export const EN_CATALOG = {
   'chat.rewind.summary':
     'Rewound {turns} turn(s): {restored} restored, {removed} removed, {skipped} skipped.',
   'chat.rewind.nothingCaptured': 'No brokered file edits were captured for this turn.',
+  'chat.rewind.attemptReset':
+    'A previous rewind was interrupted and has been reset. Files may be partly restored — run Rewind again to restore from the checkpoint.',
+  'chat.rewind.attemptResetFailed':
+    'Could not reset an interrupted rewind attempt. No files were changed.',
   'shell.settings.subagents': 'Subagents',
   'settings.description.subagents': 'Delegate focused work to harness-locked roles.',
   'subagents.status.pending': 'Pending',

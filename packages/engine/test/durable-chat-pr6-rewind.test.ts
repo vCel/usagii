@@ -70,7 +70,7 @@ interface Priv {
   turnQueue: TurnQueue;
   buildCheckpointHooks(input: { threadId: string; turnId: string; worktreeRoot: string }): {
     onBeforeWrite(path: string): Promise<WritePreparation>;
-    onBeforeTerminal(cmd: string): Promise<void>;
+    onBeforeTerminal(cmd: string): Promise<WritePreparation | undefined>;
     onBeforeApprovedPermission(call: AcpApprovedPermissionCall): Promise<void>;
     onApprovedPermissionReleased(call: AcpApprovedPermissionCall): void;
     onApprovedPermissionCancelled(call: AcpApprovedPermissionCall): Promise<void>;
@@ -166,9 +166,11 @@ describe('PR #6 round 4: DurableChatService checkpoint hooks (#1, #8)', () => {
     expect(calls).toEqual(['capture:false', 'release']);
 
     calls.length = 0;
-    await hooks.onBeforeTerminal('rm -rf build');
-    await hooks.onBeforeTerminal('git status');
-    expect(calls).toEqual(['ensure:true']);
+    const termPrep = await hooks.onBeforeTerminal('rm -rf build');
+    expect(await hooks.onBeforeTerminal('git status')).toBeUndefined();
+    expect(calls).toEqual(['ensure:false']);
+    termPrep?.commit?.();
+    expect(calls).toEqual(['ensure:false', 'release']);
 
     // Two concurrent native edits: cancelling one must not discard the other's baseline.
     calls.length = 0;

@@ -1238,6 +1238,9 @@ export const ZH_HANS_CATALOG = {
   'chat.rewind.summary':
     '已回退 {turns} 个轮次：恢复 {restored} 个，删除 {removed} 个，跳过 {skipped} 个。',
   'chat.rewind.nothingCaptured': '此轮次未捕获到可回退的文件修改。',
+  'chat.rewind.attemptReset':
+    '上次中断的回退已重置，部分文件可能已恢复。请再次运行回退以从检查点恢复。',
+  'chat.rewind.attemptResetFailed': '无法重置中断的回退记录，未修改任何文件。',
   'shell.settings.subagents': '子代理',
   'settings.description.subagents': '将专项工作交给绑定执行器的角色。',
   'subagents.status.pending': '等待中',

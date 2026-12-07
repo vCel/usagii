@@ -256,9 +256,12 @@ export interface WorktreeBrokerOptions {
   ) => Promise<WritePreparation | undefined> | Promise<void> | WritePreparation | undefined | void;
   /**
    * Called after a `terminal/create` is approved and before it spawns, with the command line.
-   * `CheckpointManager` uses it to snapshot the turn before a mutating command runs.
+   * May return a {@link WritePreparation}: the broker commits it once spawn starts and cancels it
+   * when a stop or pre-spawn check prevents spawning.
    */
-  readonly onBeforeTerminal?: (commandLine: string) => Promise<void> | void;
+  readonly onBeforeTerminal?: (
+    commandLine: string,
+  ) => Promise<WritePreparation | undefined> | Promise<void> | WritePreparation | undefined | void;
   /** Keep existing CRLF/LF (else `.editorconfig`) on `fs/write_text_file`. Default true. */
   readonly preserveLineEndings?: boolean;
   readonly fs?: WorktreeFsPort;
@@ -478,9 +481,18 @@ export class WorktreeBroker {
       if (!this.fsPort.existsSync(parent)) {
         this.fsPort.mkdirSync(parent, { recursive: true });
       }
+    } catch (err) {
+      try {
+        await prep?.cancel?.();
+      } catch {
+        // Best-effort cleanup; surface the mkdir failure.
+      }
+      throw err;
+    }
+    try {
       this.fsPort.writeFileSync(safePath, content, 'utf8');
     } finally {
-      // Committed once attempted: a failed write may still have changed the file.
+      // Committed once writeFileSync starts: a failed write may still have modified the file.
       try {
         prep?.commit?.();
       } catch {
@@ -554,21 +566,39 @@ export class WorktreeBroker {
         throw new WorktreeBrokerError('approval_denied');
       }
       assertNotStopped();
-      await this.onBeforeTerminal?.(commandLine);
-      assertNotStopped();
-
-      const spec = buildWorktreeSpawnSpec({
-        worktreeRoot: targetCwd,
-        command: input.command,
-        args: input.args ?? [],
-      });
-      const childEnv = buildSafeChildEnv(this.baseEnv, this.envAllowlist);
-      proc = this.spawnImpl(spec.command, [...spec.args], {
-        cwd: spec.cwd,
-        env: childEnv,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
+      const prep = (await this.onBeforeTerminal?.(commandLine)) || undefined;
+      let spec: ReturnType<typeof buildWorktreeSpawnSpec>;
+      let childEnv: Record<string, string>;
+      try {
+        assertNotStopped();
+        spec = buildWorktreeSpawnSpec({
+          worktreeRoot: targetCwd,
+          command: input.command,
+          args: input.args ?? [],
+        });
+        childEnv = buildSafeChildEnv(this.baseEnv, this.envAllowlist);
+      } catch (err) {
+        try {
+          await prep?.cancel?.();
+        } catch {
+          // Best-effort cleanup; surface the cancellation/spec error.
+        }
+        throw err;
+      }
+      try {
+        proc = this.spawnImpl(spec.command, [...spec.args], {
+          cwd: spec.cwd,
+          env: childEnv,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+      } finally {
+        try {
+          prep?.commit?.();
+        } catch {
+          // Bookkeeping only.
+        }
+      }
     } finally {
       this.pendingTerminalSlots -= 1;
     }

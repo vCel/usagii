@@ -195,8 +195,11 @@ export interface AcpAdapterOptions {
     safePath: string,
     turnId: string,
   ) => WritePreparation | undefined | void | Promise<WritePreparation | undefined> | Promise<void>;
-  /** Approved `terminal/create` about to spawn (command line); used for per-turn checkpoints. */
-  readonly onBeforeTerminal?: (commandLine: string, turnId: string) => void | Promise<void>;
+  /** Approved `terminal/create` about to spawn (command line); may return a preparation. */
+  readonly onBeforeTerminal?: (
+    commandLine: string,
+    turnId: string,
+  ) => WritePreparation | undefined | void | Promise<WritePreparation | undefined> | Promise<void>;
   readonly interceptToolCall?: (input: {
     readonly callId: string;
     readonly name: string;

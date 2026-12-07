@@ -671,6 +671,8 @@ const turnRewindResult = durableEnvelope(
     threadId,
     turnId,
     rewound: z.boolean(),
+    /** Optional outcome distinguishing a completed rewind from a partial or auto-reset attempt. */
+    outcome: z.enum(['completed', 'partial', 'reset', 'reset_failed']).optional(),
     restoredFiles: z.array(relativeWorktreePath).max(REWIND_FILE_LIST_CAP),
     removedFiles: z.array(relativeWorktreePath).max(REWIND_FILE_LIST_CAP),
     skippedFiles: z.array(relativeWorktreePath).max(REWIND_FILE_LIST_CAP),

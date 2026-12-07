@@ -409,7 +409,7 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
     if (endLine <= startIdx + 1) return false;
     for (let k = startIdx - 1; k >= 0; k -= 1) {
       const prev = (lines[k] ?? '').trim();
-      if (!prev) continue;
+      if (!prev || prev.startsWith('#')) continue;
       if (prev.startsWith('@')) return false;
       break;
     }

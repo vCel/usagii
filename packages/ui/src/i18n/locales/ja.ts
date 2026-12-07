@@ -1293,6 +1293,10 @@ export const JA_CATALOG = {
   'chat.rewind.summary':
     '{turns} ターンを巻き戻しました: 復元 {restored} 件、削除 {removed} 件、スキップ {skipped} 件。',
   'chat.rewind.nothingCaptured': 'このターンで記録されたファイル編集はありません。',
+  'chat.rewind.attemptReset':
+    '前回の巻き戻しが中断されていたためリセットしました。ファイルが一部戻っている場合があります。チェックポイントから復元するにはもう一度巻き戻しを実行してください。',
+  'chat.rewind.attemptResetFailed':
+    '中断された巻き戻し状態をリセットできませんでした。ファイルは変更されていません。',
   'shell.settings.subagents': 'サブエージェント',
   'settings.description.subagents': 'ハーネス固定のロールに作業を任せます。',
   'subagents.status.pending': '待機中',

@@ -764,7 +764,10 @@ export class CheckpointManager {
   }): Promise<{ readonly record: CheckpointRecord | null; readonly captured: boolean }> {
     const record = await this.ensureCheckpoint({ ...input, release: input.release ?? true });
     if (!record) return { record: null, captured: false };
-    const rel = toPosixRel(relative(record.worktreeRoot, input.filePath));
+    // Resolve realpaths so 8.3 short names (e.g. Windows CI `RUNNER~1`) vs long names never yield `../`.
+    const rootForRel = safeRealpath(record.worktreeRoot);
+    const fileForRel = safeRealpathOrAncestor(input.filePath);
+    const rel = toPosixRel(relative(rootForRel, fileForRel));
     if (!rel || rel.startsWith('../') || rel === '..' || isAbsolute(rel)) {
       return { record, captured: false };
     }
@@ -883,11 +886,13 @@ export class CheckpointManager {
       };
     };
     if (prior) {
-      if (prior.targetTurnId !== null && prior.targetTurnId !== targetTurnId) {
+      if (prior.targetTurnId === null || prior.targetTurnId !== targetTurnId) {
         return resetAttempt(prior);
       }
       const covered = new Set(prior.downstreamCheckpointIds);
-      if (downstreamIds.some((id) => !covered.has(id))) return resetAttempt(prior);
+      if (downstreamIds.length !== covered.size || downstreamIds.some((id) => !covered.has(id))) {
+        return resetAttempt(prior);
+      }
     }
     const targetBlobs = await this.store.listBlobs({ checkpointId: target.checkpointId });
     const touched = await this.earliestTouchedBlobs(downstream);
@@ -1158,14 +1163,16 @@ export class CheckpointManager {
     const before = await this.preTurnContent(record, rel);
     if (before === null) return { reverted: false, reason: 'symbol_not_in_checkpoint' };
 
-    // `function` and `function_binding` name the same symbol (`const Foo = () => …` is a
-    // `function_binding` to tree-sitter but a `function` to the line fallback / working set).
+    // Exact kind takes precedence; `function` ↔ `function_binding` fallback only when no exact match exists.
     const kindFamily = (kind: string): string => (kind === 'function_binding' ? 'function' : kind);
-    const wantKind = options.kind ? kindFamily(options.kind) : null;
-    const pick = (symbols: SymbolRange[]): SymbolRange[] =>
-      symbols.filter(
-        (s) => s.name === symbolName && (wantKind === null || kindFamily(s.kind) === wantKind),
-      );
+    const pick = (symbols: SymbolRange[]): SymbolRange[] => {
+      const byName = symbols.filter((s) => s.name === symbolName);
+      if (!options.kind) return byName;
+      const exact = byName.filter((s) => s.kind === options.kind);
+      if (exact.length > 0) return exact;
+      const wantFamily = kindFamily(options.kind);
+      return byName.filter((s) => kindFamily(s.kind) === wantFamily);
+    };
     const [oldMatches, newMatches] = await Promise.all([
       extractFileOutline(rel, before, { includeFunctionBindings: true }).then(pick),
       extractFileOutline(rel, current, { includeFunctionBindings: true }).then(pick),
@@ -1737,7 +1744,8 @@ export class CheckpointManager {
     if (!gitTop || !gitDir) return null;
     const bin = route.command[0] ?? 'git';
     const topRoute: GitRoute = { ...route, command: [bin, '-C', gitTop] };
-    const fsTop = route.env === 'wsl' ? toWslUnc(route.distro, gitTop) : normalize(gitTop);
+    const fsTop =
+      route.env === 'wsl' ? toWslUnc(route.distro, gitTop) : safeRealpath(normalize(gitTop));
     return { route, topRoute, gitTop, fsTop, gitDir };
   }
 
@@ -1926,6 +1934,35 @@ function fsGitPath(ctx: GitContext, gitPath: string): string {
 
 function normalizeGitPath(p: string): string {
   return p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function safeRealpath(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    return target;
+  }
+}
+
+function safeRealpathOrAncestor(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    const missing: string[] = [];
+    let cursor = target;
+    while (!existsSync(cursor)) {
+      const parent = dirname(cursor);
+      if (parent === cursor) return target;
+      missing.unshift(basename(cursor));
+      cursor = parent;
+    }
+    try {
+      const base = realpathSync(cursor);
+      return missing.length === 0 ? base : resolve(base, ...missing);
+    } catch {
+      return target;
+    }
+  }
 }
 
 function writeFileAtomic(target: string, data: string | Uint8Array): void {

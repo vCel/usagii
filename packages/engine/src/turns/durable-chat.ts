@@ -1591,7 +1591,7 @@ export class DurableChatService implements ContextChatDelegate {
     readonly distro?: string;
   }): {
     readonly onBeforeWrite: (safePath: string) => Promise<WritePreparation>;
-    readonly onBeforeTerminal: (commandLine: string) => Promise<void>;
+    readonly onBeforeTerminal: (commandLine: string) => Promise<WritePreparation | undefined>;
     readonly onBeforeApprovedPermission: (call: AcpApprovedPermissionCall) => Promise<void>;
     readonly onApprovedPermissionReleased: (call: AcpApprovedPermissionCall) => void;
     readonly onApprovedPermissionCancelled: (call: AcpApprovedPermissionCall) => Promise<void>;
@@ -1631,12 +1631,27 @@ export class DurableChatService implements ContextChatDelegate {
       if (pending > 0) return;
       await this.checkpointManager.discardIfUnreleased(input.threadId, input.turnId);
     };
-    /** Per native call id (FIFO): named files the shadow checkpoint did not capture. */
-    const nativePrepared = new Map<string, string[][]>();
-    const takePrepared = (callId: string): string[] | null => {
-      const queue = nativePrepared.get(callId);
+    /** Per native call object (primary) and callId fallback (for tests constructing fresh objects). */
+    const nativePreparedByObj = new WeakMap<AcpApprovedPermissionCall, string[]>();
+    const nativePreparedById = new Map<string, string[][]>();
+    const takePrepared = (call: AcpApprovedPermissionCall): string[] | null => {
+      const byObj = nativePreparedByObj.get(call);
+      if (byObj !== undefined) {
+        nativePreparedByObj.delete(call);
+        if (call.callId) {
+          const queue = nativePreparedById.get(call.callId);
+          if (queue) {
+            const idx = queue.indexOf(byObj);
+            if (idx >= 0) queue.splice(idx, 1);
+            if (queue.length === 0) nativePreparedById.delete(call.callId);
+          }
+        }
+        return byObj;
+      }
+      if (!call.callId) return null;
+      const queue = nativePreparedById.get(call.callId);
       const head = queue?.shift() ?? null;
-      if (queue && queue.length === 0) nativePrepared.delete(callId);
+      if (queue && queue.length === 0) nativePreparedById.delete(call.callId);
       return head;
     };
     const isNativeMutation = (call: AcpApprovedPermissionCall): boolean =>
@@ -1652,17 +1667,21 @@ export class DurableChatService implements ContextChatDelegate {
         return { commit, cancel };
       },
       onBeforeTerminal: async (commandLine) => {
-        if (isMutatingCommand(commandLine)) {
-          await this.checkpointManager.ensureCheckpoint({ ...base, release: true });
-        }
+        if (!isMutatingCommand(commandLine)) return undefined;
+        pending += 1;
+        await this.checkpointManager.ensureCheckpoint(base);
+        return { commit, cancel };
       },
       onBeforeApprovedPermission: async (call) => {
         if (!isNativeMutation(call)) return;
         pending += 1;
         const uncaptured: string[] = [];
-        const queue = nativePrepared.get(call.callId) ?? [];
-        queue.push(uncaptured);
-        nativePrepared.set(call.callId, queue);
+        nativePreparedByObj.set(call, uncaptured);
+        if (call.callId) {
+          const queue = nativePreparedById.get(call.callId) ?? [];
+          queue.push(uncaptured);
+          nativePreparedById.set(call.callId, queue);
+        }
         const record = await this.checkpointManager.ensureCheckpoint(base);
         for (const filePath of call.paths ?? []) {
           if (!record || !(await captureProvisional(filePath))) uncaptured.push(filePath);
@@ -1670,7 +1689,7 @@ export class DurableChatService implements ContextChatDelegate {
       },
       onApprovedPermissionReleased: (call) => {
         if (!isNativeMutation(call)) return;
-        const uncaptured = takePrepared(call.callId);
+        const uncaptured = takePrepared(call);
         if (uncaptured === null) {
           this.checkpointManager.markReleased(input.threadId, input.turnId);
           return;
@@ -1680,7 +1699,7 @@ export class DurableChatService implements ContextChatDelegate {
       },
       onApprovedPermissionCancelled: async (call) => {
         if (!isNativeMutation(call)) return;
-        if (takePrepared(call.callId) === null) return;
+        if (takePrepared(call) === null) return;
         await cancel();
       },
     };
@@ -1850,7 +1869,7 @@ export class DurableChatService implements ContextChatDelegate {
       if (!shadow) return { reverted: false, reason: 'no_checkpoint' };
       if (
         input.worktreePath &&
-        !(await this.isSameCheckout(shadow.worktreeRoot, input.worktreePath))
+        !(await this.isSameCheckout(shadow.worktreeRoot, input.worktreePath, shadow.kind === 'git'))
       ) {
         return { reverted: false, reason: 'worktree_mismatch' };
       }
@@ -1874,7 +1893,11 @@ export class DurableChatService implements ContextChatDelegate {
    * the checkpoint's own (both absent for a non-Git root), so a distinct nested checkout (nested
    * repository, submodule, linked worktree placed inside) is refused; Git failures refuse too.
    */
-  private async isSameCheckout(checkpointRoot: string, callerPath: string): Promise<boolean> {
+  private async isSameCheckout(
+    checkpointRoot: string,
+    callerPath: string,
+    requireGit = false,
+  ): Promise<boolean> {
     let caller = callerPath;
     try {
       const rootClass = classifyPath(checkpointRoot);
@@ -1884,13 +1907,17 @@ export class DurableChatService implements ContextChatDelegate {
     } catch {
       // Unclassifiable spellings fall through to the key comparison (which then fails).
     }
-    if (!worktreeKeyContains(canonicalWorktreeKey(checkpointRoot), canonicalWorktreeKey(caller))) {
+    const rootKey = canonicalWorktreeKey(checkpointRoot);
+    const callerKey = canonicalWorktreeKey(caller);
+    if (rootKey === callerKey) return true;
+    if (!worktreeKeyContains(rootKey, callerKey)) {
       return false;
     }
     const [rootTop, callerTop] = await Promise.all([
       this.checkpointManager.gitTopLevel(checkpointRoot).catch(() => null),
       this.checkpointManager.gitTopLevel(caller).catch(() => null),
     ]);
+    if (requireGit && (!rootTop || !callerTop)) return false;
     const key = (top: string | null): string | null => (top ? canonicalWorktreeKey(top) : null);
     return key(rootTop) === key(callerTop);
   }
@@ -1995,7 +2022,7 @@ export class DurableChatService implements ContextChatDelegate {
       if (!shadowStart && targetLegacy && legacyRoot && scope !== 'conversation') {
         for (const c of allShadow) {
           if (c.rewoundAt !== null || c.createdAt < targetLegacy.createdAt) continue;
-          if (await this.isSameCheckout(c.worktreeRoot, legacyRoot)) {
+          if (await this.isSameCheckout(c.worktreeRoot, legacyRoot, c.kind === 'git')) {
             shadowStart = c;
             break;
           }
@@ -2006,7 +2033,11 @@ export class DurableChatService implements ContextChatDelegate {
       const legacyInCheckout =
         shadowStart !== null &&
         legacyRoot !== undefined &&
-        (await this.isSameCheckout(shadowStart.worktreeRoot, legacyRoot));
+        (await this.isSameCheckout(
+          shadowStart.worktreeRoot,
+          legacyRoot,
+          shadowStart.kind === 'git',
+        ));
       reserved = await this.reserveRewindRoots(input.threadId, [
         shadowStart?.worktreeRoot,
         legacyRoot,
@@ -2248,9 +2279,7 @@ export class DurableChatService implements ContextChatDelegate {
     // Legacy paths an unfinished attempt for this same target already restored (durable, keyed by
     // the shadow checkpoint's attempt and its target turn; another target's attempt is refused by
     // `rewindToTurn` before anything is applied).
-    const progress = await this.checkpointManager
-      .getRewindProgress(shadowStart.checkpointId)
-      .catch(() => null);
+    const progress = await this.checkpointManager.getRewindProgress(shadowStart.checkpointId);
     const done = new Set(
       progress && (progress.targetTurnId === null || progress.targetTurnId === input.turnId)
         ? progress.legacyCompletedPaths
@@ -3787,6 +3816,14 @@ export class DurableChatService implements ContextChatDelegate {
           Math.min(restored.length, REWIND_FILE_LIST_CAP) < result.restoredFiles.length ||
           Math.min(removed.length, REWIND_FILE_LIST_CAP) < result.removedFiles.length ||
           Math.min(skipped.length, REWIND_FILE_LIST_CAP) < skippedTotal;
+        const outcome =
+          result.skippedReasons?._ === 'rewind_attempt_reset'
+            ? ('reset' as const)
+            : result.skippedReasons?._ === 'rewind_attempt_reset_failed'
+              ? ('reset_failed' as const)
+              : result.rewound
+                ? ('completed' as const)
+                : ('partial' as const);
         return {
           v: PROTOCOL_VERSION,
           id: msg.id,
@@ -3795,6 +3832,7 @@ export class DurableChatService implements ContextChatDelegate {
             threadId,
             turnId,
             rewound: result.rewound,
+            outcome,
             restoredFiles: restored.slice(0, REWIND_FILE_LIST_CAP),
             removedFiles: removed.slice(0, REWIND_FILE_LIST_CAP),
             skippedFiles: skipped.slice(0, REWIND_FILE_LIST_CAP),
@@ -5781,7 +5819,8 @@ export class DurableChatService implements ContextChatDelegate {
         ? (safePath: string): Promise<WritePreparation> => checkpointHooks.onBeforeWrite(safePath)
         : undefined;
       const onBeforeTerminal = checkpointHooks
-        ? (commandLine: string): Promise<void> => checkpointHooks.onBeforeTerminal(commandLine)
+        ? (commandLine: string): Promise<WritePreparation | undefined> =>
+            checkpointHooks.onBeforeTerminal(commandLine)
         : undefined;
       // Native permissions: ensure (no release) before approval returns, release or discard after.
       const permissionHooks = checkpointHooks

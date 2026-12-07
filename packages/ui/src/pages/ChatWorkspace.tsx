@@ -168,6 +168,14 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
     if (!(await props.confirmRewind(turnId))) return;
     const result = await props.onRewindTurn(turnId, threadId);
     if (!result) return;
+    if (result.outcome === 'reset') {
+      spawnToast('warning', t('chat.rewind.attemptReset'));
+      return;
+    }
+    if (result.outcome === 'reset_failed') {
+      spawnToast('error', t('chat.rewind.attemptResetFailed'));
+      return;
+    }
     // Counts are the true totals; the file lists may be capped (`truncated`).
     const restored = result.restoredCount;
     const removed = result.removedCount;
@@ -177,7 +185,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
       return;
     }
     spawnToast(
-      'success',
+      result.rewound ? 'success' : 'warning',
       t('chat.rewind.summary', {
         turns: String(result.turnsIncluded),
         restored: String(restored),
