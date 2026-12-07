@@ -113,11 +113,6 @@ import {
   resolveTurnGenUiRouting,
 } from '../genui';
 import type { GitExecFn } from '../git/service';
-import {
-  HeadlessPromptError,
-  runHeadlessPrompt,
-  supportsHeadlessPrompt,
-} from '../orchestrator/headless-prompt';
 import type { GenUiBridgeReply } from '../orchestrator/mcp-spawn-bridge';
 import {
   importRepoAgents,
@@ -980,12 +975,13 @@ export class DurableChatService implements ContextChatDelegate {
   /** Set once a per-turn settings read failed, so the failure is logged only once. */
   private subagentSettingsReadFailureLogged = false;
   /**
-   * Per-thread approval engines for user `/spawn:` dispatches (no parent turn owns them); merged
-   * into `approval.list` / `approval.respond` so a write role's prompts show in the thread.
+   * Per-thread, per-mode approval engines for user `/spawn:` dispatches (no parent turn owns them);
+   * merged into `approval.list` / `approval.respond` so a write role's prompts show in the thread
+   * without an active `full` dispatch lending auto-approval to a later `ask` dispatch.
    */
   private readonly dispatchApprovals = new Map<
     string,
-    { readonly engine: ApprovalPolicyEngine; readonly mode: ApprovalMode; users: number }
+    Map<ApprovalMode, { readonly engine: ApprovalPolicyEngine; users: number }>
   >();
   private readonly subagentWorktreeLifecycle: DurableChatOptions['subagentWorktreeLifecycle'];
   private readonly subagentBridgeSessions = new Map<
@@ -2749,12 +2745,13 @@ export class DurableChatService implements ContextChatDelegate {
 
       case 'approval.list': {
         const active = this.activeTurns.get(msg.payload.threadId);
+        const dispatchPending = [
+          ...(this.dispatchApprovals.get(msg.payload.threadId)?.values() ?? []),
+        ].flatMap((entry) => entry.engine.listPending(msg.payload.threadId));
         const pending: PendingApprovalItem[] = [
           ...(active?.approvals?.listPending(msg.payload.threadId) ?? []),
-          // User `/spawn:` dispatches have no parent turn; their prompts live in a thread engine.
-          ...(this.dispatchApprovals
-            .get(msg.payload.threadId)
-            ?.engine.listPending(msg.payload.threadId) ?? []),
+          // User `/spawn:` dispatches have no parent turn; their prompts live in per-mode thread engines.
+          ...dispatchPending,
         ].map((item) => ({
           requestId: item.requestId,
           turnId: item.turnId,
@@ -2777,12 +2774,11 @@ export class DurableChatService implements ContextChatDelegate {
       case 'approval.respond': {
         const { threadId, requestId, decision } = msg.payload;
         const active = this.activeTurns.get(threadId);
-        const dispatchEngine = this.dispatchApprovals.get(threadId)?.engine;
-        const owner = dispatchEngine
-          ?.listPending(threadId)
-          .some((item) => item.requestId === requestId)
-          ? dispatchEngine
-          : active?.approvals;
+        const dispatchEngine = [...(this.dispatchApprovals.get(threadId)?.values() ?? [])].find(
+          (entry) =>
+            entry.engine.listPending(threadId).some((item) => item.requestId === requestId),
+        )?.engine;
+        const owner = dispatchEngine ?? active?.approvals;
         if (!owner) {
           return {
             v: PROTOCOL_VERSION,
@@ -3459,50 +3455,68 @@ export class DurableChatService implements ContextChatDelegate {
     };
   }
 
-  /** The thread's dispatch approval engine (created on first use, mode from the thread's permission). */
+  /**
+   * Returns the thread's dispatch approval engine for `permission`'s mode. Keyed by `(threadId, mode)`
+   * so an active `full` dispatch never lends auto-approval to a later `ask` dispatch, while open
+   * prompts from an earlier mode remain answerable until settled.
+   */
   private dispatchApprovalsFor(
     threadId: string,
     permission: PermissionLevel | null,
   ): ApprovalPolicyEngine {
     const mode = approvalModeForPermission(permission, this.approvalMode);
-    const existing = this.dispatchApprovals.get(threadId);
-    // Reuse only while the thread's permission mode is unchanged (or prompts are still open, so
-    // they stay answerable); a thread moved from `full` to `ask` must not stay auto-approved.
-    if (
-      existing &&
-      (existing.mode === mode ||
-        existing.users > 0 ||
-        existing.engine.listPending(threadId).length > 0)
-    ) {
+    let byMode = this.dispatchApprovals.get(threadId);
+    const existing = byMode?.get(mode);
+    if (existing) {
       existing.users += 1;
       return existing.engine;
     }
+    const pruneIfIdle = (): void => {
+      const currentByMode = this.dispatchApprovals.get(threadId);
+      const current = currentByMode?.get(mode);
+      if (!currentByMode || !current || current.engine !== engine) return;
+      if (current.users === 0 && engine.listPending(threadId).length === 0) {
+        currentByMode.delete(mode);
+        if (currentByMode.size === 0) this.dispatchApprovals.delete(threadId);
+      }
+    };
     const engine = new ApprovalPolicyEngine({
       defaultMode: mode,
       timeoutMs: this.approvalTimeoutMs,
       observer: {
         onPending: (record) =>
           this.notifyLifecycle((l) => l.onApprovalPending?.(record.threadId, record.requestId)),
-        onSettled: (record, resolution) =>
+        onSettled: (record, resolution) => {
           this.notifyLifecycle((l) =>
             l.onApprovalSettled?.(record.threadId, record.requestId, resolution.decision),
-          ),
+          );
+          pruneIfIdle();
+        },
       },
     });
-    this.dispatchApprovals.set(threadId, { engine, mode, users: 1 });
+    if (!byMode) {
+      byMode = new Map();
+      this.dispatchApprovals.set(threadId, byMode);
+    }
+    byMode.set(mode, { engine, users: 1 });
     return engine;
   }
 
   /**
-   * Releases one dispatch's hold on the thread engine; the engine is dropped once no dispatch uses
-   * it and nothing is pending (no unbounded growth, and a mode change applies to the next one).
+   * Releases one dispatch's hold on its mode engine; the engine is dropped once no dispatch uses
+   * it and nothing is pending (no unbounded growth, and open prompts stay answerable).
    */
   private releaseDispatchApprovals(threadId: string, engine: ApprovalPolicyEngine): void {
-    const entry = this.dispatchApprovals.get(threadId);
-    if (entry?.engine !== engine) return;
-    entry.users = Math.max(0, entry.users - 1);
-    if (entry.users === 0 && engine.listPending(threadId).length === 0) {
-      this.dispatchApprovals.delete(threadId);
+    const byMode = this.dispatchApprovals.get(threadId);
+    if (!byMode) return;
+    for (const [mode, entry] of byMode) {
+      if (entry.engine !== engine) continue;
+      entry.users = Math.max(0, entry.users - 1);
+      if (entry.users === 0 && engine.listPending(threadId).length === 0) {
+        byMode.delete(mode);
+        if (byMode.size === 0) this.dispatchApprovals.delete(threadId);
+      }
+      return;
     }
   }
 
@@ -3559,8 +3573,7 @@ export class DurableChatService implements ContextChatDelegate {
    * harness launch (`maxDepth = 1`: children get `mcpServers: []`), hook enforcement through the
    * run's `AgentHookRunner` (permission requests are gated by `beforeToolCall`, observed tool calls
    * by the profile's `onBeforeToolCall` rules, edited files queued for `onFileMutated`, and the
-   * end-of-turn gate runs before any worktree merge-back), and the Antigravity `agy -p` headless
-   * fallback for read-only roles when the ACP route fails to start.
+   * end-of-turn gate runs before any worktree merge-back).
    */
   private async runSubagentForParent(
     parent: SubagentParentContext,
@@ -3907,7 +3920,6 @@ export class DurableChatService implements ContextChatDelegate {
             throw new Error('No launchable subagent model candidates.');
           }
           let attempt = 0;
-          let childLaunch = firstCandidate.launch;
           let childAdapter: AdapterContract = makeChildAdapter(firstCandidate);
           activeChildAdapter = childAdapter;
           let chunks: string[] = [];
@@ -3973,7 +3985,7 @@ export class DurableChatService implements ContextChatDelegate {
                   }
                 }
               } catch (startErr) {
-                let attemptErr: unknown = startErr;
+                const attemptErr: unknown = startErr;
                 // Every relaunch below starts a new process with the task, so re-read the switches
                 // first: saving Off does not abort a run, and the role may have been switched off
                 // while the failed attempt was starting. The abort check stays after the await.
@@ -3987,46 +3999,17 @@ export class DurableChatService implements ContextChatDelegate {
                   }
                   return !ctx.signal.aborted;
                 };
-                // Antigravity `agy -p` fallback: only when the ACP route failed before producing
-                // anything, for read-only roles (no tool stream => no observed-tool hooks).
-                // If headless also fails, fall through to any remaining fallback models.
-                if (
-                  readOnlyChild &&
-                  !bridge.distro &&
-                  supportsHeadlessPrompt(childLaunch) &&
-                  (await mayRelaunch())
-                ) {
-                  try {
-                    return await runHeadlessPrompt({
-                      launch: childLaunch,
-                      prompt,
-                      cwd: childRoot,
-                      signal: ctx.signal,
-                      ...(this.acpBaseEnv ? { baseEnv: this.acpBaseEnv } : {}),
-                    });
-                  } catch (headlessErr) {
-                    if (headlessErr instanceof HeadlessPromptError) {
-                      const acpReason =
-                        startErr instanceof Error ? startErr.message : String(startErr);
-                      attemptErr = new Error(
-                        `ACP start failed (${acpReason}); headless fallback failed: ${headlessErr.message}`,
-                        { cause: headlessErr },
-                      );
-                    } else {
-                      attemptErr = headlessErr;
-                    }
-                  }
-                }
                 // Next fallback model: only when this one failed before producing anything. Tear
                 // the failed adapter down first, so the switches are re-read after that await and
-                // immediately before the next adapter is built.
+                // immediately before the next adapter is built. Headless one-shot CLIs (e.g.
+                // `agy -p`) are not used as an automatic read-only fallback because they lack
+                // verified read-only enforcement and live tool/approval checks.
                 const next = candidates[attempt + 1];
                 if (next !== undefined && !sawEvent && !ctx.signal.aborted) {
                   await disposeChildAdapter(childAdapter, true);
                 }
                 if (next !== undefined && (await mayRelaunch())) {
                   attempt += 1;
-                  childLaunch = next.launch;
                   childAdapter = makeChildAdapter(next);
                   activeChildAdapter = childAdapter;
                   chunks = [];

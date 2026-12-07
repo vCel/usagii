@@ -495,6 +495,64 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
       expect(await pendingApprovals()).toEqual([]);
     });
 
+    test('an active full-permission dispatch does not auto-approve a later write dispatch after the thread moves to ask', async () => {
+      let releaseFirst!: () => void;
+      const firstHold = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let childIndex = 0;
+      const { chat, threadId, updates, launchParent, waitForPending, pendingApprovals } =
+        await setup({
+          childScript: async function* () {
+            const idx = childIndex++;
+            if (idx === 0) {
+              yield { kind: 'text', text: 'exploring', tokenIndex: 0 };
+              await firstHold;
+            }
+            yield { kind: 'text', text: `done-${idx}`, tokenIndex: idx };
+          },
+        });
+
+      const fullParent = await launchParent('full');
+      await fullParent.finishParent();
+
+      const first = payloadOf(
+        await chat.handleCommand(
+          cmd('subagent.dispatch', { threadId, profileId: 'explore', task: 'Hold full engine' }),
+        ),
+        'subagent.dispatch.result',
+      );
+      expect(first.status).toBe('started');
+      await waitUntil(() => childIndex === 1);
+
+      // Thread moves to `ask` while the earlier `full` read-only dispatch is still active.
+      const askParent = await launchParent('ask');
+      await askParent.finishParent();
+
+      const second = payloadOf(
+        await chat.handleCommand(
+          cmd('subagent.dispatch', { threadId, profileId: 'implement', task: 'Needs prompt' }),
+        ),
+        'subagent.dispatch.result',
+      );
+      expect(second.status).toBe('started');
+
+      // The write dispatch must still prompt rather than reusing the active `full` engine.
+      const gate = await waitForPending((item) => item.toolCallId.startsWith('subspawn-'));
+      const resolved = payloadOf(
+        await chat.handleCommand(
+          cmd('approval.respond', { threadId, requestId: gate.requestId, decision: 'allow_once' }),
+        ),
+        'approval.resolved',
+      );
+      expect(resolved.applied).toBe(true);
+      releaseFirst();
+
+      expect((await settledRun(updates, first.runId))?.status).toBe('completed');
+      expect((await settledRun(updates, second.runId))?.status).toBe('completed');
+      expect(await pendingApprovals()).toEqual([]);
+    });
+
     test('observed tool calls get the built-in blocks: read-only shell and MCP-qualified Task stop the run', async () => {
       for (const blocked of [
         { toolKind: 'execute', title: 'bun test', expect: 'read-only' },
