@@ -20,6 +20,7 @@ import {
   inferSubagentRoleKind,
   isRelativeWorktreePath,
   isSubagentInheritHarnessId,
+  isSubagentProfileEnabled,
   type JsonPatchOp,
   type McpServerRecord,
   type Message,
@@ -112,11 +113,6 @@ import {
   resolveTurnGenUiRouting,
 } from '../genui';
 import type { GitExecFn } from '../git/service';
-import {
-  HeadlessPromptError,
-  runHeadlessPrompt,
-  supportsHeadlessPrompt,
-} from '../orchestrator/headless-prompt';
 import type { GenUiBridgeReply } from '../orchestrator/mcp-spawn-bridge';
 import {
   importRepoAgents,
@@ -911,7 +907,9 @@ export function classifyTurnError(err: unknown): { errorCode: string; errorMessa
  * `subagentBridgeEnvOverride` (`USAGII_SUBAGENTS=1`) is set, OR when the turn's GenUI routing
  * (`resolveTurnGenUiRouting`, before the adapter is built) wants GenUI MCP tools; never on WSL
  * turns or without the engine pipe. The token session is scoped to exactly the listed tools;
- * `subagent.spawn` is refused with `subagents_disabled` for stale or GenUI-only bridges, and
+ * `subagent.spawn` is refused with `subagents_disabled` for GenUI-only bridges and for stale
+ * bridges once the master `enableSubagents` switch is off (with the master on and every profile
+ * off, a stale bridge gets `profile_disabled` instead), and
  * `genui.bridge.call` runs through the turn's late-bound `ui_spec_patch` sink (16 ms batch) and
  * the coordinator, cancelled by the turn's `AbortController` or the pipe connection closing.
  * ACP form elicitations (and harness-native question paths) become premade Choice/Form cards via
@@ -977,12 +975,13 @@ export class DurableChatService implements ContextChatDelegate {
   /** Set once a per-turn settings read failed, so the failure is logged only once. */
   private subagentSettingsReadFailureLogged = false;
   /**
-   * Per-thread approval engines for user `/spawn:` dispatches (no parent turn owns them); merged
-   * into `approval.list` / `approval.respond` so a write role's prompts show in the thread.
+   * Per-thread, per-mode approval engines for user `/spawn:` dispatches (no parent turn owns them);
+   * merged into `approval.list` / `approval.respond` so a write role's prompts show in the thread
+   * without an active `full` dispatch lending auto-approval to a later `ask` dispatch.
    */
   private readonly dispatchApprovals = new Map<
     string,
-    { readonly engine: ApprovalPolicyEngine; readonly mode: ApprovalMode; users: number }
+    Map<ApprovalMode, { readonly engine: ApprovalPolicyEngine; users: number }>
   >();
   private readonly subagentWorktreeLifecycle: DurableChatOptions['subagentWorktreeLifecycle'];
   private readonly subagentBridgeSessions = new Map<
@@ -1593,8 +1592,13 @@ export class DurableChatService implements ContextChatDelegate {
    * Resolves whether subagents are on for the next turn/spawn: the persisted `enableSubagents` setting or
    * the dev env override. A failed settings read counts as disabled and is logged once (no content).
    * Also returns the live concurrency cap for the spawn tool description.
+   *
+   * `scope: 'exposure'` (default, turn launch) also counts subagents as off when every profile is
+   * switched off, so no `spawn_subagent` tool is offered. `scope: 'request'` (spawn/dispatch
+   * handling) checks only the master setting, so a request for a switched-off profile reaches the
+   * per-profile check and is refused with `profile_disabled` and the enabled-profile summary.
    */
-  private async resolveSubagentGate(): Promise<{
+  private async resolveSubagentGate(scope: 'exposure' | 'request' = 'exposure'): Promise<{
     readonly enabled: boolean;
     readonly maxParallel: number;
   }> {
@@ -1603,7 +1607,12 @@ export class DurableChatService implements ContextChatDelegate {
     try {
       const state = await this.subagentOrchestrator.getSettings();
       return {
-        enabled: resolveSubagentsEnabled(state.settings, this.subagentBridgeEnvOverride),
+        enabled: resolveSubagentsEnabled(
+          scope === 'request'
+            ? { enableSubagents: state.settings.enableSubagents }
+            : state.settings,
+          this.subagentBridgeEnvOverride,
+        ),
         maxParallel,
       };
     } catch {
@@ -2736,12 +2745,13 @@ export class DurableChatService implements ContextChatDelegate {
 
       case 'approval.list': {
         const active = this.activeTurns.get(msg.payload.threadId);
+        const dispatchPending = [
+          ...(this.dispatchApprovals.get(msg.payload.threadId)?.values() ?? []),
+        ].flatMap((entry) => entry.engine.listPending(msg.payload.threadId));
         const pending: PendingApprovalItem[] = [
           ...(active?.approvals?.listPending(msg.payload.threadId) ?? []),
-          // User `/spawn:` dispatches have no parent turn; their prompts live in a thread engine.
-          ...(this.dispatchApprovals
-            .get(msg.payload.threadId)
-            ?.engine.listPending(msg.payload.threadId) ?? []),
+          // User `/spawn:` dispatches have no parent turn; their prompts live in per-mode thread engines.
+          ...dispatchPending,
         ].map((item) => ({
           requestId: item.requestId,
           turnId: item.turnId,
@@ -2764,12 +2774,11 @@ export class DurableChatService implements ContextChatDelegate {
       case 'approval.respond': {
         const { threadId, requestId, decision } = msg.payload;
         const active = this.activeTurns.get(threadId);
-        const dispatchEngine = this.dispatchApprovals.get(threadId)?.engine;
-        const owner = dispatchEngine
-          ?.listPending(threadId)
-          .some((item) => item.requestId === requestId)
-          ? dispatchEngine
-          : active?.approvals;
+        const dispatchEngine = [...(this.dispatchApprovals.get(threadId)?.values() ?? [])].find(
+          (entry) =>
+            entry.engine.listPending(threadId).some((item) => item.requestId === requestId),
+        )?.engine;
+        const owner = dispatchEngine ?? active?.approvals;
         if (!owner) {
           return {
             v: PROTOCOL_VERSION,
@@ -3172,7 +3181,7 @@ export class DurableChatService implements ContextChatDelegate {
     }
 
     // Defence in depth: a bridge minted before the user turned subagents off must not spawn.
-    const gate = await this.resolveSubagentGate();
+    const gate = await this.resolveSubagentGate('request');
     if (!gate.enabled) {
       return {
         ok: false,
@@ -3322,7 +3331,7 @@ export class DurableChatService implements ContextChatDelegate {
 
   /**
    * User `/spawn:<role> <prompt>` dispatch (`subagent.dispatch`). Refused unless `enableSubagents`
-   * (or the dev override) is on, the profile exists, and the thread is not a WSL thread. The parent
+   * (or the dev override) is on, the profile exists and is enabled, and the thread is not a WSL thread. The parent
    * identity (harness for `'inherit'` roles, permission, preset, skills) comes from the thread's
    * latest turn. Write roles claim the whole repository (its top-level entries, <= 64) so they never
    * race another writer, and ask for approval in the thread through a per-thread dispatch engine
@@ -3342,10 +3351,13 @@ export class DurableChatService implements ContextChatDelegate {
   }> {
     const refused = (errorCode: string, summary: string) =>
       ({ ok: false, status: 'refused', errorCode, summary }) as const;
-    const gate = await this.resolveSubagentGate();
+    const gate = await this.resolveSubagentGate('request');
     if (!gate.enabled) return refused('subagents_disabled', 'Subagents are disabled in Settings.');
     const profile = await this.resolveSubagentProfile(input.profileId);
     if (!profile) return refused('unknown_profile', `Unknown subagent profile: ${input.profileId}`);
+    if (!isSubagentProfileEnabled(profile)) {
+      return refused('profile_disabled', await this.disabledProfileSummary(profile));
+    }
     const binding = await this.worker
       .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
       .catch(() => null);
@@ -3443,50 +3455,102 @@ export class DurableChatService implements ContextChatDelegate {
     };
   }
 
-  /** The thread's dispatch approval engine (created on first use, mode from the thread's permission). */
+  /**
+   * Returns the thread's dispatch approval engine for `permission`'s mode. Keyed by `(threadId, mode)`
+   * so an active `full` dispatch never lends auto-approval to a later `ask` dispatch, while open
+   * prompts from an earlier mode remain answerable until settled.
+   */
   private dispatchApprovalsFor(
     threadId: string,
     permission: PermissionLevel | null,
   ): ApprovalPolicyEngine {
     const mode = approvalModeForPermission(permission, this.approvalMode);
-    const existing = this.dispatchApprovals.get(threadId);
-    // Reuse only while the thread's permission mode is unchanged (or prompts are still open, so
-    // they stay answerable); a thread moved from `full` to `ask` must not stay auto-approved.
-    if (
-      existing &&
-      (existing.mode === mode ||
-        existing.users > 0 ||
-        existing.engine.listPending(threadId).length > 0)
-    ) {
+    let byMode = this.dispatchApprovals.get(threadId);
+    const existing = byMode?.get(mode);
+    if (existing) {
       existing.users += 1;
       return existing.engine;
     }
+    const pruneIfIdle = (): void => {
+      const currentByMode = this.dispatchApprovals.get(threadId);
+      const current = currentByMode?.get(mode);
+      if (!currentByMode || !current || current.engine !== engine) return;
+      if (current.users === 0 && engine.listPending(threadId).length === 0) {
+        currentByMode.delete(mode);
+        if (currentByMode.size === 0) this.dispatchApprovals.delete(threadId);
+      }
+    };
     const engine = new ApprovalPolicyEngine({
       defaultMode: mode,
       timeoutMs: this.approvalTimeoutMs,
       observer: {
         onPending: (record) =>
           this.notifyLifecycle((l) => l.onApprovalPending?.(record.threadId, record.requestId)),
-        onSettled: (record, resolution) =>
+        onSettled: (record, resolution) => {
           this.notifyLifecycle((l) =>
             l.onApprovalSettled?.(record.threadId, record.requestId, resolution.decision),
-          ),
+          );
+          pruneIfIdle();
+        },
       },
     });
-    this.dispatchApprovals.set(threadId, { engine, mode, users: 1 });
+    if (!byMode) {
+      byMode = new Map();
+      this.dispatchApprovals.set(threadId, byMode);
+    }
+    byMode.set(mode, { engine, users: 1 });
     return engine;
   }
 
   /**
-   * Releases one dispatch's hold on the thread engine; the engine is dropped once no dispatch uses
-   * it and nothing is pending (no unbounded growth, and a mode change applies to the next one).
+   * Releases one dispatch's hold on its mode engine; the engine is dropped once no dispatch uses
+   * it and nothing is pending (no unbounded growth, and open prompts stay answerable).
    */
   private releaseDispatchApprovals(threadId: string, engine: ApprovalPolicyEngine): void {
-    const entry = this.dispatchApprovals.get(threadId);
-    if (entry?.engine !== engine) return;
-    entry.users = Math.max(0, entry.users - 1);
-    if (entry.users === 0 && engine.listPending(threadId).length === 0) {
-      this.dispatchApprovals.delete(threadId);
+    const byMode = this.dispatchApprovals.get(threadId);
+    if (!byMode) return;
+    for (const [mode, entry] of byMode) {
+      if (entry.engine !== engine) continue;
+      entry.users = Math.max(0, entry.users - 1);
+      if (entry.users === 0 && engine.listPending(threadId).length === 0) {
+        byMode.delete(mode);
+        if (byMode.size === 0) this.dispatchApprovals.delete(threadId);
+      }
+      return;
+    }
+  }
+
+  /**
+   * Refusal text for a profile switched off in Settings (`enabled: false`). Lists the profiles that
+   * are still enabled so a parent model can pick another role instead of retrying the same one.
+   */
+  private async disabledProfileSummary(profile: SubagentProfile): Promise<string> {
+    const state = await this.subagentOrchestrator.getSettings().catch(() => null);
+    const enabledIds = (state?.settings.profiles ?? [])
+      .filter(isSubagentProfileEnabled)
+      .map((p) => p.id);
+    const alternatives =
+      enabledIds.length > 0
+        ? ` Enabled profiles: ${enabledIds.join(', ')}.`
+        : ' No subagent profiles are enabled.';
+    return `Subagent profile "${profile.id}" is disabled in Settings.${alternatives}`;
+  }
+
+  /**
+   * Worker-entry launch check: the master switch (or dev override) and the profile's own switch,
+   * both read from ONE settings snapshot so no save can land between the two reads. A failed read
+   * counts as not authorized.
+   */
+  private async isSubagentLaunchAuthorized(profileId: string): Promise<boolean> {
+    try {
+      const state = await this.subagentOrchestrator.getSettings();
+      if (!this.subagentBridgeEnvOverride && state.settings.enableSubagents !== true) return false;
+      const profile =
+        state.settings.profiles.find((p) => p.id === profileId) ??
+        (state.isDefault ? DEFAULT_SUBAGENT_PROFILES.find((p) => p.id === profileId) : undefined);
+      return profile !== undefined && isSubagentProfileEnabled(profile);
+    } catch {
+      return false;
     }
   }
 
@@ -3509,8 +3573,7 @@ export class DurableChatService implements ContextChatDelegate {
    * harness launch (`maxDepth = 1`: children get `mcpServers: []`), hook enforcement through the
    * run's `AgentHookRunner` (permission requests are gated by `beforeToolCall`, observed tool calls
    * by the profile's `onBeforeToolCall` rules, edited files queued for `onFileMutated`, and the
-   * end-of-turn gate runs before any worktree merge-back), and the Antigravity `agy -p` headless
-   * fallback for read-only roles when the ACP route fails to start.
+   * end-of-turn gate runs before any worktree merge-back).
    */
   private async runSubagentForParent(
     parent: SubagentParentContext,
@@ -3533,6 +3596,15 @@ export class DurableChatService implements ContextChatDelegate {
         status: 'refused',
         errorCode: 'unknown_profile',
         summary: `Unknown subagent profile: ${input.profileId}`,
+      };
+    }
+    // A profile switched off in Settings stays saved but never runs (MCP spawn or `/spawn:`).
+    if (!isSubagentProfileEnabled(profile)) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'profile_disabled',
+        summary: await this.disabledProfileSummary(profile),
       };
     }
 
@@ -3706,6 +3778,37 @@ export class DurableChatService implements ContextChatDelegate {
       };
     }
 
+    // Disabling takes effect at launch, not only at admission: re-read the master switch and the
+    // saved profile after the approval/hydration awaits so subagents or a role switched off (or a
+    // role removed) while a write approval was pending never start. Nothing above created a run
+    // record or worktree yet, so these refusals need no cleanup.
+    const launchGate = await this.resolveSubagentGate('request');
+    if (!launchGate.enabled) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'subagents_disabled',
+        summary: 'Subagents are disabled in Settings.',
+      };
+    }
+    const launchProfile = await this.resolveSubagentProfile(input.profileId);
+    if (!launchProfile) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'unknown_profile',
+        summary: `Unknown subagent profile: ${input.profileId}`,
+      };
+    }
+    if (!isSubagentProfileEnabled(launchProfile)) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'profile_disabled',
+        summary: await this.disabledProfileSummary(launchProfile),
+      };
+    }
+
     try {
       const execResult = await this.subagentOrchestrator.executeRun({
         ...(input.runId ? { runId: input.runId } : {}),
@@ -3725,6 +3828,16 @@ export class DurableChatService implements ContextChatDelegate {
           await activeChildAdapter?.requestStop().catch(() => undefined);
         },
         worker: async (ctx) => {
+          // Last settings check before the child starts: executeRun awaited file claims and
+          // worktree setup after the launch recheck above, so a switch-off during setup fails the
+          // run here and the orchestrator's normal teardown releases its claims and worktree.
+          if (!(await this.isSubagentLaunchAuthorized(input.profileId))) {
+            throw new Error(
+              'Subagent or its profile was disabled before the child worker launched.',
+            );
+          }
+          // Keep this the last check before the adapter exists: nothing awaits between it and the
+          // abort-listener registration below, so a later abort always reaches the child.
           if (ctx.signal.aborted || !parent.isActive()) {
             throw new Error('Parent turn ended before child worker launched.');
           }
@@ -3807,7 +3920,6 @@ export class DurableChatService implements ContextChatDelegate {
             throw new Error('No launchable subagent model candidates.');
           }
           let attempt = 0;
-          let childLaunch = firstCandidate.launch;
           let childAdapter: AdapterContract = makeChildAdapter(firstCandidate);
           activeChildAdapter = childAdapter;
           let chunks: string[] = [];
@@ -3873,44 +3985,31 @@ export class DurableChatService implements ContextChatDelegate {
                   }
                 }
               } catch (startErr) {
-                let attemptErr: unknown = startErr;
-                // Antigravity `agy -p` fallback: only when the ACP route failed before producing
-                // anything, for read-only roles (no tool stream => no observed-tool hooks).
-                // If headless also fails, fall through to any remaining fallback models.
-                if (
-                  !sawEvent &&
-                  !ctx.signal.aborted &&
-                  readOnlyChild &&
-                  !bridge.distro &&
-                  supportsHeadlessPrompt(childLaunch)
-                ) {
-                  try {
-                    return await runHeadlessPrompt({
-                      launch: childLaunch,
-                      prompt,
-                      cwd: childRoot,
-                      signal: ctx.signal,
-                      ...(this.acpBaseEnv ? { baseEnv: this.acpBaseEnv } : {}),
-                    });
-                  } catch (headlessErr) {
-                    if (headlessErr instanceof HeadlessPromptError) {
-                      const acpReason =
-                        startErr instanceof Error ? startErr.message : String(startErr);
-                      attemptErr = new Error(
-                        `ACP start failed (${acpReason}); headless fallback failed: ${headlessErr.message}`,
-                        { cause: headlessErr },
-                      );
-                    } else {
-                      attemptErr = headlessErr;
-                    }
+                const attemptErr: unknown = startErr;
+                // Every relaunch below starts a new process with the task, so re-read the switches
+                // first: saving Off does not abort a run, and the role may have been switched off
+                // while the failed attempt was starting. The abort check stays after the await.
+                const mayRelaunch = async (): Promise<boolean> => {
+                  if (sawEvent || ctx.signal.aborted) return false;
+                  if (!(await this.isSubagentLaunchAuthorized(input.profileId))) {
+                    throw new Error(
+                      'Subagent or its profile was disabled before a fallback launched.',
+                      { cause: attemptErr },
+                    );
                   }
-                }
-                // Next fallback model: only when this one failed before producing anything.
+                  return !ctx.signal.aborted;
+                };
+                // Next fallback model: only when this one failed before producing anything. Tear
+                // the failed adapter down first, so the switches are re-read after that await and
+                // immediately before the next adapter is built. Headless one-shot CLIs (e.g.
+                // `agy -p`) are not used as an automatic read-only fallback because they lack
+                // verified read-only enforcement and live tool/approval checks.
                 const next = candidates[attempt + 1];
-                if (!sawEvent && !ctx.signal.aborted && next !== undefined) {
+                if (next !== undefined && !sawEvent && !ctx.signal.aborted) {
                   await disposeChildAdapter(childAdapter, true);
+                }
+                if (next !== undefined && (await mayRelaunch())) {
                   attempt += 1;
-                  childLaunch = next.launch;
                   childAdapter = makeChildAdapter(next);
                   activeChildAdapter = childAdapter;
                   chunks = [];

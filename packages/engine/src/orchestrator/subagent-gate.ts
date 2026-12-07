@@ -1,4 +1,4 @@
-import type { SubagentOrchestrationSettings } from '@usagii/shared';
+import { isSubagentProfileEnabled, type SubagentOrchestrationSettings } from '@usagii/shared';
 import type { AcpMcpServerEntry } from '../context/mcp-gate';
 import {
   type BridgeToolName,
@@ -24,15 +24,23 @@ export function readSubagentsEnvOverride(
 
 /**
  * @primitive resolveSubagentsEnabled
- * @invariants `settings.enableSubagents || USAGII_SUBAGENTS === '1'`. Missing settings (a failed
- * read) count as disabled unless the dev override is on.
+ * @invariants `USAGII_SUBAGENTS === '1' || (settings.enableSubagents && <some profile enabled>)`.
+ * Missing settings (a failed read) count as disabled unless the dev override is on. When `profiles`
+ * is given and every profile is switched off (`isSubagentProfileEnabled` false for all), subagents
+ * count as off so the turn is offered no `spawn_subagent` tool that could only be refused.
  * @consumers `DurableChatService.resolveSubagentGate`, `packages/engine/test/subagents.test.ts`
  */
 export function resolveSubagentsEnabled(
-  settings: Pick<SubagentOrchestrationSettings, 'enableSubagents'> | null | undefined,
+  settings:
+    | (Pick<SubagentOrchestrationSettings, 'enableSubagents'> &
+        Partial<Pick<SubagentOrchestrationSettings, 'profiles'>>)
+    | null
+    | undefined,
   envOverride: boolean,
 ): boolean {
-  return envOverride || settings?.enableSubagents === true;
+  if (envOverride) return true;
+  if (settings?.enableSubagents !== true) return false;
+  return settings.profiles === undefined || settings.profiles.some(isSubagentProfileEnabled);
 }
 
 /**

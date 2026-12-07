@@ -6,6 +6,7 @@ import {
   type AgentHookRule,
   type HarnessSummary,
   isSubagentInheritHarnessId,
+  isSubagentProfileEnabled,
   type ModelRouteRecord,
   normalizeSubagentHarnessId,
   type ProviderRecord,
@@ -266,7 +267,11 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
           id: profile.id,
           label: profile.name,
           icon: () => roleIcon(profile.roleKind, profile.id),
-          detail: profile.sourcePath ? t('subagents.settings.role.repoTag') : undefined,
+          detail: !isSubagentProfileEnabled(profile)
+            ? t('subagents.settings.overview.off')
+            : profile.sourcePath
+              ? t('subagents.settings.role.repoTag')
+              : undefined,
           group: rolesGroup,
         }),
       ),
@@ -624,7 +629,7 @@ interface SubagentRoleEditorProps {
   readonly onDelete: () => void;
 }
 
-/** Role detail (right side of the split): identity, about, model + fallbacks, behavior, tools, hooks. */
+/** Role detail (right side of the split): identity, status, about, model + fallbacks, behavior, tools, hooks. */
 function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   const t = props.t;
   const id = () => props.profile.id;
@@ -760,6 +765,26 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           </PillButton>
         </Show>
       </PropertyIdentity>
+
+      <PropertyGroup label={t('subagents.settings.role.statusHeading')}>
+        <PropertyRow
+          settingId={`subagents.profile.${id()}.enabled`}
+          label={t('subagents.settings.role.enabled.label')}
+          description={t('subagents.settings.role.enabled.description')}
+        >
+          <Switch
+            id={`subagent-profile-enabled-${id()}`}
+            ariaLabel={t('subagents.settings.role.enabled.label')}
+            checked={isSubagentProfileEnabled(props.profile)}
+            disabled={props.disabled}
+            locale={props.locale}
+            onChange={(checked) => {
+              // Back on = drop the key (absent means enabled), so stored profiles stay minimal.
+              props.onPatch({ enabled: checked ? undefined : false });
+            }}
+          />
+        </PropertyRow>
+      </PropertyGroup>
 
       <PropertyGroup label={t('subagents.settings.about.heading')}>
         <PropertyRow label={t('subagents.settings.about.nameLabel')} layout="stacked">

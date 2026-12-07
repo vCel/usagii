@@ -1,5 +1,6 @@
 import {
   isSubagentInheritHarnessId,
+  isSubagentProfileEnabled,
   parseSpawnSlashCommand,
   SPAWN_SLASH_NAMESPACE,
   type SubagentOrchestrationSettings,
@@ -59,7 +60,9 @@ export async function runSpawnSlashCommand(
     );
     return;
   }
-  const profile = options.settings().profiles.find((p) => p.id === parsed.roleId);
+  const profile = options
+    .settings()
+    .profiles.find((p) => p.id === parsed.roleId && isSubagentProfileEnabled(p));
   if (!profile) {
     notify('info', t('slash.spawn.unknownRole', { role: parsed.roleId }));
     return;
@@ -92,7 +95,8 @@ function roleGlyph(profile: SubagentProfile): string {
 /**
  * @primitive bindSpawnSlashCommands
  * @invariants
- * - Registers one `/spawn:<role>` entry per saved profile (built-in and imported) in the composer
+ * - Registers one `/spawn:<role>` entry per enabled saved profile (built-in and imported; profiles
+ *   switched off via `enabled: false` get no entry and read as unknown roles) in the composer
  *   `/` registry, only while `enableSubagents` is on and settings are hydrated, plus a hidden
  *   `spawn:` catch-all; while off it registers a single disabled `spawn:` hint row instead (typing
  *   `/spawn:x …` then only shows the hint). Never touches `@` mentions or top-level
@@ -109,7 +113,7 @@ export function bindSpawnSlashCommands(options: SpawnSlashCommandOptions): void 
     const settings = options.settings();
     const dispose = settings.enableSubagents
       ? options.registry.registerMany([
-          ...settings.profiles.map((profile) => ({
+          ...settings.profiles.filter(isSubagentProfileEnabled).map((profile) => ({
             id: `${SPAWN_SLASH_NAMESPACE}:${profile.id}`,
             command: `${SPAWN_SLASH_NAMESPACE}:${profile.id}`,
             group,

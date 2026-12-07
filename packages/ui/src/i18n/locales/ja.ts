@@ -1363,6 +1363,10 @@ export const JA_CATALOG = {
   'subagents.settings.role.defaultName': '新しいサブエージェント',
   'subagents.settings.role.defaultDescription': 'カスタムサブエージェントロール',
   'subagents.settings.role.delete': '削除',
+  'subagents.settings.role.statusHeading': 'ステータス',
+  'subagents.settings.role.enabled.label': '有効',
+  'subagents.settings.role.enabled.description':
+    'オフにすると、このロールは保存されたまま実行されません。エージェントが呼び出しても拒否され、/spawn:role も表示されません。',
   'subagents.settings.about.heading': '基本情報',
   'subagents.settings.about.nameLabel': '名前',
   'subagents.settings.about.descriptionLabel': '説明',
