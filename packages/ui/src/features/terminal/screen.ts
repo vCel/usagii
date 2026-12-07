@@ -20,6 +20,8 @@ export interface TerminalScreen {
   clear(): void;
   focus(): void;
   hasSelection(): boolean;
+  /** Plain text of the last `maxLines` buffer lines (scrollback included), for `!terminal`. */
+  readScrollback?(maxLines: number): string;
   onData(listener: (data: string) => void): void;
   setTheme(theme: TerminalTheme): void;
   setFont?(font: TerminalFont): void;
@@ -98,6 +100,19 @@ export const createXtermScreen: ScreenFactory = async (options) => {
     clear: () => term.clear(),
     focus: () => term.focus(),
     hasSelection: () => term.hasSelection(),
+    readScrollback(maxLines) {
+      const buffer = term.buffer.active;
+      const lines: string[] = [];
+      for (let y = Math.max(0, buffer.length - maxLines); y < buffer.length; y += 1) {
+        const line = buffer.getLine(y);
+        if (!line) continue;
+        const text = line.translateToString(true);
+        // Soft-wrapped rows continue the previous line.
+        if (line.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
+        else lines.push(text);
+      }
+      return lines.join('\n').replace(/\s+$/, '');
+    },
     onData(listener) {
       term.onData(listener);
     },

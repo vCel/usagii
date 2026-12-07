@@ -1,4 +1,9 @@
-import type { BlobMediaType } from '@usagii/shared';
+import {
+  type BlobMediaType,
+  type ComposerMentionKind,
+  type ComposerTriggerPrefix,
+  serializeUserTurnEnvelope,
+} from '@usagii/shared';
 
 /**
  * Pure ordered-part composer document model (M2 R9: Ordered Parts, Async Image Slot
@@ -25,7 +30,28 @@ export type DraftPart =
       readonly refId: string;
       readonly label: string;
       readonly kindTag: 'issue' | 'pr' | 'file' | 'session';
-    };
+    }
+  | MentionDraftPart;
+
+/**
+ * Atomic inline mention pill from the 5-trigger composer grammar (`@`, `$`, `#`, `!`). Serialized
+ * into the user turn envelope by {@link toPlainPrompt}; `Backspace` unwraps it to raw `ref` text.
+ */
+export interface MentionDraftPart {
+  readonly id: string;
+  readonly kind: 'mention';
+  readonly prefix: ComposerTriggerPrefix;
+  readonly mentionKind: ComposerMentionKind;
+  /** Canonical raw token, e.g. `!file:src/a.ts`. */
+  readonly ref: string;
+  readonly label: string;
+  /** `gpt-tokenizer` count once the engine resolved the context. */
+  readonly tokenCount?: number;
+  /** Secrets masked (`{{API_KEY_<hash>}}`) in the resolved content. */
+  readonly secretWarnings?: number;
+  /** Resolved, already-masked content (absent = the engine expands the bare ref on send). */
+  readonly content?: string;
+}
 
 export type WireMessagePartDescriptor =
   | { readonly kind: 'text'; readonly text: string }
@@ -56,6 +82,13 @@ export interface OrderedDraftState {
   readonly redoStack: ReadonlyArray<readonly DraftPart[]>;
   readonly nextSeq: number;
 }
+
+/**
+ * Process-wide instance counter for mention pills. `nextSeq` restarts at 1 when a draft is cleared
+ * after a send, so a pill id built from it alone could be reused by the next pill, and a late
+ * resolution for the sent pill would land on the new one.
+ */
+let mentionInstanceSeq = 0;
 
 function nextId(state: OrderedDraftState, prefix: string): { id: string; nextSeq: number } {
   return {
@@ -310,6 +343,122 @@ export function insertForgeRefAt(
   );
 }
 
+/**
+ * Replaces `[start, end)` of the text part at `partIndex` (the typed `@exp` trigger) with an
+ * atomic mention pill, splitting the text around it. A trailing space follows the pill so typing
+ * continues naturally.
+ */
+export function insertMentionAt(
+  state: OrderedDraftState,
+  range: { readonly partIndex: number; readonly start: number; readonly end: number },
+  mention: Omit<MentionDraftPart, 'id' | 'kind'>,
+): OrderedDraftState {
+  const target = state.parts[range.partIndex];
+  const { id: seqId, nextSeq } = nextId(state, 'mention');
+  mentionInstanceSeq += 1;
+  const id = `${seqId}.${mentionInstanceSeq.toString(36)}`;
+  const pill: MentionDraftPart = { id, kind: 'mention', ...mention };
+  if (!target || target.kind !== 'text') {
+    return insertPartAtPosition({ ...state, nextSeq }, pill, {
+      partIndex: range.partIndex,
+      offset: 0,
+    });
+  }
+  const start = Math.max(0, Math.min(range.start, target.text.length));
+  const end = Math.max(start, Math.min(range.end, target.text.length));
+  let seq = nextSeq;
+  const before = target.text.slice(0, start);
+  const after = target.text.slice(end);
+  const replacement: DraftPart[] = [];
+  if (before) replacement.push({ id: target.id, kind: 'text', text: before });
+  replacement.push(pill);
+  replacement.push({
+    id: before ? `text-${seq++}` : target.id,
+    kind: 'text',
+    text: after.startsWith(' ') ? after : ` ${after}`,
+  });
+  const parts = [...state.parts];
+  parts.splice(range.partIndex, 1, ...replacement);
+  return pushUndoSnapshot(state, parts, seq);
+}
+
+/**
+ * Replaces the draft's text with `text` (one leading text part) and keeps every non-text part
+ * (images, forge refs, mention pills) in order after it. Pushes an undo step.
+ */
+export function replaceDraftText(state: OrderedDraftState, text: string): OrderedDraftState {
+  const kept = state.parts.filter((p) => p.kind !== 'text');
+  if (kept.length === 0)
+    return pushUndoSnapshot(
+      state,
+      text ? [{ id: `text-${state.nextSeq}`, kind: 'text', text }] : [],
+      state.nextSeq + 1,
+    );
+  const { id, nextSeq } = nextId(state, 'text');
+  const parts: DraftPart[] = text ? [{ id, kind: 'text', text }, ...kept] : kept;
+  return pushUndoSnapshot(state, parts, nextSeq);
+}
+
+/** Records the engine's resolution of a pill (token count, masked-secret count, content). */
+export function setMentionResolution(
+  state: OrderedDraftState,
+  partId: string,
+  resolution: {
+    readonly tokenCount: number;
+    readonly secretWarnings: number;
+    readonly content?: string;
+  },
+): OrderedDraftState {
+  let changed = false;
+  const parts = state.parts.map((part) => {
+    if (part.id !== partId || part.kind !== 'mention') return part;
+    changed = true;
+    return {
+      ...part,
+      tokenCount: resolution.tokenCount,
+      secretWarnings: resolution.secretWarnings,
+      ...(resolution.content !== undefined ? { content: resolution.content } : {}),
+    };
+  });
+  // Resolution is metadata, not an edit: no undo snapshot.
+  return changed ? { ...state, parts } : state;
+}
+
+/**
+ * Unwraps a mention pill back into raw `ref` text merged with its neighbours (`Backspace` on a
+ * pill). Returns the new state and the caret position at the end of the unwrapped text.
+ */
+export function unwrapMentionPart(
+  state: OrderedDraftState,
+  partId: string,
+): { readonly state: OrderedDraftState; readonly caret: DraftPosition | null } {
+  const index = state.parts.findIndex((p) => p.id === partId);
+  const part = state.parts[index];
+  if (!part || part.kind !== 'mention') return { state, caret: null };
+  const prev = state.parts[index - 1];
+  const next = state.parts[index + 1];
+  const prevText = prev?.kind === 'text' ? prev.text : '';
+  const nextText = next?.kind === 'text' ? next.text : '';
+  const start = prev?.kind === 'text' ? index - 1 : index;
+  const count = 1 + (prev?.kind === 'text' ? 1 : 0) + (next?.kind === 'text' ? 1 : 0);
+  const mergedId = prev?.kind === 'text' ? prev.id : next?.kind === 'text' ? next.id : part.id;
+  const parts = [...state.parts];
+  parts.splice(start, count, {
+    id: mergedId,
+    kind: 'text',
+    text: `${prevText}${part.ref}${nextText}`,
+  });
+  return {
+    state: pushUndoSnapshot(state, parts, state.nextSeq),
+    caret: { partIndex: start, offset: prevText.length + part.ref.length },
+  };
+}
+
+/** Mention pills of a draft, in order. */
+export function draftMentions(state: OrderedDraftState): readonly MentionDraftPart[] {
+  return state.parts.filter((p): p is MentionDraftPart => p.kind === 'mention');
+}
+
 /** Removes any part by ID and coalesces adjacent text parts cleanly. */
 export function removePart(state: OrderedDraftState, partId: string): OrderedDraftState {
   const filtered = state.parts.filter((part) => part.id !== partId);
@@ -371,6 +520,11 @@ export function canSendDraft(state: OrderedDraftState): boolean {
   });
 }
 
+/**
+ * Plain prompt for the user turn. Mention pills stay inline as their raw `ref` and are also
+ * serialized into the user turn envelope (`<delegation_target>`, `<active_skill>`,
+ * `<attached_context>`) ahead of the text; nothing goes into the system prompt.
+ */
 export function toPlainPrompt(state: OrderedDraftState): string {
   const segments: string[] = [];
   for (const part of state.parts) {
@@ -378,11 +532,50 @@ export function toPlainPrompt(state: OrderedDraftState): string {
       segments.push(part.text);
     } else if (part.kind === 'image') {
       segments.push(`[image: ${part.label}]`);
+    } else if (part.kind === 'mention') {
+      segments.push(part.ref);
     } else {
       segments.push(`[${part.kindTag} ${part.refId}: ${part.label}]`);
     }
   }
-  return segments.join('').trim();
+  const prompt = segments.join('').trim();
+  const mentions = draftMentions(state);
+  if (!prompt || mentions.length === 0) return prompt;
+  return serializeUserTurnEnvelope({
+    prompt,
+    pills: mentions.map((m) => ({
+      prefix: m.prefix,
+      kind: m.mentionKind,
+      ref: m.ref,
+      label: m.label,
+      ...(m.tokenCount !== undefined ? { tokenCount: m.tokenCount } : {}),
+      ...(m.content !== undefined ? { content: m.content } : {}),
+    })),
+  });
+}
+
+/**
+ * Prompt for a mid-stream steer/queue send: text and mention pills only (images and forge refs
+ * stay in the draft for the next regular send), with mentions in the user turn envelope.
+ */
+export function toMidStreamPrompt(state: OrderedDraftState): string {
+  return toPlainPrompt({
+    ...state,
+    parts: state.parts.filter((p) => p.kind === 'text' || p.kind === 'mention'),
+  });
+}
+
+/**
+ * Identity of what a mid-stream send carries (text parts and mention pills by id and ref), without
+ * resolution metadata: a pill that resolves after the send snapshot still counts as the same draft,
+ * while a real edit (typed text, an added or removed pill) does not.
+ */
+export function midStreamDraftIdentity(state: OrderedDraftState): string {
+  return JSON.stringify(
+    state.parts.flatMap((p) =>
+      p.kind === 'text' ? [['t', p.text]] : p.kind === 'mention' ? [['m', p.id, p.ref]] : [],
+    ),
+  );
 }
 
 export function toWireParts(state: OrderedDraftState): WireMessagePartDescriptor[] {
@@ -413,6 +606,12 @@ export function toWireParts(state: OrderedDraftState): WireMessagePartDescriptor
         label: part.label,
       });
       caret += `[image: ${part.label}]`.length;
+      continue;
+    }
+    if (part.kind === 'mention') {
+      // Display text only; the envelope rides in the prompt.
+      descriptors.push({ kind: 'text', text: part.ref });
+      caret += part.ref.length;
       continue;
     }
     if (part.kindTag === 'issue' || part.kindTag === 'pr') {

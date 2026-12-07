@@ -317,6 +317,15 @@
   pointer-events: auto;
 }
 
+/* `<GlassPopover width />` presets: the single home of responsive popover widths. */
+.ura-popover-portal-surface[data-width="md"] {
+  width: min(380px, calc(100vw - var(--ura-space-8)));
+}
+
+.ura-popover-portal-surface[data-width="lg"] {
+  width: min(420px, calc(100vw - var(--ura-space-8)));
+}
+
 @container (max-width: 560px) {
   .ura-emulation-bar {
     gap: var(--ura-space-1_5);
@@ -11482,6 +11491,145 @@ span.ura-thinking-detail {
   color: var(--ura-fg-secondary);
   font-family: var(--ura-font-ui);
   font-size: 10.5px;
+}
+
+/* ===== 5-trigger composer grammar (`@` `/` `$` `#` `!`): popovers, pills, `$ARGUMENTS` bar, `⊕` picker ===== */
+.ura-cmp-trigger-menu {
+  padding: var(--ura-space-1);
+}
+
+.ura-cmp-trigger-list {
+  max-height: min(320px, 50vh);
+  overflow-y: auto;
+}
+
+.ura-cmp-trigger-empty {
+  padding: var(--ura-space-2);
+  color: var(--ura-fg-muted);
+  font-size: var(--ura-type-caption);
+}
+
+/* `[!diff · 1.2k tok]` cost badge: 9999px mono pill. */
+.ura-cmp-token-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+  border-radius: var(--ura-radius-pill);
+  padding: 0 var(--ura-space-1_5);
+  background: var(--ura-element-fill-selected);
+  color: var(--ura-fg-secondary);
+  font-family: var(--ura-font-code);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+/* Atomic inline mention pill inside the draft (9999px standalone pill). */
+.ura-cmp-mention-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ura-space-1_5);
+  width: fit-content;
+  max-width: 100%;
+  border: var(--ura-hairline) solid transparent;
+  border-radius: var(--ura-radius-pill);
+  padding: 2px var(--ura-space-1) 2px var(--ura-space-2_5);
+  background: var(--ura-accent-subtle);
+  color: var(--ura-accent-fg);
+  font-family: var(--ura-font-code);
+  font-size: var(--ura-type-caption);
+  animation: uraChipPop 260ms var(--ura-ease-spring-soft) backwards;
+}
+
+/* The pill's unwrap control is a native button styled as the pill's own label. */
+.ura-cmp-mention-unwrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ura-space-1_5);
+  min-width: 0;
+  border: 0;
+  border-radius: var(--ura-radius-pill);
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ura-cmp-mention-unwrap:focus-visible {
+  outline: var(--ura-focus-ring-width) solid var(--ura-safety-focus-ring);
+  outline-offset: 2px;
+}
+
+.ura-cmp-mention-pill[data-warning="true"] {
+  border-color: var(--ura-safety-warning-border);
+  background: var(--ura-safety-warning-bg);
+  color: var(--ura-safety-warning-fg);
+}
+
+.ura-cmp-mention-pill .ura-cmp-token-badge {
+  margin-left: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.8;
+}
+
+/* Inline `$ARGUMENTS` parameter bar (12px field radius, expo-out reveal). */
+.ura-cmp-args-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--ura-space-2);
+  min-inline-size: 0;
+  margin: 0 0 var(--ura-space-2);
+  border: var(--ura-hairline) solid var(--ura-border-subtle);
+  border-radius: var(--ura-radius-field);
+  padding: var(--ura-space-2) var(--ura-space-3);
+  background: var(--ura-bg-elevated);
+  animation: uraChipPop 220ms var(--ura-ease-expo-out) backwards;
+}
+
+.ura-cmp-args-title {
+  flex-basis: 100%;
+  color: var(--ura-fg-muted);
+  font-family: var(--ura-font-code);
+  font-size: var(--ura-type-caption);
+}
+
+.ura-cmp-args-field {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+/* `⊕` tabbed attach picker. */
+.ura-cmp-attach-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ura-space-2);
+  padding: var(--ura-space-2);
+}
+
+.ura-queued-followup-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--ura-space-2);
+  padding: 0 var(--ura-space-2);
+  color: var(--ura-fg-muted);
+  font-size: var(--ura-type-caption);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ura-cmp-mention-pill,
+  .ura-cmp-args-bar {
+    animation: none;
+  }
+}
+
+[data-reduced-motion="true"] .ura-cmp-mention-pill,
+[data-reduced-motion="true"] .ura-cmp-args-bar {
+  animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

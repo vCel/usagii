@@ -1058,7 +1058,7 @@ describe('Step 5 ChatWorkspace & AppShell M2 Phase 4 UI', () => {
     const shell = box.closest('.ura-chat-composer-shell');
     expect(shell?.querySelector('.ura-scrollbar-track')).toBeTruthy();
     const toolbar = shell?.querySelector('.ura-chat-composer-toolbar');
-    expect(toolbar?.contains(view.getByRole('button', { name: /Attach or link/ }))).toBe(true);
+    expect(toolbar?.contains(view.getByRole('button', { name: /Attach context/ }))).toBe(true);
     expect(toolbar?.contains(view.getByRole('button', { name: /^Model/ }))).toBe(true);
     expect(toolbar?.contains(view.getByRole('button', { name: 'Send' }))).toBe(true);
     fireEvent.input(box, { target: { value: 'Preserved unsent message' } });
@@ -1458,11 +1458,10 @@ describe('Step 5 ChatWorkspace & AppShell M2 Phase 4 UI', () => {
     expect(fake.counts.sendTurn).toBe(1);
 
     // 4. Open wired + Add menu (Context / Git sections), attach file via file input, and test Ctrl+Z / Ctrl+Y undo/redo in composer.
-    fireEvent.click(view.getByRole('button', { name: /Attach or link/ }));
-    expect(await view.findByRole('menuitem', { name: /Attach file/ })).toBeTruthy();
-    expect(view.getByRole('menuitem', { name: /Pull Request/ })).toBeTruthy();
-    expect(view.getByRole('menuitem', { name: /Git Issue/ })).toBeTruthy();
-    fireEvent.click(view.getByRole('menuitem', { name: /Attach file/ }));
+    // The ⊕ picker's media tab carries the local file / PR actions (threads moved to `#`).
+    fireEvent.click(view.getByRole('button', { name: /Attach context/ }));
+    fireEvent.click(await view.findByRole('button', { name: /Images & files/ }));
+    fireEvent.click(await view.findByRole('button', { name: /Local file/ }));
     const fileInput = view.container.querySelector('input[type="file"]') as HTMLInputElement | null;
     if (fileInput) {
       const sampleFile = new File(['hello'], 'notes.txt', { type: 'text/plain' });

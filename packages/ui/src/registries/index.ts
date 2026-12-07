@@ -24,11 +24,13 @@ export {
 } from './inlineBlockRegistry';
 export {
   createMentionProviderRegistry,
+  MENTION_PREFIXES,
   type MentionCandidate,
+  type MentionPrefix,
+  type MentionProviderMode,
   type MentionProviderRegistration,
   type MentionProviderRegistry,
   type MentionResolvedContext,
-  type MentionTrigger,
   mentionProviderRegistry,
 } from './mentionRegistry';
 export {
@@ -59,6 +61,7 @@ export {
 } from './settingsRegistry';
 export {
   createSlashCommandRegistry,
+  type SlashCommandArgumentSpec,
   type SlashCommandGroup,
   type SlashCommandInvocation,
   type SlashCommandMatch,

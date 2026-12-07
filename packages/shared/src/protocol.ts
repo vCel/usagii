@@ -10,6 +10,7 @@ import {
 import { ContextTokenBreakdownSchema, HandoffRecordSchema } from './context';
 import { CONTEXT_MESSAGE_TYPES, contextMessageSchema } from './context-protocol';
 import { ProtocolError } from './errors';
+import { queuedFollowUpItemSchema } from './extensions';
 import { UiActionResultAgentEventSchema, UiSpecPatchAgentEventSchema } from './generative-ui';
 import { M4_MESSAGE_TYPES, m4MessageSchema } from './m4-protocol';
 import { M6_MESSAGE_TYPES, m6MessageSchema } from './m6-protocol';
@@ -223,7 +224,10 @@ export function encodeMessage(message: Message): string {
  * - Versioned discriminated union (`kind`) normalizing downstream execution events.
  * - Strict objects everywhere: never carries raw secret values or unvalidated keys.
  * - Unknown versions or malformed event payloads are rejected explicitly by Zod parsing.
- * @consumers Tauri Rust shell, Bun Engine 16ms IPC batcher, SolidJS UI stores
+ * - `turn_steered` reports steer notes injected at a tool boundary of the active turn (never a new
+ *   turn, never the static system prefix); `turn_queued_updated` mirrors every buffered
+ *   steer/queue mutation with its `reason` and the strict `QueuedFollowUpItem[]` snapshot.
+ * @consumers Tauri Rust shell, Bun Engine 16ms IPC batcher, SolidJS UI stores, `TurnQueueController`
  */
 export const AGENT_EVENT_VERSION = 1 as const;
 
@@ -335,6 +339,33 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     threadId: nonEmptyId,
     tokens: ContextTokenBreakdownSchema,
     sourceTokens: z.int().nonnegative(),
+  }),
+  z.strictObject({
+    v: z.literal(AGENT_EVENT_VERSION),
+    kind: z.literal('turn_steered'),
+    turnId: nonEmptyId,
+    threadId: nonEmptyId,
+    /** Buffered steer item ids injected at this boundary, FIFO order. */
+    itemIds: z.array(nonEmptyId).min(1).max(32),
+    /** Tool call whose boundary carried the injection (absent for adapters that do not report one). */
+    toolCallId: nonEmptyId.optional(),
+  }),
+  z.strictObject({
+    v: z.literal(AGENT_EVENT_VERSION),
+    kind: z.literal('turn_queued_updated'),
+    threadId: nonEmptyId,
+    turnId: nonEmptyId.optional(),
+    reason: z.enum([
+      'enqueued',
+      'promoted',
+      'cancelled',
+      'steered',
+      'dispatched',
+      'requeued',
+      'cleared',
+      'restored',
+    ]),
+    items: z.array(queuedFollowUpItemSchema).max(32),
   }),
   z.strictObject({
     v: z.literal(AGENT_EVENT_VERSION),

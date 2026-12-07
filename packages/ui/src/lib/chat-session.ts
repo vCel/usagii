@@ -11,6 +11,7 @@ import {
   modelIdSchema,
   type PendingApprovalItem,
   type PermissionLevel,
+  parseUserTurnEnvelope,
   permissionLevelSchema,
   type QueuedFollowUpItem,
   type ReasoningEffort,
@@ -1673,7 +1674,10 @@ export function createChatSession(
         }
       }
       if (!targetThreadId) {
-        const accepted = await ipc.createThread(prompt.slice(0, 64));
+        // Title from what the user typed, never the leading attachment envelope markup.
+        const accepted = await ipc.createThread(
+          (parseUserTurnEnvelope(prompt).prompt.trim() || prompt).slice(0, 64),
+        );
         targetThreadId = accepted.threadId;
       }
       let sentViaAhp = false;

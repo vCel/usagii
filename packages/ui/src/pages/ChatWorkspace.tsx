@@ -10,7 +10,7 @@ import { Composer, type ComposerModelSource } from '../components/chat/Composer'
 import { SideChatDrawer } from '../components/chat/SideChatDrawer';
 import { Timeline } from '../components/chat/Timeline';
 import { spawnToast, usePrimitiveTranslate } from '../components/primitives/shared';
-import { QueuedFollowUpStrip } from '../features/chat/QueuedFollowUpStrip';
+import { QueuedFollowUpStrip } from '../features/composer/QueuedFollowUpStrip';
 import { Inspector, type InspectorSubagentItem } from '../features/inspector';
 import type { ChatSession } from '../lib/chat-session';
 import type { ContextSession } from '../lib/context-session';

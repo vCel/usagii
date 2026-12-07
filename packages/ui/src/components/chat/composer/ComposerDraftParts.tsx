@@ -1,4 +1,5 @@
 import { createSignal, For, type JSX, Show } from 'solid-js';
+import { formatTokenBadge } from '../../../features/composer/trigger-controller';
 import {
   type DraftPosition,
   insertTextAt,
@@ -35,7 +36,9 @@ export interface ComposerDraftPartsProps {
   readonly onActivePosChange: (pos: DraftPosition) => void;
   readonly onPaste: (ev: ClipboardEvent, pos: DraftPosition) => void;
   readonly onKeyDown: (ev: KeyboardEvent) => void;
-  /** Combobox wiring for the `/` command menu (single-text editor only). */
+  /** `Backspace` at the start of the segment after a mention pill (or on the pill) unwraps it. */
+  readonly onUnwrapMention?: (partId: string) => void;
+  /** Combobox wiring for the `/` command menu and trigger popovers. */
   readonly commandMenu?: {
     readonly open: boolean;
     readonly listboxId: string;
@@ -70,6 +73,13 @@ export function ComposerDraftParts(props: ComposerDraftPartsProps): JSX.Element 
             props.commandMenu?.open ? props.commandMenu.activeOptionId : undefined
           }
           value={props.singleText?.text ?? ''}
+          data-draft-text-part={props.singleText?.id}
+          onKeyUp={(ev) =>
+            props.onActivePosChange({
+              partIndex: 0,
+              offset: ev.currentTarget.selectionStart ?? ev.currentTarget.value.length,
+            })
+          }
           onFocus={(ev) =>
             props.onActivePosChange({
               partIndex: 0,
@@ -122,6 +132,21 @@ export function ComposerDraftParts(props: ComposerDraftPartsProps): JSX.Element 
                     aria-label={t('chat.composer.segmentLabel', { index: idx() + 1 })}
                     rows={2}
                     value={part.kind === 'text' ? part.text : ''}
+                    data-draft-text-part={part.id}
+                    role={props.commandMenu?.open ? 'combobox' : undefined}
+                    aria-expanded={props.commandMenu?.open ? true : undefined}
+                    aria-controls={
+                      props.commandMenu?.open ? props.commandMenu.listboxId : undefined
+                    }
+                    aria-activedescendant={
+                      props.commandMenu?.open ? props.commandMenu.activeOptionId : undefined
+                    }
+                    onKeyUp={(ev) =>
+                      props.onActivePosChange({
+                        partIndex: idx(),
+                        offset: ev.currentTarget.selectionStart ?? ev.currentTarget.value.length,
+                      })
+                    }
                     onFocus={(ev) =>
                       props.onActivePosChange({
                         partIndex: idx(),
@@ -146,8 +171,74 @@ export function ComposerDraftParts(props: ComposerDraftPartsProps): JSX.Element 
                         offset: ev.currentTarget.selectionStart ?? ev.currentTarget.value.length,
                       })
                     }
-                    onKeyDown={props.onKeyDown}
+                    onKeyDown={(ev) => {
+                      const prev = props.draft.parts[idx() - 1];
+                      if (
+                        ev.key === 'Backspace' &&
+                        prev?.kind === 'mention' &&
+                        ev.currentTarget.selectionStart === 0 &&
+                        ev.currentTarget.selectionEnd === 0 &&
+                        props.onUnwrapMention
+                      ) {
+                        // Atomic pill: Backspace first unwraps it back to raw text.
+                        ev.preventDefault();
+                        props.onUnwrapMention(prev.id);
+                        return;
+                      }
+                      props.onKeyDown(ev);
+                    }}
                   />
+                </Show>
+
+                <Show when={part.kind === 'mention' ? part : null}>
+                  {(mention) => (
+                    <span
+                      data-draft-part={mention().id}
+                      data-mention-pill={mention().ref}
+                      data-warning={(mention().secretWarnings ?? 0) > 0 ? 'true' : undefined}
+                      class="ura-cmp-mention-pill"
+                    >
+                      {/* Native unwrap control: click, Enter and Space unwrap; Backspace/Delete too. */}
+                      <button
+                        type="button"
+                        class="ura-cmp-mention-unwrap"
+                        title={
+                          (mention().secretWarnings ?? 0) > 0
+                            ? t('composer.pill.secretsMasked', {
+                                count: mention().secretWarnings ?? 0,
+                              })
+                            : t('composer.pill.unwrapHint', { ref: mention().ref })
+                        }
+                        aria-label={t('composer.pill.unwrapHint', { ref: mention().ref })}
+                        onClick={() => props.onUnwrapMention?.(mention().id)}
+                        onKeyDown={(ev) => {
+                          if (ev.key === 'Backspace' || ev.key === 'Delete') {
+                            ev.preventDefault();
+                            props.onUnwrapMention?.(mention().id);
+                          }
+                        }}
+                      >
+                        <span>{mention().ref}</span>
+                        <Show when={(mention().tokenCount ?? 0) > 0}>
+                          <span class="ura-cmp-token-badge">
+                            {`· ${t('composer.trigger.tokens', {
+                              count: formatTokenBadge(mention().tokenCount ?? 0),
+                            })}`}
+                          </span>
+                        </Show>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t('composer.pill.remove', { label: mention().label })}
+                        onClick={() =>
+                          props.onUpdateDraft((prev) => removePart(prev, mention().id))
+                        }
+                        class="inline-flex items-center justify-center rounded-pill p-1 border-0 bg-transparent hover:bg-element-fill-hover text-current cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring"
+                      >
+                        <Trash2 class="stroke-icon w-3 h-3 shrink-0" aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
                 </Show>
 
                 <Show when={part.kind === 'image'}>

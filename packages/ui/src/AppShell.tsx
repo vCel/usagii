@@ -19,6 +19,7 @@ import { Button, PrimitiveI18nProvider } from './components/primitives';
 import { GlobalGlassTooltip, spawnToast } from './components/primitives/shared';
 import { BrowserTabStrip } from './features/browser/BrowserTabStrip';
 import { registerDefaultChatInlineBlocks } from './features/chat/ChatInlineBlocks';
+import { bindComposerMentionProviders } from './features/composer/bind-mention-providers';
 import { registerGenUiInlineBlocks } from './features/genui';
 import {
   InspectorContent,
@@ -188,6 +189,7 @@ import {
   createRightPaneRegistry,
   createSettingsRegistry,
   inlineBlockRegistry,
+  mentionProviderRegistry,
   type RightPaneKind,
   slashCommandRegistry,
   usageMeterRegistry,
@@ -390,6 +392,22 @@ export function AppShell(props: AppShellProps): JSX.Element {
       onStarted: (threadId, runId) => watchDispatchApprovals(threadId, runId),
     });
   }
+  // Built-in composer trigger providers (`@` agents/targets, `$` skills, `#` threads/projects, `!`
+  // workspace context) over live session data; pills carry refs the engine expands and masks on send.
+  onCleanup(
+    bindComposerMentionProviders(mentionProviderRegistry, {
+      agents: () => subagentSettings.settings().profiles,
+      threads: () => chatSession.threads().filter((t) => !t.archived),
+      projects: () => workspaceSession.projects(),
+      explorerEntries: () => workspaceSession.explorerEntries(),
+      commits: () => workspaceSession.commits(),
+      hasGitRepo: () => workspaceSession.gitStatus() !== null,
+      // Active terminal's scrollback; the engine masks `!terminal` content before dispatch.
+      terminalOutput: () => terminalSessions.activeScrollback(),
+      // `$skill` names resolve engine-side against the installed skill catalogue.
+      skills: () => [],
+    }),
+  );
   /**
    * A `/spawn:` run's approvals (the write-role spawn gate and its child's edits) open without a
    * running turn, so no AHP gate event announces them: poll `approval.list` while the run is

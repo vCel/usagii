@@ -375,12 +375,12 @@ describe('Codex-inspired ergonomics & execution UI', () => {
     expect(view.queryByText('Workspace · On-Request')).toBeNull();
     expect(view.queryByRole('button', { name: '+ Worktree' })).toBeNull();
 
-    // Steer vs Queue mid-stream send (single-slot replacement + Ctrl+Enter alternate mode).
-    // A synchronous double click hits the in-flight guard: exactly one send.
-    const steerBtn = view.getByRole('button', { name: 'Steer active turn' });
-    fireEvent.click(steerBtn);
-    fireEvent.click(steerBtn);
-    expect(midStreamCalls).toEqual([{ mode: 'steer', prompt: 'Please check edge cases' }]);
+    // Steer vs Queue mid-stream send: Enter / the send button queue by default, Ctrl+Enter
+    // steers. A synchronous double click hits the in-flight guard: exactly one send.
+    const queueBtn = view.getByRole('button', { name: 'Queue follow-up' });
+    fireEvent.click(queueBtn);
+    fireEvent.click(queueBtn);
+    expect(midStreamCalls).toEqual([{ mode: 'queue', prompt: 'Please check edge cases' }]);
     await waitForCondition(() => getDraftText() === '');
 
     session.updateCurrentDraft(() => createOrderedDraft('Please check edge cases'));
@@ -390,8 +390,8 @@ describe('Codex-inspired ergonomics & execution UI', () => {
       fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
     }
     expect(midStreamCalls).toEqual([
-      { mode: 'steer', prompt: 'Please check edge cases' },
       { mode: 'queue', prompt: 'Please check edge cases' },
+      { mode: 'steer', prompt: 'Please check edge cases' },
     ]);
   });
 
@@ -449,7 +449,7 @@ describe('Codex-inspired ergonomics & execution UI', () => {
     expect(midStreamCalls).toEqual([]);
     expect(rewound).toEqual([]);
     // Same through the send button (shares the mid-stream path).
-    fireEvent.click(view.getByRole('button', { name: 'Steer active turn' }));
+    fireEvent.click(view.getByRole('button', { name: 'Queue follow-up' }));
     expect(midStreamCalls).toEqual([]);
     expect(getDraftText()).toBe('/rewind');
 
@@ -470,8 +470,8 @@ describe('Codex-inspired ergonomics & execution UI', () => {
       redoStack: [],
       nextSeq: 3,
     }));
-    fireEvent.click(view.getByRole('button', { name: 'Steer active turn' }));
-    expect(midStreamCalls).toEqual([{ mode: 'steer', prompt: 'look at this' }]);
+    fireEvent.click(view.getByRole('button', { name: 'Queue follow-up' }));
+    expect(midStreamCalls).toEqual([{ mode: 'queue', prompt: 'look at this' }]);
     await waitForCondition(() => session.currentDraft().parts.every((p) => p.kind !== 'text'));
     expect(session.currentDraft().parts.map((p) => p.kind)).toEqual(['image']);
   });
