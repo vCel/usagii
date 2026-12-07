@@ -209,7 +209,7 @@ function firstOid(stdout: string): string | null {
  * (inside the repository's own git dir, never a sibling of the repo). `runId` is sanitized to
  * `[A-Za-z0-9_-]`. WSL routes (`wsl: true`) build a POSIX path with `path.posix` (a Windows `join`
  * would yield `\home\...`); a relative common dir is resolved against the repo path.
- * @consumers `resolveSubagentWorktreePath`, `packages/engine/test/subagent-worktree-merge.test.ts`
+ * @consumers `resolveSubagentWorktreePath`, `packages/engine/test/subagent-worktree-merge.integration.test.ts`
  */
 export function buildSubagentWorktreePath(input: {
   readonly repoPath: string;
@@ -236,7 +236,7 @@ export function buildSubagentWorktreePath(input: {
  * (argv only, WSL-aware) and returns `buildSubagentWorktreePath(...)`. Throws
  * `ParallelWorktreeError('git_worktree_failed')` when git fails.
  * @consumers `DurableChatService` (subagent `workspaceMode === 'worktree'` prepare),
- * `packages/engine/test/subagent-worktree-merge.test.ts`
+ * `packages/engine/test/subagent-worktree-merge.integration.test.ts`
  */
 export async function resolveSubagentWorktreePath(input: {
   readonly repoPath: string;
@@ -472,8 +472,8 @@ async function snapshotWithUntracked(input: {
  * `resolveGit` / `toProcessArgv`. Throws `ParallelWorktreeError('git_worktree_failed')` only when
  * neither `stash create` nor `HEAD` resolves.
  * @consumers `DurableChatService` (base of a subagent write worker's worktree),
- * `packages/engine/test/subagent-worktree-merge.test.ts`,
- * `packages/engine/test/subagent-worktree-snapshot.test.ts`
+ * `packages/engine/test/subagent-worktree-merge.integration.test.ts`,
+ * `packages/engine/test/subagent-worktree-snapshot.integration.test.ts`
  */
 export async function snapshotWorkingTreeBase(input: {
   readonly repoPath: string;
@@ -575,7 +575,7 @@ export async function listSubagentWorktreeChanges(input: {
  * base is a `stash create` snapshot), and on conflict it would leave markers behind. Any git
  * failure => `kept`. Never throws; never touches the parent index. Argv only, WSL-aware.
  * @consumers `DurableChatService` (subagent `workspaceMode === 'worktree'` write workers),
- * `packages/engine/test/subagent-worktree-merge.test.ts`
+ * `packages/engine/test/subagent-worktree-merge.integration.test.ts`
  */
 export async function mergeSubagentWorktree(input: {
   readonly repoPath: string;

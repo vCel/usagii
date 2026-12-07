@@ -1,0 +1,4 @@
+# Integration tests: files that spawn real git.exe / wsl.exe / ConPTY / compiled exes / engine children.
+# Run with `bun run test:integration`. The default `bunfig.toml` ignores these files.
+[test]
+preload = ["./packages/ui/test/setup-dom.ts"]
