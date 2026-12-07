@@ -205,7 +205,7 @@ describe('round 12: checkpoint-manager correctness', () => {
     expect(readFileSync(join(repo, 'a.txt', 'user.txt'), 'utf8')).toBe('keep me\n');
   });
 
-  test('on a case-sensitive checkout (core.ignorecase=false), a differently-cased tracked path does not mask an absent path', async () => {
+  test('on a Windows root, core.ignorecase=false still protects a differently-cased tracked path from alias deletion', async () => {
     const repo = makeRepo({ 'Report.log': 'tracked\n' });
     git(repo, 'config', 'core.ignorecase', 'false');
     const store = freshStore();
@@ -226,6 +226,39 @@ describe('round 12: checkpoint-manager correctness', () => {
       'Report.log',
       'report.log',
     ]);
-    expect(absent).toEqual(new Set(['report.log']));
+    if (process.platform === 'win32') {
+      // Windows NTFS aliases names regardless of Git's core.ignorecase setting.
+      expect(absent).toEqual(new Set());
+    } else {
+      // On POSIX (case-sensitive filesystem) with core.ignorecase=false, report.log is distinct.
+      expect(absent).toEqual(new Set(['report.log']));
+    }
+  });
+
+  test('on a case-insensitive checkout, a later absence blob whose name aliases a tracked target file does not delete it', async () => {
+    const repo = makeRepo({ 'Foo.txt': 'original\n' });
+    const store = freshStore();
+    const manager = managerOver(asAsyncCheckpointStore(store));
+    const cp1 = await manager.ensureCheckpoint({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+    });
+    expect(cp1?.kind).toBe('git');
+    // Turn 1 deletes Foo.txt; Turn 2 records an absence first-touch blob for `foo.txt` (case alias)
+    // and then creates `foo.txt`.
+    rmSync(join(repo, 'Foo.txt'));
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T2,
+      worktreeRoot: repo,
+      filePath: join(repo, 'foo.txt'),
+    });
+    writeFileSync(join(repo, 'foo.txt'), 'turn2\n');
+
+    const rew = await manager.rewindToTurn(THREAD, T1);
+    expect(rew.rewound).toBe(true);
+    expect(existsSync(join(repo, 'Foo.txt'))).toBe(true);
+    expect(readFileSync(join(repo, 'Foo.txt'), 'utf8')).toBe('original\n');
   });
 });

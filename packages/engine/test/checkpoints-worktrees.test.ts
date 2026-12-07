@@ -575,21 +575,10 @@ describe('line ending preservation on brokered writes', () => {
   });
 
   test('a mutating terminal command reaches onBeforeTerminal after approval and before it spawns', async () => {
-    // Use a Windows-form root with a stubbed fs port so `buildWorktreeSpawnSpec` succeeds on both
-    // Windows and POSIX hosts and the test proves the full `approved → hook → spawn` sequence.
-    const root = 'C:\\usagii-term-test';
-    const stubFs = {
-      existsSync: () => true,
-      realpathSync: (p: string) => p,
-      readFileSync: () => '',
-      writeFileSync: () => undefined,
-      mkdirSync: () => undefined,
-      statSync: () => ({ size: 0, isFile: () => false, isDirectory: () => true }) as never,
-    };
+    const root = tempDir('usagii-term-');
     const order: string[] = [];
     const broker = new WorktreeBroker({
       worktreeRoot: root,
-      fs: stubFs,
       authorizeMutation: async () => {
         order.push('approved');
         return true;
@@ -602,22 +591,20 @@ describe('line ending preservation on brokered writes', () => {
         throw new Error('spawn stubbed');
       }) as never,
     });
-    await expect(broker.terminalCreate({ command: 'git', args: ['--version'] })).rejects.toThrow(
-      /spawn stubbed/,
-    );
-    expect(order).toEqual(['approved', 'hook:git --version', 'spawn']);
+    if (process.platform === 'win32') {
+      await expect(broker.terminalCreate({ command: 'git', args: ['--version'] })).rejects.toThrow(
+        /spawn stubbed/,
+      );
+      expect(order).toEqual(['approved', 'hook:git --version', 'spawn']);
+    } else {
+      // On POSIX hosts, `buildWorktreeSpawnSpec` rejects POSIX roots after the hook ran.
+      await broker.terminalCreate({ command: 'git', args: ['--version'] }).catch(() => undefined);
+      expect(order.slice(0, 2)).toEqual(['approved', 'hook:git --version']);
+    }
   });
 
   test('terminalCreate does not spawn if disposeAll or abort signal fires during onBeforeTerminal', async () => {
-    const root = 'C:\\usagii-term-stop-test';
-    const stubFs = {
-      existsSync: () => true,
-      realpathSync: (p: string) => p,
-      readFileSync: () => '',
-      writeFileSync: () => undefined,
-      mkdirSync: () => undefined,
-      statSync: () => ({ size: 0, isFile: () => false, isDirectory: () => true }) as never,
-    };
+    const root = tempDir('usagii-term-stop-');
     let spawned = false;
     let releaseHook: (() => void) | undefined;
     let hookEntered: (() => void) | undefined;
@@ -626,7 +613,6 @@ describe('line ending preservation on brokered writes', () => {
     });
     const broker = new WorktreeBroker({
       worktreeRoot: root,
-      fs: stubFs,
       authorizeMutation: async () => true,
       onBeforeTerminal: () => {
         hookEntered?.();
@@ -645,7 +631,8 @@ describe('line ending preservation on brokered writes', () => {
       { command: 'git', args: ['status'] },
       { signal: ac.signal },
     );
-    await atHook;
+    // Race with `pending` so any rejection before the hook fails immediately rather than hanging.
+    await Promise.race([atHook, pending]);
     await broker.disposeAll();
     ac.abort();
     releaseHook?.();

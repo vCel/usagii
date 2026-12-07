@@ -571,6 +571,8 @@ export class CheckpointManager {
   private readonly discarding = new Map<string, Promise<boolean>>();
   /** First capture of this process replays ref intents a stopped process left behind. */
   private reconciled: Promise<void> | null = null;
+  /** Cached checkout case-insensitivity per canonical `fsTop`, avoiding repeated `git config` spawns. */
+  private readonly caseInsensitiveCache = new Map<string, boolean>();
 
   constructor(options: CheckpointManagerOptions) {
     this.store = options.store;
@@ -1166,13 +1168,16 @@ export class CheckpointManager {
         targetBlobs.filter((b) => b.source === 'touched').map((b) => b.relPath),
       );
       const candidates = [...touched.values()].filter((b) => !untrackedPaths.has(b.relPath));
-      const inTree = await this.pathsInTree(
+      // Use checkout-aware absence so a later absence blob whose path aliases a tracked target
+      // file on a case-insensitive checkout (e.g. `foo.txt` vs tracked `Foo.txt`) is excluded from
+      // `notInTree` and never deletes the tracked file the tree step just restored.
+      const absentFromTree = await this.pathsAbsentFromTree(
         ctx,
         target.treeOid,
         candidates.map((b) => b.relPath),
       );
-      if (inTree === null) return refused('git_failed');
-      const notInTree = candidates.filter((b) => !inTree.has(b.relPath));
+      if (absentFromTree === null) return refused('git_failed');
+      const notInTree = candidates.filter((b) => absentFromTree.has(b.relPath));
       const later = notInTree.filter((b) => !targetTouched.has(b.relPath));
       // Capture-time ignored listing (v33) decides whether a later blob's path existed (ignored)
       // at the target, independent of later edits to `.git/info/exclude` or `core.excludesFile`.
@@ -1244,7 +1249,8 @@ export class CheckpointManager {
           // proved absent at capture was already turned into a removal (`!existed`) above and is
           // kept so ignored files created after the target are deleted; any other `existed` later
           // blob (e.g. case alias of a tracked file) is dropped.
-          const mayHaveExisted = ignoredAtCaptureMatcher(ignoredListing);
+          const caseInsensitive = await this.isCaseInsensitiveWorktree(ctx);
+          const mayHaveExisted = ignoredAtCaptureMatcher(ignoredListing, caseInsensitive);
           replay = replay.filter(
             (b) => targetTouched.has(b.relPath) || mayHaveExisted(b.relPath) || !b.existed,
           );
@@ -1972,7 +1978,8 @@ export class CheckpointManager {
       ? await this.store.getCheckpointIgnoredPaths({ checkpointId: target.checkpointId })
       : null;
     if (listing !== null) {
-      const mayBeIgnored = ignoredAtCaptureMatcher(listing);
+      const caseInsensitive = await this.isCaseInsensitiveWorktree(ctx);
+      const mayBeIgnored = ignoredAtCaptureMatcher(listing, caseInsensitive);
       return new Set(removed.filter(mayBeIgnored));
     }
     if (!target.headOid) return new Set(removed);
@@ -2109,7 +2116,9 @@ export class CheckpointManager {
     const listing = await this.store.getCheckpointIgnoredPaths({
       checkpointId: record.checkpointId,
     });
-    if (listing === null || ignoredAtCaptureMatcher(listing)(rel)) return false;
+    if (listing === null) return false;
+    const caseInsensitive = await this.isCaseInsensitiveWorktree(ctx);
+    if (ignoredAtCaptureMatcher(listing, caseInsensitive)(rel)) return false;
     const ignored = await this.ignoredPaths(ctx, [rel]);
     return ignored !== null && !ignored.has(rel);
   }
@@ -2130,20 +2139,19 @@ export class CheckpointManager {
       checkpointId: target.checkpointId,
     });
     if (listing === null || !target.treeOid) return [];
-    const mayBeIgnored = ignoredAtCaptureMatcher(listing);
     const untracked = new Set(
       targetBlobs.filter((b) => b.source === 'untracked').map((b) => b.relPath),
     );
-    const candidates = blobs.filter(
-      (b) =>
-        b.source === 'touched' &&
-        b.existed &&
-        !untracked.has(b.relPath) &&
-        !mayBeIgnored(b.relPath),
+    const touchedExisted = blobs.filter(
+      (b) => b.source === 'touched' && b.existed && !untracked.has(b.relPath),
     );
-    if (candidates.length === 0) return [];
+    if (touchedExisted.length === 0) return [];
     const ctx = await this.gitContext(target.worktreeRoot);
     if (!ctx) return null;
+    const caseInsensitive = await this.isCaseInsensitiveWorktree(ctx);
+    const mayBeIgnored = ignoredAtCaptureMatcher(listing, caseInsensitive);
+    const candidates = touchedExisted.filter((b) => !mayBeIgnored(b.relPath));
+    if (candidates.length === 0) return [];
     const absent = await this.pathsAbsentFromTree(
       ctx,
       target.treeOid,
@@ -2188,24 +2196,39 @@ export class CheckpointManager {
   }
 
   /**
-   * True when the checkout's filesystem may alias paths differing only by case (`core.ignorecase`
-   * when set, else Windows roots default to case-insensitive and POSIX/WSL to case-sensitive; Git
-   * errors default conservatively to case-insensitive).
+   * True when the checkout's filesystem may alias paths differing only by case. Native Windows
+   * drive and UNC roots are always treated as case-insensitive even if `core.ignorecase` is
+   * `false`; POSIX/WSL roots follow `core.ignorecase` (defaulting to case-insensitive on macOS and
+   * case-sensitive on other POSIX/WSL roots when unset, and conservatively case-insensitive on Git
+   * errors). Cached per `ctx.fsTop` for this process.
    */
   private async isCaseInsensitiveWorktree(ctx: GitContext): Promise<boolean> {
+    const cached = this.caseInsensitiveCache.get(ctx.fsTop);
+    if (cached !== undefined) return cached;
+    let kind: ReturnType<typeof classifyPath>['kind'];
+    try {
+      kind = classifyPath(ctx.fsTop).kind;
+    } catch {
+      return true;
+    }
+    if (kind === 'windows' || kind === 'unc') {
+      this.caseInsensitiveCache.set(ctx.fsTop, true);
+      return true;
+    }
     const res = await this.git(ctx.topRoute, ['config', '--bool', '--get', 'core.ignorecase'], {
       env: READ_ENV,
     }).catch(() => null);
     if (!res) return true;
-    if (res.exitCode === 0) return res.stdout.trim() === 'true';
-    if (res.exitCode === 1) {
-      try {
-        return classifyPath(ctx.fsTop).kind === 'windows';
-      } catch {
-        return true;
-      }
+    let insensitive: boolean;
+    if (res.exitCode === 0) {
+      insensitive = res.stdout.trim() === 'true';
+    } else if (res.exitCode === 1) {
+      insensitive = kind === 'posix' && process.platform === 'darwin';
+    } else {
+      return true;
     }
-    return true;
+    this.caseInsensitiveCache.set(ctx.fsTop, insensitive);
+    return insensitive;
   }
 
   private async pathsInTree(
@@ -2298,16 +2321,20 @@ export class CheckpointManager {
 /**
  * Predicate over a capture-time ignored listing (`CheckpointStore.getCheckpointIgnoredPaths`):
  * `true` when `rel` may have existed, ignored, at capture — listed itself, inside a listed ignored
- * directory, or a directory that held listed entries. Matching is case-insensitive, so a path whose
- * case differs from the listing is never taken as absent.
+ * directory, or a directory that held listed entries. Folds case only when `caseInsensitive` is
+ * true, so case-sensitive checkouts keep case-distinct paths separate.
  */
-function ignoredAtCaptureMatcher(listing: readonly string[]): (rel: string) => boolean {
+function ignoredAtCaptureMatcher(
+  listing: readonly string[],
+  caseInsensitive: boolean,
+): (rel: string) => boolean {
+  const norm = (s: string): string => (caseInsensitive ? s.toLowerCase() : s);
   const entries = new Set<string>();
   const dirEntries = new Set<string>();
   const ancestors = new Set<string>();
   for (const raw of listing) {
     const isDir = raw.endsWith('/');
-    const entry = (isDir ? raw.slice(0, -1) : raw).toLowerCase();
+    const entry = norm(isDir ? raw.slice(0, -1) : raw);
     if (!entry) continue;
     entries.add(entry);
     if (isDir) dirEntries.add(entry);
@@ -2316,7 +2343,7 @@ function ignoredAtCaptureMatcher(listing: readonly string[]): (rel: string) => b
     }
   }
   return (rel) => {
-    const want = rel.toLowerCase();
+    const want = norm(rel);
     if (entries.has(want) || ancestors.has(want)) return true;
     for (let i = want.indexOf('/'); i > 0; i = want.indexOf('/', i + 1)) {
       if (dirEntries.has(want.slice(0, i))) return true;

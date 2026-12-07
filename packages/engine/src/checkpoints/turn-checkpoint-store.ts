@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import type { RewindScope } from '@usagii/shared';
 import { resolveContainedPath } from '../acp/worktree-broker';
 
@@ -346,7 +346,9 @@ export class TurnCheckpointStore {
       exact: true,
     });
     const rootReal = realpathSync(input.worktreeRoot);
-    const relPath = relative(rootReal, safePath).replaceAll('\\', '/');
+    const rawRel = relative(rootReal, safePath);
+    // Convert only the host separator (`\` on Windows) so literal `\` in POSIX names stays intact.
+    const relPath = sep === '/' ? rawRel : rawRel.replaceAll(sep, '/');
 
     const manifestFile = this.manifestPath(input.worktreeRoot, input.threadId, input.turnId);
     const existing = this.loadManifest(input.worktreeRoot, input.threadId, input.turnId);

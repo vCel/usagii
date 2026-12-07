@@ -294,3 +294,25 @@ describe('round 11: write-ahead journal produced by the restore loop', () => {
     expect(Object.keys(store.listTurnCheckpoints(THREAD, root)[0]?.files ?? {})).toEqual(['b.txt']);
   });
 });
+
+test.skipIf(process.platform === 'win32')(
+  'preserves literal backslashes in POSIX snapshot keys instead of rewriting them as directories',
+  () => {
+    const root = makeRoot();
+    const store = new TurnCheckpointStore();
+    const name = 'dir\\notes.txt ';
+    const file = join(root, name);
+    writeFileSync(file, 'v1\n', 'utf8');
+    const captured = store.capturePreEditDetailed({
+      threadId: THREAD,
+      turnId: 't1',
+      worktreeRoot: root,
+      filePath: file,
+    });
+    expect(captured.snapshot.relativePath).toBe(name);
+    writeFileSync(file, 'v2\n', 'utf8');
+    const res = store.rewindTurn({ threadId: THREAD, turnId: 't1', worktreeRoot: root });
+    expect(res.rewound).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe('v1\n');
+  },
+);

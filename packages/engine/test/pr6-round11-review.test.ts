@@ -379,3 +379,80 @@ describe('round 11: provisional legacy snapshots shared with native edits', () =
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('a0');
   });
 });
+
+describe('round 13: native execute titles and rebound full-turn rewind', () => {
+  test('mixed backtick execute title is classified as mutating (does not skip checkpoint)', async () => {
+    const root = tempDir('usagii-r13-exec-title-');
+    let ensured = 0;
+    const record = { checkpointId: 'cp-1', kind: 'blobs' } as unknown as CheckpointRecord;
+    const manager = {
+      ensureCheckpoint: async () => {
+        ensured += 1;
+        return record;
+      },
+      capturePreEditDetailed: async () => ({ record, captured: true }),
+      discardIfUnreleased: async () => true,
+      markReleased: () => undefined,
+    } as unknown as CheckpointManager;
+    const { priv } = makeChat(root, worker(), { checkpointManager: manager });
+    const hooks = priv.buildCheckpointHooks({ threadId: THREAD, turnId: T1, worktreeRoot: root });
+    // First backtick span is read-only, second is mutating: must still trigger checkpointing.
+    await hooks.onBeforeApprovedPermission({
+      callId: 'c1',
+      name: 'shell',
+      title: 'Run `cat a.txt` then `rm -f b.txt`',
+      kind: 'execute',
+      turnId: T1,
+    });
+    expect(ensured).toBe(1);
+    // A title that is solely one read-only backticked command stays non-mutating.
+    await hooks.onBeforeApprovedPermission({
+      callId: 'c2',
+      name: 'shell',
+      title: '`git status`',
+      kind: 'execute',
+      turnId: T1,
+    });
+    expect(ensured).toBe(1);
+  });
+
+  test('full-turn rewind refuses with worktree_mismatch after thread is rebound to a different checkout', async () => {
+    const oldRoot = tempDir('usagii-r13-old-');
+    const newRoot = tempDir('usagii-r13-new-');
+    let rewoundCalled = false;
+    const oldRecord = {
+      checkpointId: 'cp-old',
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: oldRoot,
+      kind: 'blobs',
+      blobCount: 1,
+      rewoundAt: null,
+      createdAt: 1,
+    } as unknown as CheckpointRecord;
+    const manager = {
+      listCheckpoints: async () => [oldRecord],
+      probeGitTopLevel: async () => ({ state: 'none' as const }),
+      rewindToTurn: async () => {
+        rewoundCalled = true;
+        return {
+          rewound: true,
+          restoredFiles: [],
+          removedFiles: [],
+          skippedFiles: [],
+          skippedReasons: {},
+          rewoundTurnIds: [],
+        };
+      },
+    } as unknown as CheckpointManager;
+    const { chat } = makeChat(
+      newRoot,
+      worker({ binding: async () => ({ threadId: THREAD, rootPath: newRoot, distro: null }) }),
+      { checkpointManager: manager },
+    );
+    const res = await chat.rewindThreadFromTurn({ threadId: THREAD, turnId: T1 });
+    expect(res.rewound).toBe(false);
+    expect(res.skippedReasons?._).toBe('worktree_mismatch');
+    expect(rewoundCalled).toBe(false);
+  });
+});

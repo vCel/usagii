@@ -1809,8 +1809,10 @@ export class DurableChatService implements ContextChatDelegate {
     if (kind === 'edit' || kind === 'delete' || kind === 'move') return true;
     if (kind === 'execute') {
       const title = typeof call.arguments.title === 'string' ? call.arguments.title : '';
-      const quoted = title.match(/`([^`]+)`/)?.[1];
-      return isMutatingCommand(quoted ?? title);
+      // Unwrap backticks only when the entire title is one quoted command; a mixed title such as
+      // "Run `cat a.txt` then `rm -f b.txt`" is classified as a whole (fail closed).
+      const wholeQuoted = title.trim().match(/^`([^`]+)`$/)?.[1];
+      return isMutatingCommand(wholeQuoted ?? title);
     }
     return isFileWriteTool(call.name);
   }
@@ -2192,10 +2194,13 @@ export class DurableChatService implements ContextChatDelegate {
     this.beginRewind(input.threadId);
     let reserved: string[] = [];
     try {
-      const [binding, allShadow] = await Promise.all([
+      const [bindingLookup, allShadow] = await Promise.all([
         this.worker
           .acpOp<WorktreeBinding | null>('getThreadWorktree', { threadId: input.threadId })
-          .catch(() => null),
+          .then(
+            (binding) => ({ ok: true as const, binding }),
+            () => ({ ok: false as const, binding: null }),
+          ),
         // `null` = the shadow inventory could not be read (never mistaken for "no checkpoints").
         this.checkpointManager.listCheckpoints(input.threadId).catch(() => null),
       ]);
@@ -2212,6 +2217,18 @@ export class DurableChatService implements ContextChatDelegate {
           turnsIncluded: 0,
         };
       }
+      if (!bindingLookup.ok) {
+        return {
+          rewound: false,
+          restoredFiles: [],
+          removedFiles: [],
+          skippedFiles: [],
+          skippedReasons: { _: 'checkout_unknown' },
+          scope,
+          turnsIncluded: 0,
+        };
+      }
+      const binding = bindingLookup.binding;
       const legacyRoot = binding?.rootPath ?? this.defaultWorktreeRoot;
       const legacyManifests = legacyRoot
         ? this.checkpointStore.listTurnCheckpoints(input.threadId, legacyRoot)
@@ -2261,6 +2278,20 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkout_unknown' },
+          scope,
+          turnsIncluded: 0,
+        };
+      }
+      // A directly targeted shadow checkpoint from a previous checkout (after the thread was
+      // rebound to a different checkout, or with no bound root) must not silently rewrite the old
+      // checkout without naming it in confirmation: refuse before writing.
+      if (shadowStart !== null && !legacyInCheckout) {
+        return {
+          rewound: false,
+          restoredFiles: [],
+          removedFiles: [],
+          skippedFiles: [],
+          skippedReasons: { _: 'worktree_mismatch' },
           scope,
           turnsIncluded: 0,
         };

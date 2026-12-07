@@ -73,7 +73,7 @@ describe('startTurn replay classification', () => {
       const replayEnded = await start(store, threadId, 'c-late');
       expect(replayEnded).toMatchObject({ turnId: late.turnId, replayed: true, open: false });
 
-      // The first turn started on page one and ended past it: never reported open.
+      // A turn that ended on page one is also never reported open.
       const replayFirst = await start(store, threadId, 'c-first');
       expect(replayFirst).toMatchObject({ replayed: true, open: false });
     });
