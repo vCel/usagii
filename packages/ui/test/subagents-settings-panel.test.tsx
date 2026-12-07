@@ -235,9 +235,7 @@ describe('Settings -> Subagents panel', () => {
     // The list rail marks the switched-off role.
     expect(getByRole('tab', { name: /Review/ }).textContent).toContain('Off');
     // The rest of the role stays editable while it is off.
-    expect(
-      (container.querySelector('#subagent-profile-name-review') as HTMLInputElement).disabled,
-    ).toBe(false);
+    expect((getByRole('textbox', { name: 'Name' }) as HTMLInputElement).disabled).toBe(false);
 
     fireEvent.click(roleSwitch);
     expect(store.settings().profiles.find((p) => p.id === 'review')?.enabled).toBeUndefined();

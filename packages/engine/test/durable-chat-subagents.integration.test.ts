@@ -1178,6 +1178,76 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
     await parent.finishParent();
   });
 
+  test('a bridge minted before every profile was switched off still gets profile_disabled, not subagents_disabled', async () => {
+    const { chat, startParentTurn, launches } = await setup();
+    const parent = await startParentTurn('full');
+    await chat.handleCommand(
+      cmd('subagents.settings.set', {
+        settings: {
+          ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+          enableSubagents: true,
+          profiles: DEFAULT_SUBAGENT_PROFILES.map((p) => ({ ...p, enabled: false })),
+        },
+      }),
+    );
+    const launchesBefore = launches.length;
+    const res = payloadOf(
+      await chat.handleCommand(
+        cmd('subagent.spawn', { token: parent.token, profileId: 'explore', task: 'Look' }),
+      ),
+      'subagent.spawn.result',
+    );
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe('refused');
+    expect(res.errorCode).toBe('profile_disabled');
+    expect(res.summary).toContain('No subagent profiles are enabled.');
+    expect(launches.length).toBe(launchesBefore);
+    await parent.finishParent();
+  });
+
+  test('a write role switched off while its approval is pending never starts after approval', async () => {
+    const { chat, threadId, preparedWorktrees, startParentTurn, launches } = await setup();
+    const ask = await startParentTurn('ask');
+    const launchesBefore = launches.length;
+    const spawnPromise = chat.handleCommand(
+      cmd('subagent.spawn', {
+        token: ask.token,
+        profileId: 'implement',
+        task: 'Edit after disable',
+        claimFilePaths: ['src/d.ts'],
+      }),
+    );
+    let requestId = '';
+    await waitUntil(() => {
+      void chat.handleCommand(cmd('approval.list', { threadId })).then((m) => {
+        const list = payloadOf(m, 'approval.list.result').pending;
+        if (list[0]) requestId = list[0].requestId;
+      });
+      return requestId.length > 0;
+    });
+    await chat.handleCommand(
+      cmd('subagents.settings.set', {
+        settings: {
+          ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+          enableSubagents: true,
+          profiles: DEFAULT_SUBAGENT_PROFILES.map((p) =>
+            p.id === 'implement' ? { ...p, enabled: false } : p,
+          ),
+        },
+      }),
+    );
+    await chat.handleCommand(
+      cmd('approval.respond', { threadId, requestId, decision: 'allow_once' }),
+    );
+    const res = payloadOf(await spawnPromise, 'subagent.spawn.result');
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe('refused');
+    expect(res.errorCode).toBe('profile_disabled');
+    expect(preparedWorktrees).toHaveLength(0);
+    expect(launches.length).toBe(launchesBefore);
+    await ask.finishParent();
+  });
+
   describe('write worker worktree merge-back (real git)', () => {
     function git(cwd: string, ...args: string[]): string {
       const res = Bun.spawnSync(['git', '-C', cwd, ...args], { stdout: 'pipe', stderr: 'pipe' });

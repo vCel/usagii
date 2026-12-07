@@ -1594,8 +1594,13 @@ export class DurableChatService implements ContextChatDelegate {
    * Resolves whether subagents are on for the next turn/spawn: the persisted `enableSubagents` setting or
    * the dev env override. A failed settings read counts as disabled and is logged once (no content).
    * Also returns the live concurrency cap for the spawn tool description.
+   *
+   * `scope: 'exposure'` (default, turn launch) also counts subagents as off when every profile is
+   * switched off, so no `spawn_subagent` tool is offered. `scope: 'request'` (spawn/dispatch
+   * handling) checks only the master setting, so a request for a switched-off profile reaches the
+   * per-profile check and is refused with `profile_disabled` and the enabled-profile summary.
    */
-  private async resolveSubagentGate(): Promise<{
+  private async resolveSubagentGate(scope: 'exposure' | 'request' = 'exposure'): Promise<{
     readonly enabled: boolean;
     readonly maxParallel: number;
   }> {
@@ -1604,7 +1609,12 @@ export class DurableChatService implements ContextChatDelegate {
     try {
       const state = await this.subagentOrchestrator.getSettings();
       return {
-        enabled: resolveSubagentsEnabled(state.settings, this.subagentBridgeEnvOverride),
+        enabled: resolveSubagentsEnabled(
+          scope === 'request'
+            ? { enableSubagents: state.settings.enableSubagents }
+            : state.settings,
+          this.subagentBridgeEnvOverride,
+        ),
         maxParallel,
       };
     } catch {
@@ -3173,7 +3183,7 @@ export class DurableChatService implements ContextChatDelegate {
     }
 
     // Defence in depth: a bridge minted before the user turned subagents off must not spawn.
-    const gate = await this.resolveSubagentGate();
+    const gate = await this.resolveSubagentGate('request');
     if (!gate.enabled) {
       return {
         ok: false,
@@ -3343,7 +3353,7 @@ export class DurableChatService implements ContextChatDelegate {
   }> {
     const refused = (errorCode: string, summary: string) =>
       ({ ok: false, status: 'refused', errorCode, summary }) as const;
-    const gate = await this.resolveSubagentGate();
+    const gate = await this.resolveSubagentGate('request');
     if (!gate.enabled) return refused('subagents_disabled', 'Subagents are disabled in Settings.');
     const profile = await this.resolveSubagentProfile(input.profileId);
     if (!profile) return refused('unknown_profile', `Unknown subagent profile: ${input.profileId}`);
@@ -3732,6 +3742,27 @@ export class DurableChatService implements ContextChatDelegate {
         status: 'cancelled',
         errorCode: 'parent_turn_ended',
         summary: 'Parent turn ended before the subagent could start.',
+      };
+    }
+
+    // Disabling a role takes effect at launch, not only at admission: re-read the saved profile
+    // after the approval/hydration awaits so a role switched off (or removed) while a write
+    // approval was pending never starts. Nothing above created a run record or worktree yet.
+    const launchProfile = await this.resolveSubagentProfile(input.profileId);
+    if (!launchProfile) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'unknown_profile',
+        summary: `Unknown subagent profile: ${input.profileId}`,
+      };
+    }
+    if (!isSubagentProfileEnabled(launchProfile)) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'profile_disabled',
+        summary: await this.disabledProfileSummary(launchProfile),
       };
     }
 

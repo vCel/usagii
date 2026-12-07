@@ -73,7 +73,7 @@ describe('Subagent settings SQLite persistence & live orchestrator sync (R11, AC
       'subagents.settings.result',
     );
     expect(initial.isDefault).toBe(true);
-    expect(initial.settings.enableSubagents).toBe(false);
+    expect(initial.settings.enableSubagents).toBe(true);
     expect(initial.settings.maxConcurrency).toBe(4);
     expect(first.orchestrator.getEffectiveMaxParallel()).toBe(4);
 
@@ -112,6 +112,39 @@ describe('Subagent settings SQLite persistence & live orchestrator sync (R11, AC
     expect(reloaded.settings.enableSubagents).toBe(true);
     expect(reloaded.settings.maxConcurrency).toBe(3);
     expect(reloaded.settings.profiles.find((p) => p.id === 'explore')?.harnessId).toBe('opencode');
+  });
+
+  test('an explicitly saved enableSubagents: false survives restart (the true default never overrides it)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'usagii-subagent-settings-off-'));
+    dirs.push(dir);
+    const dbPath = join(dir, 'profile.sqlite');
+    const blobDir = join(dir, 'blobs');
+
+    const first = await bootEngine(dbPath, blobDir);
+    const saved = payloadOf(
+      await first.chat.handleCommand(
+        cmd('subagents.settings.set', {
+          settings: {
+            enableSubagents: false,
+            maxConcurrency: 4,
+            profiles: [...DEFAULT_SUBAGENT_PROFILES],
+          },
+        }),
+      ),
+      'subagents.settings.result',
+    );
+    expect(saved.isDefault).toBe(false);
+    expect(saved.settings.enableSubagents).toBe(false);
+    await first.worker.close();
+    workers.pop();
+
+    const restarted = await bootEngine(dbPath, blobDir);
+    const reloaded = payloadOf(
+      await restarted.chat.handleCommand(cmd('subagents.settings.get', {})),
+      'subagents.settings.result',
+    );
+    expect(reloaded.isDefault).toBe(false);
+    expect(reloaded.settings.enableSubagents).toBe(false);
   });
 
   test('a corrupt stored profile row does not break settings.get or startup maintenance', async () => {
