@@ -12,6 +12,14 @@ import {
 // in the serial integration suite (AGENTS.md section 7): under the parallel core suite the
 // shared runner's CPU contention made the 250 ms budget flaky (CI saw 340 ms).
 
+/** Hard lifetime of the fixture child and grandchild, so a failure path cannot leak them. */
+const FIXTURE_LIFETIME_MS = 30_000;
+/** How long the Windows check waits for the grandchild; must stay well below the lifetime. */
+const TREE_EXIT_WAIT_MS = 5_000;
+if (TREE_EXIT_WAIT_MS * 2 > FIXTURE_LIFETIME_MS) {
+  throw new Error('TREE_EXIT_WAIT_MS must stay well below FIXTURE_LIFETIME_MS');
+}
+
 const tempDirs: string[] = [];
 
 function makeTempDir(prefix: string): string {
@@ -54,18 +62,24 @@ describe('ProcessRunner stop latency (integration)', () => {
     const ledger = new ProcessLedgerStore(join(dir, 'proc-ledger.json'));
     const runner = new ProcessRunner({ ledger });
 
-    // A controlled child that starts one long-lived grandchild, publishes its PID atomically
-    // (write a temp file, then rename, so the final path never holds a partial write), then
-    // idles. The test can then prove the whole tree is gone rather than only the direct child.
+    // A controlled child that starts one grandchild, publishes its PID atomically (write a temp
+    // file, then rename, so the final path never holds a partial write), then idles. The test can
+    // then prove the whole tree is gone rather than only the direct child.
+    //
+    // Both processes have a hard FIXTURE_LIFETIME_MS lifetime, so no failure path can leak them
+    // indefinitely: on POSIX a grandchild orphaned before its PID was published is unreachable to
+    // the cleanup below, and ProcessRunner makes no descendant guarantee there. The lifetime is a
+    // fixed timer, not a parent-exit watcher, so it cannot mask a Windows tree-kill failure: the
+    // Windows check gives up long before the grandchild would exit on its own.
     const pidFile = join(dir, 'grandchild.pid');
     const childScript = [
       "const { spawn } = require('node:child_process');",
       "const { renameSync, writeFileSync } = require('node:fs');",
-      "const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+      `const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${FIXTURE_LIFETIME_MS})'], { stdio: 'ignore' });`,
       'const target = process.env.USAGII_TEST_PID_FILE;',
       "writeFileSync(target + '.tmp', String(grandchild.pid));",
       "renameSync(target + '.tmp', target);",
-      'setInterval(() => {}, 1000);',
+      `setTimeout(() => {}, ${FIXTURE_LIFETIME_MS});`,
     ].join('\n');
 
     const handle = runner.spawnManaged({
@@ -107,7 +121,7 @@ describe('ProcessRunner stop latency (integration)', () => {
         // member asynchronously and requestStop() only waits for the direct child, so allow the
         // grandchild a bounded moment to go (outside the latency budget above). POSIX children
         // are not group leaders here, so ProcessRunner makes no descendant guarantee there.
-        expect(await waitUntil(() => !isAlive(grandchildPid), 5_000)).toBe(true);
+        expect(await waitUntil(() => !isAlive(grandchildPid), TREE_EXIT_WAIT_MS)).toBe(true);
       }
     } finally {
       // Never leave the fixture running, whichever assertion failed.
