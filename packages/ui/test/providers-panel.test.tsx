@@ -384,6 +384,11 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
       expect(openaiModels.some((m) => m.modelId === 'gpt-custom-1')).toBe(true);
       expect(openaiModels.some((m) => m.modelId === 'gpt-4.1-mini')).toBe(false);
     });
+    // saveAll clears its drafts only after every engine call settles; leaving before
+    // that trips the unsaved-changes guard, so wait for the save bar to go away.
+    await waitFor(() =>
+      expect(Boolean(openaiEl.querySelector('.ura-sticky-save-bar'))).toBe(false),
+    );
 
     // Search narrows the grid to matching providers without a filter bar.
     backToGrid(view);
