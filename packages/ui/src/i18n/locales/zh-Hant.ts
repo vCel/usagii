@@ -867,7 +867,7 @@ export const ZH_HANT_CATALOG = {
   'providers.binding.noneInstalled': '未偵測到其他已安裝的執行器。',
   'providers.binding.noHarnesses': '此提供者尚未啟用任何執行器。請安裝或啟用執行器後再使用模型。',
   'providers.binding.openHarnesses': '前往執行器',
-  'chat.composer.noHarnesses': '尚未啟用任何執行器。請在設定中安裝或啟用執行器後再對話或使用模型。',
+  'chat.composer.noHarnesses': '未啟用執行器，暫時無法對話或使用模型。',
   'providers.add.button': '+ 新增',
   'providers.endpoint.assignedHarnesses': '指派的執行器',
   'providers.catalog.search': '搜尋內建提供者',

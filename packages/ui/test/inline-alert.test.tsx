@@ -14,6 +14,7 @@ interface InlineAlertProps {
   readonly action?: JSX.Element;
   readonly class?: string;
   readonly id?: string;
+  readonly variant?: 'boxed' | 'docked';
 }
 
 interface InlineAlertModule {
@@ -149,6 +150,28 @@ describe('InlineAlert primitive', () => {
     expect(classes.has('mt-2')).toBe(true);
     expect(classes.has('rounded-field')).toBe(true);
     expect(classes.has('bg-safety-error-bg')).toBe(true);
+  });
+
+  test('docked variant is a quiet attached tab: no tinted fill, tone only on the icon', () => {
+    const { getByRole } = render(() => (
+      <InlineAlert
+        tone="warning"
+        variant="docked"
+        message="No harness enabled"
+        action={<button type="button">Open</button>}
+      />
+    ));
+
+    const alert = getByRole('alert');
+    const classes = classTokens(alert);
+    expect(classes.has('ura-inline-alert-docked')).toBe(true);
+    expect(alert.getAttribute('data-variant')).toBe('docked');
+    expect(alert.getAttribute('data-tone')).toBe('warning');
+    for (const token of ['bg-safety-warning-bg', 'text-safety-warning-fg', 'rounded-field']) {
+      expect(classes.has(token), `docked row should not include ${token}`).toBe(false);
+    }
+    expect(alert.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(getByRole('button', { name: 'Open' })).toBeTruthy();
   });
 
   test('PrimitiveErrorNote keeps its public contract through InlineAlert', () => {

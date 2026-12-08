@@ -70,7 +70,16 @@ export interface InlineAlertProps {
   readonly class?: string;
   /** Optional explicit id forwarded verbatim. */
   readonly id?: string;
+  /**
+   * `boxed` (default): a self-contained tinted row. `docked`: a quiet tab attached to the top edge
+   * of the surface that follows it (top corners rounded, no bottom border, neutral text); only the
+   * icon carries the tone colour.
+   */
+  readonly variant?: InlineAlertVariant;
 }
+
+/** Surface style of {@link InlineAlert}. */
+export type InlineAlertVariant = 'boxed' | 'docked';
 
 const TONE_CONTAINER_CLASSES: Record<InlineAlertTone, string> = {
   error: 'border-safety-error-border bg-safety-error-bg text-safety-error-fg',
@@ -84,18 +93,28 @@ const TONE_CONTAINER_CLASSES: Record<InlineAlertTone, string> = {
  *   optional trailing `action` slot; no layout chrome, backdrop, or fixed widths.
  * - Styling uses only locked WCAG AA safety tokens (`--ura-safety-error-*` for the default `error`
  *   tone, `--ura-safety-warning-*` for `warning`) on a `rounded-field` surface with a `1px` solid border.
+ * - `variant="docked"` (`.ura-inline-alert-docked`) is a tab attached to the top edge of the surface
+ *   below it: `--ura-bg-elevated`, `--ura-border-subtle` hairline without a bottom edge, top corners
+ *   `--ura-radius-field`, neutral `--ura-fg-secondary` text; only the icon takes the safety tone.
+ *   It rises in with `--ura-ease-expo-out` (none under reduced motion).
  * - The safety icons live in this primitives-layer file so `<PrimitiveErrorNote />`
  *   (`components/primitives/shared.tsx`) can render `<InlineAlert />` without a components <->
  *   primitives import cycle; zero `features/*`, `adapters/*`, or domain-schema imports.
- * @consumers `<PrimitiveErrorNote />` (`components/primitives/shared.tsx`, including `<Button />` error notes), `AppearancePanel` load-error retry row, `ChatWorkspace` chat error banner, `AssignedHarnessesGrid` / `Composer` / `ModelPicker` no-harness warnings
+ * @consumers `<PrimitiveErrorNote />` (`components/primitives/shared.tsx`, including `<Button />` error notes), `AppearancePanel` load-error retry row, `ChatWorkspace` chat error banner, `AssignedHarnessesGrid` / `ModelPicker` no-harness warnings, `Composer` no-harness notice (`docked`, above the composer shell)
  */
 export function InlineAlert(props: InlineAlertProps): JSX.Element {
   const tone = (): InlineAlertTone => props.tone ?? 'error';
+  const surface = (): string =>
+    props.variant === 'docked'
+      ? 'ura-inline-alert-docked'
+      : `rounded-field border border-solid px-3 py-2 ${TONE_CONTAINER_CLASSES[tone()]}`;
   return (
     <div
       id={props.id}
       role="alert"
-      class={`flex items-center gap-2 rounded-field border border-solid px-3 py-2 text-caption font-ui ${TONE_CONTAINER_CLASSES[tone()]} ${props.class ?? ''}`}
+      data-variant={props.variant ?? 'boxed'}
+      data-tone={tone()}
+      class={`flex items-center gap-2 text-caption font-ui ${surface()} ${props.class ?? ''}`}
     >
       <Show when={tone() === 'warning'} fallback={<ErrorIcon />}>
         <WarningIcon />

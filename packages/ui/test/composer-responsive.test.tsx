@@ -59,3 +59,25 @@ test('the compact settings menu names both groups and keeps their choices keyboa
     Reflect.deleteProperty(window, 'webkitSpeechRecognition');
   }
 });
+
+test('the no-harness notice docks above the composer shell, never inside the input', () => {
+  const chat = createChatSession(
+    createEngineIpc(async () => {
+      throw new Error('Unexpected engine request');
+    }),
+  );
+  chat.setRoute('acp');
+  const view = render(() => <Composer session={chat} />);
+  try {
+    const alert = view.getByRole('alert');
+    expect(alert.textContent).toContain('No harness enabled');
+    expect(alert.getAttribute('data-variant')).toBe('docked');
+    expect(alert.closest('.ura-chat-composer-shell')).toBeNull();
+    const dock = alert.closest('.ura-chat-composer-dock');
+    expect(dock).not.toBeNull();
+    expect(dock?.nextElementSibling?.classList.contains('ura-chat-composer-shell')).toBe(true);
+  } finally {
+    view.unmount();
+    chat.dispose();
+  }
+});
