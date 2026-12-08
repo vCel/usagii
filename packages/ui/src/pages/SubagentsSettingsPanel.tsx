@@ -1157,6 +1157,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
             disabled={props.disabled}
             locale={props.locale}
             onChange={(checked) => {
+              // Back on = drop the key (absent means enabled), so stored profiles stay minimal.
               props.onPatch({ enabled: checked ? undefined : false });
             }}
           />

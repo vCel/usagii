@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 import { classifyPath, toWslUnc } from '../wsl/paths';
 import {
@@ -20,6 +20,7 @@ import { type GitRoute, resolveGit, toProcessArgv } from './which-git';
  * - Rolls back (`worktree remove --force` + `branch -D`) if `bindThread` throws after creation.
  * - `createWorktree({ detach: true })` checks out a detached HEAD (no branch) for isolated runs.
  * - `removeWorktree` only removes linked worktrees listed by `git worktree list` (never the main one) and never runs `worktree prune`, which can delete a concurrent `worktree add`'s folder.
+ * - `removeWorktree({ deleteBranch })` validates the branch name and checks `refs/heads/<branch>` exists before `worktree remove`, so a bad or missing branch is rejected (`invalid_worktree`) with nothing removed; the branch is deleted after the worktree.
  * - `pollStatusSafe` is single-flight per path, skips while `index.lock` exists, reads with `--no-optional-locks` / `GIT_OPTIONAL_LOCKS=0` (no index refresh writes) and never fetches or touches `FETCH_HEAD`.
  * @consumers `WorkspaceService`, Chat composer `+ Worktree` toggle, Subagent `isolated-worktree` runs, Multi-Run + Fusion, `packages/engine/test/worktree-manager.test.ts`, `packages/engine/test/checkpoints-worktrees.test.ts`
  */
@@ -166,10 +167,10 @@ function linuxView(path: string): string {
 }
 
 function samePath(a: string, b: string, wsl: boolean): boolean {
-  const norm = (p: string) => {
-    const x = p.replaceAll('\\', '/').replace(/\/+$/, '');
-    return wsl ? x : x.toLowerCase();
-  };
+  // WSL paths are Linux coordinates: `\` is a filename character and case matters, so only
+  // trailing `/` are dropped. Native Windows paths fold separators and case.
+  const norm = (p: string) =>
+    wsl ? p.replace(/\/+$/, '') : p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
   return norm(a) === norm(b);
 }
 
@@ -177,12 +178,15 @@ export class WorktreeManager {
   private readonly execGit: GitExecFn;
   private readonly pathExists: (targetPath: string) => boolean;
   private readonly resolveRoute: (repoPath: string, distro?: string) => GitRoute;
+  private readonly readTextFile: (targetPath: string) => string | null;
   private readonly pollsInFlight = new Map<string, Promise<WorktreeStatusSnapshot>>();
 
   constructor(
     options: {
       readonly execGit?: GitExecFn;
       readonly pathExists?: (targetPath: string) => boolean;
+      /** Reads a small text file through a Windows-visible path; `null` when it does not exist. */
+      readonly readTextFile?: (targetPath: string) => string | null;
       /** Git argv route for a path; defaults to `resolveGit` (`git.exe` or `wsl.exe -d <distro>`). */
       readonly resolveRoute?: (repoPath: string, distro?: string) => GitRoute;
     } = {},
@@ -190,6 +194,7 @@ export class WorktreeManager {
     this.execGit = options.execGit ?? defaultGitExec;
     this.pathExists = options.pathExists ?? existsSync;
     this.resolveRoute = options.resolveRoute ?? resolveGit;
+    this.readTextFile = options.readTextFile ?? readTextFileOrNull;
   }
 
   private route(repoPath: string, distro?: string): GitRoute {
@@ -282,10 +287,16 @@ export class WorktreeManager {
 
   /**
    * Removes a linked worktree (`git worktree remove [--force]`) and optionally its branch. Refuses
-   * the main worktree and paths that are not worktrees of `repoPath`. Never runs `worktree prune`,
-   * which can delete the folder of a concurrent `worktree add`.
+   * the main worktree and paths that are not worktrees of `repoPath`. `deleteBranch` is checked
+   * before anything is removed: it must be an existing local branch (`show-ref --verify` on
+   * `refs/heads/<name>`, never a same-named tag) not checked out in any other worktree. Never
+   * runs `worktree prune`, which can delete the folder of a concurrent `worktree add`.
    */
   async removeWorktree(input: RemoveWorktreeInput): Promise<void> {
+    // Reject a bad branch before anything changes, never after the worktree is already gone.
+    if (input.deleteBranch !== undefined && !isValidBranchName(input.deleteBranch)) {
+      throw new GitServiceError('invalid_worktree');
+    }
     const route = this.route(input.repoPath, input.distro);
     const baseArgv = toProcessArgv(route);
     let target = input.worktreePath;
@@ -309,13 +320,40 @@ export class WorktreeManager {
     }
     const listed = await this.execGit([...baseArgv, 'worktree', 'list', '--porcelain', '-z']);
     if (listed.exitCode !== 0) throw new GitServiceError('git_failed');
-    const paths = listed.stdout
-      .split('\0')
-      .filter((l) => l.startsWith('worktree '))
-      .map((l) => l.slice('worktree '.length));
+    // Records: `worktree <path>` then attribute lines (`HEAD …`, `branch refs/heads/…`, …).
+    const records: { path: string; branch: string | null }[] = [];
+    for (const line of listed.stdout.split('\0')) {
+      if (line.startsWith('worktree ')) {
+        records.push({ path: line.slice('worktree '.length), branch: null });
+      } else if (line.startsWith('branch ')) {
+        const last = records[records.length - 1];
+        if (last) last.branch = line.slice('branch '.length);
+      }
+    }
+    const paths = records.map((r) => r.path);
     const idx = paths.findIndex((p) => samePath(p, target, route.env === 'wsl'));
     // Index 0 is always the main worktree.
     if (idx <= 0) throw new GitServiceError('invalid_worktree');
+    if (input.deleteBranch !== undefined) {
+      const ref = `refs/heads/${input.deleteBranch}`;
+      // Exact local branch ref: `rev-parse --verify` would DWIM-resolve a same-named tag too.
+      const exists = await this.execGit([...baseArgv, 'show-ref', '--verify', '--quiet', ref]);
+      if (exists.exitCode !== 0) throw new GitServiceError('invalid_worktree');
+      // `branch -D` fails for a branch checked out in another worktree: refuse before removing.
+      if (records.some((r, i) => i !== idx && r.branch === ref)) {
+        throw new GitServiceError('invalid_worktree');
+      }
+      // A worktree paused in a rebase or bisect lists as detached, yet Git still treats the branch
+      // as in use there and would refuse `branch -D` after the removal: check those too, and refuse
+      // when ownership cannot be established.
+      for (let i = 0; i < records.length; i += 1) {
+        const record = records[i];
+        if (i === idx || !record || record.branch !== null) continue;
+        if (await this.worktreeMayUseBranch(route, baseArgv, record.path, input.deleteBranch)) {
+          throw new GitServiceError('invalid_worktree');
+        }
+      }
+    }
     const res = await this.execGit(
       [
         ...baseArgv,
@@ -328,10 +366,50 @@ export class WorktreeManager {
     );
     if (res.exitCode !== 0) throw new GitServiceError('git_failed');
     if (input.deleteBranch !== undefined) {
-      if (!isValidBranchName(input.deleteBranch)) throw new GitServiceError('invalid_worktree');
       const del = await this.execGit([...baseArgv, 'branch', '-D', input.deleteBranch]);
       if (del.exitCode !== 0) throw new GitServiceError('git_failed');
     }
+  }
+
+  /**
+   * True when the detached worktree at `worktreePath` is rebasing or bisecting `branch` (Git's own
+   * `branch -D` ownership rule), or when that cannot be established (a failed probe or read).
+   */
+  private async worktreeMayUseBranch(
+    route: GitRoute,
+    baseArgv: readonly string[],
+    worktreePath: string,
+    branch: string,
+  ): Promise<boolean> {
+    const markers = ['rebase-merge/head-name', 'rebase-apply/head-name', 'BISECT_START'];
+    const res = await this.execGit([
+      ...baseArgv,
+      '-C',
+      worktreePath,
+      'rev-parse',
+      '--path-format=absolute',
+      ...markers.flatMap((m) => ['--git-path', m]),
+    ]).catch(() => null);
+    if (res?.exitCode !== 0) return true;
+    const gitPaths = res.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    if (gitPaths.length !== markers.length) return true;
+    for (const gitPath of gitPaths) {
+      let content: string | null;
+      try {
+        content = this.readTextFile(
+          route.env === 'wsl' ? toWslUnc(route.distro, gitPath) : gitPath,
+        );
+      } catch {
+        return true;
+      }
+      if (content === null) continue;
+      const name = content.trim();
+      if (name === `refs/heads/${branch}` || name === branch) return true;
+    }
+    return false;
   }
 
   /**
@@ -454,5 +532,14 @@ export class WorktreeManager {
       await this.execGit([...baseArgv, 'branch', '-D', created.branch]).catch(() => undefined);
       throw error;
     }
+  }
+}
+
+function readTextFileOrNull(targetPath: string): string | null {
+  try {
+    return readFileSync(targetPath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
   }
 }

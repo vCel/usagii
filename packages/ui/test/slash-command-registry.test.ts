@@ -135,4 +135,45 @@ describe('bindSpawnSlashCommands', () => {
     dispose();
     expect(registry.list()).toEqual([]);
   });
+
+  test('a profile switched off (enabled: false) gets no /spawn: entry and reads as an unknown role', async () => {
+    const registry = createSlashCommandRegistry();
+    const settings = () => ({
+      ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+      enableSubagents: true,
+      profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((p) =>
+        p.id === 'review' ? { ...p, enabled: false } : p,
+      ),
+    });
+    const dispatched: string[] = [];
+    const toasts: string[] = [];
+    const dispose = createRoot((d) => {
+      bindSpawnSlashCommands({
+        registry,
+        settings,
+        hydrated: () => true,
+        activeThreadId: () => 'thread-1',
+        dispatch: async (_threadId, profileId) => {
+          dispatched.push(profileId);
+          return { ok: true, status: 'started' };
+        },
+        harnessLabel: (id) => id,
+        t,
+        notify: (_tone, message) => toasts.push(message),
+      });
+      return d;
+    });
+    await flush();
+    expect((registry.match('/spawn:') ?? []).map((m) => m.entry.command)).toEqual([
+      'spawn:explore',
+      'spawn:implement',
+      'spawn:verify',
+    ]);
+    const hit = registry.resolve('/spawn:review check');
+    expect(hit?.entry.id).toBe('spawn:*');
+    await hit?.entry.run?.({ args: 'check', text: '/spawn:review check' });
+    expect(dispatched).toEqual([]);
+    expect(toasts.at(-1)).toBe(t('slash.spawn.unknownRole', { role: 'review' }));
+    dispose();
+  });
 });

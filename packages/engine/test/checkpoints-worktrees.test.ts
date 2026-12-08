@@ -252,6 +252,7 @@ describe('CheckpointManager (real git)', () => {
     writeFileSync(join(repo, 'src', 'new.ts'), 'export {};\n');
     writeFileSync(join(repo, 'tracked-new.txt'), 'staged by agent\n');
     git(repo, 'add', 'tracked-new.txt');
+    const indexBeforeRewind = git(repo, 'ls-files', '--stage');
 
     // Turn 2 (a terminal mutation) deletes the original tracked file.
     await manager.ensureCheckpoint({ threadId: THREAD, turnId: TURN_2, worktreeRoot: repo });
@@ -270,12 +271,13 @@ describe('CheckpointManager (real git)', () => {
       expect.arrayContaining(['a.txt', 'notes.md', 'ignored.log']),
     );
 
-    // No history, stash or branch pollution; the only index change is the user's own `git add`.
+    // No history, stash or branch pollution; the real index is untouched (the staged entry stays).
     const after = userGitState(repo);
     expect(after.log).toBe(before.log);
     expect(after.stash).toBe('');
     expect(after.head).toBe(before.head);
     expect(after.branches).toBe(before.branches);
+    expect(git(repo, 'ls-files', '--stage')).toBe(indexBeforeRewind);
     expect(readdirSync(join(repo, '.git')).filter((f) => f.startsWith('usagii-rewind-'))).toEqual(
       [],
     );
@@ -589,22 +591,35 @@ describe('line ending preservation on brokered writes', () => {
         throw new Error('spawn stubbed');
       }) as never,
     });
-    // On a Linux host the spawn spec refuses a POSIX root (Windows/WSL only) after the hook ran.
-    await broker.terminalCreate({ command: 'git', args: ['--version'] }).catch(() => undefined);
-    expect(order.slice(0, 2)).toEqual(['approved', 'hook:git --version']);
+    if (process.platform === 'win32') {
+      await expect(broker.terminalCreate({ command: 'git', args: ['--version'] })).rejects.toThrow(
+        /spawn stubbed/,
+      );
+      expect(order).toEqual(['approved', 'hook:git --version', 'spawn']);
+    } else {
+      // On POSIX hosts, `buildWorktreeSpawnSpec` rejects POSIX roots after the hook ran.
+      await broker.terminalCreate({ command: 'git', args: ['--version'] }).catch(() => undefined);
+      expect(order.slice(0, 2)).toEqual(['approved', 'hook:git --version']);
+    }
   });
 
   test('terminalCreate does not spawn if disposeAll or abort signal fires during onBeforeTerminal', async () => {
     const root = tempDir('usagii-term-stop-');
     let spawned = false;
     let releaseHook: (() => void) | undefined;
+    let hookEntered: (() => void) | undefined;
+    const atHook = new Promise<void>((res) => {
+      hookEntered = res;
+    });
     const broker = new WorktreeBroker({
       worktreeRoot: root,
       authorizeMutation: async () => true,
-      onBeforeTerminal: () =>
-        new Promise<void>((res) => {
+      onBeforeTerminal: () => {
+        hookEntered?.();
+        return new Promise<void>((res) => {
           releaseHook = res;
-        }),
+        });
+      },
       spawnImpl: (() => {
         spawned = true;
         throw new Error('should not spawn');
@@ -616,8 +631,8 @@ describe('line ending preservation on brokered writes', () => {
       { command: 'git', args: ['status'] },
       { signal: ac.signal },
     );
-    // Wait until onBeforeTerminal is awaiting, then dispose + abort.
-    await new Promise((r) => setTimeout(r, 10));
+    // Race with `pending` so any rejection before the hook fails immediately rather than hanging.
+    await Promise.race([atHook, pending]);
     await broker.disposeAll();
     ac.abort();
     releaseHook?.();
@@ -1135,7 +1150,10 @@ describe('PR #6 review hardening regressions', () => {
     writeFileSync(join(root, 'a.txt'), 'v2\n');
 
     // Thread B has an active turn on the same defaultWorktreeRoot -> thread A rewind must refuse.
-    const rootKey = root.replaceAll('\\', '/').replace(/\/+$/, '');
+    // The key comes from the production normaliser (drive paths are case-folded on Windows).
+    const rootKey = (
+      DurableChatService as unknown as { normalizeWorktreeKey(root: string): string }
+    ).normalizeWorktreeKey(root);
     priv.activeTurns.set(threadB, { worktreeRootKey: rootKey });
     await expect(
       chat.rewindThreadFromTurn({ threadId: threadA, turnId: TURN_1 }),
@@ -1155,5 +1173,474 @@ describe('PR #6 review hardening regressions', () => {
     expect(rew.rewound).toBe(true);
     expect(priv.rewindingRoots.size).toBe(0);
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('v1\n');
+  });
+});
+
+describe('PR #6 round 2/3 — checkpoint-manager', () => {
+  function managerOver(
+    store: CheckpointStore,
+    overrides: { execGit?: GitExecFn; events?: CheckpointManagerEvent[] } = {},
+  ): CheckpointManager {
+    return new CheckpointManager({
+      store: asAsyncCheckpointStore(store),
+      execGit: overrides.execGit ?? nativeExec,
+      resolveRoute: nativeRoute,
+      onEvent: (e) => {
+        overrides.events?.push(e);
+      },
+      log: () => undefined,
+    });
+  }
+
+  function freshStore(): CheckpointStore {
+    const db = new Database(':memory:', { strict: true });
+    db.run('PRAGMA foreign_keys = ON');
+    runMigrations(db, MIGRATIONS);
+    return createCheckpointStore(db);
+  }
+
+  /** Non-Git root with a.txt + b.txt captured by TURN_1 and a partial rewind (b.txt blocked). */
+  async function partialRewind(store: CheckpointStore) {
+    const root = tempDir('usagii-partial-');
+    const a = join(root, 'a.txt');
+    const b = join(root, 'b.txt');
+    writeFileSync(a, 'a-v0\n');
+    writeFileSync(b, 'b-v0\n');
+    const first = managerOver(store);
+    for (const filePath of [a, b]) {
+      await first.capturePreEdit({
+        threadId: THREAD,
+        turnId: TURN_1,
+        worktreeRoot: root,
+        filePath,
+      });
+    }
+    writeFileSync(a, 'a-agent\n');
+    rmSync(b);
+    mkdirSync(b);
+    writeFileSync(join(b, 'inner.txt'), 'blocks restore\n');
+    const partial = await first.rewindToTurn(THREAD, TURN_1);
+    expect(partial.rewound).toBe(false);
+    expect(partial.restoredFiles).toEqual(['a.txt']);
+    expect(partial.skippedReasons['b.txt']).toBe('now_a_directory');
+    return { root, a, b };
+  }
+
+  test('#1 brace fallback omits offsets when a `{` precedes the body; rewindSymbol refuses', async () => {
+    const { extractOutlineFallback } = await import('../src/context/ast-ledger');
+    const [withDefault] = extractOutlineFallback(
+      'a.ts',
+      'function f(x = { a: 1 }) { return 1; }\n',
+    );
+    expect(withDefault?.name).toBe('f');
+    expect(withDefault?.startIndex).toBeUndefined();
+    expect(withDefault?.endIndex).toBeUndefined();
+    const [typed] = extractOutlineFallback(
+      'a.ts',
+      'function t(): { a: number } { return { a: 1 }; }\n',
+    );
+    expect(typed?.startIndex).toBeUndefined();
+    const plainSrc = 'function g(x: number): number {\n  return x;\n}\nconst after = 1;\n';
+    const [plain] = extractOutlineFallback('a.ts', plainSrc);
+    expect(plainSrc.slice(plain?.startIndex, plain?.endIndex)).toBe(
+      'function g(x: number): number {\n  return x;\n}',
+    );
+
+    // `.kt` has no tree-sitter grammar here, so rewindSymbol goes through the fallback.
+    const repo = makeRepo();
+    writeFileSync(join(repo, 'mod.kt'), 'function f(x = { a: 1 }) { return 1; }\n');
+    git(repo, 'add', 'mod.kt');
+    git(repo, 'commit', '-qm', 'mod');
+    const { manager } = setup();
+    await manager.ensureCheckpoint({ threadId: THREAD, turnId: TURN_1, worktreeRoot: repo });
+    writeFileSync(join(repo, 'mod.kt'), 'function f(x = { a: 1 }) { return 2; }\n');
+    const res = await manager.rewindSymbol(THREAD, TURN_1, 'mod.kt', 'f');
+    expect(res).toEqual({ reverted: false, reason: 'unsupported_span' });
+    expect(readFileSync(join(repo, 'mod.kt'), 'utf8')).toBe(
+      'function f(x = { a: 1 }) { return 2; }\n',
+    );
+  });
+
+  test('#2 partial rewind progress survives a restart and completed writes are never replayed', async () => {
+    const store = freshStore();
+    const { a, b } = await partialRewind(store);
+    const cp = store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 });
+    expect(store.getRewindProgress({ checkpointId: cp?.checkpointId ?? '' })).toMatchObject({
+      completedPaths: ['a.txt'],
+    });
+
+    // User edits the already-restored file, then the engine restarts (new manager, same DB).
+    writeFileSync(a, 'a-user\n');
+    rmSync(b, { recursive: true, force: true });
+    const restarted = managerOver(store);
+    const retry = await restarted.rewindToTurn(THREAD, TURN_1);
+    expect(retry.rewound).toBe(true);
+    expect(retry.restoredFiles).toEqual(['b.txt']);
+    expect(readFileSync(a, 'utf8')).toBe('a-user\n');
+    expect(readFileSync(b, 'utf8')).toBe('b-v0\n');
+    expect(store.getRewindProgress({ checkpointId: cp?.checkpointId ?? '' })).toBeNull();
+  });
+
+  test('#3 a retry resets the stale attempt (no file writes) when a new checkpoint appeared after the partial attempt, then the next rewind succeeds fresh', async () => {
+    const store = freshStore();
+    const { root, a, b } = await partialRewind(store);
+    const manager = managerOver(store);
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_2,
+      worktreeRoot: root,
+      filePath: a,
+    });
+    writeFileSync(a, 'a-turn2\n');
+    rmSync(b, { recursive: true, force: true });
+
+    const retry = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(retry.rewound).toBe(false);
+    expect(retry.skippedReasons._).toBe('rewind_attempt_reset');
+    expect(retry.skippedFiles).toEqual(['a.txt']);
+    expect(readFileSync(a, 'utf8')).toBe('a-turn2\n');
+    expect(existsSync(b)).toBe(false);
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_2 })?.rewoundAt).toBeNull();
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 })?.rewoundAt).toBeNull();
+    const cp1 = store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 });
+    expect(store.getRewindProgress({ checkpointId: cp1?.checkpointId ?? '' })).toBeNull();
+
+    // Next rewind runs fresh and restores both files.
+    const fresh = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(fresh.rewound).toBe(true);
+    expect(readFileSync(a, 'utf8')).toBe('a-v0\n');
+    expect(readFileSync(b, 'utf8')).toBe('b-v0\n');
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_2 })?.rewoundAt).not.toBeNull();
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 })?.rewoundAt).not.toBeNull();
+  });
+
+  /**
+   * TURN_1 has a complete untracked capture; TURN_2's untracked listing fails (as when a cap is
+   * exceeded), so its brokered edits of files created by TURN_1's terminal are first-touch blobs.
+   */
+  function turn2IncompleteManager(store: CheckpointStore, failCheckIgnore: () => boolean) {
+    let untrackedLists = 0;
+    return managerOver(store, {
+      execGit: async (argv, opts) => {
+        if (argv.includes('ls-files') && argv.includes('--others') && !argv.includes('--ignored')) {
+          untrackedLists += 1;
+          if (untrackedLists === 2) return { exitCode: 128, stdout: '', stderr: 'listing failed' };
+        }
+        if (failCheckIgnore() && argv.includes('check-ignore')) {
+          return { exitCode: 128, stdout: '', stderr: 'fatal' };
+        }
+        return nativeExec(argv, opts);
+      },
+    });
+  }
+
+  test('#4 a later first-touch blob of a non-ignored file created after the target is not replayed', async () => {
+    const repo = makeRepo();
+    const store = freshStore();
+    const manager = turn2IncompleteManager(store, () => false);
+    const t1 = await manager.ensureCheckpoint({
+      threadId: THREAD,
+      turnId: TURN_1,
+      worktreeRoot: repo,
+    });
+    expect(t1?.untrackedComplete).toBe(true);
+    // Turn 1 terminal creates new.txt and ignored.log; turn 2 edits both through the broker.
+    writeFileSync(join(repo, 'new.txt'), 'turn1\n');
+    writeFileSync(join(repo, 'ignored.log'), 'ig-turn1\n');
+    for (const name of ['new.txt', 'ignored.log']) {
+      await manager.capturePreEdit({
+        threadId: THREAD,
+        turnId: TURN_2,
+        worktreeRoot: repo,
+        filePath: join(repo, name),
+      });
+    }
+    const t2 = store.getCheckpoint({ threadId: THREAD, turnId: TURN_2 });
+    expect(t2?.untrackedComplete).toBe(false);
+    expect(
+      store.listBlobs({ checkpointId: t2?.checkpointId ?? '' }).map((b) => [b.relPath, b.source]),
+    ).toEqual([
+      ['ignored.log', 'touched'],
+      ['new.txt', 'touched'],
+    ]);
+    writeFileSync(join(repo, 'new.txt'), 'turn2\n');
+    writeFileSync(join(repo, 'ignored.log'), 'ig-turn2\n');
+
+    const rew = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(rew.rewound).toBe(true);
+    expect(rew.removedFiles).toContain('new.txt');
+    expect(rew.restoredFiles).not.toContain('new.txt');
+    expect(existsSync(join(repo, 'new.txt'))).toBe(false);
+    // ignored.log did not exist at turn 1's capture (its ignored listing proves it), so turn 2's
+    // later first-touch bytes are not replayed: the rewind removes the file.
+    expect(rew.removedFiles).toContain('ignored.log');
+    expect(existsSync(join(repo, 'ignored.log'))).toBe(false);
+  });
+
+  test('#4 a later first-touch blob of an ignored file that existed at the target is replayed', async () => {
+    const repo = makeRepo();
+    writeFileSync(join(repo, 'ignored.log'), 'ig-turn0\n');
+    const store = freshStore();
+    const manager = turn2IncompleteManager(store, () => false);
+    await manager.ensureCheckpoint({ threadId: THREAD, turnId: TURN_1, worktreeRoot: repo });
+    expect(
+      store.getCheckpointIgnoredPaths({
+        checkpointId: store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 })?.checkpointId ?? '',
+      }),
+    ).toContain('ignored.log');
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_2,
+      worktreeRoot: repo,
+      filePath: join(repo, 'ignored.log'),
+    });
+    writeFileSync(join(repo, 'ignored.log'), 'ig-turn2\n');
+    const rew = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(rew.rewound).toBe(true);
+    // Git cannot restore an ignored file: the earliest later first-touch copy is replayed.
+    expect(readFileSync(join(repo, 'ignored.log'), 'utf8')).toBe('ig-turn0\n');
+  });
+
+  test('#4 check-ignore failure refuses the rewind before any write (pre-v33 checkpoint without ignored listing)', async () => {
+    const repo = makeRepo();
+    const baseStore = freshStore();
+    // Simulate a pre-v33 row (no capture-time ignored listing) so rewind must fall back to live
+    // `git check-ignore` and fail closed when it cannot run.
+    const store: CheckpointStore = {
+      ...baseStore,
+      getCheckpointIgnoredPaths: () => null,
+    };
+    let failCheckIgnore = false;
+    const manager = turn2IncompleteManager(store, () => failCheckIgnore);
+    await manager.ensureCheckpoint({ threadId: THREAD, turnId: TURN_1, worktreeRoot: repo });
+    writeFileSync(join(repo, 'new.txt'), 'turn1\n');
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_2,
+      worktreeRoot: repo,
+      filePath: join(repo, 'new.txt'),
+    });
+    writeFileSync(join(repo, 'new.txt'), 'turn2\n');
+    writeFileSync(join(repo, 'a.txt'), 'edited\n');
+    failCheckIgnore = true;
+    const rew = await manager.rewindToTurn(THREAD, TURN_1);
+    expect(rew.rewound).toBe(false);
+    expect(rew.skippedReasons._).toBe('git_failed');
+    expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('turn2\n');
+    expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('edited\n');
+  });
+
+  test('#5 Git paths with a literal backslash: preserved on POSIX, capture incomplete on Windows', async () => {
+    const repo = makeRepo();
+    const store = freshStore();
+    if (process.platform === 'win32') {
+      const manager = managerOver(store, {
+        execGit: async (argv, opts) => {
+          if (
+            argv.includes('ls-files') &&
+            argv.includes('--others') &&
+            !argv.includes('--ignored')
+          ) {
+            return { exitCode: 0, stdout: 'dir\\name.txt\0', stderr: '' };
+          }
+          return nativeExec(argv, opts);
+        },
+      });
+      const cp = await manager.ensureCheckpoint({
+        threadId: THREAD,
+        turnId: TURN_1,
+        worktreeRoot: repo,
+      });
+      expect(cp?.kind).toBe('git');
+      expect(cp?.untrackedComplete).toBe(false);
+      expect(store.listBlobs({ checkpointId: cp?.checkpointId ?? '' })).toEqual([]);
+    } else {
+      writeFileSync(join(repo, 'dir\\name.txt'), 'literal\n');
+      const manager = managerOver(store);
+      const cp = await manager.ensureCheckpoint({
+        threadId: THREAD,
+        turnId: TURN_1,
+        worktreeRoot: repo,
+      });
+      expect(cp?.untrackedComplete).toBe(true);
+      writeFileSync(join(repo, 'dir\\name.txt'), 'edited\n');
+      const rew = await manager.rewindToTurn(THREAD, TURN_1);
+      expect(rew.rewound).toBe(true);
+      expect(readFileSync(join(repo, 'dir\\name.txt'), 'utf8')).toBe('literal\n');
+      expect(existsSync(join(repo, 'dir'))).toBe(false);
+    }
+  });
+
+  test('#6 capturePreEditDetailed distinguishes a recorded checkpoint from a captured file', async () => {
+    const big = new Uint8Array(17 * 1024 * 1024).fill(0x61);
+    const repo = makeRepo();
+    writeFileSync(join(repo, 'big.bin'), big);
+    git(repo, 'add', 'big.bin');
+    git(repo, 'commit', '-qm', 'big');
+    const { manager } = setup();
+    const base = { threadId: THREAD, turnId: TURN_1, worktreeRoot: repo };
+
+    const tracked = await manager.capturePreEditDetailed({
+      ...base,
+      filePath: join(repo, 'big.bin'),
+    });
+    expect(tracked.record?.kind).toBe('git');
+    expect(tracked.captured).toBe(true); // covered by the shadow commit
+
+    mkdirSync(join(repo, 'ignored.log'));
+    const ignoredDir = await manager.capturePreEditDetailed({
+      ...base,
+      filePath: join(repo, 'ignored.log'),
+    });
+    expect(ignoredDir.record).not.toBeNull();
+    expect(ignoredDir.captured).toBe(false);
+
+    const small = await manager.capturePreEditDetailed({ ...base, filePath: join(repo, 'a.txt') });
+    expect(small.captured).toBe(true);
+    // The legacy signature still returns the record for an uncaptured file.
+    expect(
+      await manager.capturePreEdit({ ...base, filePath: join(repo, 'ignored.log') }),
+    ).not.toBeNull();
+
+    const plain = tempDir('usagii-detailed-');
+    writeFileSync(join(plain, 'huge.bin'), big);
+    const nonGit = await manager.capturePreEditDetailed({
+      threadId: THREAD,
+      turnId: TURN_2,
+      worktreeRoot: plain,
+      filePath: join(plain, 'huge.bin'),
+    });
+    expect(nonGit.record?.kind).toBe('blobs');
+    expect(nonGit.captured).toBe(false);
+  });
+
+  test('#7 env runs are classified by the program they run', () => {
+    expect(isMutatingCommand('env')).toBe(false);
+    expect(isMutatingCommand('env FOO=1 BAR=2')).toBe(false);
+    expect(isMutatingCommand('env -i')).toBe(false);
+    expect(isMutatingCommand('env rm -f a.txt')).toBe(true);
+    expect(isMutatingCommand('env FOO=1 rm -f a.txt')).toBe(true);
+    expect(isMutatingCommand('env -i FOO=1 ls -la')).toBe(false);
+    expect(isMutatingCommand('env -u HOME git status --short')).toBe(false);
+    expect(isMutatingCommand('env --unset=HOME cat a.txt')).toBe(false);
+    expect(isMutatingCommand('env -C sub ls')).toBe(false);
+    expect(isMutatingCommand('env git commit -m x')).toBe(true);
+    expect(isMutatingCommand('env -- rm a.txt')).toBe(true);
+    expect(isMutatingCommand('env -S rm a.txt')).toBe(true);
+    expect(isMutatingCommand('env -u')).toBe(true);
+    expect(isMutatingCommand('env env rm a.txt')).toBe(true);
+    expect(isMutatingCommand('/usr/bin/env node build.js')).toBe(true);
+    expect(isMutatingCommand('printenv PATH')).toBe(false);
+  });
+
+  test('#8 deferCompletion restores without marking; completeRewind marks, clears progress and emits', async () => {
+    const store = freshStore();
+    const events: CheckpointManagerEvent[] = [];
+    const manager = managerOver(store, { events });
+    const root = tempDir('usagii-defer-');
+    const a = join(root, 'a.txt');
+    writeFileSync(a, 'a-v0\n');
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_1,
+      worktreeRoot: root,
+      filePath: a,
+    });
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: TURN_2,
+      worktreeRoot: root,
+      filePath: a,
+    });
+    writeFileSync(a, 'a-agent\n');
+    events.length = 0;
+
+    const deferred = await manager.rewindToTurn(THREAD, TURN_1, { deferCompletion: true });
+    expect(deferred).toMatchObject({
+      rewound: true,
+      completionPending: true,
+      restoredFiles: ['a.txt'],
+    });
+    expect(deferred.downstreamCheckpointIds).toHaveLength(2);
+    expect(deferred.rewoundTurnIds).toEqual([TURN_1, TURN_2]);
+    expect(readFileSync(a, 'utf8')).toBe('a-v0\n');
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 })?.rewoundAt).toBeNull();
+    expect(events).toEqual([]);
+
+    // A retry while deferred does not rewrite the completed path.
+    writeFileSync(a, 'a-user\n');
+    const again = await manager.rewindToTurn(THREAD, TURN_1, { deferCompletion: true });
+    expect(again).toMatchObject({ rewound: true, completionPending: true, restoredFiles: [] });
+    expect(readFileSync(a, 'utf8')).toBe('a-user\n');
+
+    const done = await manager.completeRewind(
+      THREAD,
+      TURN_1,
+      deferred.downstreamCheckpointIds ?? [],
+      {
+        restoredCount: 1,
+      },
+    );
+    expect(done.rewoundTurnIds).toEqual([TURN_1, TURN_2]);
+    const t1 = store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 });
+    expect(t1?.rewoundAt).not.toBeNull();
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_2 })?.rewoundByTurnId).toBe(TURN_1);
+    expect(store.getRewindProgress({ checkpointId: t1?.checkpointId ?? '' })).toBeNull();
+    expect(events).toEqual([
+      {
+        kind: 'checkpoint_rewound',
+        threadId: THREAD,
+        turnId: TURN_1,
+        mode: 'turn',
+        rewoundTurnIds: [TURN_1, TURN_2],
+        restoredCount: 1,
+        removedCount: 0,
+      },
+    ]);
+    expect(
+      (await manager.completeRewind(THREAD, TURN_1, deferred.downstreamCheckpointIds ?? []))
+        .rewoundTurnIds,
+    ).toEqual([]);
+    expect(events).toHaveLength(1);
+    expect((await manager.rewindToTurn(THREAD, TURN_1)).skippedReasons._).toBe('already_rewound');
+  });
+
+  test('#9 discardIfUnreleased deletes only unreleased checkpoints this process created', async () => {
+    const repo = makeRepo();
+    const store = freshStore();
+    const manager = managerOver(store);
+    const base = { threadId: THREAD, turnId: TURN_1, worktreeRoot: repo };
+
+    const cp = await manager.ensureCheckpoint(base);
+    const ref = cp?.gitRef ?? '';
+    expect(git(repo, 'show-ref', ref)).toContain(ref);
+    expect(await manager.discardIfUnreleased(THREAD, TURN_1)).toBe(true);
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 })).toBeNull();
+    expect(store.listBlobs({ checkpointId: cp?.checkpointId ?? '' })).toEqual([]);
+    expect(git(repo, 'for-each-ref', CHECKPOINT_REF_PREFIX)).toBe('');
+    expect(manager.hasResolvedCheckpoint(THREAD, TURN_1)).toBe(false);
+
+    // A fresh baseline is captured afterwards; once released it is kept.
+    writeFileSync(join(repo, 'a.txt'), 'between turns\n');
+    const again = await manager.ensureCheckpoint(base);
+    expect(again?.checkpointId).not.toBe(cp?.checkpointId);
+    manager.markReleased(THREAD, TURN_1);
+    expect(await manager.discardIfUnreleased(THREAD, TURN_1)).toBe(false);
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: TURN_1 })).not.toBeNull();
+
+    // capturePreEdit and ensureCheckpoint({ release: true }) count as released.
+    await manager.capturePreEdit({ ...base, turnId: TURN_2, filePath: join(repo, 'a.txt') });
+    expect(await manager.discardIfUnreleased(THREAD, TURN_2)).toBe(false);
+    const turn3 = '22222222-2222-4222-8222-222222222223';
+    await manager.ensureCheckpoint({ ...base, turnId: turn3, release: true });
+    expect(await manager.discardIfUnreleased(THREAD, turn3)).toBe(false);
+
+    // A checkpoint loaded from the DB (e.g. after a restart) is never discarded.
+    const turn4 = '22222222-2222-4222-8222-222222222224';
+    await manager.ensureCheckpoint({ ...base, turnId: turn4 });
+    const restarted = managerOver(store);
+    await restarted.ensureCheckpoint({ ...base, turnId: turn4 });
+    expect(await restarted.discardIfUnreleased(THREAD, turn4)).toBe(false);
+    expect(store.getCheckpoint({ threadId: THREAD, turnId: turn4 })).not.toBeNull();
   });
 });

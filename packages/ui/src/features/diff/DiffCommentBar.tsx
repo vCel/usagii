@@ -48,6 +48,8 @@ export function DiffCommentBar(props: DiffCommentBarProps): JSX.Element {
   createEffect(() => {
     if (count() === 0 || typeof window === 'undefined') return;
     const onKeyDown = (event: KeyboardEvent): void => {
+      // Enter that commits an IME composition must never send the batch.
+      if (event.isComposing) return;
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && canSend()) {
         event.preventDefault();
         submit();

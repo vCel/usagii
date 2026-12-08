@@ -7,7 +7,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve, win32 } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, win32 } from 'node:path';
 import { applyLineEnding, preferredLineEnding } from '../git/line-endings';
 import { collapsePassingCheckOutput } from '../tools/output-collapser';
 import type { SessionReadHashTracker } from '../tools/read-hashes';
@@ -27,7 +27,9 @@ export type WorktreeBrokerErrorCode =
   | 'terminal_limit'
   | 'terminal_failed'
   | 'terminal_not_found'
-  | 'invalid_argument';
+  | 'invalid_argument'
+  /** A `writeTextFile` whose RPC signal aborted or whose broker was disposed before the write. */
+  | 'write_cancelled';
 
 /** Fixed-code worktree error; NEVER embeds raw file paths or peer stderr (R9). */
 export class WorktreeBrokerError extends Error {
@@ -43,7 +45,7 @@ export class WorktreeBrokerError extends Error {
 export interface WorktreeFsPort {
   readonly realpathSync: (path: string) => string;
   readonly existsSync: (path: string) => boolean;
-  readonly statSync: (path: string) => { size: number };
+  readonly statSync: (path: string) => { size: number; isFile?: () => boolean };
   readonly readFileSync: (path: string, encoding: 'utf8') => string;
   readonly writeFileSync: (path: string, data: string, encoding: 'utf8') => void;
   readonly mkdirSync: (path: string, opts: { recursive: boolean }) => void;
@@ -94,7 +96,8 @@ function realpathThroughExistingAncestor(target: string, fsPort: WorktreeFsPort)
     if (parent === cursor) {
       throw new WorktreeBrokerError('path_denied');
     }
-    missing.unshift(cursor.slice(parent.length).replace(/^[\\/]+/, ''));
+    // Host basename: a POSIX name may itself contain (or start with) a literal `\`.
+    missing.unshift(basename(cursor));
     cursor = parent;
   }
   const resolvedBase = fsPort.realpathSync(cursor);
@@ -105,11 +108,17 @@ function realpathThroughExistingAncestor(target: string, fsPort: WorktreeFsPort)
  * Resolves and canonicalizes a candidate path strictly inside `worktreeRoot`.
  * Refuses UNC/device paths, NTFS alternate data streams, Windows<->WSL mixing,
  * lexical traversal outside root, and symlink/reparse-point targets escaping root.
+ * `exact: true` keeps the name as given (no whitespace trimming) and refuses, on a native Windows
+ * root, a segment ending in a space or dot, which the host would silently alias to another name.
  */
 export function resolveContainedPath(
   worktreeRoot: string,
   candidatePath: string,
-  options: { readonly forWrite?: boolean; readonly fs?: WorktreeFsPort } = {},
+  options: {
+    readonly forWrite?: boolean;
+    readonly fs?: WorktreeFsPort;
+    readonly exact?: boolean;
+  } = {},
 ): string {
   if (containsControlOrAds(candidatePath)) {
     throw new WorktreeBrokerError('path_denied');
@@ -126,7 +135,17 @@ export function resolveContainedPath(
     throw new WorktreeBrokerError('path_denied');
   }
 
-  const normalizedCandidate = candidatePath.trim();
+  const normalizedCandidate = options.exact ? candidatePath : candidatePath.trim();
+  if (
+    options.exact &&
+    rootClass.kind === 'windows' &&
+    normalizedCandidate
+      .split(/[\\/]/)
+      .some((seg) => seg !== '' && seg !== '.' && seg !== '..' && /[. ]$/.test(seg))
+  ) {
+    // NTFS strips trailing spaces/dots: `foo.txt ` would name `foo.txt`.
+    throw new WorktreeBrokerError('path_denied');
+  }
   const isWinRoot = rootClass.kind === 'windows' || rootClass.kind === 'wsl';
 
   if (normalizedCandidate.startsWith('\\\\') || /^\/\/[^/]/.test(normalizedCandidate)) {
@@ -206,6 +225,17 @@ function clipDetail(detail: string): string {
 
 export type MutationKind = 'fs.write' | 'terminal.exec';
 
+/**
+ * Provisional state `onBeforeWrite` prepared for one write (e.g. a turn checkpoint that is not yet
+ * a real baseline). The broker calls exactly one of the two: `commit` synchronously once the write
+ * was attempted (it passed the final cancellation check), `cancel` (awaited, errors swallowed)
+ * when the write is abandoned after `onBeforeWrite` ran.
+ */
+export interface WritePreparation {
+  readonly commit?: () => void;
+  readonly cancel?: () => Promise<void> | void;
+}
+
 export interface WorktreeBrokerOptions {
   readonly worktreeRoot: string;
   /**
@@ -217,12 +247,21 @@ export interface WorktreeBrokerOptions {
     toolKey: string,
     detail?: string,
   ) => Promise<boolean>;
-  readonly onBeforeWrite?: (safePath: string) => Promise<void> | void;
+  /**
+   * Runs after approval and before the write. May return a {@link WritePreparation}: the broker
+   * commits it only once the write is actually attempted and cancels it when a stop wins.
+   */
+  readonly onBeforeWrite?: (
+    safePath: string,
+  ) => Promise<WritePreparation | undefined> | Promise<void> | WritePreparation | undefined | void;
   /**
    * Called after a `terminal/create` is approved and before it spawns, with the command line.
-   * `CheckpointManager` uses it to snapshot the turn before a mutating command runs.
+   * May return a {@link WritePreparation}: the broker commits it once spawn starts and cancels it
+   * when a stop or pre-spawn check prevents spawning.
    */
-  readonly onBeforeTerminal?: (commandLine: string) => Promise<void> | void;
+  readonly onBeforeTerminal?: (
+    commandLine: string,
+  ) => Promise<WritePreparation | undefined> | Promise<void> | WritePreparation | undefined | void;
   /** Keep existing CRLF/LF (else `.editorconfig`) on `fs/write_text_file`. Default true. */
   readonly preserveLineEndings?: boolean;
   readonly fs?: WorktreeFsPort;
@@ -248,6 +287,7 @@ interface ManagedTerminal {
   truncated: boolean;
   exitCode: number | null;
   signal: string | null;
+  reaping?: boolean;
   readonly exited: Promise<{ exitCode: number | null; signal: string | null }>;
 }
 
@@ -265,6 +305,21 @@ const DEFAULT_MAX_ACTIVE_TERMINALS = 4;
  *   before the write, `onBeforeTerminal(commandLine)` after approval and before the spawn.
  * - `writeTextFile` keeps the file's dominant CRLF/LF style, else `.editorconfig` `end_of_line`,
  *   else writes the content as sent (`preserveLineEndings`, default true).
+ * - `maxFileBytes` bounds the UTF-8 bytes actually written (after line-ending conversion); an
+ *   oversized write throws `size_limit` before approval, `onBeforeWrite` or any disk change.
+ * - `terminalCreate` never spawns once its RPC `signal` aborts or `disposeAll()` runs (epoch check
+ *   before and after `onBeforeTerminal`); a spawned terminal is registered synchronously, so
+ *   `disposeAll()` always kills it.
+ * - `writeTextFile` likewise never writes once its RPC `signal` aborts or `disposeAll()` runs
+ *   (checked before and after `onBeforeWrite`): it throws `write_cancelled` instead. The
+ *   `WritePreparation` `onBeforeWrite` returned is cancelled then, and committed (synchronously,
+ *   with no await between the final check and the write) only once the write is attempted.
+ * - `disposeAll()` resolves only after every terminal reap it started *and* every reap a concurrent
+ *   `terminalRelease` / `terminalKill` started (a release unregisters the terminal before its reap
+ *   finishes). A terminal whose process survived termination stays counted in
+ *   `survivingTerminalCount` until its process exits (or a later reap confirms it), and
+ *   `whenNoSurvivingTerminals()` resolves once none is left, so callers (rewind holds) wait for the
+ *   last possible writer instead of treating the worktree as quiescent or blocking it forever.
  * @consumers `AcpAdapter`, `CheckpointManager` (via `DurableChatService` hooks), `TurnCheckpointStore`
  */
 export class WorktreeBroker {
@@ -284,6 +339,12 @@ export class WorktreeBroker {
   private readonly sessionKey: string;
   private readonly collapsePassingChecks: boolean;
   private readonly terminals = new Map<string, ManagedTerminal>();
+  /** Reaps still running, including those of terminals already removed from `terminals`. */
+  private readonly pendingReaps = new Set<Promise<void>>();
+  /** Terminals whose process survived its last reap (possible orphans still writing). */
+  private readonly survivingTerminals = new Set<ManagedTerminal>();
+  /** Resolvers waiting for `survivingTerminals` to become empty. */
+  private survivorWaiters: (() => void)[] = [];
   private pendingTerminalSlots = 0;
   private disposeEpoch = 0;
   private nextTerminalNum = 1;
@@ -375,10 +436,20 @@ export class WorktreeBroker {
     }
   }
 
-  async writeTextFile(input: {
-    readonly path: string;
-    readonly content: string;
-  }): Promise<Record<string, never>> {
+  async writeTextFile(
+    input: {
+      readonly path: string;
+      readonly content: string;
+    },
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<Record<string, never>> {
+    const epoch = this.disposeEpoch;
+    const assertNotStopped = (): void => {
+      if (options?.signal?.aborted || this.disposeEpoch !== epoch) {
+        throw new WorktreeBrokerError('write_cancelled');
+      }
+    };
+    assertNotStopped();
     if (Buffer.byteLength(input.content, 'utf8') > this.maxFileBytes) {
       throw new WorktreeBrokerError('size_limit');
     }
@@ -391,6 +462,12 @@ export class WorktreeBroker {
     if (touchesGitDir(rootReal, safePath, isWinStyle)) {
       throw new WorktreeBrokerError('path_denied');
     }
+    // LF -> CRLF can double the byte length: cap the bytes actually written, before any prompt,
+    // checkpoint or write, so an oversized write leaves the existing file untouched.
+    const content = this.withPreservedLineEndings(rootReal, safePath, input.content);
+    if (Buffer.byteLength(content, 'utf8') > this.maxFileBytes) {
+      throw new WorktreeBrokerError('size_limit');
+    }
     const relPath = isWinStyle ? win32.relative(rootReal, safePath) : relative(rootReal, safePath);
     const allowed = await this.authorizeMutation(
       'fs.write',
@@ -400,16 +477,41 @@ export class WorktreeBroker {
     if (!allowed) {
       throw new WorktreeBrokerError('approval_denied');
     }
-    await this.onBeforeWrite?.(safePath);
-    const parent = dirname(safePath);
-    if (!this.fsPort.existsSync(parent)) {
-      this.fsPort.mkdirSync(parent, { recursive: true });
+    assertNotStopped();
+    const prep = (await this.onBeforeWrite?.(safePath)) || undefined;
+    // The (async) checkpoint capture may outlast a stop: never write after it, and drop only what
+    // this write prepared (the preparation decides whether another mutation already uses it).
+    if (options?.signal?.aborted || this.disposeEpoch !== epoch) {
+      try {
+        await prep?.cancel?.();
+      } catch {
+        // Cleanup is best effort; the write is refused either way.
+      }
+      throw new WorktreeBrokerError('write_cancelled');
     }
-    this.fsPort.writeFileSync(
-      safePath,
-      this.withPreservedLineEndings(rootReal, safePath, input.content),
-      'utf8',
-    );
+    try {
+      const parent = dirname(safePath);
+      if (!this.fsPort.existsSync(parent)) {
+        this.fsPort.mkdirSync(parent, { recursive: true });
+      }
+    } catch (err) {
+      try {
+        await prep?.cancel?.();
+      } catch {
+        // Best-effort cleanup; surface the mkdir failure.
+      }
+      throw err;
+    }
+    try {
+      this.fsPort.writeFileSync(safePath, content, 'utf8');
+    } finally {
+      // Committed once writeFileSync starts: a failed write may still have modified the file.
+      try {
+        prep?.commit?.();
+      } catch {
+        // Bookkeeping only; never turns a finished write into an error.
+      }
+    }
     return {};
   }
 
@@ -421,11 +523,12 @@ export class WorktreeBroker {
     if (!this.preserveLineEndings || !content.includes('\n')) return content;
     let existing: string | null = null;
     try {
-      if (
-        this.fsPort.existsSync(safePath) &&
-        this.fsPort.statSync(safePath).size <= this.maxFileBytes
-      ) {
-        existing = this.fsPort.readFileSync(safePath, 'utf8');
+      if (this.fsPort.existsSync(safePath)) {
+        // Only a bounded regular file: a FIFO/device would block the synchronous read.
+        const st = this.fsPort.statSync(safePath);
+        if ((!st.isFile || st.isFile()) && st.size <= this.maxFileBytes) {
+          existing = this.fsPort.readFileSync(safePath, 'utf8');
+        }
       }
     } catch {
       existing = null;
@@ -477,21 +580,42 @@ export class WorktreeBroker {
         throw new WorktreeBrokerError('approval_denied');
       }
       assertNotStopped();
-      await this.onBeforeTerminal?.(commandLine);
-      assertNotStopped();
-
-      const spec = buildWorktreeSpawnSpec({
-        worktreeRoot: targetCwd,
-        command: input.command,
-        args: input.args ?? [],
-      });
-      const childEnv = buildSafeChildEnv(this.baseEnv, this.envAllowlist);
-      proc = this.spawnImpl(spec.command, [...spec.args], {
-        cwd: spec.cwd,
-        env: childEnv,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
+      const prep = (await this.onBeforeTerminal?.(commandLine)) || undefined;
+      let spec: ReturnType<typeof buildWorktreeSpawnSpec>;
+      let childEnv: Record<string, string>;
+      try {
+        assertNotStopped();
+        spec = buildWorktreeSpawnSpec({
+          worktreeRoot: targetCwd,
+          command: input.command,
+          args: input.args ?? [],
+        });
+        childEnv = buildSafeChildEnv(this.baseEnv, this.envAllowlist);
+      } catch (err) {
+        try {
+          await prep?.cancel?.();
+        } catch {
+          // Best-effort cleanup; surface the cancellation/spec error.
+        }
+        throw err;
+      }
+      try {
+        proc = this.spawnImpl(spec.command, [...spec.args], {
+          cwd: spec.cwd,
+          env: childEnv,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+          // On native POSIX, spawn in a dedicated process group so `killAndReapProcess` can
+          // terminate surviving descendants too (Windows uses Job Objects).
+          ...(process.platform !== 'win32' ? { detached: true } : {}),
+        });
+      } finally {
+        try {
+          prep?.commit?.();
+        } catch {
+          // Bookkeeping only.
+        }
+      }
     } finally {
       this.pendingTerminalSlots -= 1;
     }
@@ -549,6 +673,16 @@ export class WorktreeBroker {
     proc.stdout?.on('data', (d: Buffer) => appendChunk(Buffer.from(d)));
     proc.stderr?.on('data', (d: Buffer) => appendChunk(Buffer.from(d)));
     proc.once('exit', (code, sig) => {
+      // On POSIX, if this terminal is being killed/reaped, immediately reap any surviving
+      // descendants in the detached process group at exit (never later on a retained handle, and
+      // never on a normal shell exit so intentional background jobs are not killed prematurely).
+      if (managed.reaping && process.platform !== 'win32' && proc.pid) {
+        try {
+          process.kill(-proc.pid, 'SIGKILL');
+        } catch {
+          // Process group already gone (ESRCH) or not permitted.
+        }
+      }
       managed.exitCode = code;
       managed.signal = sig ? String(sig) : null;
       resolveExit({ exitCode: managed.exitCode, signal: managed.signal });
@@ -625,7 +759,7 @@ export class WorktreeBroker {
       throw new WorktreeBrokerError('terminal_not_found');
     }
     // A surviving pid is logged by killAndReapProcess; the ACP reply stays `{}` either way.
-    await killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' });
+    await this.reap(term);
     return {};
   }
 
@@ -635,13 +769,76 @@ export class WorktreeBroker {
       return {};
     }
     this.terminals.delete(terminalId);
-    await killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' });
+    await this.reap(term);
     return {};
+  }
+
+  /** Terminals whose process survived termination (they may still write to the worktree). */
+  get survivingTerminalCount(): number {
+    return this.survivingTerminals.size;
+  }
+
+  /**
+   * Resolves once no terminal that survived termination is still alive (immediately when there is
+   * none). A survivor leaves the set when its process later exits, also after it was released.
+   */
+  whenNoSurvivingTerminals(): Promise<void> {
+    if (this.survivingTerminals.size === 0) return Promise.resolve();
+    return new Promise<void>((done) => this.survivorWaiters.push(done));
+  }
+
+  /**
+   * Records `term` as a possible writer until its process really exits. Only the child's `exit`
+   * event (or the exit state Node sets with it) counts: `term.exitCode` and `term.exited` also
+   * settle on an `error` event, which a failed kill of a still-running child emits.
+   */
+  private markSurvivor(term: ManagedTerminal): void {
+    const proc = term.proc as { exitCode?: number | null; signalCode?: string | null };
+    const reallyExited = (): boolean =>
+      (proc.exitCode ?? null) !== null ||
+      (proc.signalCode ?? null) !== null ||
+      term.signal !== null;
+    // An exit that already happened (before this check) can never be missed.
+    if (reallyExited()) {
+      this.clearSurvivor(term);
+      return;
+    }
+    if (this.survivingTerminals.has(term)) return;
+    this.survivingTerminals.add(term);
+    term.proc.once('exit', () => this.clearSurvivor(term));
+  }
+
+  private clearSurvivor(term: ManagedTerminal): void {
+    if (!this.survivingTerminals.delete(term) || this.survivingTerminals.size > 0) return;
+    const waiters = this.survivorWaiters;
+    this.survivorWaiters = [];
+    for (const done of waiters) done();
   }
 
   async disposeAll(): Promise<void> {
     this.disposeEpoch += 1;
     const ids = [...this.terminals.keys()];
-    await Promise.all(ids.map((id) => this.terminalRelease(id)));
+    // Each release registers its reap synchronously, so the snapshot below includes them.
+    const releases = ids.map((id) => this.terminalRelease(id));
+    await Promise.all([...releases, ...this.pendingReaps]);
+  }
+
+  /** Kills and reaps `term`, tracked in `pendingReaps` until done; records a surviving process. */
+  private reap(term: ManagedTerminal): Promise<void> {
+    term.reaping = true;
+    const run = killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' })
+      .then((res) => {
+        if (res.exited) this.clearSurvivor(term);
+        else this.markSurvivor(term);
+      })
+      .catch(() => {
+        // killAndReapProcess never throws; treat an unexpected failure as a possible survivor.
+        this.markSurvivor(term);
+      })
+      .finally(() => {
+        this.pendingReaps.delete(run);
+      });
+    this.pendingReaps.add(run);
+    return run;
   }
 }

@@ -685,28 +685,48 @@ export function AppShell(props: AppShellProps): JSX.Element {
     setPendingRewind(null);
     req?.resolve(confirmed);
   };
-  const hasUncommittedEdits = (): boolean => {
-    const status = workspaceSession.gitStatus();
-    if (!status) {
-      // If git status isn't loaded yet, check diffFiles or conservatively confirm.
-      return workspaceSession.diffFiles().length > 0 || !workspaceSession.activeWorktreePath();
+  /**
+   * True only when a fresh `git status` read of the active worktree confirms it is clean. The
+   * cached `gitStatus()` / `diffFiles()` may be stale, and a missing or failed read is unknown,
+   * so both count as "not clean" and the confirm modal is shown.
+   */
+  const isWorktreeConfirmedClean = async (): Promise<boolean> => {
+    const repoPath = workspaceSession.activeWorktreePath();
+    if (!repoPath) return false;
+    const projectId = workspaceSession.activeProjectId();
+    const distro =
+      workspaceSession.projects().find((p) => p.projectId === projectId)?.distro ?? undefined;
+    try {
+      const status = await workspaceIpc.getGitStatus(repoPath, distro);
+      if (repoPath !== workspaceSession.activeWorktreePath()) return false;
+      return status.entries.length === 0;
+    } catch {
+      return false;
     }
-    return status.entries.length > 0 || workspaceSession.diffFiles().length > 0;
   };
-  const confirmRewind = (turnId: string): Promise<boolean> => {
-    // Only prompt via <ModalHost /> when uncommitted edits exist (Issue #4).
-    if (!hasUncommittedEdits()) return Promise.resolve(true);
+  // Rewind request generation. Bumped by every new request and every thread change, so a request
+  // whose worktree read was overtaken (a newer request, or switching away, even if back again)
+  // resolves as cancelled instead of auto-approving or installing a stale confirm.
+  let rewindGeneration = 0;
+  const confirmRewind = async (turnId: string): Promise<boolean> => {
+    const generation = ++rewindGeneration;
+    // A newer request supersedes an unanswered confirm (which resolves as cancelled).
+    if (pendingRewind()) settleRewindConfirm(false);
+    // Only skip the <ModalHost /> prompt when the worktree is confirmed clean (Issue #4).
+    const clean = await isWorktreeConfirmedClean();
+    if (generation !== rewindGeneration) return false;
+    if (clean) return true;
     return new Promise<boolean>((resolve) => {
-      // A newer request supersedes an unanswered one (which resolves as cancelled).
-      pendingRewind()?.resolve(false);
       setPendingRewind({ turnId, resolve });
     });
   };
-  // The confirm belongs to the thread it was opened from: switching threads cancels it.
+  // The confirm belongs to the thread it was opened from: switching threads cancels it, along
+  // with any request still waiting on its worktree read.
   createEffect(
     on(
       () => chatSession.activeThreadId(),
       () => {
+        rewindGeneration += 1;
         if (pendingRewind()) settleRewindConfirm(false);
       },
       { defer: true },
@@ -1149,6 +1169,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
         return (
           <DiffWalkthroughPane
             files={workspaceSession.diffFiles()}
+            activeThreadId={chatSession.activeThreadId()}
             checkpointTurnId={latestCheckpointTurnId()}
             onRevertHunk={(filePath, patch) => {
               void workspaceSession.applyHunk('revert_hunk', filePath, patch);
@@ -1162,14 +1183,24 @@ export function AppShell(props: AppShellProps): JSX.Element {
                     const threadId = chatSession.activeThreadId();
                     const turnId = latestCheckpointTurnId();
                     if (!threadId || !turnId || !chatIpc.rewindSymbol) return;
-                    const res = await chatIpc.rewindSymbol({
-                      threadId,
-                      turnId,
-                      filePath: input.filePath,
-                      symbolName: input.symbolName,
-                      ...(input.kind ? { kind: input.kind } : {}),
-                    });
-                    if (res.reverted) {
+                    // Bind the revert to the worktree whose diff the pane shows; the engine
+                    // rejects with `worktree_mismatch` when the thread is bound elsewhere.
+                    const worktreePath = workspaceSession.activeWorktreePath();
+                    let reverted = false;
+                    try {
+                      const res = await chatIpc.rewindSymbol({
+                        threadId,
+                        turnId,
+                        filePath: input.filePath,
+                        symbolName: input.symbolName,
+                        ...(input.kind ? { kind: input.kind } : {}),
+                        ...(worktreePath ? { worktreePath } : {}),
+                      });
+                      reverted = res.reverted;
+                    } catch {
+                      reverted = false;
+                    }
+                    if (reverted) {
                       spawnToast(
                         'success',
                         i18n.t('diff.walkthrough.symbolReverted', { symbol: input.symbolName }),

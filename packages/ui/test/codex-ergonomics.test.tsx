@@ -6,6 +6,7 @@ import { createSignal } from 'solid-js';
 import { Composer } from '../src/components/chat/Composer';
 import { ThreadSidebar } from '../src/components/chat/ThreadSidebar';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
+import { GlobalToastStack } from '../src/components/primitives/shared';
 import {
   type InlineDiffPayload,
   type InlineQuestionPayload,
@@ -15,6 +16,7 @@ import { DiffHunkActions, formatHunkReference } from '../src/features/diff/DiffH
 import { InspectorContent } from '../src/features/inspector';
 import { createI18n } from '../src/i18n/catalog';
 import type { ChatSession, HydratedTurn } from '../src/lib/chat-session';
+import type { PayloadOf } from '../src/lib/engine-ipc';
 import { createOrderedDraft, type OrderedDraftState } from '../src/lib/ordered-draft';
 import type { WorkspaceSession } from '../src/lib/workspace-session';
 import { ChatWorkspace } from '../src/pages/ChatWorkspace';
@@ -816,5 +818,118 @@ describe('Codex-inspired ergonomics & execution UI', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(cancels[0]).toEqual({ id: 'q-gone', threadId: 'thread-1' });
     expect(getDraftText()).toBe('my draft');
+  });
+});
+
+describe('ChatWorkspace rewind result toasts', () => {
+  const doneTurn = {
+    turnId: 'turn-toast-1',
+    presetId: 'builder',
+    presetVersion: 1,
+    route: 'fake',
+    harnessId: null,
+    model: 'fake',
+    effort: 'default',
+    permission: 'ask',
+    prompt: 'Edit file',
+    parts: [{ ordinal: 0, kind: 'text', text: 'Edit file' }],
+    assistantText: 'Done.',
+    thoughtText: '',
+    tools: [],
+    activity: [],
+    plan: [],
+    approvals: [],
+    handoffs: [],
+    unknownVariants: [],
+    status: 'completed',
+    needsReview: false,
+    reason: 'done',
+    lastSeq: '1',
+    byteEnd: 0,
+  } as HydratedTurn;
+
+  const zeroResult = (
+    over: Partial<PayloadOf<'turn.rewind.result'>>,
+  ): PayloadOf<'turn.rewind.result'> => ({
+    threadId: 'thread-1',
+    turnId: 'turn-toast-1',
+    rewound: false,
+    restoredFiles: [],
+    removedFiles: [],
+    skippedFiles: [],
+    restoredCount: 0,
+    removedCount: 0,
+    skippedCount: 0,
+    truncated: false,
+    scope: 'code',
+    turnsIncluded: 1,
+    ...over,
+  });
+
+  /**
+   * Runs `/rewind` through ChatWorkspace and returns the toast card carrying `message` that this
+   * rewind created: cards already shown when it starts (the toast store outlives `cleanup()`, so a
+   * previous rewind's toast may still be displayed) never count.
+   */
+  async function rewindToast(
+    result: PayloadOf<'turn.rewind.result'>,
+    message: string,
+  ): Promise<HTMLElement> {
+    const { session } = makeBaseChatSession({
+      activeTurns: [doneTurn],
+      initialDraftText: '/rewind',
+    });
+    const view = render(() => (
+      <PrimitiveI18nProvider i18n={createI18n('en')}>
+        <GlobalToastStack />
+        <ChatWorkspace
+          session={session}
+          inspectorOpen={false}
+          hideHeader
+          confirmRewind={() => Promise.resolve(true)}
+          onRewindTurn={() => Promise.resolve(result)}
+        />
+      </PrimitiveI18nProvider>
+    ));
+    const before = new Set(view.container.querySelectorAll<HTMLElement>('.ura-toast-card'));
+    fireEvent.click(view.getByRole('button', { name: 'Send' }));
+    let card: HTMLElement | undefined;
+    await waitForCondition(() => {
+      card = [...view.container.querySelectorAll<HTMLElement>('.ura-toast-card')].find(
+        (el) => !before.has(el) && el.textContent?.includes(message),
+      );
+      return card !== undefined;
+    });
+    return card as HTMLElement;
+  }
+
+  test('a non-rewound zero-count result without a reason is an error, not "nothing captured"', async () => {
+    const card = await rewindToast(
+      zeroResult({ outcome: 'partial' }),
+      'Rewind could not run (unknown)',
+    );
+    expect(card.classList.contains('border-safety-error-border')).toBe(true);
+  });
+
+  test('a refusal reason is surfaced as an error toast', async () => {
+    const card = await rewindToast(
+      zeroResult({ outcome: 'refused', refusalReason: 'directory_conflict' }),
+      'Rewind could not run (directory_conflict)',
+    );
+    expect(card.classList.contains('border-safety-error-border')).toBe(true);
+  });
+
+  test('no checkpoint, or a completed zero-count rewind, reads as "nothing captured"', async () => {
+    const none = await rewindToast(
+      zeroResult({ outcome: 'refused', refusalReason: 'no_checkpoint' }),
+      'No brokered file edits were captured',
+    );
+    expect(none.classList.contains('border-border-subtle')).toBe(true);
+    cleanup();
+    const done = await rewindToast(
+      zeroResult({ rewound: true, outcome: 'completed' }),
+      'No brokered file edits were captured',
+    );
+    expect(done.classList.contains('border-border-subtle')).toBe(true);
   });
 });

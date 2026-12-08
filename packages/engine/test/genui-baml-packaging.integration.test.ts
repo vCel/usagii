@@ -12,6 +12,8 @@ test('compiled Windows GenUI parser runs outside repository node_modules', () =>
   const localAppData = process.env.LOCALAPPDATA;
   if (!localAppData) throw new Error('LOCALAPPDATA required for isolated Windows probe');
   const approvedTemp = join(localAppData, 'Temp', 'opencode');
+  // Only exists on machines that already ran opencode; a clean (CI) profile has no such folder.
+  mkdirSync(approvedTemp, { recursive: true });
   const temporary = mkdtempSync(join(approvedTemp, 'genui-packaging-'));
   try {
     const emptyCwd = join(temporary, 'empty');

@@ -1236,7 +1236,11 @@ export const ZH_HANT_CATALOG = {
   'chat.rewind.cancel': '取消',
   'chat.rewind.summary':
     '已回退 {turns} 個輪次：還原 {restored} 個，刪除 {removed} 個，略過 {skipped} 個。',
+  'chat.rewind.refused': '無法執行回退（{reason}）。未修改任何檔案。',
   'chat.rewind.nothingCaptured': '此輪次未擷取到可回退的檔案修改。',
+  'chat.rewind.attemptReset':
+    '上次中斷的回退已重設，部分檔案可能已還原。請再次執行回退以從檢查點還原。',
+  'chat.rewind.attemptResetFailed': '無法重設中斷的回退記錄，未修改任何檔案。',
   'shell.settings.subagents': '子代理',
   'settings.description.subagents': '將專項工作交給鎖定執行器的角色。',
   'subagents.status.pending': '等待中',
@@ -1329,7 +1333,7 @@ export const ZH_HANT_CATALOG = {
   'subagents.settings.role.statusHeading': '狀態',
   'subagents.settings.role.enabled.label': '啟用',
   'subagents.settings.role.enabled.description':
-    '關閉後仍保留設定且可編輯，但不會執行並隱藏 /spawn:role。',
+    '關閉後，此角色仍會保留但不會執行：代理請求它時會被拒絕，/spawn:role 也會隱藏。',
   'subagents.settings.role.dangerHeading': '危險操作',
   'subagents.settings.role.defaultsHeading': '預設值',
   'subagents.settings.role.deleteLabel': '刪除子代理',

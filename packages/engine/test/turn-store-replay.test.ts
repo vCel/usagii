@@ -1,0 +1,99 @@
+import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openProfileDb } from '../src/db/open';
+import { createTurnStore } from '../src/db/turn-store';
+
+const principal = 'a'.repeat(64);
+
+async function withStore(run: (store: ReturnType<typeof createTurnStore>) => Promise<void>) {
+  const dir = mkdtempSync(join(tmpdir(), 'usagii-turn-replay-'));
+  try {
+    const { db } = openProfileDb(join(dir, 'profile.db'));
+    try {
+      let time = 1_700_000_000_000;
+      await run(createTurnStore(db, () => (time += 1)));
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const start = (store: ReturnType<typeof createTurnStore>, threadId: string, commandId: string) =>
+  store.startTurn({
+    principalId: principal,
+    threadId,
+    commandId,
+    prompt: 'hi',
+    presetId: 'builder',
+    route: 'fake',
+  });
+
+describe('startTurn replay classification', () => {
+  test('open is decided by the replayed turn’s own events, also past the first journal page', async () => {
+    await withStore(async (store) => {
+      const { threadId } = await store.createThread({
+        principalId: principal,
+        title: 'long',
+        commandId: 'c-thread',
+      });
+      // Push the next turn's start past the first 128 journal events (two events per short turn).
+      for (let i = 0; i < 70; i += 1) {
+        const t = await start(store, threadId, i === 0 ? 'c-first' : `c-fill-${i}`);
+        await store.finishTurn({
+          principalId: principal,
+          threadId,
+          turnId: t.turnId,
+          commandId: `c-fill-end-${i}`,
+          status: 'completed',
+          needsReview: false,
+          reason: 'completed',
+          usage: null,
+        });
+      }
+
+      const late = await start(store, threadId, 'c-late');
+      expect(late.replayed).toBeUndefined();
+      const replayOpen = await start(store, threadId, 'c-late');
+      expect(replayOpen).toMatchObject({ turnId: late.turnId, replayed: true, open: true });
+
+      await store.finishTurn({
+        principalId: principal,
+        threadId,
+        turnId: late.turnId,
+        commandId: 'c-late-end',
+        status: 'completed',
+        needsReview: false,
+        reason: 'completed',
+        usage: null,
+      });
+      const replayEnded = await start(store, threadId, 'c-late');
+      expect(replayEnded).toMatchObject({ turnId: late.turnId, replayed: true, open: false });
+
+      // A turn that ended on page one is also never reported open.
+      const replayFirst = await start(store, threadId, 'c-first');
+      expect(replayFirst).toMatchObject({ replayed: true, open: false });
+    });
+  });
+
+  test('of two identical concurrent starts exactly one is new; the other is a replay', async () => {
+    await withStore(async (store) => {
+      const { threadId } = await store.createThread({
+        principalId: principal,
+        title: 'race',
+        commandId: 'c-thread',
+      });
+      const [a, b] = await Promise.all([
+        start(store, threadId, 'c-same'),
+        start(store, threadId, 'c-same'),
+      ]);
+      expect(a.turnId).toBe(b.turnId);
+      expect([a.replayed === true, b.replayed === true].filter(Boolean)).toHaveLength(1);
+      const replay = a.replayed ? a : b;
+      expect(replay.open).toBe(true);
+    });
+  });
+});

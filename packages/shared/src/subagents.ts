@@ -234,7 +234,11 @@ export const subagentProfileSchema = z.strictObject({
   sourcePath: z.string().min(1).max(512).optional(),
   /** Tried in order when the primary harness/model cannot start (unavailable or fails to launch). */
   fallbackModels: z.array(subagentModelRefSchema).max(SUBAGENT_MAX_FALLBACK_MODELS).optional(),
-  /** Per-profile switch; absent means enabled. */
+  /**
+   * Per-profile switch; absent means on. `false` keeps the profile saved and editable but the
+   * engine refuses to spawn it (`profile_disabled`) and the UI hides its `/spawn:<role>` command.
+   * Read it through {@link isSubagentProfileEnabled}.
+   */
   enabled: z.boolean().optional(),
   /** User-selected role icon (falls back to `roleKind` / `id` default). */
   icon: subagentIconSchema.optional(),
@@ -253,8 +257,11 @@ export type SubagentProfile = z.infer<typeof subagentProfileSchema>;
 
 /**
  * @primitive isSubagentProfileEnabled
- * @invariants Only an explicit `false` disables a profile; absent means enabled.
- * @consumers `SubagentsSettingsPanel`, `DurableChatService`, `bindSpawnSlashCommands`
+ * @invariants The one reading of `SubagentProfile.enabled`: only an explicit `false` disables a
+ * profile; an absent flag (built-in defaults, older saved rows, repo imports) means enabled.
+ * @consumers `DurableChatService.runSubagentForParent`, `DurableChatService.handleSubagentDispatch`,
+ *   `DurableChatService.disabledProfileSummary`, `resolveSubagentsEnabled` (subagent-gate),
+ *   `bindSpawnSlashCommands`, `runSpawnSlashCommand`, `SubagentsSettingsPanel`
  */
 export function isSubagentProfileEnabled(profile: Pick<SubagentProfile, 'enabled'>): boolean {
   return profile.enabled !== false;
@@ -352,7 +359,7 @@ export const SUBAGENT_MAX_SWARM_CONCURRENCY = 4;
 /**
  * @primitive subagentOrchestrationSettingsSchema
  * @invariants
- * - `enableSubagents` (default `false`) is the single persisted opt-in: when `false` the engine
+ * - `enableSubagents` (default `true`) is the single persisted master switch: when `false` the engine
  *   offers no `spawn_subagent` MCP tool (zero schema tokens, zero child processes) and refuses
  *   `subagent.spawn` / `subagent.dispatch` (the `USAGII_SUBAGENTS=1` engine env var is a silent
  *   dev-only force-on override). The pre-rename key `enabled` is accepted on input (legacy SQLite
@@ -362,6 +369,8 @@ export const SUBAGENT_MAX_SWARM_CONCURRENCY = 4;
  *   `profiles` holds 1–16 entries. There is no `allowSwarm` field (removed; strictObject rejects it).
  * - Profile `id`s are unique: a duplicate is rejected at `profiles.<index>.id` (the SQLite store keys
  *   `subagent_profiles` by id, so a duplicate would otherwise be silently collapsed to the last one).
+ * - Each profile may be switched off individually (`profile.enabled === false`, see
+ *   `isSubagentProfileEnabled`); absent means on. A disabled profile stays stored and editable.
  * - Mirrored by `validate_subagents_settings_set` in `src-tauri/src/protocol.rs`.
  * @consumers `subagents.settings.set` / `subagents.settings.result` frames, `SubagentStore.saveSettings`,
  *   `createSubagentSettings` (UI), `SubagentOrchestrator`
@@ -376,7 +385,7 @@ function migrateLegacySubagentSettings(input: unknown): unknown {
 
 const subagentOrchestrationSettingsObjectSchema = z
   .strictObject({
-    enableSubagents: z.boolean().default(false),
+    enableSubagents: z.boolean().default(true),
     maxConcurrency: z
       .int()
       .min(SUBAGENT_MIN_SWARM_CONCURRENCY)
@@ -474,7 +483,7 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
 ];
 
 export const DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS: SubagentOrchestrationSettings = {
-  enableSubagents: false,
+  enableSubagents: true,
   maxConcurrency: SUBAGENT_MAX_SWARM_CONCURRENCY,
   profiles: [...DEFAULT_SUBAGENT_PROFILES],
 };

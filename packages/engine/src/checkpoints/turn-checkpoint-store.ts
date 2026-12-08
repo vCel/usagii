@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import type { RewindScope } from '@usagii/shared';
 import { resolveContainedPath } from '../acp/worktree-broker';
 
@@ -22,7 +22,10 @@ import { resolveContainedPath } from '../acp/worktree-broker';
  * - Never mutates Git history or unrelated dirty working-tree files.
  * - Rewinding a turn-created file that has since become a directory never deletes the directory: it is reported in `skippedFiles` (reason `now_a_directory` in `skippedReasons`). Parent directories a turn created are not pruned (the manifest does not record them).
  * - Capture covers brokered ACP `fs/write_text_file` only (via `AcpAdapterOptions.onBeforeWrite` → `WorktreeBroker.onBeforeWrite`); writes a harness makes directly on disk are not observed.
- * - Legacy fallback since migration v30: `CheckpointManager` (`turn_checkpoints`) captures first; this store captures only when that fails, and rewinds only turns without a shadow checkpoint.
+ * - Legacy fallback since migration v30: `CheckpointManager` (`turn_checkpoints`) captures first; this store captures a file only when that fails (`capturePreEditDetailed` returns no record or `captured: false`), also when a shadow row for the turn exists.
+ * - Snapshots are always read and restored under the root they were captured in (a thread's bound root, which may be a subdirectory of the Git top-level the shadow checkpoint records); `DurableChatService` maps them into the shadow root's coordinates and picks the earliest snapshot per path across both stores before restoring.
+ * - Restoring a path whose current bytes already match the snapshot does not rewrite it.
+ * - `rewindFromTurn` persists its progress (`<base>/rewinds/<threadId>.json`: target turn + restored paths) before the first restore and after every finished path, and deletes it once every path succeeded, so a retry — also after a restart — never rewrites a path an earlier attempt restored (even if the user changed it since). An unfinished attempt for another target turn or over another manifest range (a turn added or removed since, recorded as `turnIds`), or an unreadable progress file, is reset instead: the progress file is deleted without writing any other file and the result is `rewound: false`, `skippedReasons._` = `rewind_attempt_reset` with the attempt's restored (possibly partly restored state) paths in `skippedFiles` (capped), or `rewind_attempt_reset_failed` with nothing changed when the delete fails; the next request runs a fresh attempt. Mixed shadow + legacy rewinds keep their legacy progress with the shadow attempt instead (`CheckpointStore`).
  * @consumers `DurableChatService` (fallback `onBeforeWrite` capture, `rewindThreadFromTurn` for pre-v30 turns, `listCheckpointTurnIds`), `packages/engine/test/turn-checkpoint-store.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
  */
 
@@ -59,6 +62,28 @@ export interface RewindTurnResult {
   readonly skippedReasons?: Readonly<Record<string, string>>;
 }
 
+/** Durable progress of a thread's unfinished `rewindFromTurn` (`<base>/rewinds/<thread>.json`). */
+interface RewindAttemptFile {
+  readonly threadId: string;
+  readonly targetTurnId: string;
+  /** Snapshot paths (store coordinates) already restored by this attempt. */
+  readonly completedPaths: string[];
+  readonly startedAt: number;
+  /**
+   * Turn ids of the manifests the attempt covered (target first). A retry over another range —
+   * e.g. a later turn wrote a completed path since — resets instead of skipping that path.
+   * Absent in files written before this field existed, which are reset too.
+   */
+  readonly turnIds?: string[];
+  /**
+   * Write-ahead: paths whose restore was started and whose outcome is not yet recorded. Saved
+   * before the filesystem is touched and moved to `completedPaths` after. On retry a pending path
+   * already at its snapshot state counts as done; any other pending path resets the attempt
+   * without writing (the user may have edited it since the interrupted restore).
+   */
+  pendingPaths?: string[];
+}
+
 function sanitizeSegment(raw: string): string {
   const cleaned = raw.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 128) || 'default';
   if (cleaned === raw && raw !== '.' && raw !== '..') return cleaned;
@@ -71,9 +96,21 @@ const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 /** Current checkpoint root first (all writes), then the pre-rename root (read-only fallback). */
 const CHECKPOINT_DIR_SEGMENTS = ['.usagii', '.uraura'] as const;
+/** Most paths a `rewind_attempt_reset` result lists (matches `CheckpointManager`). */
+const REWIND_RESET_MAX_FILES = 200;
 
 function sha256Hex(bytes: Uint8Array): string {
   return new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
+}
+
+/** True when `path` is a regular file whose bytes hash to `sha256`. */
+function isRegularFileWithDigest(path: string, sha256: string): boolean {
+  try {
+    if (!lstatSync(path).isFile()) return false;
+    return sha256Hex(readFileSync(path)) === sha256;
+  } catch {
+    return false;
+  }
 }
 
 function writeAtomic(targetPath: string, data: string | Uint8Array): void {
@@ -149,6 +186,40 @@ export class TurnCheckpointStore {
     return null;
   }
 
+  /**
+   * `true` when the file at `snap.relativePath` already holds the snapshot's state: a regular file
+   * with the recorded digest (`existed`), or absent (`!existed`). Anything unreadable or
+   * uncontained is `false` (the outcome cannot be verified). The recorded directory entry itself is
+   * checked: a link there (even to a file holding the digest) is not the recorded file.
+   */
+  isAtSnapshot(worktreeRoot: string, snap: PreEditFileSnapshot): boolean {
+    try {
+      // Containment as for a restore (also of the parent directories).
+      resolveContainedPath(worktreeRoot, snap.relativePath, { forWrite: true, exact: true });
+      // The recorded entry itself, never what a link there points at: a final-entry link (even to
+      // a file with the saved digest) is not the recorded regular file / absence. Its parent is
+      // resolved on its own, so a final link into another directory is never followed.
+      const parentRel = dirname(snap.relativePath);
+      const parent = resolveContainedPath(worktreeRoot, parentRel === '' ? '.' : parentRel, {
+        forWrite: true,
+        exact: true,
+      });
+      const entry = join(parent, basename(snap.relativePath));
+      let st: ReturnType<typeof lstatSync> | null;
+      try {
+        st = lstatSync(entry);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+        st = null;
+      }
+      if (!snap.existed) return st === null;
+      if (st === null || !st.isFile() || st.isSymbolicLink()) return false;
+      return !!snap.sha256 && isRegularFileWithDigest(entry, snap.sha256);
+    } catch {
+      return false;
+    }
+  }
+
   /** Restores a set of snapshots; shared by `rewindTurn` and `rewindFromTurn`. */
   private restoreSnapshots(
     worktreeRoot: string,
@@ -162,7 +233,7 @@ export class TurnCheckpointStore {
     const restoredFiles: string[] = [];
     const removedFiles: string[] = [];
     const skippedFiles: string[] = [];
-    const skippedReasons: Record<string, string> = {};
+    const skippedReasons: Record<string, string> = Object.create(null);
     const skip = (path: string, reason: string): void => {
       skippedFiles.push(path);
       skippedReasons[path] = reason;
@@ -170,7 +241,10 @@ export class TurnCheckpointStore {
 
     for (const snap of snaps) {
       try {
-        const safePath = resolveContainedPath(worktreeRoot, snap.relativePath, { forWrite: true });
+        const safePath = resolveContainedPath(worktreeRoot, snap.relativePath, {
+          forWrite: true,
+          exact: true,
+        });
         if (snap.existed) {
           if (!snap.sha256) {
             skip(snap.relativePath, 'missing_digest: manifest entry has no sha256');
@@ -181,7 +255,9 @@ export class TurnCheckpointStore {
             skip(snap.relativePath, 'missing_blob: snapshot blob is missing or corrupt');
             continue;
           }
-          writeAtomic(safePath, bytes);
+          // Already at the snapshot (e.g. restored by an earlier, partially failed attempt): no
+          // rewrite, so a retry never touches a finished path.
+          if (!isRegularFileWithDigest(safePath, snap.sha256)) writeAtomic(safePath, bytes);
           restoredFiles.push(snap.relativePath);
         } else if (existsSync(safePath)) {
           // A turn-created file that is now a directory is left alone: removing it would delete
@@ -230,9 +306,49 @@ export class TurnCheckpointStore {
     readonly worktreeRoot: string;
     readonly filePath: string;
   }): PreEditFileSnapshot {
-    const safePath = resolveContainedPath(input.worktreeRoot, input.filePath, { forWrite: true });
+    return this.capturePreEditDetailed(input).snapshot;
+  }
+
+  /**
+   * Removes the manifest entry `relativePath` for `(threadId, turnId)` (the manifest file too when
+   * it becomes empty). Used when the write a provisional capture was taken for is abandoned, so the
+   * snapshot is never listed or restored. Blobs are content-addressed and left in place. The key is
+   * the capture-time `snapshot.relativePath` from `capturePreEditDetailed`, never re-resolved: a
+   * path replaced by a link since must not select (and remove) another file's entry.
+   */
+  discardPreEdit(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly worktreeRoot: string;
+    readonly relativePath: string;
+  }): boolean {
+    const relPath = input.relativePath;
+    const manifestFile = this.manifestPath(input.worktreeRoot, input.threadId, input.turnId);
+    if (!existsSync(manifestFile)) return false;
+    const manifest = JSON.parse(readFileSync(manifestFile, 'utf8')) as TurnCheckpointManifest;
+    if (!manifest.files[relPath]) return false;
+    delete manifest.files[relPath];
+    if (Object.keys(manifest.files).length === 0) rmSync(manifestFile, { force: true });
+    else writeAtomic(manifestFile, JSON.stringify(manifest, null, 2));
+    return true;
+  }
+
+  /** {@link capturePreEdit}, plus whether this call created the entry (`false`: already captured). */
+  capturePreEditDetailed(input: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly worktreeRoot: string;
+    readonly filePath: string;
+  }): { readonly snapshot: PreEditFileSnapshot; readonly created: boolean } {
+    // Exact: a name is kept verbatim (`notes.txt ` is never trimmed onto `notes.txt`).
+    const safePath = resolveContainedPath(input.worktreeRoot, input.filePath, {
+      forWrite: true,
+      exact: true,
+    });
     const rootReal = realpathSync(input.worktreeRoot);
-    const relPath = relative(rootReal, safePath).replaceAll('\\', '/');
+    const rawRel = relative(rootReal, safePath);
+    // Convert only the host separator (`\` on Windows) so literal `\` in POSIX names stays intact.
+    const relPath = sep === '/' ? rawRel : rawRel.replaceAll(sep, '/');
 
     const manifestFile = this.manifestPath(input.worktreeRoot, input.threadId, input.turnId);
     const existing = this.loadManifest(input.worktreeRoot, input.threadId, input.turnId);
@@ -246,7 +362,7 @@ export class TurnCheckpointStore {
 
     const alreadyCaptured = manifest.files[relPath];
     if (alreadyCaptured) {
-      return alreadyCaptured;
+      return { snapshot: alreadyCaptured, created: false };
     }
 
     let snapshot: PreEditFileSnapshot;
@@ -274,7 +390,7 @@ export class TurnCheckpointStore {
 
     manifest.files[relPath] = snapshot;
     writeAtomic(manifestFile, JSON.stringify(manifest, null, 2));
-    return snapshot;
+    return { snapshot, created: true };
   }
 
   /**
@@ -356,6 +472,41 @@ export class TurnCheckpointStore {
       };
     }
 
+    // An unfinished attempt binds the thread to its target and checkpoint range: another target
+    // could restore paths the first one finished (and the user may have edited since) to
+    // different bytes, and a range that gained a turn may hold edits to a path the attempt already
+    // marked done. Such a stuck attempt (or an unreadable progress file) is reset without writing
+    // any file; the next request runs a fresh attempt.
+    const turnIds = slice.map((m) => m.turnId);
+    const prior = this.loadRewindAttempt(input.worktreeRoot, input.threadId);
+    if (
+      prior === 'unreadable' ||
+      (prior &&
+        (prior.targetTurnId !== input.turnId ||
+          prior.turnIds === undefined ||
+          prior.turnIds.length !== turnIds.length ||
+          prior.turnIds.some((id, i) => id !== turnIds[i])))
+    ) {
+      let reason = 'rewind_attempt_reset';
+      try {
+        this.clearRewindAttempt(input.worktreeRoot, input.threadId);
+      } catch {
+        reason = 'rewind_attempt_reset_failed';
+      }
+      return {
+        rewound: false,
+        restoredFiles: [],
+        removedFiles: [],
+        skippedFiles:
+          reason === 'rewind_attempt_reset' && prior !== 'unreadable'
+            ? [...new Set(prior.completedPaths)].sort().slice(0, REWIND_RESET_MAX_FILES)
+            : [],
+        skippedReasons: { _: reason },
+        scope,
+        turnsIncluded: 0,
+      };
+    }
+
     // Earliest pre-edit snapshot wins per path so rewinding an earlier turn undoes later turns too.
     const earliestByPath = new Map<string, PreEditFileSnapshot>();
     for (const manifest of slice) {
@@ -366,10 +517,81 @@ export class TurnCheckpointStore {
       }
     }
 
-    const { restoredFiles, removedFiles, skippedFiles, skippedReasons } = this.restoreSnapshots(
-      input.worktreeRoot,
-      earliestByPath.values(),
-    );
+    // A pending path's restore was interrupted (stop, or a failed progress save). Already at its
+    // snapshot state => it finished; otherwise the outcome is unknown and the file may hold edits
+    // the user made since, so the attempt is reset without writing anything.
+    const priorPending = prior ? [...new Set(prior.pendingPaths ?? [])] : [];
+    const verifiedPending: string[] = [];
+    const unverified: string[] = [];
+    for (const rel of priorPending) {
+      const snap = earliestByPath.get(rel);
+      if (snap && this.isAtSnapshot(input.worktreeRoot, snap)) verifiedPending.push(rel);
+      else unverified.push(rel);
+    }
+    if (unverified.length > 0) {
+      let reason = 'rewind_attempt_reset';
+      try {
+        this.clearRewindAttempt(input.worktreeRoot, input.threadId);
+      } catch {
+        reason = 'rewind_attempt_reset_failed';
+      }
+      return {
+        rewound: false,
+        restoredFiles: [],
+        removedFiles: [],
+        // Like any reset: every path the cleared attempt restored (or may have) loses its retry
+        // protection, so all of them are reported.
+        skippedFiles:
+          reason === 'rewind_attempt_reset'
+            ? // Restored paths lose their retry protection too: the next attempt rewrites them.
+              [...new Set([...(prior?.completedPaths ?? []), ...priorPending])]
+                .sort()
+                .slice(0, REWIND_RESET_MAX_FILES)
+            : [],
+        skippedReasons: { _: reason },
+        scope,
+        turnsIncluded: 0,
+      };
+    }
+
+    // Progress is written before the first restore, before each path (pending) and after it
+    // (completed), so a retry — also after a restart — skips finished paths and never rewrites one
+    // whose interrupted outcome it cannot verify.
+    const attempt: RewindAttemptFile = {
+      threadId: input.threadId,
+      targetTurnId: input.turnId,
+      completedPaths: [...(prior?.completedPaths ?? []), ...verifiedPending],
+      startedAt: prior?.startedAt ?? Date.now(),
+      turnIds,
+      pendingPaths: [],
+    };
+    const completed = new Set(attempt.completedPaths);
+    const restoredFiles: string[] = [];
+    const removedFiles: string[] = [];
+    const skippedFiles: string[] = [];
+    const skippedReasons: Record<string, string> = Object.create(null);
+    let saved = prior !== null;
+    for (const snap of earliestByPath.values()) {
+      if (completed.has(snap.relativePath)) continue;
+      attempt.pendingPaths = [snap.relativePath];
+      this.saveRewindAttempt(input.worktreeRoot, attempt);
+      saved = true;
+      const one = this.restoreSnapshots(input.worktreeRoot, [snap]);
+      restoredFiles.push(...one.restoredFiles);
+      removedFiles.push(...one.removedFiles);
+      skippedFiles.push(...one.skippedFiles);
+      Object.assign(skippedReasons, one.skippedReasons);
+      if (one.skippedFiles.length === 0) {
+        completed.add(snap.relativePath);
+        attempt.completedPaths.push(snap.relativePath);
+      }
+      // A skipped path was not changed (atomic write / remove failed before touching it).
+      attempt.pendingPaths = [];
+      this.saveRewindAttempt(input.worktreeRoot, attempt);
+    }
+    if (skippedFiles.length === 0 && saved) {
+      this.clearRewindAttempt(input.worktreeRoot, input.threadId);
+    }
 
     return {
       rewound: skippedFiles.length === 0,
@@ -380,6 +602,47 @@ export class TurnCheckpointStore {
       scope,
       turnsIncluded: slice.length,
     };
+  }
+
+  private rewindAttemptPath(worktreeRoot: string, threadId: string): string {
+    return join(this.resolveBaseDir(worktreeRoot), 'rewinds', `${sanitizeSegment(threadId)}.json`);
+  }
+
+  /** The thread's unfinished `rewindFromTurn` attempt, `null`, or `'unreadable'` (fail closed). */
+  private loadRewindAttempt(
+    worktreeRoot: string,
+    threadId: string,
+  ): RewindAttemptFile | null | 'unreadable' {
+    const file = this.rewindAttemptPath(worktreeRoot, threadId);
+    if (!existsSync(file)) return null;
+    try {
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<RewindAttemptFile>;
+      if (
+        raw.threadId !== threadId ||
+        typeof raw.targetTurnId !== 'string' ||
+        !Array.isArray(raw.completedPaths) ||
+        !raw.completedPaths.every((p) => typeof p === 'string') ||
+        typeof raw.startedAt !== 'number' ||
+        (raw.turnIds !== undefined &&
+          (!Array.isArray(raw.turnIds) || !raw.turnIds.every((t) => typeof t === 'string'))) ||
+        (raw.pendingPaths !== undefined &&
+          (!Array.isArray(raw.pendingPaths) ||
+            !raw.pendingPaths.every((p) => typeof p === 'string')))
+      ) {
+        return 'unreadable';
+      }
+      return raw as RewindAttemptFile;
+    } catch {
+      return 'unreadable';
+    }
+  }
+
+  private saveRewindAttempt(worktreeRoot: string, attempt: RewindAttemptFile): void {
+    writeAtomic(this.rewindAttemptPath(worktreeRoot, attempt.threadId), JSON.stringify(attempt));
+  }
+
+  private clearRewindAttempt(worktreeRoot: string, threadId: string): void {
+    rmSync(this.rewindAttemptPath(worktreeRoot, threadId), { force: true });
   }
 
   /**

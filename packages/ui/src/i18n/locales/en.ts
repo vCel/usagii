@@ -1275,7 +1275,12 @@ export const EN_CATALOG = {
   'chat.rewind.cancel': 'Cancel',
   'chat.rewind.summary':
     'Rewound {turns} turn(s): {restored} restored, {removed} removed, {skipped} skipped.',
+  'chat.rewind.refused': 'Rewind could not run ({reason}). No files were changed.',
   'chat.rewind.nothingCaptured': 'No brokered file edits were captured for this turn.',
+  'chat.rewind.attemptReset':
+    'A previous rewind was interrupted and has been reset. Files may be partly restored — run Rewind again to restore from the checkpoint.',
+  'chat.rewind.attemptResetFailed':
+    'Could not reset an interrupted rewind attempt. No files were changed.',
   'shell.settings.subagents': 'Subagents',
   'settings.description.subagents': 'Delegate focused work to harness-locked roles.',
   'subagents.status.pending': 'Pending',
@@ -1372,7 +1377,7 @@ export const EN_CATALOG = {
   'subagents.settings.role.statusHeading': 'Status',
   'subagents.settings.role.enabled.label': 'Enabled',
   'subagents.settings.role.enabled.description':
-    'When off, this role stays saved and editable, is refused if an agent asks for it, and hides /spawn:role.',
+    'When off, this role stays saved but never runs: the agent is refused if it asks for it, and /spawn:role is hidden.',
   'subagents.settings.role.dangerHeading': 'Danger zone',
   'subagents.settings.role.defaultsHeading': 'Defaults',
   'subagents.settings.role.deleteLabel': 'Delete subagent',

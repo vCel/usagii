@@ -1292,7 +1292,13 @@ export const JA_CATALOG = {
   'chat.rewind.cancel': 'キャンセル',
   'chat.rewind.summary':
     '{turns} ターンを巻き戻しました: 復元 {restored} 件、削除 {removed} 件、スキップ {skipped} 件。',
+  'chat.rewind.refused':
+    '巻き戻しを実行できませんでした（{reason}）。ファイルは変更されていません。',
   'chat.rewind.nothingCaptured': 'このターンで記録されたファイル編集はありません。',
+  'chat.rewind.attemptReset':
+    '前回の巻き戻しが中断されていたためリセットしました。ファイルが一部戻っている場合があります。チェックポイントから復元するにはもう一度巻き戻しを実行してください。',
+  'chat.rewind.attemptResetFailed':
+    '中断された巻き戻し状態をリセットできませんでした。ファイルは変更されていません。',
   'shell.settings.subagents': 'サブエージェント',
   'settings.description.subagents': 'ハーネス固定のロールに作業を任せます。',
   'subagents.status.pending': '待機中',
@@ -1391,7 +1397,7 @@ export const JA_CATALOG = {
   'subagents.settings.role.statusHeading': 'ステータス',
   'subagents.settings.role.enabled.label': '有効',
   'subagents.settings.role.enabled.description':
-    'オフにすると保存と編集は維持されますが実行されず、/spawn:role も非表示になります。',
+    'オフにすると、このロールは保存されたまま実行されません。エージェントが呼び出しても拒否され、/spawn:role も表示されません。',
   'subagents.settings.role.dangerHeading': '危険な操作',
   'subagents.settings.role.defaultsHeading': 'デフォルト',
   'subagents.settings.role.deleteLabel': 'サブエージェントを削除',

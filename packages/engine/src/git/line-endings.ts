@@ -6,7 +6,16 @@ export type LineEnding = 'lf' | 'crlf';
 export interface LineEndingFs {
   readonly existsSync: (path: string) => boolean;
   readonly readFileSync: (path: string, encoding: 'utf8') => string;
+  /**
+   * When present, a config is read only if it is a regular file of at most
+   * `EDITORCONFIG_MAX_BYTES` (a FIFO or device would block a synchronous read; a huge file would
+   * be read in full before the parser's cap applies).
+   */
+  readonly statSync?: (path: string) => { size: number; isFile?: () => boolean };
 }
+
+/** Largest `.editorconfig` read from disk (UTF-8 bytes; 4 per char covers `EDITORCONFIG_MAX_CHARS`). */
+const EDITORCONFIG_MAX_BYTES = 256 * 1024;
 
 /** Max `.editorconfig` bytes read per file. */
 const EDITORCONFIG_MAX_CHARS = 64 * 1024;
@@ -358,6 +367,12 @@ export function resolveEditorconfigEol(
     const candidate = resolve(dir, '.editorconfig');
     if (fs.existsSync(candidate)) {
       try {
+        if (fs.statSync) {
+          const st = fs.statSync(candidate);
+          if ((st.isFile && !st.isFile()) || st.size > EDITORCONFIG_MAX_BYTES) {
+            throw new Error('unsafe_editorconfig');
+          }
+        }
         const parsed = parseEditorconfig(fs.readFileSync(candidate, 'utf8'), rel);
         if (parsed.eol) return parsed.eol;
         if (parsed.root) return null;

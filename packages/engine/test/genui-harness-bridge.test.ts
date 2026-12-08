@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import {
   BUILTIN_HARNESS_MANIFESTS,
+  DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
   type HarnessManifest,
   harnessAllowsBlockingMcpTools,
   harnessSupportsMcpTools,
@@ -1549,6 +1550,13 @@ describe('DurableChatService + EnginePipeServer: GenUI over the MCP bridge and A
     const server = new EnginePipeServer({ pipeName, chat });
     await server.listen();
     cleanups.push(() => server.close());
+    // Subagents are on by default for never-saved settings; these tests exercise GenUI routing with
+    // subagents off unless `envOverride` forces them on, so save an explicit off.
+    await chat.handleCommand(
+      cmd('subagents.settings.set', {
+        settings: { ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS, enableSubagents: false },
+      }),
+    );
     const frames: Message[] = [];
     chat.subscribeGenUi((m) => frames.push(m));
     const created = await chat.handleCommand(cmd('thread.create', { title: 'GenUI bridge' }));

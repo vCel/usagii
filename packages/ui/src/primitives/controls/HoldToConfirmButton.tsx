@@ -62,6 +62,7 @@ export function HoldToConfirmButton(props: HoldToConfirmButtonProps): JSX.Elemen
   let lastTs: number | null = null;
   let resetTimer: ReturnType<typeof setTimeout> | undefined;
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
 
   const durationMs = (): number => Math.max(0, props.durationMs ?? DEFAULT_DURATION_MS);
   const variant = (): HoldToConfirmVariant => props.variant ?? 'destructive';
@@ -118,6 +119,8 @@ export function HoldToConfirmButton(props: HoldToConfirmButtonProps): JSX.Elemen
     if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
       void Promise.resolve(result).then(
         (resolved) => {
+          // The button may unmount while `onConfirm` is pending (e.g. after a delete).
+          if (disposed) return;
           if (resolved === false) {
             resetToIdle();
             return;
@@ -125,7 +128,7 @@ export function HoldToConfirmButton(props: HoldToConfirmButtonProps): JSX.Elemen
           scheduleReset();
         },
         () => {
-          resetToIdle();
+          if (!disposed) resetToIdle();
         },
       );
       return;
@@ -201,6 +204,7 @@ export function HoldToConfirmButton(props: HoldToConfirmButtonProps): JSX.Elemen
   };
 
   onCleanup(() => {
+    disposed = true;
     stopLoop();
     if (resetTimer !== undefined) clearTimeout(resetTimer);
   });

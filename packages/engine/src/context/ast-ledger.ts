@@ -293,7 +293,11 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
 
   /**
    * Finds the exact closing `}` offset of a brace-delimited symbol starting at `startOffset`,
-   * skipping string literals and comments. Returns `null` if no balanced brace block is found.
+   * skipping string literals and comments. Returns `null` if no balanced brace block is found, or
+   * when the first `{` cannot be proven to open the body: it sits inside the parameter list /
+   * brackets / generics (`f(x = { a: 1 }) {`, `Promise<{ a: 1 }>`) or directly follows a type or
+   * assignment operator (`): { a: 1 } {`, `type T = {`). Callers then omit offsets, so symbol
+   * rollback refuses with `unsupported_span` instead of splicing a partial declaration.
    */
   const findBraceSpan = (
     startIdx: number,
@@ -304,6 +308,9 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
     let quote: string | null = null;
     let inLineComment = false;
     let inBlockComment = false;
+    let parenDepth = 0;
+    let angleDepth = 0;
+    let prevSignificant = '';
     const firstLineEnd = lineEnds[startIdx] ?? content.length;
 
     for (let j = startOffset; j < content.length; j += 1) {
@@ -339,8 +346,24 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         continue;
       }
       if (ch === "'" || ch === '"' || ch === '`') {
+        if (!sawOpen) prevSignificant = ch;
         quote = ch;
         continue;
+      }
+      if (!sawOpen) {
+        if (ch === '(' || ch === '[') parenDepth += 1;
+        else if (ch === ')' || ch === ']') parenDepth = Math.max(0, parenDepth - 1);
+        else if (parenDepth === 0 && ch === '<') angleDepth += 1;
+        else if (
+          parenDepth === 0 &&
+          ch === '>' &&
+          prevSignificant !== '=' &&
+          prevSignificant !== '-'
+        )
+          angleDepth = Math.max(0, angleDepth - 1);
+        if (ch === '{' && (parenDepth > 0 || angleDepth > 0 || /[:|&,<(=[?]/.test(prevSignificant)))
+          return null;
+        if (!/\s/.test(ch)) prevSignificant = ch;
       }
       if (ch === '{') {
         depth += 1;
@@ -373,6 +396,41 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
     return lastNonEmpty;
   };
 
+  /**
+   * True only when indentation alone provably bounds the Python block `startIdx..endLine`: a
+   * single-line header ending in `:` (no `;`, no decorator above it), an indented body, no
+   * triple-quoted string or `\` continuation inside (either can hold lines at any indent), and a
+   * block that ends at real code (not a comment or a closing bracket, which may sit at a lower
+   * indent inside the declaration). Anything else gets no offsets (`unsupported_span`).
+   */
+  const isReliableIndentSpan = (startIdx: number, endLine: number): boolean => {
+    const header = (lines[startIdx] ?? '').replace(/\s+#.*$/, '').trimEnd();
+    if (header.includes(';') || !header.endsWith(':')) return false;
+    if (endLine <= startIdx + 1) return false;
+    for (let k = startIdx - 1; k >= 0; k -= 1) {
+      const prev = (lines[k] ?? '').trim();
+      if (!prev || prev.startsWith('#')) continue;
+      if (prev.startsWith('@')) return false;
+      break;
+    }
+    for (let k = startIdx; k < endLine; k += 1) {
+      const body = lines[k] ?? '';
+      if (body.includes('"""') || body.includes("'''") || /\\\s*$/.test(body)) return false;
+    }
+    const first = lines[startIdx] ?? '';
+    const baseIndent = first.length - first.trimStart().length;
+    for (let k = endLine; k < lines.length; k += 1) {
+      const raw = lines[k] ?? '';
+      const next = raw.trim();
+      if (!next) continue;
+      if (/^[)\]}]/.test(next)) return false;
+      // A dedented comment ends the scan early: the block continues if indented code follows.
+      if (next.startsWith('#')) continue;
+      return raw.length - raw.trimStart().length <= baseIndent;
+    }
+    return true;
+  };
+
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? '';
     for (const pat of patterns) {
@@ -392,7 +450,8 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         const startOffset = (lineStarts[i] ?? 0) + leadingWs;
         if (ext === '.py') {
           const endLine = findIndentBlockEnd(i);
-          const hasReliableSpan = !line.includes(';');
+          // The line range always feeds the working set; offsets only when provably complete.
+          const hasReliableSpan = isReliableIndentSpan(i, endLine);
           symbols.push({
             name,
             kind: pat.kind,
