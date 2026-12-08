@@ -5412,6 +5412,7 @@ export class DurableChatService implements ContextChatDelegate {
                 (request) =>
                   ctx.hooks.beforeToolCall(subagentToolLabel(request.toolKind, request.title), {
                     callId: request.toolCallId,
+                    toolTitle: request.title,
                   }),
               );
           // Model / effort / read-only args come from the candidate (primary, then fallbacks). An
@@ -5521,6 +5522,7 @@ export class DurableChatService implements ContextChatDelegate {
                       const decision = await ctx.hooks.beforeToolCall(name, {
                         callId: ev.toolCallId,
                         phase: 'observed',
+                        toolTitle: ev.title,
                       });
                       if (!decision.allowed) {
                         hookRefusal = decision.reason ?? 'Blocked by a hook rule';

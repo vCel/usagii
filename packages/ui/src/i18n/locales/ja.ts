@@ -1417,8 +1417,8 @@ export const JA_CATALOG = {
   'subagents.settings.appearance.iconLabel': 'ロールアイコン',
   'subagents.settings.model.inheritLabel': '親チャットから継承',
   'subagents.settings.model.inheritDescription':
-    'アクティブなスレッドのハーネスとモデルを使用します。オフにすると専用モデルを固定できます。',
-  'subagents.settings.model.inheritedHint': '親チャットのモデルを継承中は無効です。',
+    'アクティブなスレッドのハーネス（デフォルトモデル）を使用します。オフにすると専用ハーネスとモデルを固定できます。',
+  'subagents.settings.model.inheritedHint': '親チャットのハーネスを継承中は無効です。',
   'subagents.settings.tools.addRule': 'ツールルールを追加',
   'subagents.settings.tools.allInherit': 'すべてのツールが親の権限を継承',
   'subagents.settings.tools.inheritFootnote':

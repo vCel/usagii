@@ -1352,8 +1352,8 @@ export const ZH_HANS_CATALOG = {
   'subagents.settings.appearance.iconLabel': '角色图标',
   'subagents.settings.model.inheritLabel': '继承父对话模型',
   'subagents.settings.model.inheritDescription':
-    '使用当前会话的引擎与模型。关闭后可在下方固定专用模型。',
-  'subagents.settings.model.inheritedHint': '继承父对话模型时已禁用。',
+    '使用当前会话的引擎（采用其默认模型）。关闭后可在下方固定专用引擎与模型。',
+  'subagents.settings.model.inheritedHint': '继承父对话引擎时已禁用。',
   'subagents.settings.tools.addRule': '添加工具规则',
   'subagents.settings.tools.allInherit': '所有工具均继承父会话权限',
   'subagents.settings.tools.inheritFootnote':

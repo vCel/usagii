@@ -171,6 +171,7 @@ export function HoldToConfirmButton(props: HoldToConfirmButtonProps): JSX.Elemen
       clearTimeout(resetTimer);
       resetTimer = undefined;
     }
+    setProgress(0);
     setHolding(true);
     const dur = durationMs();
     if (dur <= 0) {

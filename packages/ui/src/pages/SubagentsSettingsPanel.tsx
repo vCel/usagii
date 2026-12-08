@@ -568,7 +568,11 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
                   onToggleFavorite={props.onToggleFavorite}
                   onAddProvider={props.onAddProvider}
                   onOpenHarnesses={props.onOpenHarnesses}
-                  onPatch={(patch) => track(props.store.updateProfile(profile().id, patch))}
+                  onPatch={(patch) => {
+                    const result = props.store.updateProfile(profile().id, patch);
+                    track(result);
+                    return result === 'saved';
+                  }}
                   onDelete={() => handleDeleteSubagent(profile().id)}
                   onReset={() => handleResetSubagent(profile().id)}
                 />
@@ -763,7 +767,7 @@ interface SubagentRoleEditorProps {
   readonly onToggleFavorite?: (routeId: string) => void;
   readonly onAddProvider?: () => void;
   readonly onOpenHarnesses?: () => void;
-  readonly onPatch: (patch: ProfilePatch) => void;
+  readonly onPatch: (patch: ProfilePatch) => boolean;
   readonly onDelete: () => boolean;
   readonly onReset: () => boolean;
 }
@@ -843,22 +847,30 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
 
   // Model inheritance state (remembers last pinned concrete model when toggling Inherit off/on)
   const isInheriting = (): boolean => isSubagentInheritHarnessId(props.profile.harnessId);
-  const firstEnabledHarness = (): string => {
+  const firstEnabledHarness = (): string | null => {
     const acp = harnessTabs(props.harnesses).filter((tab) => tab.route === 'acp');
     const visible = visibleHarnessTabs(acp, props.harnessPicker, '');
-    return visible[0]?.id ?? acp[0]?.id ?? 'claude-code';
+    return (
+      visible.find((tab) => tab.available)?.id ??
+      acp.find((tab) => tab.available)?.id ??
+      visible[0]?.id ??
+      acp[0]?.id ??
+      null
+    );
   };
   const [lastPinnedModel, setLastPinnedModel] = createSignal<{
     readonly harnessId: string;
     readonly providerId: string;
     readonly modelId: string;
-  }>({
-    harnessId: isInheriting()
-      ? firstEnabledHarness()
-      : normalizeSubagentHarnessId(props.profile.harnessId),
-    providerId: isInheriting() ? firstEnabledHarness() : props.profile.providerId,
-    modelId: isInheriting() ? SUBAGENT_HARNESS_DEFAULT_MODEL_ID : props.profile.modelId,
-  });
+  } | null>(
+    isInheriting()
+      ? null
+      : {
+          harnessId: normalizeSubagentHarnessId(props.profile.harnessId),
+          providerId: props.profile.providerId,
+          modelId: props.profile.modelId,
+        },
+  );
 
   const handleInheritToggle = (inherit: boolean): void => {
     if (inherit) {
@@ -876,13 +888,15 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
       });
     } else {
       const pinned = lastPinnedModel();
-      const targetHarness = isSubagentInheritHarnessId(pinned.harnessId)
-        ? firstEnabledHarness()
-        : pinned.harnessId;
+      const targetHarness =
+        pinned && !isSubagentInheritHarnessId(pinned.harnessId)
+          ? pinned.harnessId
+          : firstEnabledHarness();
+      if (!targetHarness) return;
       props.onPatch({
         harnessId: targetHarness,
-        providerId: pinned.providerId === 'default' ? targetHarness : pinned.providerId,
-        modelId: pinned.modelId || SUBAGENT_HARNESS_DEFAULT_MODEL_ID,
+        providerId: pinned && pinned.providerId !== 'default' ? pinned.providerId : targetHarness,
+        modelId: pinned?.modelId || SUBAGENT_HARNESS_DEFAULT_MODEL_ID,
       });
     }
   };
@@ -940,6 +954,13 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   const setToolPolicy = (tool: string, policy: SubagentToolPolicy): void => {
     commitToolPolicies({ ...toolPolicies(), [tool]: policy });
   };
+  const addToolRule = (toolName: string): void => {
+    const trimmed = toolName.trim();
+    if (!trimmed || Object.hasOwn(toolPolicies(), trimmed)) return;
+    const isCanonicalReadOnly = CANONICAL_TOOL_MAP.has(trimmed) && !MUTATING_TOOLS.has(trimmed);
+    setToolPolicy(trimmed, isCanonicalReadOnly ? 'allow' : 'ask');
+    setToolPickerOpen(false);
+  };
   const removeToolPolicy = (tool: string): void => {
     const next = { ...toolPolicies() };
     delete next[tool];
@@ -964,42 +985,100 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
     });
   });
 
-  // Hooks (add + edit in place)
-  const hooks = (): readonly AgentHookRule[] => props.profile.hooks ?? [];
-  const setHooks = (next: readonly AgentHookRule[]): void => {
-    props.onPatch({ hooks: next.length > 0 ? [...next] : undefined });
+  // Hooks (add + edit in place; tracked by rule identity so resets, deletes, and failed reloads
+  // never overwrite a different hook rule).
+  const sameHookRule = (a: AgentHookRule, b: AgentHookRule): boolean =>
+    a.event === b.event &&
+    a.action === b.action &&
+    a.timeoutMs === b.timeoutMs &&
+    (a.matcher ?? '') === (b.matcher ?? '') &&
+    (a.command ?? '') === (b.command ?? '');
+
+  const findTargetHookIndex = (
+    list: readonly AgentHookRule[],
+    target: { readonly rule: AgentHookRule; readonly occurrence: number } | null,
+  ): number => {
+    if (!target) return -1;
+    let seen = 0;
+    let firstMatch = -1;
+    for (let i = 0; i < list.length; i += 1) {
+      const entry = list[i];
+      if (entry && sameHookRule(entry, target.rule)) {
+        if (firstMatch < 0) firstMatch = i;
+        if (seen === target.occurrence) return i;
+        seen += 1;
+      }
+    }
+    return firstMatch;
   };
-  const [editingHookIndex, setEditingHookIndex] = createSignal<number | null>(null);
+
+  const hooks = (): readonly AgentHookRule[] => props.profile.hooks ?? [];
+  const setHooks = (next: readonly AgentHookRule[]): boolean =>
+    props.onPatch({ hooks: next.length > 0 ? [...next] : undefined });
+  const [hookFormMode, setHookFormMode] = createSignal<'closed' | 'new' | 'edit'>('closed');
+  const [editingHookTarget, setEditingHookTarget] = createSignal<{
+    readonly rule: AgentHookRule;
+    readonly occurrence: number;
+  } | null>(null);
   const [hookEvent, setHookEvent] = createSignal<AgentHookEvent>('onFileMutated');
   const [hookAction, setHookAction] = createSignal<AgentHookAction>('command');
   const [hookMatcher, setHookMatcher] = createSignal('');
   const [hookCommand, setHookCommand] = createSignal('');
+  const [hookTimeoutMs, setHookTimeoutMs] = createSignal(AGENT_HOOK_DEFAULT_TIMEOUT_MS);
   const [hookTimeoutSec, setHookTimeoutSec] = createSignal(AGENT_HOOK_DEFAULT_TIMEOUT_MS / 1000);
-  const canSaveHook = (): boolean => hookAction() === 'block' || hookCommand().trim() !== '';
+  const [hookTimeoutDirty, setHookTimeoutDirty] = createSignal(false);
+  const canSaveHook = (): boolean => {
+    const matcher = hookMatcher().trim();
+    const command = hookCommand().trim();
+    if (matcher.length > 256 || command.length > 512) return false;
+    return hookAction() === 'block' || command !== '';
+  };
+
+  const resetHookForm = (): void => {
+    setHookFormMode('closed');
+    setEditingHookTarget(null);
+    setHookMatcher('');
+    setHookCommand('');
+    setHookTimeoutMs(AGENT_HOOK_DEFAULT_TIMEOUT_MS);
+    setHookTimeoutSec(AGENT_HOOK_DEFAULT_TIMEOUT_MS / 1000);
+    setHookTimeoutDirty(false);
+  };
+
+  // Cancel open edit draft if the target rule disappears (e.g. Restore defaults or deleting the edited rule).
+  createEffect(() => {
+    if (hookFormMode() !== 'edit') return;
+    if (findTargetHookIndex(hooks(), editingHookTarget()) < 0) {
+      resetHookForm();
+    }
+  });
 
   const openNewHookForm = (): void => {
-    setEditingHookIndex(-1);
+    setHookFormMode('new');
+    setEditingHookTarget(null);
     setHookEvent('onFileMutated');
     setHookAction('command');
     setHookMatcher('');
     setHookCommand('');
+    setHookTimeoutMs(AGENT_HOOK_DEFAULT_TIMEOUT_MS);
     setHookTimeoutSec(AGENT_HOOK_DEFAULT_TIMEOUT_MS / 1000);
+    setHookTimeoutDirty(false);
   };
-  const openEditHookForm = (index: number): void => {
-    const rule = hooks()[index];
-    if (!rule) return;
-    setEditingHookIndex(index);
+  const openEditHookForm = (rule: AgentHookRule, idx: number): void => {
+    const list = hooks();
+    let occurrence = 0;
+    for (let i = 0; i < idx; i += 1) {
+      const prior = list[i];
+      if (prior && sameHookRule(prior, rule)) occurrence += 1;
+    }
+    setEditingHookTarget({ rule, occurrence });
+    setHookFormMode('edit');
     setHookEvent(rule.event);
     setHookAction(rule.action);
     setHookMatcher(rule.matcher ?? '');
     setHookCommand(rule.command ?? '');
+    setHookTimeoutMs(rule.timeoutMs);
     setHookTimeoutSec(Math.max(1, Math.round(rule.timeoutMs / 1000)));
-  };
-  const resetHookForm = (): void => {
-    setEditingHookIndex(null);
-    setHookMatcher('');
-    setHookCommand('');
-    setHookTimeoutSec(AGENT_HOOK_DEFAULT_TIMEOUT_MS / 1000);
+    setHookTimeoutDirty(false);
   };
   const saveHook = (): void => {
     if (!canSaveHook()) return;
@@ -1008,19 +1087,24 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
     const rule: AgentHookRule = {
       event: hookEvent(),
       action: hookAction(),
-      timeoutMs: hookTimeoutSec() * 1000,
+      timeoutMs: hookTimeoutDirty() ? hookTimeoutSec() * 1000 : hookTimeoutMs(),
       ...(matcher ? { matcher } : {}),
       ...(hookAction() !== 'block' && command ? { command } : {}),
     };
-    const editIdx = editingHookIndex();
-    if (editIdx !== null && editIdx >= 0) {
+    let saved = false;
+    if (hookFormMode() === 'edit') {
+      const editIdx = findTargetHookIndex(hooks(), editingHookTarget());
+      if (editIdx < 0) {
+        resetHookForm();
+        return;
+      }
       const next = [...hooks()];
       next[editIdx] = rule;
-      setHooks(next);
+      saved = setHooks(next);
     } else {
-      setHooks([...hooks(), rule]);
+      saved = setHooks([...hooks(), rule]);
     }
-    resetHookForm();
+    if (saved) resetHookForm();
   };
 
   const focusNameInput = (): void => {
@@ -1033,18 +1117,9 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
     <div class="flex flex-col gap-5" data-subagent-role-editor={id()}>
       <PropertyIdentity
         icon={
-          <button
-            ref={(el) => (appearanceAnchor = el)}
-            type="button"
-            disabled={props.disabled}
-            aria-label={t('subagents.settings.appearance.trigger')}
-            title={t('subagents.settings.appearance.trigger')}
-            class="ura-role-tint ura-subagent-avatar-btn"
-            data-role-color={activeColor()}
-            onClick={() => setAppearanceOpen((prev) => !prev)}
-          >
+          <span class="ura-role-tint ura-subagent-avatar-btn" data-role-color={activeColor()}>
             {renderSubagentGlyph(activeIcon(), 'stroke-icon w-5 h-5')}
-          </button>
+          </span>
         }
         title={
           <span class="inline-flex items-center gap-2 min-w-0">
@@ -1098,6 +1173,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                 <button
                   type="button"
                   aria-label={colorId}
+                  title={colorId}
                   aria-pressed={activeColor() === colorId ? 'true' : 'false'}
                   class="ura-role-tint ura-subagent-swatch"
                   data-role-color={colorId}
@@ -1262,9 +1338,21 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           <div data-subagent-model-picker={id()}>
             <SubagentModelField
               surface="field"
-              harnessId={isInheriting() ? lastPinnedModel().harnessId : props.profile.harnessId}
-              providerId={isInheriting() ? lastPinnedModel().providerId : props.profile.providerId}
-              modelId={isInheriting() ? lastPinnedModel().modelId : props.profile.modelId}
+              harnessId={
+                isInheriting()
+                  ? (lastPinnedModel()?.harnessId ?? SUBAGENT_INHERIT_HARNESS_ID)
+                  : props.profile.harnessId
+              }
+              providerId={
+                isInheriting()
+                  ? (lastPinnedModel()?.providerId ?? 'default')
+                  : props.profile.providerId
+              }
+              modelId={
+                isInheriting()
+                  ? (lastPinnedModel()?.modelId ?? SUBAGENT_HARNESS_DEFAULT_MODEL_ID)
+                  : props.profile.modelId
+              }
               effort={props.profile.reasoningEffort}
               harnesses={props.harnesses}
               harnessPicker={props.harnessPicker}
@@ -1558,11 +1646,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              const trimmed = toolSearch().trim();
-              if (trimmed.length > 0 && !Object.hasOwn(toolPolicies(), trimmed)) {
-                setToolPolicy(trimmed, MUTATING_TOOLS.has(trimmed) ? 'ask' : 'allow');
-                setToolPickerOpen(false);
-              }
+              addToolRule(toolSearch());
             }}
           >
             <Input
@@ -1587,11 +1671,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               <button
                 type="button"
                 class="ura-subagent-tool-pop-item"
-                onClick={() => {
-                  const custom = toolSearch().trim();
-                  setToolPolicy(custom, 'ask');
-                  setToolPickerOpen(false);
-                }}
+                onClick={() => addToolRule(toolSearch())}
               >
                 <span class="font-code text-code">{toolSearch().trim()}</span>
                 <span class="text-caption text-accent-fg font-label">
@@ -1606,10 +1686,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                   <button
                     type="button"
                     class="ura-subagent-tool-pop-item"
-                    onClick={() => {
-                      setToolPolicy(toolId, MUTATING_TOOLS.has(toolId) ? 'ask' : 'allow');
-                      setToolPickerOpen(false);
-                    }}
+                    onClick={() => addToolRule(toolId)}
                   >
                     <span class="flex flex-col min-w-0">
                       <span class="font-code text-code">{toolId}</span>
@@ -1634,7 +1711,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
       <PropertyGroup
         label={t('subagents.settings.hooks.heading')}
         actions={
-          <Show when={editingHookIndex() === null && hooks().length < AGENT_HOOK_MAX_RULES}>
+          <Show when={hookFormMode() === 'closed' && hooks().length < AGENT_HOOK_MAX_RULES}>
             <PillButton
               variant="secondary"
               size="sm"
@@ -1650,7 +1727,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
         <For
           each={hooks()}
           fallback={
-            <Show when={editingHookIndex() === null}>
+            <Show when={hookFormMode() === 'closed'}>
               <PropertyRow
                 label={t('subagents.settings.hooks.empty')}
                 description={t('subagents.settings.hooks.footnote')}
@@ -1691,7 +1768,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                   ariaLabel={t('subagents.settings.hooks.edit')}
                   icon={<Pencil class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
                   disabled={props.disabled}
-                  onClick={() => openEditHookForm(index())}
+                  onClick={() => openEditHookForm(hook, index())}
                 />
                 <IconButton
                   variant="ghost"
@@ -1702,11 +1779,6 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                   onClick={() => {
                     const removedIdx = index();
                     setHooks(hooks().filter((_, i) => i !== removedIdx));
-                    const currentEdit = editingHookIndex();
-                    if (currentEdit === removedIdx) resetHookForm();
-                    else if (currentEdit !== null && currentEdit > removedIdx) {
-                      setEditingHookIndex(currentEdit - 1);
-                    }
                   }}
                 />
               </div>
@@ -1714,7 +1786,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           )}
         </For>
 
-        <Show when={editingHookIndex() !== null}>
+        <Show when={hookFormMode() !== 'closed'}>
           <div class="ura-subagent-hook-composer" data-subagent-hook-form={id()}>
             <div class="grid grid-cols-2 gap-3">
               <Select
@@ -1778,7 +1850,10 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                   step={5}
                   unit="s"
                   locale={props.locale}
-                  onChange={setHookTimeoutSec}
+                  onChange={(sec) => {
+                    setHookTimeoutSec(sec);
+                    setHookTimeoutDirty(true);
+                  }}
                 />
               </div>
             </Show>

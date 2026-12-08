@@ -100,7 +100,10 @@ export function MiddleTruncate(props: MiddleTruncateProps): JSX.Element {
       title={props.title ?? props.text}
       class={cn('ura-middle-truncate', props.class)}
     >
-      <span class="ura-middle-truncate-text">{display()}</span>
+      <span class="sr-only">{props.text}</span>
+      <span class="ura-middle-truncate-text" aria-hidden="true">
+        {display()}
+      </span>
       <span
         ref={(el) => {
           measureEl = el;

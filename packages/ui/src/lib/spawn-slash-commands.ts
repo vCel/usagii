@@ -67,13 +67,6 @@ export async function runSpawnSlashCommand(
     notify('info', t('slash.spawn.unknownRole', { role: parsed.roleId }));
     return;
   }
-  if (!isSubagentProfileEnabled(profile)) {
-    notify(
-      'warning',
-      t('slash.spawn.refused', { name: profile.name, reason: 'Disabled in settings' }),
-    );
-    return;
-  }
   const threadId = options.activeThreadId();
   if (!threadId) {
     notify('info', t('slash.spawn.noThread'));

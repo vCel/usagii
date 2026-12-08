@@ -1351,8 +1351,8 @@ export const ZH_HANT_CATALOG = {
   'subagents.settings.appearance.iconLabel': '角色圖示',
   'subagents.settings.model.inheritLabel': '繼承父對話模型',
   'subagents.settings.model.inheritDescription':
-    '使用目前對話的引擎與模型。關閉後可在下方固定專用模型。',
-  'subagents.settings.model.inheritedHint': '繼承父對話模型時已停用。',
+    '使用目前對話的引擎（採用其預設模型）。關閉後可在下方固定專用引擎與模型。',
+  'subagents.settings.model.inheritedHint': '繼承父對話引擎時已停用。',
   'subagents.settings.tools.addRule': '新增工具規則',
   'subagents.settings.tools.allInherit': '所有工具皆繼承父對話權限',
   'subagents.settings.tools.inheritFootnote':

@@ -400,11 +400,17 @@ export class AgentHookRunner {
       readonly callId?: string;
       readonly builtins?: boolean;
       readonly phase?: HookToolPhase;
+      /** Original ACP tool title when `toolName` was derived from `toolKind` (e.g. `edit` for `write_file`). */
+      readonly toolTitle?: string;
     } = {},
   ): Promise<HookToolDecision> {
     let requireApproval = false;
     if (options.builtins !== false) {
-      const builtin = this.checkBuiltins(toolName, options.phase ?? 'permission');
+      const builtin = this.checkBuiltins(
+        toolName,
+        options.phase ?? 'permission',
+        options.toolTitle,
+      );
       if (!builtin.allowed) return builtin;
       requireApproval = builtin.requireApproval === true;
     }
@@ -426,29 +432,47 @@ export class AgentHookRunner {
   }
 
   /** Built-in engine-boundary refusals (spawning tools, read-only write/shell) then `toolPolicies`. Sync, pure. */
-  checkBuiltins(toolName: string, phase: HookToolPhase = 'permission'): HookToolDecision {
-    if (isSubagentSpawningTool(toolName)) {
-      return {
-        allowed: false,
-        reason: `${toolName} spawns agents; subagents are limited to maxDepth = 1`,
-      };
+  checkBuiltins(
+    toolName: string,
+    phase: HookToolPhase = 'permission',
+    toolTitle?: string,
+  ): HookToolDecision {
+    const candidates =
+      toolTitle && toolTitle.trim().length > 0 && toolTitle !== toolName
+        ? [toolName, toolTitle]
+        : [toolName];
+    for (const candidate of candidates) {
+      if (isSubagentSpawningTool(candidate)) {
+        return {
+          allowed: false,
+          reason: `${candidate} spawns agents; subagents are limited to maxDepth = 1`,
+        };
+      }
+      if (this.readOnly && isWriteOrShellTool(candidate)) {
+        return {
+          allowed: false,
+          reason: `${candidate} writes files or runs commands; profile ${this.profile.id} is read-only`,
+        };
+      }
     }
-    if (this.readOnly && isWriteOrShellTool(toolName)) {
-      return {
-        allowed: false,
-        reason: `${toolName} writes files or runs commands; profile ${this.profile.id} is read-only`,
-      };
+    for (const candidate of candidates) {
+      const lower = candidate.toLowerCase();
+      const canonical = canonicalizeToolName(candidate);
+      if (this.denied.has(lower) || (canonical !== null && this.denied.has(canonical))) {
+        return {
+          allowed: false,
+          reason: `${candidate} is denied by profile ${this.profile.id}'s tool policy`,
+        };
+      }
     }
-    const lower = toolName.toLowerCase();
-    const canonical = canonicalizeToolName(toolName);
-    if (this.denied.has(lower) || (canonical !== null && this.denied.has(canonical))) {
-      return {
-        allowed: false,
-        reason: `${toolName} is denied by profile ${this.profile.id}'s tool policy`,
-      };
-    }
-    if (this.askTools.has(lower) || (canonical !== null && this.askTools.has(canonical))) {
-      return phase === 'permission' ? { allowed: true, requireApproval: true } : { allowed: true };
+    for (const candidate of candidates) {
+      const lower = candidate.toLowerCase();
+      const canonical = canonicalizeToolName(candidate);
+      if (this.askTools.has(lower) || (canonical !== null && this.askTools.has(canonical))) {
+        return phase === 'permission'
+          ? { allowed: true, requireApproval: true }
+          : { allowed: true };
+      }
     }
     // `allow`, `inherit` and unlisted tools follow the parent thread's policy.
     return { allowed: true };

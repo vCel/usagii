@@ -1397,8 +1397,8 @@ export const EN_CATALOG = {
   'subagents.settings.appearance.iconLabel': 'Role icon',
   'subagents.settings.model.inheritLabel': 'Inherit from parent chat',
   'subagents.settings.model.inheritDescription':
-    'Run this role on the active thread’s harness and model. Turn off to pin a dedicated model below.',
-  'subagents.settings.model.inheritedHint': 'Disabled while inheriting the parent chat’s model.',
+    'Run this role on the active thread’s harness (using its default model). Turn off to pin a dedicated harness and model below.',
+  'subagents.settings.model.inheritedHint': 'Disabled while inheriting the parent chat’s harness.',
   'subagents.settings.tools.addRule': 'Add tool rule',
   'subagents.settings.tools.allInherit': 'All tools inherit parent permissions',
   'subagents.settings.tools.inheritFootnote':

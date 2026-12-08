@@ -247,7 +247,7 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
                     aria-hidden="true"
                     class={isIndex() ? 'ura-vtab-index-icon' : 'ura-tab-icon-slot'}
                   >
-                    <Show when={item().icon}>{(renderIcon) => renderIcon()()}</Show>
+                    {item().icon?.()}
                   </span>
                   <Show
                     when={props.middleTruncate}

@@ -2875,7 +2875,7 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   background: transparent;
 }
 
-.ura-cmp-capsule[data-surface="row"] > .ura-cmp-model-anchor {
+.ura-cmp-capsule:is([data-surface="field"], [data-surface="row"]) > .ura-cmp-model-anchor {
   flex: 1 1 auto;
   min-inline-size: 0;
 }
@@ -2890,7 +2890,8 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 .ura-cmp-capsule:is([data-surface="field"], [data-surface="row"])
   .ura-cmp-capsule-btn[data-half="model"] {
   justify-content: flex-start;
-  min-inline-size: 200px;
+  inline-size: 100%;
+  min-inline-size: 0;
 }
 
 .ura-cmp-capsule:is([data-surface="field"], [data-surface="row"])
