@@ -111,10 +111,18 @@ export function readThemeTokens(indexCssPath: string): ThemeTokens {
  * `@theme` and `@utility` blocks), e.g. `rounded-floating` from `[role='menu'].rounded-floating`.
  */
 export function readSelectorClasses(cssPath: string): ReadonlySet<string> {
-  const raw = readFileSync(cssPath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  return parseSelectorClasses(readFileSync(cssPath, 'utf8'));
+}
+
+/** {@link readSelectorClasses} on stylesheet text, including rules nested in at-rules or rules. */
+export function parseSelectorClasses(css: string): ReadonlySet<string> {
+  const raw = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const classes = new Set<string>();
-  // A selector is the text before `{` that does not start an at-rule.
-  for (const match of raw.matchAll(/(?:^|[{};])\s*([^@{};][^{};]*)\{/g)) {
+  // A selector is the text before `{` that follows a block boundary and does not start an
+  // at-rule. The boundary is a lookbehind so the `{` that opens `@media`, `@container` or a
+  // parent rule stays available to the first nested selector, and the selector must start
+  // with a non-space so the match cannot begin on the whitespace before an at-rule.
+  for (const match of raw.matchAll(/(?<=^|[{};])\s*([^@{};\s][^{};]*)\{/g)) {
     const selector = match[1] ?? '';
     for (const cls of selector.matchAll(/\.((?:\\.|[a-zA-Z0-9_-])+)/g)) {
       classes.add((cls[1] ?? '').replace(/\\(.)/g, '$1'));
