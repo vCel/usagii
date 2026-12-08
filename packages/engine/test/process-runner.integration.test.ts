@@ -99,7 +99,11 @@ describe('ProcessRunner stop latency (integration)', () => {
       env: { ...(process.env as Record<string, string>), USAGII_TEST_PID_FILE: pidFile },
       label: 'test-tree',
     });
-    // spawnManaged() has returned, so on Windows the root is already in its Job Object.
+    // spawnManaged() has returned, so on Windows the root is already in its Job Object. Check it
+    // really is, so a taskkill fallback cannot pass this test without exercising the job.
+    if (process.platform === 'win32') {
+      expect(handle.job).not.toBeNull();
+    }
     handle.process.stdin?.write('go\n');
 
     let grandchildPid = 0;
