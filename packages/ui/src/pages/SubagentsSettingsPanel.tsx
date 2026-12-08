@@ -1181,52 +1181,54 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
         ariaLabel={t('subagents.settings.appearance.trigger')}
         class="ura-subagent-appearance-pop"
       >
-        <div class="flex flex-col gap-1.5">
-          <span class="text-caption font-label text-fg-secondary">
-            {t('subagents.settings.appearance.colorLabel')}
-          </span>
-          <fieldset
-            class="ura-subagent-swatch-row border-0 p-0 m-0"
-            aria-label={t('subagents.settings.appearance.colorLabel')}
-          >
-            <For each={SUBAGENT_COLOR_IDS}>
-              {(colorId) => (
-                <button
-                  type="button"
-                  aria-label={colorId}
-                  title={colorId}
-                  aria-pressed={activeColor() === colorId ? 'true' : 'false'}
-                  class="ura-role-tint ura-subagent-swatch"
-                  data-role-color={colorId}
-                  onClick={() => props.onPatch({ color: colorId })}
-                />
-              )}
-            </For>
-          </fieldset>
-        </div>
-        <div class="flex flex-col gap-1.5">
-          <span class="text-caption font-label text-fg-secondary">
-            {t('subagents.settings.appearance.iconLabel')}
-          </span>
-          <fieldset
-            class="ura-subagent-icon-grid border-0 p-0 m-0"
-            aria-label={t('subagents.settings.appearance.iconLabel')}
-          >
-            <For each={SUBAGENT_ICON_IDS}>
-              {(iconId) => (
-                <button
-                  type="button"
-                  aria-label={iconId}
-                  aria-pressed={activeIcon() === iconId ? 'true' : 'false'}
-                  class="ura-role-tint ura-subagent-icon-choice"
-                  data-role-color={activeColor()}
-                  onClick={() => props.onPatch({ icon: iconId })}
-                >
-                  {renderSubagentGlyph(iconId, 'stroke-icon w-4 h-4')}
-                </button>
-              )}
-            </For>
-          </fieldset>
+        <div class="ura-subagent-appearance-body">
+          <div class="flex flex-col gap-2">
+            <span class="text-caption font-label text-fg-secondary">
+              {t('subagents.settings.appearance.colorLabel')}
+            </span>
+            <fieldset
+              class="ura-subagent-swatch-row border-0 p-0 m-0"
+              aria-label={t('subagents.settings.appearance.colorLabel')}
+            >
+              <For each={SUBAGENT_COLOR_IDS}>
+                {(colorId) => (
+                  <button
+                    type="button"
+                    aria-label={colorId}
+                    title={colorId}
+                    aria-pressed={activeColor() === colorId ? 'true' : 'false'}
+                    class="ura-role-tint ura-subagent-swatch"
+                    data-role-color={colorId}
+                    onClick={() => props.onPatch({ color: colorId })}
+                  />
+                )}
+              </For>
+            </fieldset>
+          </div>
+          <div class="flex flex-col gap-2">
+            <span class="text-caption font-label text-fg-secondary">
+              {t('subagents.settings.appearance.iconLabel')}
+            </span>
+            <fieldset
+              class="ura-subagent-icon-grid border-0 p-0 m-0"
+              aria-label={t('subagents.settings.appearance.iconLabel')}
+            >
+              <For each={SUBAGENT_ICON_IDS}>
+                {(iconId) => (
+                  <button
+                    type="button"
+                    aria-label={iconId}
+                    aria-pressed={activeIcon() === iconId ? 'true' : 'false'}
+                    class="ura-role-tint ura-subagent-icon-choice"
+                    data-role-color={activeColor()}
+                    onClick={() => props.onPatch({ icon: iconId })}
+                  >
+                    {renderSubagentGlyph(iconId, 'stroke-icon w-4 h-4')}
+                  </button>
+                )}
+              </For>
+            </fieldset>
+          </div>
         </div>
       </GlassPopover>
 

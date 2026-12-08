@@ -2866,6 +2866,8 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 
 /* Row surface (Fallback models): borderless split cells inside an already-bordered 12px row. */
 .ura-cmp-capsule[data-surface="row"] {
+  display: flex;
+  align-items: stretch;
   width: 100%;
   height: 100%;
   padding: 0;
@@ -12416,7 +12418,10 @@ span.ura-thinking-detail {
 
 .ura-subagent-appearance-pop {
   width: 316px;
-  padding: var(--ura-space-5) 22px 22px;
+}
+
+.ura-subagent-appearance-body {
+  padding: 14px 16px 16px;
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -12621,8 +12626,23 @@ span.ura-thinking-detail {
 
 .ura-subagent-fallback-row .ura-reorder-body {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   height: 100%;
+}
+
+.ura-subagent-fallback-row .ura-reorder-body > div,
+.ura-subagent-fallback-row .ura-reorder-body > div > div {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+}
+
+.ura-subagent-fallback-row .ura-cmp-capsule-model,
+.ura-subagent-fallback-row .ura-cmp-capsule-harness,
+.ura-subagent-fallback-row .ura-cmp-effort-label {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
 }
 
 .ura-subagent-fallback-step {
