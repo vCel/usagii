@@ -91,6 +91,7 @@ describe('ProcessRunner stop latency (integration)', () => {
     });
 
     let grandchildPid = 0;
+    let grandchildStartTime: string | null = null;
     try {
       // Only Windows exposes a verifiable kernel start time, so only Windows children are ledgered.
       if (process.platform === 'win32') {
@@ -107,6 +108,9 @@ describe('ProcessRunner stop latency (integration)', () => {
       grandchildPid = Number(readFileSync(pidFile, 'utf8').trim());
       expect(grandchildPid).toBeGreaterThan(0);
       expect(isAlive(grandchildPid)).toBe(true);
+      // Record (pid, kernel start time) while the grandchild is certainly ours, so cleanup can
+      // refuse to kill a reused PID. Only Windows exposes a start time; null elsewhere.
+      grandchildStartTime = queryProcessStartTime(grandchildPid);
 
       // The latency budget covers the stop operation only.
       const start = performance.now();
@@ -126,14 +130,18 @@ describe('ProcessRunner stop latency (integration)', () => {
     } finally {
       // Never leave the fixture running, whichever assertion failed.
       await handle.requestStop().catch(() => undefined);
-      if (grandchildPid === 0 && existsSync(pidFile)) {
-        grandchildPid = Number(readFileSync(pidFile, 'utf8').trim()) || 0;
-      }
-      if (isAlive(grandchildPid)) {
+      // Kill the grandchild only with a verified identity, like ProcessRunner.reapOrphans: a PID
+      // whose start time no longer matches belongs to some other process and is left alone. With
+      // no verifiable identity (POSIX, or a PID never captured), FIXTURE_LIFETIME_MS bounds it.
+      if (
+        grandchildPid > 0 &&
+        grandchildStartTime !== null &&
+        queryProcessStartTime(grandchildPid) === grandchildStartTime
+      ) {
         try {
           process.kill(grandchildPid, 'SIGKILL');
         } catch {
-          // Already gone.
+          // Exited between the check and the kill.
         }
       }
     }
