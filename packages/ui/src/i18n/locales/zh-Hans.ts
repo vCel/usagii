@@ -1361,6 +1361,7 @@ export const ZH_HANS_CATALOG = {
   'subagents.settings.tools.readOnlyBlocked': '只读模式已拦截',
   'subagents.settings.tools.customDesc': '自定义引擎 / MCP 工具',
   'subagents.settings.tools.policyLabel': '权限',
+  'subagents.settings.tools.policy.inherit': '继承',
   'subagents.settings.tools.policy.allow': '允许',
   'subagents.settings.tools.policy.ask': '询问',
   'subagents.settings.tools.policy.deny': '拒绝',

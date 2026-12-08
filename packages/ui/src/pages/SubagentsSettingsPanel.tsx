@@ -1471,11 +1471,12 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
 
       <PropertyGroup
         label={t('subagents.settings.tools.groupHeading')}
+        info={t('subagents.settings.tools.inheritFootnote')}
         actions={
           <span ref={(el) => (addToolAnchor = el)} class="inline-flex">
             <PillButton
-              variant="secondary"
-              size="sm"
+              variant="ghost"
+              size="xs"
               leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
               disabled={props.disabled}
               onClick={() => {
@@ -1533,6 +1534,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                       value={policy()}
                       disabled={props.disabled}
                       options={[
+                        { value: 'inherit', label: t('subagents.settings.tools.policy.inherit') },
                         { value: 'allow', label: t('subagents.settings.tools.policy.allow') },
                         { value: 'ask', label: t('subagents.settings.tools.policy.ask') },
                         { value: 'deny', label: t('subagents.settings.tools.policy.deny') },
@@ -1552,12 +1554,6 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               );
             }}
           </For>
-          <Show when={toolPolicyNames().length > 0}>
-            <div class="ura-subagent-tools-footnote">
-              <span>{t('subagents.settings.tools.inheritFootnote')}</span>
-              <span class="tabular-nums">{String(toolPolicyNames().length)}</span>
-            </div>
-          </Show>
         </div>
 
         <GlassPopover

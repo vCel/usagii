@@ -1426,6 +1426,7 @@ export const JA_CATALOG = {
   'subagents.settings.tools.readOnlyBlocked': '読み取り専用でブロック',
   'subagents.settings.tools.customDesc': 'カスタムツール',
   'subagents.settings.tools.policyLabel': '権限',
+  'subagents.settings.tools.policy.inherit': '継承',
   'subagents.settings.tools.policy.allow': '許可',
   'subagents.settings.tools.policy.ask': '確認',
   'subagents.settings.tools.policy.deny': '拒否',

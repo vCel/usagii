@@ -49,7 +49,8 @@ export const SUBAGENT_COLOR_IDS = [
 export const subagentColorSchema = z.enum(SUBAGENT_COLOR_IDS);
 export type SubagentColorId = z.infer<typeof subagentColorSchema>;
 
-export const SUBAGENT_TOOL_POLICIES = ['allow', 'ask', 'deny'] as const;
+/** `inherit` pins a visible rule that defers to the parent thread's policy (same as unlisted). */
+export const SUBAGENT_TOOL_POLICIES = ['inherit', 'allow', 'ask', 'deny'] as const;
 export const subagentToolPolicySchema = z.enum(SUBAGENT_TOOL_POLICIES);
 export type SubagentToolPolicy = z.infer<typeof subagentToolPolicySchema>;
 
@@ -244,7 +245,10 @@ export const subagentProfileSchema = z.strictObject({
   icon: subagentIconSchema.optional(),
   /** User-selected semantic accent tint (falls back to neutral/role default). */
   color: subagentColorSchema.optional(),
-  /** Per-tool permission overrides (`allow` | `ask` | `deny`); unlisted tools inherit parent policy. */
+  /**
+   * Per-tool permission overrides (`inherit` | `allow` | `ask` | `deny`); unlisted tools and
+   * `inherit` entries follow the parent thread's policy.
+   */
   toolPolicies: z
     .record(z.string().min(1).max(128), subagentToolPolicySchema)
     .refine((map) => Object.keys(map).length <= 128, {

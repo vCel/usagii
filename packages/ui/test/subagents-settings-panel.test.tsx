@@ -282,6 +282,24 @@ describe('Settings -> Subagents panel', () => {
     // SegmentedControl stays mounted in place so its spring-gliding indicator animates.
     expect(container.querySelector('[aria-label*="git_log"]')).toBe(gitLogGroup);
 
+    // Inherit keeps the row visible but defers to the parent; it is not an allow.
+    const inheritBtn = [...(gitLogGroup?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent?.trim() === 'Inherit',
+    );
+    expect(inheritBtn).toBeTruthy();
+    if (inheritBtn) fireEvent.click(inheritBtn);
+    const reviewAfterInherit = store.settings().profiles.find((p) => p.id === 'review');
+    expect(reviewAfterInherit?.toolPolicies?.git_log).toBe('inherit');
+    expect(reviewAfterInherit?.allowedTools).not.toContain('git_log');
+    expect(container.querySelector('[aria-label*="git_log"]')).toBe(gitLogGroup);
+
+    // The Tools heading carries the inherit explanation as an (i) hint instead of a footnote row.
+    const toolsHint = container.querySelector(
+      '.ura-prop-group-title .ura-prop-row-info-btn[data-tooltip^="Unlisted tools inherit"]',
+    );
+    expect(toolsHint).not.toBeNull();
+    expect(container.querySelector('.ura-subagent-tools-footnote')).toBeNull();
+
     fireEvent.click(getByRole('button', { name: 'Remove git_log' }));
     expect(store.settings().profiles.find((p) => p.id === 'review')?.allowedTools).not.toContain(
       'git_log',

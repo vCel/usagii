@@ -965,6 +965,29 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     expect(explore.checkBuiltins('think', 'observed').allowed).toBe(true);
     expect(explore.checkBuiltins('Bash', 'observed').allowed).toBe(false);
 
+    // toolPolicies: deny refuses, ask requires approval, inherit/allow and unlisted tools pass through.
+    const policed = new AgentHookRunner({
+      profile: {
+        ...getDefaultProfile('implement'),
+        toolPolicies: {
+          web_fetch: 'deny',
+          write_file: 'ask',
+          read_file: 'inherit',
+          grep_search: 'allow',
+        },
+      },
+      cwd: '/ws',
+      executor: fakeExecutor({}).executor,
+    });
+    expect(policed.checkBuiltins('web_fetch', 'permission').allowed).toBe(false);
+    expect(policed.checkBuiltins('write_file', 'permission')).toEqual({
+      allowed: true,
+      requireApproval: true,
+    });
+    expect(policed.checkBuiltins('read_file', 'permission')).toEqual({ allowed: true });
+    expect(policed.checkBuiltins('grep_search', 'permission')).toEqual({ allowed: true });
+    expect(policed.checkBuiltins('list_files', 'permission')).toEqual({ allowed: true });
+
     // `setMutations` (worktree diff) replaces tool-reported labels.
     const writer = new AgentHookRunner({
       profile: {

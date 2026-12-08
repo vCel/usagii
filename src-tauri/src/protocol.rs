@@ -2083,7 +2083,7 @@ fn validate_subagent_profile(p: &serde_json::Map<String, Value>) -> Result<(), P
             if len == 0 || len > 128 {
                 return Err(durable_rejected());
             }
-            if !matches!(policy.as_str(), Some("allow" | "ask" | "deny")) {
+            if !matches!(policy.as_str(), Some("inherit" | "allow" | "ask" | "deny")) {
                 return Err(durable_rejected());
             }
         }
@@ -3345,6 +3345,24 @@ mod tests {
         accepts("subagents.settings.set", &settings(r#","enabled":true"#));
         rejects("subagents.settings.set", &settings(r#","enabled":"no""#));
         rejects("subagents.settings.set", &settings(r#","enabled":0"#));
+    }
+
+    #[test]
+    fn subagents_settings_set_validates_profile_tool_policies() {
+        let settings = |extra: &str| {
+            format!(
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8{extra}}}]}}}}"#
+            )
+        };
+        let all = r#","toolPolicies":{"a":"inherit","b":"allow","c":"ask","d":"deny"}"#;
+        accepts("subagents.settings.set", &settings(all));
+        let method = "subagents.settings.set";
+        rejects(
+            method,
+            &settings(r#","toolPolicies":{"read_file":"maybe"}"#),
+        );
+        rejects(method, &settings(r#","toolPolicies":{"":"allow"}"#));
+        rejects(method, &settings(r#","toolPolicies":["read_file"]"#));
     }
 
     #[test]

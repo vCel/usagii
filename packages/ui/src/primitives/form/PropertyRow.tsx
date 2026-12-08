@@ -5,6 +5,8 @@ import { Info } from '../icon';
 /** Props for {@link PropertyGroup}. */
 export interface PropertyGroupProps {
   readonly label: JSX.Element;
+  /** Optional explanatory tooltip rendered via an `(i)` info trigger beside the group label. */
+  readonly info?: string;
   /** Optional trailing actions on the group heading line (e.g. "Import theme file"). */
   readonly actions?: JSX.Element;
   /** Drops the bordered card around the children, for content that brings its own surfaces (card grids). */
@@ -78,8 +80,11 @@ export function PropertyIdentity(props: PropertyIdentityProps): JSX.Element {
  *   the card for children that bring their own surfaces (e.g. an `<ActionCardGrid />`), keeping the label and
  *   actions line. `inset` brings the heading inside the surface and spaces stacked fields without hairline dividers;
  *   `bare` and `inset` are mutually exclusive.
+ * - `info` renders the same `(i)` trigger as `PropertyRow.info`, beside (not inside) the `<h3>` so the
+ *   group's accessible name stays the label alone.
  * - Zero `features/*` imports.
- * @consumers Settings hub sections (`AppearancePanel`, `BrowserSettingsPanel`, …), future Inspector/preferences UIs
+ * @consumers Settings hub sections (`AppearancePanel`, `BrowserSettingsPanel`, …), `SubagentsSettingsPanel`
+ *   (Tools heading `info`), future Inspector/preferences UIs
  */
 export function PropertyGroup(props: PropertyGroupProps): JSX.Element {
   const id = createUniqueId();
@@ -90,9 +95,12 @@ export function PropertyGroup(props: PropertyGroupProps): JSX.Element {
       aria-labelledby={`ura-prop-group-${id}`}
     >
       <div class="ura-prop-group-head">
-        <h3 id={`ura-prop-group-${id}`} class="ura-prop-group-label">
-          {props.label}
-        </h3>
+        <div class="ura-prop-group-title">
+          <h3 id={`ura-prop-group-${id}`} class="ura-prop-group-label">
+            {props.label}
+          </h3>
+          <Show when={props.info}>{(info) => <InfoTrigger text={info()} />}</Show>
+        </div>
         <Show when={props.actions}>
           <div class="ura-prop-group-actions">{props.actions}</div>
         </Show>
@@ -136,18 +144,7 @@ export function PropertyRow(props: PropertyRowProps): JSX.Element {
       <div class="ura-prop-row-text">
         <div class="ura-prop-row-label">
           <span>{props.label}</span>
-          <Show when={props.info}>
-            {(info) => (
-              <button
-                type="button"
-                class="ura-prop-row-info-btn"
-                aria-label={info()}
-                data-tooltip={info()}
-              >
-                <Info class="ura-prop-row-info-icon stroke-icon" aria-hidden="true" />
-              </button>
-            )}
-          </Show>
+          <Show when={props.info}>{(info) => <InfoTrigger text={info()} />}</Show>
         </div>
         <Show when={props.description}>
           <div class="ura-prop-row-description">{props.description}</div>
@@ -155,5 +152,19 @@ export function PropertyRow(props: PropertyRowProps): JSX.Element {
       </div>
       <div class="ura-prop-row-control">{props.children}</div>
     </Dynamic>
+  );
+}
+
+/** The `(i)` hint shared by `PropertyRow.info` and `PropertyGroup.info`; text shows via the global glass tooltip. */
+function InfoTrigger(props: { readonly text: string }): JSX.Element {
+  return (
+    <button
+      type="button"
+      class="ura-prop-row-info-btn"
+      aria-label={props.text}
+      data-tooltip={props.text}
+    >
+      <Info class="ura-prop-row-info-icon stroke-icon" aria-hidden="true" />
+    </button>
   );
 }

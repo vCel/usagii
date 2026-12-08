@@ -1360,6 +1360,7 @@ export const ZH_HANT_CATALOG = {
   'subagents.settings.tools.readOnlyBlocked': '唯讀模式已阻擋',
   'subagents.settings.tools.customDesc': '自訂引擎 / MCP 工具',
   'subagents.settings.tools.policyLabel': '權限',
+  'subagents.settings.tools.policy.inherit': '繼承',
   'subagents.settings.tools.policy.allow': '允許',
   'subagents.settings.tools.policy.ask': '詢問',
   'subagents.settings.tools.policy.deny': '拒絕',

@@ -1406,6 +1406,7 @@ export const EN_CATALOG = {
   'subagents.settings.tools.readOnlyBlocked': 'Read-only blocks',
   'subagents.settings.tools.customDesc': 'Custom harness / MCP tool',
   'subagents.settings.tools.policyLabel': 'permission',
+  'subagents.settings.tools.policy.inherit': 'Inherit',
   'subagents.settings.tools.policy.allow': 'Allow',
   'subagents.settings.tools.policy.ask': 'Ask',
   'subagents.settings.tools.policy.deny': 'Deny',

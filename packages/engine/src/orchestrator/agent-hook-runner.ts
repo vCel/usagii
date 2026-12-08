@@ -367,7 +367,8 @@ export class AgentHookRunner {
       .map((t) => canonicalizeToolName(t))
       .filter((t): t is NonNullable<typeof t> => t !== null);
     // When explicit toolPolicies are configured, unlisted tools inherit the parent policy while
-    // `deny` and `ask` entries are enforced directly below. Legacy profiles without toolPolicies
+    // `deny` and `ask` entries are enforced directly below (`allow` and `inherit` entries add no
+    // restriction beyond the built-in gates). Legacy profiles without toolPolicies
     // keep the strict allowlist when `allowedTools` is non-empty.
     this.allowed =
       !this.hasToolPolicies && canonicalAllowed.length > 0 ? new Set(canonicalAllowed) : null;

@@ -6577,6 +6577,13 @@ span.ura-thinking-detail {
   color: var(--ura-fg-muted);
 }
 
+.ura-prop-group-title {
+  display: flex;
+  align-items: center;
+  gap: var(--ura-space-1);
+  min-width: 0;
+}
+
 .ura-prop-group-actions {
   display: flex;
   flex-wrap: wrap;
@@ -12412,16 +12419,10 @@ span.ura-thinking-detail {
   background: var(--ura-safety-error-fg);
 }
 
-.ura-subagent-tools-footnote {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ura-space-3);
-  padding: var(--ura-space-2_5) var(--ura-space-3);
-  border-top: 1px solid var(--ura-border-hairline);
-  font-size: var(--ura-type-caption);
-  color: var(--ura-fg-muted);
-  line-height: 1.4;
+/* Hollow ring: the rule defers to the parent thread, so it carries no colour of its own. */
+.ura-subagent-tool-dot[data-policy="inherit"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--ura-fg-muted);
 }
 
 .ura-subagent-tool-pop {
