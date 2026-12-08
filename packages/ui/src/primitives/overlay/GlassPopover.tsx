@@ -32,7 +32,9 @@ export interface GlassPopoverProps {
   /**
    * Layout classes merged onto the surface through `cn()`. Never pass a radius, background or
    * scrollbar-width class: it would replace `rounded-floating`, `bg-glass-floating-bg` or
-   * `scrollbar-ura`, which hand-written rules in `index.css` also use as style hooks.
+   * `scrollbar-ura`, which hand-written rules in `index.css` also use as style hooks. Dropping
+   * `rounded-floating` loses more than the radius, including the `data-webview-pending` guard
+   * that keeps the surface invisible and click-through until WebView2 paints its first frame.
    */
   readonly class?: string;
   readonly children: JSX.Element;
@@ -42,7 +44,7 @@ export interface GlassPopoverProps {
  * @primitive GlassPopover
  * @invariants
  * - Flat translucent glass (`--ura-glass-floating-bg`, `blur(24px)`, `1px solid var(--ura-border-subtle)`, zero top bevel, shadowless by default).
- * - `class` adds layout only: the surface's `rounded-floating`, `bg-glass-floating-bg` and `scrollbar-ura` are `index.css` style hooks that a conflicting class would silently drop (see `DROPPABLE_STYLE_HOOKS` in `test/cn.test.ts`).
+ * - `class` adds layout only: the surface's `rounded-floating`, `bg-glass-floating-bg` and `scrollbar-ura` are `index.css` style hooks that a conflicting class would silently drop, taking behaviour with them (e.g. the `data-webview-pending` first-frame guard rides on `rounded-floating`; see `DROPPABLE_STYLE_HOOKS` in `test/cn.test.ts` and `docs/PRIMITIVES.md`).
  * - Portals into a root `position: fixed; inset: 0; pointer-events: none; z-index: 50` layer via `<PopoverPortal />` so tall menus never shift parent layouts or alter scroll heights.
  * - Reports final post-layout bounds to `OverlayBoundsRegistry` via `ResizeObserver` + post-position `requestAnimationFrame`.
  * - Dismisses on Escape or outside pointerdown while ignoring clicks inside `anchorEl` or the portaled surface.

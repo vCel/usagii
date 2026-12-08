@@ -123,11 +123,11 @@ const groupedUtilities = new Map<string, GroupId>(groupedUtilityEntries);
  */
 const DROPPABLE_STYLE_HOOKS: Readonly<Record<string, string>> = {
   'rounded-floating':
-    "[role='menu'].rounded-floating adds border, padding, max-height and the menu animation; never pass another radius to a popover or menu surface",
+    'on menu/listbox/popover surfaces: border, padding, max-height, curtain animation, shadow suppression and the data-webview-pending first-frame guard (opacity 0, pointer-events none); tooltip radius and animation; composer popover overrides. Never pass another radius to those surfaces',
   'bg-glass-floating-bg':
-    'adds box-shadow, and .ura-glass-tooltip.bg-glass-floating-bg adds backdrop-filter; never pass another background to a floating surface',
+    'translucent background plus floating shadow; with .ura-glass-tooltip the tooltip background, shadow and backdrop-filter. Never pass another background to a floating surface',
   'scrollbar-ura':
-    "[role='menu'].scrollbar-ura hides the menu scrollbar; never pass another scrollbar width to a menu",
+    'on menu/listbox/popover surfaces it hides the scrollbar entirely. Never pass another scrollbar width to those surfaces',
   'flow-root':
     'animation hook for thinking-block steps; only ever written as a static class, never merged through cn()',
 };
