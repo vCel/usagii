@@ -24,7 +24,7 @@ const EXPLORE_PROFILE: SubagentProfile = {
   modelId: 'google/gemini-2.5-flash',
   reasoningEffort: 'low',
   workspaceMode: 'read_only',
-  allowedTools: ['read_file', 'grep_search'],
+  toolPolicies: { read_file: 'allow', grep_search: 'allow' },
   maxTurns: 8,
 };
 

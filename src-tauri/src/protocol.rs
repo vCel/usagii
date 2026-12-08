@@ -1960,15 +1960,17 @@ fn validate_subagent_profile(p: &serde_json::Map<String, Value>) -> Result<(), P
             "modelId",
             "reasoningEffort",
             "workspaceMode",
-            "allowedTools",
             "maxTurns",
             // Repo agent imports add these three optional keys.
             "hooks",
             "instructions",
             "sourcePath",
             "fallbackModels",
-            // Per-profile on/off switch (absent = on).
+            // Per-profile on/off switch (absent = on), appearance, and per-tool permission overrides.
             "enabled",
+            "icon",
+            "color",
+            "toolPolicies",
         ],
     )?;
     if !bounded_chars(p.get("id"), 1, 64)
@@ -2015,13 +2017,6 @@ fn validate_subagent_profile(p: &serde_json::Map<String, Value>) -> Result<(), P
     ) {
         return Err(durable_rejected());
     }
-    let tools = p
-        .get("allowedTools")
-        .and_then(Value::as_array)
-        .ok_or_else(durable_rejected)?;
-    if tools.len() > 128 || !tools.iter().all(|t| bounded_chars(Some(t), 1, 128)) {
-        return Err(durable_rejected());
-    }
     match as_nonnegative_int(p.get("maxTurns")) {
         Some(n) if (1..=100).contains(&n) => {}
         _ => return Err(durable_rejected()),
@@ -2039,6 +2034,50 @@ fn validate_subagent_profile(p: &serde_json::Map<String, Value>) -> Result<(), P
     if let Some(enabled) = p.get("enabled") {
         if !matches!(enabled, Value::Bool(_)) {
             return Err(durable_rejected());
+        }
+    }
+    if let Some(icon) = p.get("icon") {
+        if !matches!(
+            icon.as_str(),
+            Some(
+                "compass"
+                    | "code"
+                    | "pr"
+                    | "checks"
+                    | "bot"
+                    | "shield"
+                    | "sparkles"
+                    | "terminal"
+                    | "bug"
+                    | "database"
+                    | "layers"
+                    | "globe"
+            )
+        ) {
+            return Err(durable_rejected());
+        }
+    }
+    if let Some(color) = p.get("color") {
+        if !matches!(
+            color.as_str(),
+            Some("honey" | "sky" | "emerald" | "violet" | "coral" | "amber" | "rose" | "slate")
+        ) {
+            return Err(durable_rejected());
+        }
+    }
+    if let Some(tool_policies) = p.get("toolPolicies") {
+        let map = tool_policies.as_object().ok_or_else(durable_rejected)?;
+        if map.len() > 128 {
+            return Err(durable_rejected());
+        }
+        for (tool, policy) in map {
+            let len = tool.chars().count();
+            if len == 0 || len > 128 {
+                return Err(durable_rejected());
+            }
+            if !matches!(policy.as_str(), Some("inherit" | "allow" | "ask" | "deny")) {
+                return Err(durable_rejected());
+            }
         }
     }
     if let Some(hooks) = p.get("hooks") {
@@ -3061,19 +3100,19 @@ mod tests {
         rejects("subagents.settings.get", r#"{"extra":1}"#);
         accepts(
             "subagents.settings.set",
-            r#"{"settings":{"enableSubagents":true,"maxConcurrency":3,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enableSubagents":true,"maxConcurrency":3,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         accepts(
             "subagents.settings.set",
-            r#"{"settings":{"enableSubagents":false,"maxConcurrency":1,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enableSubagents":false,"maxConcurrency":1,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         rejects(
             "subagents.settings.set",
-            r#"{"settings":{"enableSubagents":true,"maxConcurrency":5,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enableSubagents":true,"maxConcurrency":5,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         rejects(
             "subagents.settings.set",
-            r#"{"settings":{"enableSubagents":true,"maxConcurrency":0,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enableSubagents":true,"maxConcurrency":0,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         rejects(
             "subagents.settings.set",
@@ -3082,21 +3121,21 @@ mod tests {
         // `allowSwarm` was removed; a stale client sending it is rejected.
         rejects(
             "subagents.settings.set",
-            r#"{"settings":{"enableSubagents":true,"allowSwarm":true,"maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enableSubagents":true,"allowSwarm":true,"maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         rejects(
             "subagents.settings.set",
-            r#"{"settings":{"enabled":"yes","maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enabled":"yes","maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         // The pre-rename `enabled` key is still accepted (legacy SQLite rows / old UI builds).
         accepts(
             "subagents.settings.set",
-            r#"{"settings":{"enabled":true,"maxConcurrency":3,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enabled":true,"maxConcurrency":3,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         // Neither toggle key at all is rejected.
         rejects(
             "subagents.settings.set",
-            r#"{"settings":{"maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
     }
 
@@ -3135,7 +3174,7 @@ mod tests {
         );
         let profile = |id: &str| {
             format!(
-                r#"{{"id":"{id}","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}}"#
+                r#"{{"id":"{id}","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}}"#
             )
         };
         accepts(
@@ -3157,7 +3196,7 @@ mod tests {
     fn subagent_hooks_are_strictly_validated() {
         let profile = |hooks: &str| {
             format!(
-                r#"{{"profiles":[{{"id":"implement","name":"Implement","role":"Write","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"worktree","allowedTools":["edit_file"],"maxTurns":8,"hooks":[{hooks}]}}]}}"#
+                r#"{{"profiles":[{{"id":"implement","name":"Implement","role":"Write","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"worktree","maxTurns":8,"hooks":[{hooks}]}}]}}"#
             )
         };
         accepts(
@@ -3196,13 +3235,13 @@ mod tests {
         accepts(
             "subagents.repoAgents.import",
             &format!(
-                r#"{{"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8,"instructions":"Be brief","sourcePath":".usagii/agents/explore.md"}}]}}"#
+                r#"{{"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8,"instructions":"Be brief","sourcePath":".usagii/agents/explore.md"}}]}}"#
             ),
         );
         rejects(
             "subagents.repoAgents.import",
             &format!(
-                r#"{{"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8,"sourcePath":"  "}}]}}"#
+                r#"{{"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8,"sourcePath":"  "}}]}}"#
             ),
         );
     }
@@ -3267,7 +3306,7 @@ mod tests {
     fn subagents_settings_set_rejects_duplicate_profile_ids() {
         let profile = |id: &str| {
             format!(
-                r#"{{"id":"{id}","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}}"#
+                r#"{{"id":"{id}","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}}"#
             )
         };
         let settings = |profiles: &[String]| {
@@ -3290,7 +3329,7 @@ mod tests {
     fn subagents_settings_set_accepts_boolean_profile_enabled_only() {
         let settings = |extra: &str| {
             format!(
-                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8{extra}}}]}}}}"#
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8{extra}}}]}}}}"#
             )
         };
         accepts("subagents.settings.set", &settings(""));
@@ -3301,10 +3340,28 @@ mod tests {
     }
 
     #[test]
+    fn subagents_settings_set_validates_profile_tool_policies() {
+        let settings = |extra: &str| {
+            format!(
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8{extra}}}]}}}}"#
+            )
+        };
+        let all = r#","toolPolicies":{"a":"inherit","b":"allow","c":"ask","d":"deny"}"#;
+        accepts("subagents.settings.set", &settings(all));
+        let method = "subagents.settings.set";
+        rejects(
+            method,
+            &settings(r#","toolPolicies":{"read_file":"maybe"}"#),
+        );
+        rejects(method, &settings(r#","toolPolicies":{"":"allow"}"#));
+        rejects(method, &settings(r#","toolPolicies":["read_file"]"#));
+    }
+
+    #[test]
     fn subagents_settings_set_counts_profile_role_in_chars() {
         let settings = |role: &str| {
             format!(
-                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"{role}","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}}]}}}}"#
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"{role}","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}}]}}}}"#
             )
         };
         // 280 Japanese chars are 840 UTF-8 bytes: the TS schema's 1..=280 char bound accepts it,
@@ -3317,7 +3374,7 @@ mod tests {
     fn subagents_settings_set_validates_fallback_models() {
         let settings = |extra: &str| {
             format!(
-                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8{extra}}}]}}}}"#
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8{extra}}}]}}}}"#
             )
         };
         let fallback = |i: usize| {
@@ -3381,7 +3438,7 @@ mod tests {
     fn subagents_settings_set_role_bounds_are_280_chars() {
         let settings = |role: &str| {
             format!(
-                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"{role}","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}}]}}}}"#
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"{role}","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}}]}}}}"#
             )
         };
         accepts("subagents.settings.set", &settings(&"a".repeat(200)));

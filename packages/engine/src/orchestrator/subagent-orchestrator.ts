@@ -15,6 +15,7 @@ import {
   type SubagentProfile,
   type SubagentRoleKind,
   type SubagentRunState,
+  type SubagentToolPolicy,
 } from '@usagii/shared';
 import { TokenCounter } from '../context/tokenizer';
 import type { SubagentStoreLike } from '../db/subagent-store';
@@ -59,23 +60,26 @@ export interface ResolvedSubagentRoute {
   readonly sandboxPolicy: SandboxPolicy;
   readonly approvalMode: ApprovalMode;
   readonly executionMode: SubagentExecutionMode;
-  readonly allowedTools: readonly string[];
+  readonly toolPolicies: Readonly<Record<string, SubagentToolPolicy>>;
   readonly staticPrefixText: string;
   readonly staticPrefixSha256: string;
 }
 
-/** Strips recursive subagent spawning tools (`spawn_subagent`) from any child allowlist (`maxDepth = 1`). */
-export function sanitizeSubagentToolAllowlist(allowedTools: readonly string[]): readonly string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of allowedTools) {
+/**
+ * Drops recursive subagent spawning tools (`spawn_subagent`, `Task`, …) from a child's tool rules
+ * (`maxDepth = 1`): a rule can never re-enable them, and the hook runner refuses them regardless.
+ * Keys are trimmed; the first rule for a trimmed name wins.
+ */
+export function sanitizeSubagentToolPolicies(
+  toolPolicies: Readonly<Record<string, SubagentToolPolicy>> | undefined,
+): Readonly<Record<string, SubagentToolPolicy>> {
+  const out: Record<string, SubagentToolPolicy> = {};
+  for (const [raw, policy] of Object.entries(toolPolicies ?? {})) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    const normalized = trimmed.toLowerCase();
-    if (isBlockedChildTool(normalized)) continue;
-    if (seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
+    if (isBlockedChildTool(trimmed.toLowerCase())) continue;
+    if (Object.hasOwn(out, trimmed)) continue;
+    out[trimmed] = policy;
   }
   return Object.freeze(out);
 }
@@ -174,7 +178,7 @@ export function resolveSubagentRoute(
   const executionMode: SubagentExecutionMode =
     roleKind === 'explore' && sandboxPolicy === 'read-only' ? 'in_process' : 'acp_subprocess';
 
-  const allowedTools = sanitizeSubagentToolAllowlist(profile.allowedTools);
+  const toolPolicies = sanitizeSubagentToolPolicies(profile.toolPolicies);
   const bundle = compileGenUiCatalogBundle('markdown-only', 'text-only');
   const staticPrefixText = assembleStaticSystemPrefix([staticInstructions], bundle);
   const staticPrefixSha256 = sha256Hex(staticPrefixText);
@@ -186,7 +190,7 @@ export function resolveSubagentRoute(
     sandboxPolicy,
     approvalMode,
     executionMode,
-    allowedTools,
+    toolPolicies,
     staticPrefixText,
     staticPrefixSha256,
   };
@@ -713,7 +717,7 @@ export class SubagentOrchestrator {
         route: planned,
         profile: {
           ...input.profile,
-          allowedTools: [...planned.allowedTools],
+          toolPolicies: { ...planned.toolPolicies },
         },
         parentThreadId: input.parentThreadId,
         parentTurnId: input.parentTurnId,
@@ -918,7 +922,7 @@ export class SubagentOrchestrator {
           maxConcurrency: source.maxConcurrency,
           profiles: source.profiles.map((p) => ({
             ...p,
-            allowedTools: [...p.allowedTools],
+            ...(p.toolPolicies ? { toolPolicies: { ...p.toolPolicies } } : {}),
             ...(p.hooks ? { hooks: p.hooks.map((h) => ({ ...h })) } : {}),
           })),
         },

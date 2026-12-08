@@ -18,7 +18,7 @@ function makeProfile(overrides: Partial<SubagentProfile> = {}): SubagentProfile 
     modelId: 'gpt-5',
     reasoningEffort: 'medium',
     workspaceMode: 'read_only',
-    allowedTools: ['read_file', 'grep_search'],
+    toolPolicies: { read_file: 'allow', grep_search: 'allow' },
     maxTurns: 8,
     ...overrides,
   };

@@ -1669,6 +1669,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
           store={subagentSettings}
           locale={i18n.locale()}
           harnesses={chatSession.harnesses()}
+          harnessPicker={chatSession.harnessPicker()}
           availableHarnesses={providerSession.harnesses().map((entry) => ({
             id: entry.manifest.harnessId,
             label: entry.manifest.displayName,
@@ -1679,6 +1680,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
             void providerSession.toggleFavorite(routeId);
           }}
           onAddProvider={() => openSettingsOn('providers')}
+          onOpenHarnesses={() => openSettingsOn('harnesses')}
           onSyncRepoAgents={
             subagentDispatchIpc ? (origin) => void scanRepoAgents(true, origin) : undefined
           }

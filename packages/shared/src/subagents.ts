@@ -4,7 +4,7 @@ import { approvalModeSchema, sandboxPolicySchema } from './model-controls';
 /**
  * @primitive SubagentProfileSchema & SubagentRunStateSchema
  * @invariants
- * - Harness-locked subagent profile (`harnessId`, `providerId`, `modelId`, `reasoningEffort`, `workspaceMode`, `allowedTools[]`, `maxTurns`).
+ * - Harness-locked subagent profile (`harnessId`, `providerId`, `modelId`, `reasoningEffort`, `workspaceMode`, `toolPolicies`, `maxTurns`).
  * - Two-tier routing (`roleKind`: `'explore' | 'verify'` -> `'lightweight'`; `'implement' | 'review'` -> `'flagship'`) while preserving static prefix bytes.
  * - Flat execution model with 1/5 -> 5/5 step roadmap and bounded <=300-token (`<=1200` char) return envelope.
  * @consumers SubagentOrchestrator, SubagentCard, Settings Subagents tab
@@ -18,6 +18,41 @@ export type SubagentRoleKind = z.infer<typeof subagentRoleKindSchema>;
 
 export const subagentModelTierSchema = z.enum(['lightweight', 'flagship']);
 export type SubagentModelTier = z.infer<typeof subagentModelTierSchema>;
+
+export const SUBAGENT_ICON_IDS = [
+  'compass',
+  'code',
+  'pr',
+  'checks',
+  'bot',
+  'shield',
+  'sparkles',
+  'terminal',
+  'bug',
+  'database',
+  'layers',
+  'globe',
+] as const;
+export const subagentIconSchema = z.enum(SUBAGENT_ICON_IDS);
+export type SubagentIconId = z.infer<typeof subagentIconSchema>;
+
+export const SUBAGENT_COLOR_IDS = [
+  'honey',
+  'sky',
+  'emerald',
+  'violet',
+  'coral',
+  'amber',
+  'rose',
+  'slate',
+] as const;
+export const subagentColorSchema = z.enum(SUBAGENT_COLOR_IDS);
+export type SubagentColorId = z.infer<typeof subagentColorSchema>;
+
+/** `inherit` pins a visible rule that defers to the parent thread's policy (same as unlisted). */
+export const SUBAGENT_TOOL_POLICIES = ['inherit', 'allow', 'ask', 'deny'] as const;
+export const subagentToolPolicySchema = z.enum(SUBAGENT_TOOL_POLICIES);
+export type SubagentToolPolicy = z.infer<typeof subagentToolPolicySchema>;
 
 /**
  * @primitive SUBAGENT_INHERIT_HARNESS_ID
@@ -75,12 +110,12 @@ export function isSubagentInheritHarnessId(harnessId: string): boolean {
 /**
  * @primitive USAGII_CANONICAL_TOOL_IDS
  * @invariants
- * - The canonical usagii tool ids a subagent profile's `allowedTools` speaks. Repo agent imports
+ * - The canonical usagii tool ids a subagent profile's `toolPolicies` speak. Repo agent imports
  *   map foreign aliases (`Read`, `Grep`, `Edit`, `Bash`, `run_shell_command`, ...) onto these.
  * - `SUBAGENT_WRITE_TOOL_IDS` mutate files and `SUBAGENT_SHELL_TOOL_IDS` run arbitrary commands:
  *   both are hard-blocked at the engine boundary for read-only / `explore` profiles regardless of
  *   the profile's own hooks. `run_tests` / `typecheck` are fixed verification commands, not shell.
- * @consumers `AgentHookRunner`, `scanRepoAgents`, `SubagentsSettingsPanel` tool allowlist editor
+ * @consumers `AgentHookRunner`, `scanRepoAgents`, `strictToolPolicies`, `SubagentsSettingsPanel` tool rule editor
  */
 export const USAGII_CANONICAL_TOOL_IDS = [
   'read_file',
@@ -190,7 +225,6 @@ export const subagentProfileSchema = z.strictObject({
   modelId: z.string().min(1).max(128),
   reasoningEffort: z.enum(['default', 'low', 'medium', 'high', 'xhigh', 'max']),
   workspaceMode: subagentWorkspaceModeSchema,
-  allowedTools: z.array(z.string().min(1).max(128)).max(128),
   maxTurns: z.int().min(1).max(100),
   /** Deterministic lifecycle hooks enforced by `AgentHookRunner` (on top of the built-in read-only block). */
   hooks: z.array(agentHookRuleSchema).max(AGENT_HOOK_MAX_RULES).optional(),
@@ -206,6 +240,20 @@ export const subagentProfileSchema = z.strictObject({
    * Read it through {@link isSubagentProfileEnabled}.
    */
   enabled: z.boolean().optional(),
+  /** User-selected role icon (falls back to `roleKind` / `id` default). */
+  icon: subagentIconSchema.optional(),
+  /** User-selected semantic accent tint (falls back to neutral/role default). */
+  color: subagentColorSchema.optional(),
+  /**
+   * Per-tool permission overrides (`inherit` | `allow` | `ask` | `deny`); unlisted tools and
+   * `inherit` entries follow the parent thread's policy.
+   */
+  toolPolicies: z
+    .record(z.string().min(1).max(128), subagentToolPolicySchema)
+    .refine((map) => Object.keys(map).length <= 128, {
+      message: 'At most 128 tool policy overrides are allowed',
+    })
+    .optional(),
 });
 
 export type SubagentProfile = z.infer<typeof subagentProfileSchema>;
@@ -369,6 +417,29 @@ export const subagentOrchestrationSettingsSchema = z.preprocess(
 
 export type SubagentOrchestrationSettings = z.infer<typeof subagentOrchestrationSettingsSchema>;
 
+/**
+ * @primitive strictToolPolicies
+ * @invariants Turns a tool list into explicit `toolPolicies`: every listed tool is `allow`, every
+ *   other canonical tool is `deny`; non-canonical names in `allowed` are kept as `allow`. Tools
+ *   outside the canonical set stay unlisted, so they inherit the parent thread's policy.
+ * @consumers `DEFAULT_SUBAGENT_PROFILES`, `scanRepoAgents` (agent file `tools` / `allowedTools` frontmatter)
+ */
+export function strictToolPolicies(allowed: readonly string[]): Record<string, SubagentToolPolicy> {
+  const policies: Record<string, SubagentToolPolicy> = {};
+  for (const tool of USAGII_CANONICAL_TOOL_IDS) {
+    policies[tool] = allowed.includes(tool) ? 'allow' : 'deny';
+  }
+  for (const tool of allowed) {
+    policies[tool] = 'allow';
+  }
+  return policies;
+}
+
+const EXPLORE_TOOLS = ['read_file', 'grep_search', 'list_files', 'ast_outline'];
+const IMPLEMENT_TOOLS = ['read_file', 'write_file', 'edit_file', 'run_command', 'grep_search'];
+const REVIEW_TOOLS = ['read_file', 'grep_search', 'git_diff', 'git_log'];
+const VERIFY_TOOLS = ['read_file', 'run_tests', 'typecheck', 'grep_search'];
+
 /** Built-in harness-locked role profiles (`explore`, `implement`, `review`, `verify`). */
 export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
   {
@@ -384,7 +455,7 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'google/gemini-2.5-flash',
     reasoningEffort: 'low',
     workspaceMode: 'read_only',
-    allowedTools: ['read_file', 'grep_search', 'list_files', 'ast_outline'],
+    toolPolicies: strictToolPolicies(EXPLORE_TOOLS),
     maxTurns: 8,
   },
   {
@@ -400,7 +471,7 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'claude-sonnet-4-5',
     reasoningEffort: 'high',
     workspaceMode: 'worktree',
-    allowedTools: ['read_file', 'write_file', 'edit_file', 'run_command', 'grep_search'],
+    toolPolicies: strictToolPolicies(IMPLEMENT_TOOLS),
     maxTurns: 16,
   },
   {
@@ -416,7 +487,7 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'gpt-5',
     reasoningEffort: 'high',
     workspaceMode: 'read_only',
-    allowedTools: ['read_file', 'grep_search', 'git_diff', 'git_log'],
+    toolPolicies: strictToolPolicies(REVIEW_TOOLS),
     maxTurns: 8,
   },
   {
@@ -432,7 +503,7 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'gpt-4.1-mini',
     reasoningEffort: 'medium',
     workspaceMode: 'read_only',
-    allowedTools: ['read_file', 'run_tests', 'typecheck', 'grep_search'],
+    toolPolicies: strictToolPolicies(VERIFY_TOOLS),
     maxTurns: 10,
   },
 ];

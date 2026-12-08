@@ -15,6 +15,7 @@ import {
   SUBAGENT_MAX_INSTRUCTIONS_CHARS,
   type SubagentOrchestrationSettings,
   type SubagentProfile,
+  strictToolPolicies,
   subagentOrchestrationSettingsSchema,
   subagentProfileSchema,
   subagentRoleKindSchema,
@@ -619,7 +620,8 @@ export function normalizeRepoAgent(input: {
     modelId,
     reasoningEffort,
     workspaceMode,
-    allowedTools: allowed,
+    // The file's tool list becomes explicit rules: listed tools allow, other canonical tools deny.
+    toolPolicies: strictToolPolicies(allowed),
     maxTurns,
     ...(hooks.length > 0 ? { hooks } : {}),
     ...(instructions.text !== '' ? { instructions: instructions.text } : {}),
@@ -823,7 +825,13 @@ export function importRepoAgents(
     const existingEnabled = index >= 0 ? profiles[index]?.enabled : undefined;
     const profile: SubagentProfile = {
       ...imported,
-      allowedTools: imported.allowedTools.filter((t) => !isSubagentSpawningTool(t)),
+      ...(imported.toolPolicies
+        ? {
+            toolPolicies: Object.fromEntries(
+              Object.entries(imported.toolPolicies).filter(([t]) => !isSubagentSpawningTool(t)),
+            ),
+          }
+        : {}),
       ...(existingEnabled === undefined ? {} : { enabled: existingEnabled }),
     };
     if (index >= 0) profiles[index] = profile;

@@ -1144,31 +1144,31 @@
     },
     {
       "name": "p3-subagent-settings-set-001",
-      "raw": "{\"v\":1,\"id\":\"p3-ss-2\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":true,\"maxConcurrency\":3,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Read-only codebase scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}}",
+      "raw": "{\"v\":1,\"id\":\"p3-ss-2\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":true,\"maxConcurrency\":3,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Read-only codebase scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"maxTurns\":8}]}}}",
       "expect": "ok",
       "expectEnvelope": "ok"
     },
     {
       "name": "p3-subagent-settings-set-bad-concurrency-002",
-      "raw": "{\"v\":1,\"id\":\"p3-ss-3\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":true,\"maxConcurrency\":9,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}}",
+      "raw": "{\"v\":1,\"id\":\"p3-ss-3\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":true,\"maxConcurrency\":9,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"maxTurns\":8}]}}}",
       "expect": "malformed",
       "expectEnvelope": "ok"
     },
     {
       "name": "p3-subagent-settings-set-sequential-003",
-      "raw": "{\"v\":1,\"id\":\"p3-ss-4\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":false,\"maxConcurrency\":1,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}}",
+      "raw": "{\"v\":1,\"id\":\"p3-ss-4\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":false,\"maxConcurrency\":1,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"maxTurns\":8}]}}}",
       "expect": "ok",
       "expectEnvelope": "ok"
     },
     {
       "name": "p3-subagent-settings-set-zero-concurrency-004",
-      "raw": "{\"v\":1,\"id\":\"p3-ss-5\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":true,\"maxConcurrency\":0,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}}",
+      "raw": "{\"v\":1,\"id\":\"p3-ss-5\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"enableSubagents\":true,\"maxConcurrency\":0,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"maxTurns\":8}]}}}",
       "expect": "malformed",
       "expectEnvelope": "ok"
     },
     {
       "name": "p3-subagent-settings-set-legacy-allow-swarm-005",
-      "raw": "{\"v\":1,\"id\":\"p3-ss-6\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"allowSwarm\":true,\"maxConcurrency\":2,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}}",
+      "raw": "{\"v\":1,\"id\":\"p3-ss-6\",\"type\":\"subagents.settings.set\",\"payload\":{\"settings\":{\"allowSwarm\":true,\"maxConcurrency\":2,\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"maxTurns\":8}]}}}",
       "expect": "malformed",
       "expectEnvelope": "ok"
     },
@@ -1198,7 +1198,7 @@
     },
     {
       "name": "p3-subagents-repo-agents-import-001",
-      "raw": "{\"v\":1,\"id\":\"p3-ri-1\",\"type\":\"subagents.repoAgents.import\",\"payload\":{\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"allowedTools\":[\"read_file\"],\"maxTurns\":8}]}}",
+      "raw": "{\"v\":1,\"id\":\"p3-ri-1\",\"type\":\"subagents.repoAgents.import\",\"payload\":{\"profiles\":[{\"id\":\"explore\",\"name\":\"Explore\",\"role\":\"Scan\",\"harnessId\":\"opencode\",\"providerId\":\"openai\",\"modelId\":\"gpt-4.1-mini\",\"reasoningEffort\":\"low\",\"workspaceMode\":\"read_only\",\"maxTurns\":8}]}}",
       "expect": "ok",
       "expectEnvelope": "ok"
     },

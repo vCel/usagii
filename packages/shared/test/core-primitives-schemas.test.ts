@@ -133,7 +133,7 @@ describe('Section 1 core protocol & data primitive schemas', () => {
       modelId: 'claude-sonnet',
       reasoningEffort: 'high',
       workspaceMode: 'read_only',
-      allowedTools: ['read_file', 'grep'],
+      toolPolicies: { read_file: 'allow', grep: 'inherit' },
       maxTurns: 8,
     });
     expect(profile.workspaceMode).toBe('read_only');
