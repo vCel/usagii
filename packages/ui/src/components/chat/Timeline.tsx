@@ -20,7 +20,13 @@ import {
   type InlineDiffPayload,
   type ReasoningPillPayload,
 } from '../../features/chat/ChatInlineBlocks';
-import { ensureGenUiInlineBlocks, type GenUiBlockPayload } from '../../features/genui';
+import {
+  ensureGenUiInlineBlocks,
+  type GenUiBlockPayload,
+  type GenUiQuotedReference,
+  GenUiQuotePopover,
+  type GenUiQuoteRequest,
+} from '../../features/genui';
 import type { ChatSession, HydratedTurn } from '../../lib/chat-session';
 import {
   createPassageAnchor,
@@ -75,6 +81,7 @@ export interface TimelineProps {
   readonly pendingSteers?: readonly QueuedFollowUpItem[];
   readonly onEditSteer?: (item: QueuedFollowUpItem) => void | Promise<void>;
   readonly onCancelSteer?: (id: string) => void | Promise<void>;
+  readonly onQuoteGenUiBlock?: (reference: GenUiQuotedReference) => void;
 }
 
 const VIRTUAL_VIEWPORT_FALLBACK_WIDTH = 800;
@@ -122,6 +129,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
   let scrollEl: HTMLElement | undefined;
   let wasAtTail = true;
 
+  const [activeQuoteRequest, setActiveQuoteRequest] = createSignal<GenUiQuoteRequest | null>(null);
   const [showJumpToNew, setShowJumpToNew] = createSignal(false);
   const [copiedTurnId, setCopiedTurnId] = createSignal<string | null>(null);
   const [expandedUserTurns, setExpandedUserTurns] = createSignal<Record<string, boolean>>({});
@@ -713,6 +721,9 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                                     patches,
                                                   });
                                                 },
+                                                onQuote: props.onQuoteGenUiBlock
+                                                  ? (req) => setActiveQuoteRequest(req)
+                                                  : undefined,
                                               }}
                                             />
                                           )}
@@ -1011,6 +1022,11 @@ export function Timeline(props: TimelineProps): JSX.Element {
           <ArrowDown class="w-4 h-4" aria-hidden="true" />
         </button>
       </Show>
+      <GenUiQuotePopover
+        request={activeQuoteRequest()}
+        onClose={() => setActiveQuoteRequest(null)}
+        onCommit={(ref) => props.onQuoteGenUiBlock?.(ref)}
+      />
     </div>
   );
 }

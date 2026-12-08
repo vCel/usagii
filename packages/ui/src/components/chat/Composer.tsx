@@ -14,6 +14,11 @@ import {
   onMount,
   Show,
 } from 'solid-js';
+import {
+  formatQuotedReferencesForPrompt,
+  type GenUiQuotedReference,
+  GenUiReferencedTray,
+} from '../../features/genui';
 import type { ChatSession } from '../../lib/chat-session';
 import type { ContextSession } from '../../lib/context-session';
 import type { FilePickerFn } from '../../lib/file-picker';
@@ -90,6 +95,10 @@ export interface ComposerProps {
   readonly checkpointTurnIds?: ReadonlySet<string>;
   /** `/` command registry (default: the shared `slashCommandRegistry` singleton). */
   readonly slashCommands?: SlashCommandRegistry;
+  /** Quoted GenUI block references docked above the composer input. */
+  readonly quotedReferences?: readonly GenUiQuotedReference[];
+  readonly onRemoveQuotedReference?: (id: string) => void;
+  readonly onClearQuotedReferences?: () => void;
 }
 
 /** Picker row for "let the harness use its own default"; sent as no modelId. */
@@ -443,6 +452,29 @@ export function Composer(props: ComposerProps): JSX.Element {
   const sendDraft = () => {
     if (isRewindCommand() && runRewindCommand()) return;
     if (runRegisteredCommand()) return;
+    const refs = props.quotedReferences ?? [];
+    if (refs.length > 0) {
+      const preamble = formatQuotedReferencesForPrompt(refs);
+      props.session.updateCurrentDraft((prev) => {
+        const firstTextIdx = prev.parts.findIndex((p) => p.kind === 'text');
+        if (firstTextIdx >= 0) {
+          const nextParts = prev.parts.map((part, idx) =>
+            idx === firstTextIdx && part.kind === 'text'
+              ? { ...part, text: `${preamble}${part.text}` }
+              : part,
+          );
+          return { ...prev, parts: nextParts };
+        }
+        return {
+          ...prev,
+          parts: [
+            { kind: 'text', id: `quote-preamble-${Date.now()}`, text: preamble },
+            ...prev.parts,
+          ],
+        };
+      });
+      props.onClearQuotedReferences?.();
+    }
     return props.session.sendCurrentDraft(effortDisabled() ? 'default' : undefined);
   };
   const pickerModels = createMemo(() => {
@@ -875,6 +907,17 @@ export function Composer(props: ComposerProps): JSX.Element {
                 </Button>
               ) : undefined
             }
+          />
+        </div>
+      </Show>
+
+      {/* Docked GenUI referenced blocks tray directly above the composer shell. */}
+      <Show when={(props.quotedReferences?.length ?? 0) > 0}>
+        <div class="ura-chat-column ura-chat-composer-dock">
+          <GenUiReferencedTray
+            references={props.quotedReferences ?? []}
+            onRemove={(id) => props.onRemoveQuotedReference?.(id)}
+            onClearAll={() => props.onClearQuotedReferences?.()}
           />
         </div>
       </Show>

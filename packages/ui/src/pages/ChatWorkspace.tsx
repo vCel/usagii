@@ -11,6 +11,7 @@ import { SideChatDrawer } from '../components/chat/SideChatDrawer';
 import { Timeline } from '../components/chat/Timeline';
 import { spawnToast, usePrimitiveTranslate } from '../components/primitives/shared';
 import { QueuedFollowUpStrip } from '../features/chat/QueuedFollowUpStrip';
+import type { GenUiQuotedReference } from '../features/genui';
 import { Inspector, type InspectorSubagentItem } from '../features/inspector';
 import type { ChatSession } from '../lib/chat-session';
 import type { ContextSession } from '../lib/context-session';
@@ -230,6 +231,12 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
     }
   };
 
+  const [quotedGenUiRefs, setQuotedGenUiRefs] = createSignal<readonly GenUiQuotedReference[]>([]);
+
+  const handleQuoteGenUiBlock = (ref: GenUiQuotedReference): void => {
+    setQuotedGenUiRefs((prev) => [...prev, ref]);
+  };
+
   return (
     <div
       data-no-floating-header={props.hideHeader ? 'true' : undefined}
@@ -288,6 +295,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
           pendingSteers={pendingSteers()}
           onEditSteer={handleEditBuffered}
           onCancelSteer={deleteQueued}
+          onQuoteGenUiBlock={handleQuoteGenUiBlock}
         />
         <QueuedFollowUpStrip
           items={displayedQueued()}
@@ -307,6 +315,11 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
             onSendMidStream={handleSendMidStream}
             onRewindTurn={canRewind() ? executeRewind : undefined}
             checkpointTurnIds={props.checkpointTurnIds}
+            quotedReferences={quotedGenUiRefs()}
+            onRemoveQuotedReference={(id) =>
+              setQuotedGenUiRefs((prev) => prev.filter((item) => item.id !== id))
+            }
+            onClearQuotedReferences={() => setQuotedGenUiRefs([])}
           />
         </div>
       </div>
