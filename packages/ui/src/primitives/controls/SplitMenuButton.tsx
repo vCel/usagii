@@ -144,12 +144,13 @@ export function SplitMenuButton(props: SplitMenuButtonProps): JSX.Element {
                       setOpen(false);
                       props.onSelect(item.id);
                     }}
-                    class={`ura-cascade-row ${POPOVER_ITEM_BASE_CLASS}`}
-                    classList={{
-                      'text-fg-primary bg-transparent hover:bg-element-fill-hover active:bg-element-fill-selected':
-                        !item.disabled,
-                      'text-fg-disabled bg-transparent cursor-not-allowed': Boolean(item.disabled),
-                    }}
+                    class={cn(
+                      'ura-cascade-row',
+                      POPOVER_ITEM_BASE_CLASS,
+                      !item.disabled
+                        ? 'text-fg-primary bg-transparent hover:bg-element-fill-hover active:bg-element-fill-selected'
+                        : 'text-fg-disabled bg-transparent cursor-not-allowed',
+                    )}
                   >
                     <span class="inline-flex items-center gap-2 min-w-0 flex-1">
                       <Show when={item.icon}>{(renderIcon) => renderIcon()()}</Show>

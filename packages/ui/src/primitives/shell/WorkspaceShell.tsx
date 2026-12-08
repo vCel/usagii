@@ -212,8 +212,7 @@ export function WorkspaceShell(props: WorkspaceShellProps): JSX.Element {
             <div
               ref={drawerRef}
               data-shell-drawer-slot="true"
-              class="flex shrink-0 min-h-0"
-              classList={{ hidden: focused() }}
+              class={cn('flex shrink-0 min-h-0', focused() && 'hidden')}
             >
               <Show when={props.drawer}>{(drawerSlot) => drawerSlot()}</Show>
             </div>

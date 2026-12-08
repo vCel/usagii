@@ -1,5 +1,6 @@
 import { type JSX, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
+import { cn } from '../../lib/cn';
 import { createPrimitiveId, PrimitiveErrorNote, usePrimitiveTranslate } from './shared';
 
 /**
@@ -75,12 +76,11 @@ export function Textarea(props: TextareaProps): JSX.Element {
         aria-required={props.required ? 'true' : undefined}
         aria-invalid={hasError() ? 'true' : undefined}
         aria-describedby={describedBy()}
-        class="ura-textarea-field ura-autogrow scrollbar-ura w-full rounded-field bg-bg-canvas border border-solid text-fg-primary placeholder:text-fg-muted hover:border-border-strong focus-visible:border-accent-solid focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring disabled:bg-element-fill-rest disabled:text-fg-disabled disabled:cursor-not-allowed transition-colors duration-fast ease-motion"
-        classList={{
-          'font-code': props.mono === true,
-          'border-border-subtle': !hasError(),
-          'border-safety-error-border': hasError(),
-        }}
+        class={cn(
+          'ura-textarea-field ura-autogrow scrollbar-ura w-full rounded-field bg-bg-canvas border border-solid text-fg-primary placeholder:text-fg-muted hover:border-border-strong focus-visible:border-accent-solid focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring disabled:bg-element-fill-rest disabled:text-fg-disabled disabled:cursor-not-allowed transition-colors duration-fast ease-motion',
+          props.mono === true && 'font-code',
+          hasError() ? 'border-safety-error-border' : 'border-border-subtle',
+        )}
         onInput={(event) => props.onInput(event.currentTarget.value)}
       />
       <Show when={hasHelper() || props.maxLength !== undefined}>

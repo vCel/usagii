@@ -54,6 +54,36 @@
           }
         }
       }
+    },
+    {
+      "includes": ["packages/ui/src/primitives/**", "packages/ui/src/components/primitives/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "**/features/**",
+                      "**/adapters/**",
+                      "**/schemas/**",
+                      "@usagii/shared/protocol",
+                      "@usagii/shared/subagents",
+                      "@usagii/shared/acp-manifest",
+                      "@usagii/shared/generative-ui",
+                      "@usagii/shared/browser-settings",
+                      "@usagii/shared/ahp/**"
+                    ],
+                    "message": "Primitives must never import from features/*, adapters/*, or domain schemas."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

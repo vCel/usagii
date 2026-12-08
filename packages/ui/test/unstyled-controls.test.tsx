@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { render } from '@solidjs/testing-library';
+import { cn } from '../src/lib/cn';
 import { UnstyledButton } from '../src/primitives/controls/UnstyledButton';
+import { UNSTYLED_BUTTON_RECIPES } from '../src/primitives/controls/UnstyledButton.recipes';
 import { UnstyledInput } from '../src/primitives/controls/UnstyledInput';
 
 describe('UnstyledButton', () => {
@@ -70,6 +75,39 @@ describe('UnstyledButton', () => {
   test('without a variant it adds no classes', () => {
     const view = render(() => <UnstyledButton aria-label="Plain">p</UnstyledButton>);
     expect(view.getByRole('button', { name: 'Plain' }).className).toBe('');
+  });
+
+  for (const [variant, recipe] of Object.entries(UNSTYLED_BUTTON_RECIPES)) {
+    test(`cn() keeps every class of the ${variant} recipe`, () => {
+      expect(cn(recipe)).toBe(recipe.trim().replace(/\s+/g, ' '));
+    });
+  }
+
+  test('no feature imports the recipe module', () => {
+    const featuresDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'features');
+    const sources = (readdirSync(featuresDir, { recursive: true }) as string[]).filter((file) =>
+      /\.tsx?$/.test(file),
+    );
+    expect(sources.some((file) => file.endsWith('FindBar.tsx'))).toBe(true);
+    const offenders = sources.filter((file) =>
+      /UnstyledButton\.recipes['"]/.test(readFileSync(join(featuresDir, file), 'utf8')),
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  test('a classList state class replaces the recipe class it conflicts with', () => {
+    const view = render(() => (
+      <UnstyledButton
+        variant="compact-action"
+        aria-label="Match case"
+        classList={{ 'bg-element-fill-selected': true }}
+      >
+        Aa
+      </UnstyledButton>
+    ));
+    const classes = view.getByRole('button', { name: 'Match case' }).className.split(' ');
+    expect(classes).toContain('bg-element-fill-selected');
+    expect(classes).not.toContain('bg-element-fill-rest');
   });
 });
 

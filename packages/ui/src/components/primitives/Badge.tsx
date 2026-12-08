@@ -1,5 +1,6 @@
 import { type JSX, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
+import { cn } from '../../lib/cn';
 import {
   ElevatedIcon,
   ErrorIcon,
@@ -81,26 +82,27 @@ export function Badge(props: BadgeProps): JSX.Element {
         tabIndex={props.interactive && !props.disabled ? 0 : undefined}
         aria-disabled={props.disabled ? 'true' : undefined}
         aria-busy={props.loading ? 'true' : undefined}
-        class="ura-badge-slim inline-flex items-center gap-1 px-2 rounded-pill border-glass-hairline border-solid text-caption leading-none font-label transition-colors duration-fast ease-motion"
-        classList={{
-          'bg-element-fill-rest border-border-subtle': tone() === 'neutral',
-          'text-fg-primary': tone() === 'neutral' && !props.disabled,
-          'bg-status-info-bg border-status-info-border': tone() === 'info',
-          'text-status-info-fg': tone() === 'info' && !props.disabled,
-          'bg-status-success-bg border-status-success-border': tone() === 'success',
-          'text-status-success-fg': tone() === 'success' && !props.disabled,
-          'bg-safety-warning-bg border-safety-warning-border backdrop-blur-safety':
-            tone() === 'warning',
-          'text-safety-warning-fg': tone() === 'warning' && !props.disabled,
-          'bg-safety-error-bg border-safety-error-border backdrop-blur-safety': tone() === 'error',
-          'text-safety-error-fg': tone() === 'error' && !props.disabled,
-          'bg-safety-elevated-bg border-safety-elevated-border backdrop-blur-safety':
-            tone() === 'elevated',
-          'text-safety-elevated-fg': tone() === 'elevated' && !props.disabled,
-          'text-fg-disabled border-dashed cursor-not-allowed': Boolean(props.disabled),
-          'cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring active:scale-press active:duration-press active:ease-press':
-            Boolean(props.interactive && !props.disabled),
-        }}
+        class={cn(
+          'ura-badge-slim inline-flex items-center gap-1 px-2 rounded-pill border-glass-hairline border-solid text-caption leading-none font-label transition-colors duration-fast ease-motion',
+          tone() === 'neutral' && 'bg-element-fill-rest border-border-subtle',
+          tone() === 'neutral' && !props.disabled && 'text-fg-primary',
+          tone() === 'info' && 'bg-status-info-bg border-status-info-border',
+          tone() === 'info' && !props.disabled && 'text-status-info-fg',
+          tone() === 'success' && 'bg-status-success-bg border-status-success-border',
+          tone() === 'success' && !props.disabled && 'text-status-success-fg',
+          tone() === 'warning' &&
+            'bg-safety-warning-bg border-safety-warning-border backdrop-blur-safety',
+          tone() === 'warning' && !props.disabled && 'text-safety-warning-fg',
+          tone() === 'error' &&
+            'bg-safety-error-bg border-safety-error-border backdrop-blur-safety',
+          tone() === 'error' && !props.disabled && 'text-safety-error-fg',
+          tone() === 'elevated' &&
+            'bg-safety-elevated-bg border-safety-elevated-border backdrop-blur-safety',
+          tone() === 'elevated' && !props.disabled && 'text-safety-elevated-fg',
+          Boolean(props.disabled) && 'text-fg-disabled border-dashed cursor-not-allowed',
+          Boolean(props.interactive && !props.disabled) &&
+            'cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring active:scale-press active:duration-press active:ease-press',
+        )}
       >
         {renderToneIcon(tone())}
         <Show when={tone() === 'warning'} fallback={<span>{props.children}</span>}>

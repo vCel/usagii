@@ -1,5 +1,6 @@
 import { For, type JSX, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
+import { cn } from '../../lib/cn';
 import { PrimitiveErrorNote, PrimitiveStatusNote } from './shared';
 
 /**
@@ -132,11 +133,11 @@ export function SegmentedControl<T extends string = string>(
           '--ura-seg-count': String(Math.max(1, props.options.length)),
           '--ura-seg-index': String(Math.max(0, selectedIndex())),
         }}
-        class={TRACK_CLASS}
-        classList={{
-          'border-safety-error-border': Boolean(props.error),
-          'ura-segmented-compact': Boolean(props.compact),
-        }}
+        class={cn(
+          TRACK_CLASS,
+          Boolean(props.error) && 'border-safety-error-border',
+          Boolean(props.compact) && 'ura-segmented-compact',
+        )}
       >
         <Show when={selectedIndex() >= 0}>
           <span
