@@ -64,7 +64,10 @@ export function ModelEffortCapsule(props: ModelEffortCapsuleProps): JSX.Element 
   const placement = () => props.popoverPlacement ?? (isFormSurface() ? 'down' : 'up');
 
   return (
-    <div class="ura-cmp-capsule" data-surface={props.surface && props.surface !== 'composer' ? props.surface : undefined}>
+    <div
+      class="ura-cmp-capsule"
+      data-surface={props.surface && props.surface !== 'composer' ? props.surface : undefined}
+    >
       <div class="ura-cmp-anchor ura-cmp-model-anchor">
         <button
           type="button"

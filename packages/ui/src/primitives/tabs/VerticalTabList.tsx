@@ -257,10 +257,7 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
                       </span>
                     }
                   >
-                    <MiddleTruncate
-                      text={item().label}
-                      class="min-w-0 flex-1 text-left"
-                    />
+                    <MiddleTruncate text={item().label} class="min-w-0 flex-1 text-left" />
                   </Show>
                   <Show when={item().detail}>
                     {(detail) => <span class="ura-vtab-detail">{detail()}</span>}

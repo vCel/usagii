@@ -88,7 +88,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Search,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -202,7 +201,9 @@ type TranslateFn = (
   params?: Parameters<typeof translate>[2],
 ) => string;
 
-function defaultIconForProfile(profile: Pick<SubagentProfile, 'icon' | 'roleKind' | 'id'>): SubagentIconId {
+function defaultIconForProfile(
+  profile: Pick<SubagentProfile, 'icon' | 'roleKind' | 'id'>,
+): SubagentIconId {
   if (profile.icon) return profile.icon;
   const key = profile.roleKind ?? profile.id;
   if (key === 'explore') return 'compass';
@@ -212,7 +213,9 @@ function defaultIconForProfile(profile: Pick<SubagentProfile, 'icon' | 'roleKind
   return 'bot';
 }
 
-function defaultColorForProfile(profile: Pick<SubagentProfile, 'color' | 'roleKind' | 'id'>): SubagentColorId {
+function defaultColorForProfile(
+  profile: Pick<SubagentProfile, 'color' | 'roleKind' | 'id'>,
+): SubagentColorId {
   if (profile.color) return profile.color;
   const key = profile.roleKind ?? profile.id;
   if (key === 'explore') return 'honey';
@@ -222,7 +225,10 @@ function defaultColorForProfile(profile: Pick<SubagentProfile, 'color' | 'roleKi
   return 'slate';
 }
 
-function renderSubagentGlyph(iconId: SubagentIconId, className = 'stroke-icon w-4 h-4'): JSX.Element {
+function renderSubagentGlyph(
+  iconId: SubagentIconId,
+  className = 'stroke-icon w-4 h-4',
+): JSX.Element {
   switch (iconId) {
     case 'compass':
       return <Compass class={className} aria-hidden="true" />;
@@ -375,25 +381,26 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
           : t('subagents.settings.overview.off'),
         group: generalGroup,
       },
-      ...settings().profiles.map(
-        (profile): ListDetailItem => {
-          const iconId = defaultIconForProfile(profile);
-          const colorId = defaultColorForProfile(profile);
-          return {
-            id: profile.id,
-            label: profile.name,
-            icon: () => (
-              <span class="ura-role-tint ura-subagent-list-icon" data-role-color={colorId}>
-                {renderSubagentGlyph(iconId, 'stroke-icon w-4 h-4')}
-              </span>
-            ),
-            detail: isSubagentProfileEnabled(profile)
-              ? t('subagents.settings.overview.on')
-              : t('subagents.settings.overview.off'),
-            group: rolesGroup,
-          };
-        },
-      ),
+      ...settings().profiles.map((profile): ListDetailItem => {
+        const iconId = defaultIconForProfile(profile);
+        const colorId = defaultColorForProfile(profile);
+        const statusLabel = isSubagentProfileEnabled(profile)
+          ? t('subagents.settings.overview.on')
+          : t('subagents.settings.overview.off');
+        return {
+          id: profile.id,
+          label: profile.name,
+          icon: () => (
+            <span class="ura-role-tint ura-subagent-list-icon" data-role-color={colorId}>
+              {renderSubagentGlyph(iconId, 'stroke-icon w-4 h-4')}
+            </span>
+          ),
+          detail: profile.sourcePath
+            ? `${t('subagents.settings.role.repoTag')} · ${statusLabel}`
+            : statusLabel,
+          group: rolesGroup,
+        };
+      }),
     ];
     return items;
   });
@@ -406,16 +413,21 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
     if (result === 'saved') setPickedId(created.id);
   };
 
-  const handleDeleteSubagent = (profileId: string): void => {
-    if (!hydrated() || isBuiltInSubagentProfileId(profileId)) return;
+  const handleDeleteSubagent = (profileId: string): boolean => {
+    if (!hydrated() || isBuiltInSubagentProfileId(profileId)) return false;
     const result = props.store.removeProfile(profileId);
     track(result);
     if (result === 'saved' && pickedId() === profileId) setPickedId(OVERVIEW_ID);
+    return result === 'saved';
   };
 
-  const handleResetSubagent = (profileId: string): void => {
-    if (!hydrated() || !isBuiltInSubagentProfileId(profileId) || !props.store.resetProfile) return;
-    track(props.store.resetProfile(profileId));
+  const handleResetSubagent = (profileId: string): boolean => {
+    if (!hydrated() || !isBuiltInSubagentProfileId(profileId) || !props.store.resetProfile) {
+      return false;
+    }
+    const result = props.store.resetProfile(profileId);
+    track(result);
+    return result === 'saved';
   };
 
   const roleMeta = (profile: SubagentProfile): string => {
@@ -658,7 +670,13 @@ function SubagentModelField(props: SubagentModelFieldProps): JSX.Element {
     })),
   );
 
+  const isInheritValue = (): boolean =>
+    isSubagentInheritHarnessId(normalizeSubagentHarnessId(props.harnessId));
+
   const displayName = (): string => {
+    if (isInheritValue()) {
+      return t('subagents.settings.harness.inherit');
+    }
     const match = currentCatalog().find((model) => model.modelId === props.modelId);
     if (match) return match.displayName;
     if (props.modelId === SUBAGENT_HARNESS_DEFAULT_MODEL_ID) {
@@ -667,8 +685,8 @@ function SubagentModelField(props: SubagentModelFieldProps): JSX.Element {
     return props.modelId;
   };
 
-  const harnessDisplayName = (): string =>
-    tabById(resolvedHarnessId())?.name ?? resolvedHarnessId();
+  const harnessDisplayName = (): string | undefined =>
+    isInheritValue() ? undefined : (tabById(resolvedHarnessId())?.name ?? resolvedHarnessId());
 
   const effortDisabled = (): boolean => {
     if (!props.onEffortChange) return true;
@@ -752,8 +770,8 @@ interface SubagentRoleEditorProps {
   readonly onAddProvider?: () => void;
   readonly onOpenHarnesses?: () => void;
   readonly onPatch: (patch: ProfilePatch) => void;
-  readonly onDelete: () => void;
-  readonly onReset: () => void;
+  readonly onDelete: () => boolean;
+  readonly onReset: () => boolean;
 }
 
 /** Role detail (right side of the split): identity, status, about, model + fallbacks, behavior, tool policies, hooks, danger zone. */
@@ -841,7 +859,9 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
     readonly providerId: string;
     readonly modelId: string;
   }>({
-    harnessId: isInheriting() ? firstEnabledHarness() : normalizeSubagentHarnessId(props.profile.harnessId),
+    harnessId: isInheriting()
+      ? firstEnabledHarness()
+      : normalizeSubagentHarnessId(props.profile.harnessId),
     providerId: isInheriting() ? firstEnabledHarness() : props.profile.providerId,
     modelId: isInheriting() ? SUBAGENT_HARNESS_DEFAULT_MODEL_ID : props.profile.modelId,
   });
@@ -1000,7 +1020,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
       event: hookEvent(),
       action: hookAction(),
       timeoutMs: hookTimeoutSec() * 1000,
-      ...(hookEvent() !== 'onTurnCompleted' && matcher ? { matcher } : {}),
+      ...(matcher ? { matcher } : {}),
       ...(hookAction() !== 'block' && command ? { command } : {}),
     };
     const editIdx = editingHookIndex();
@@ -1080,34 +1100,38 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           <span class="text-caption font-label text-fg-secondary">
             {t('subagents.settings.appearance.colorLabel')}
           </span>
-          <div class="ura-subagent-swatch-row" role="radiogroup" aria-label={t('subagents.settings.appearance.colorLabel')}>
+          <fieldset
+            class="ura-subagent-swatch-row border-0 p-0 m-0"
+            aria-label={t('subagents.settings.appearance.colorLabel')}
+          >
             <For each={SUBAGENT_COLOR_IDS}>
               {(colorId) => (
                 <button
                   type="button"
-                  role="radio"
                   aria-label={colorId}
-                  aria-checked={activeColor() === colorId ? 'true' : 'false'}
+                  aria-pressed={activeColor() === colorId ? 'true' : 'false'}
                   class="ura-role-tint ura-subagent-swatch"
                   data-role-color={colorId}
                   onClick={() => props.onPatch({ color: colorId })}
                 />
               )}
             </For>
-          </div>
+          </fieldset>
         </div>
         <div class="flex flex-col gap-1.5">
           <span class="text-caption font-label text-fg-secondary">
             {t('subagents.settings.appearance.iconLabel')}
           </span>
-          <div class="ura-subagent-icon-grid" role="radiogroup" aria-label={t('subagents.settings.appearance.iconLabel')}>
+          <fieldset
+            class="ura-subagent-icon-grid border-0 p-0 m-0"
+            aria-label={t('subagents.settings.appearance.iconLabel')}
+          >
             <For each={SUBAGENT_ICON_IDS}>
               {(iconId) => (
                 <button
                   type="button"
-                  role="radio"
                   aria-label={iconId}
-                  aria-checked={activeIcon() === iconId ? 'true' : 'false'}
+                  aria-pressed={activeIcon() === iconId ? 'true' : 'false'}
                   class="ura-role-tint ura-subagent-icon-choice"
                   data-role-color={activeColor()}
                   onClick={() => props.onPatch({ icon: iconId })}
@@ -1116,7 +1140,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                 </button>
               )}
             </For>
-          </div>
+          </fieldset>
         </div>
       </GlassPopover>
 
@@ -1141,24 +1165,24 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
 
       <PropertyGroup label={t('subagents.settings.about.heading')}>
         <PropertyRow label={t('subagents.settings.about.nameLabel')} layout="stacked">
-          <div
+          <form
             onFocusIn={() => setNameEditing(true)}
             onFocusOut={() => {
+              if (nameTimer !== undefined) {
+                clearTimeout(nameTimer);
+                nameTimer = undefined;
+              }
+              const draft = nameDraft();
+              commitName(draft);
               setNameEditing(false);
+            }}
+            onSubmit={(event) => {
+              event.preventDefault();
               if (nameTimer !== undefined) {
                 clearTimeout(nameTimer);
                 nameTimer = undefined;
               }
               commitName(nameDraft());
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                if (nameTimer !== undefined) {
-                  clearTimeout(nameTimer);
-                  nameTimer = undefined;
-                }
-                commitName(nameDraft());
-              }
             }}
           >
             <Input
@@ -1177,7 +1201,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                 }, TEXT_COMMIT_DELAY_MS);
               }}
             />
-          </div>
+          </form>
         </PropertyRow>
         <PropertyRow
           label={t('subagents.settings.about.descriptionLabel')}
@@ -1188,12 +1212,13 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
             class="ura-subagent-desc-textarea"
             onFocusIn={() => setDescEditing(true)}
             onFocusOut={() => {
-              setDescEditing(false);
               if (descTimer !== undefined) {
                 clearTimeout(descTimer);
                 descTimer = undefined;
               }
-              commitDesc(descDraft());
+              const draft = descDraft();
+              commitDesc(draft);
+              setDescEditing(false);
             }}
           >
             <Textarea
@@ -1411,12 +1436,13 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           <div
             onFocusIn={() => setInstEditing(true)}
             onFocusOut={() => {
-              setInstEditing(false);
               if (instructionsTimer !== undefined) {
                 clearTimeout(instructionsTimer);
                 instructionsTimer = undefined;
               }
-              commitInstructions(instructionsDraft());
+              const draft = instructionsDraft();
+              commitInstructions(draft);
+              setInstEditing(false);
             }}
           >
             <Textarea
@@ -1491,7 +1517,9 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                       />
                       <span class="font-code text-code">{toolName}</span>
                       <Show when={blockedByReadOnly()}>
-                        <Badge tone="warning">{t('subagents.settings.tools.readOnlyBlocked')}</Badge>
+                        <Badge tone="warning">
+                          {t('subagents.settings.tools.readOnlyBlocked')}
+                        </Badge>
                       </Show>
                     </span>
                   }
@@ -1541,14 +1569,13 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           ariaLabel={t('subagents.settings.tools.addRule')}
           class="ura-subagent-tool-pop"
         >
-          <div
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                const trimmed = toolSearch().trim();
-                if (trimmed.length > 0 && !(trimmed in toolPolicies())) {
-                  setToolPolicy(trimmed, MUTATING_TOOLS.has(trimmed) ? 'ask' : 'allow');
-                  setToolPickerOpen(false);
-                }
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const trimmed = toolSearch().trim();
+              if (trimmed.length > 0 && !Object.hasOwn(toolPolicies(), trimmed)) {
+                setToolPolicy(trimmed, MUTATING_TOOLS.has(trimmed) ? 'ask' : 'allow');
+                setToolPickerOpen(false);
               }
             }}
           >
@@ -1562,12 +1589,12 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               locale={props.locale}
               onInput={setToolSearch}
             />
-          </div>
+          </form>
           <div class="ura-subagent-tool-pop-list">
             <Show
               when={
                 toolSearch().trim().length > 0 &&
-                !(toolSearch().trim() in toolPolicies()) &&
+                !Object.hasOwn(toolPolicies(), toolSearch().trim()) &&
                 !CANONICAL_TOOL_MAP.has(toolSearch().trim())
               }
             >
@@ -1606,7 +1633,10 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                         )}
                       </Show>
                     </span>
-                    <Plus class="stroke-icon w-3.5 h-3.5 text-fg-muted shrink-0" aria-hidden="true" />
+                    <Plus
+                      class="stroke-icon w-3.5 h-3.5 text-fg-muted shrink-0"
+                      aria-hidden="true"
+                    />
                   </button>
                 );
               }}
@@ -1650,7 +1680,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               label={
                 <span class="inline-flex flex-wrap items-center gap-2">
                   <span>{t(eventKey(hook.event))}</span>
-                  <Show when={hook.event !== 'onTurnCompleted'}>
+                  <Show when={hook.matcher || hook.event !== 'onTurnCompleted'}>
                     <span class="ura-subagent-hook-glob">
                       {hook.matcher ?? t('subagents.settings.hooks.anyMatch')}
                     </span>
@@ -1684,8 +1714,13 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                   icon={<Trash2 class="stroke-icon w-4 h-4" aria-hidden="true" />}
                   disabled={props.disabled}
                   onClick={() => {
-                    setHooks(hooks().filter((_, i) => i !== index()));
-                    if (editingHookIndex() === index()) resetHookForm();
+                    const removedIdx = index();
+                    setHooks(hooks().filter((_, i) => i !== removedIdx));
+                    const currentEdit = editingHookIndex();
+                    if (currentEdit === removedIdx) resetHookForm();
+                    else if (currentEdit !== null && currentEdit > removedIdx) {
+                      setEditingHookIndex(currentEdit - 1);
+                    }
                   }}
                 />
               </div>
@@ -1724,18 +1759,16 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                 />
               </div>
             </div>
-            <Show when={hookEvent() !== 'onTurnCompleted'}>
-              <Input
-                id={`subagent-hook-matcher-${id()}`}
-                label={t('subagents.settings.hooks.matcherLabel')}
-                value={hookMatcher()}
-                placeholder={t('subagents.settings.hooks.matcherPlaceholder')}
-                spellcheck={false}
-                autocomplete="off"
-                locale={props.locale}
-                onInput={setHookMatcher}
-              />
-            </Show>
+            <Input
+              id={`subagent-hook-matcher-${id()}`}
+              label={t('subagents.settings.hooks.matcherLabel')}
+              value={hookMatcher()}
+              placeholder={t('subagents.settings.hooks.matcherPlaceholder')}
+              spellcheck={false}
+              autocomplete="off"
+              locale={props.locale}
+              onInput={setHookMatcher}
+            />
             <Show when={hookAction() !== 'block'}>
               <div class="flex items-end gap-3">
                 <div class="min-w-0 flex-1">

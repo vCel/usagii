@@ -395,17 +395,19 @@ describe('Settings -> Subagents panel', () => {
     ));
 
     // Global Enable Subagents is false by default; roles remain editable.
+    // Fire focusIn before typing to verify blur/focusOut commits before clearing the editing flag.
     fireEvent.click(getByRole('tab', { name: /^Explore\b/ }));
     const nameInput = container.querySelector('#subagent-profile-name-explore') as HTMLInputElement;
     expect(nameInput.disabled).toBe(false);
+    fireEvent.focusIn(nameInput);
     fireEvent.input(nameInput, { target: { value: 'Codebase Scout' } });
     fireEvent.focusOut(nameInput);
     expect(store.settings().profiles.find((p) => p.id === 'explore')?.name).toBe('Codebase Scout');
 
     // Open icon & color picker popover and pick Terminal + emerald.
     fireEvent.click(getByRole('button', { name: 'Icon & color' }));
-    fireEvent.click(getByRole('radio', { name: 'terminal' }));
-    fireEvent.click(getByRole('radio', { name: 'emerald' }));
+    fireEvent.click(getByRole('button', { name: 'terminal' }));
+    fireEvent.click(getByRole('button', { name: 'emerald' }));
     const updated = store.settings().profiles.find((p) => p.id === 'explore');
     expect(updated?.icon).toBe('terminal');
     expect(updated?.color).toBe('emerald');
@@ -533,6 +535,77 @@ describe('Settings -> Subagents panel', () => {
     holdButton(btn, 800);
     expect(confirmed).toBe(1);
     expect(btn.getAttribute('data-confirmed')).toBe('true');
+  });
+
+  test('HoldToConfirmButton resets to idle when onConfirm returns false', () => {
+    let calls = 0;
+    const { getByRole } = render(() => (
+      <HoldToConfirmButton
+        label="Hold to delete"
+        durationMs={400}
+        onConfirm={() => {
+          calls += 1;
+          return false;
+        }}
+      />
+    ));
+    const btn = getByRole('button', { name: 'Hold to delete' });
+    holdButton(btn, 600);
+    expect(calls).toBe(1);
+    expect(btn.getAttribute('data-confirmed')).toBe('false');
+    // Can be held again immediately since it reset to idle.
+    holdButton(btn, 600);
+    expect(calls).toBe(2);
+  });
+
+  test('deleting a hook above the one being edited shifts editingHookIndex and preserves onTurnCompleted matcher', () => {
+    const store = createSubagentSettings(makeMemoryStorage());
+    store.setEnabled(true);
+    store.updateProfile('implement', {
+      hooks: [
+        { event: 'onFileMutated', action: 'command', command: 'echo A', timeoutMs: 10_000 },
+        {
+          event: 'onTurnCompleted',
+          action: 'command',
+          matcher: 'migrations/**',
+          command: 'echo B',
+          timeoutMs: 15_000,
+        },
+      ],
+    });
+    const { container, getByRole, getAllByRole } = render(() => (
+      <SubagentsSettingsPanel store={store} locale="en" />
+    ));
+    fireEvent.click(getByRole('tab', { name: /^Implement\b/ }));
+
+    // Open Edit on hook #2 (index 1: onTurnCompleted with matcher 'migrations/**').
+    const editButtons = getAllByRole('button', { name: 'Edit hook' });
+    const secondEdit = editButtons[1];
+    expect(secondEdit).toBeTruthy();
+    if (secondEdit) fireEvent.click(secondEdit);
+
+    // Delete hook #1 (index 0) while editing hook #2.
+    const removeButtons = getAllByRole('button', { name: 'Remove hook' });
+    const firstRemove = removeButtons[0];
+    expect(firstRemove).toBeTruthy();
+    if (firstRemove) fireEvent.click(firstRemove);
+
+    // Update command and save — must update the surviving onTurnCompleted hook and keep its matcher.
+    const cmdInput = container.querySelector(
+      '#subagent-hook-command-implement',
+    ) as HTMLInputElement;
+    fireEvent.input(cmdInput, { target: { value: 'echo B-updated' } });
+    fireEvent.click(getByRole('button', { name: 'Add' }));
+
+    expect(store.settings().profiles.find((p) => p.id === 'implement')?.hooks).toEqual([
+      {
+        event: 'onTurnCompleted',
+        action: 'command',
+        matcher: 'migrations/**',
+        command: 'echo B-updated',
+        timeoutMs: 15_000,
+      },
+    ]);
   });
 
   test('truncateMiddleText preserves start and end of long subagent names', () => {

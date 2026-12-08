@@ -370,7 +370,9 @@ export function createSubagentSettings(
       if (!builtin) return 'invalid';
       const current = settings();
       const nextProfiles = current.profiles.map((profile) =>
-        profile.id === profileId ? { ...builtin, allowedTools: [...builtin.allowedTools] } : profile,
+        profile.id === profileId
+          ? { ...builtin, allowedTools: [...builtin.allowedTools] }
+          : profile,
       );
       return persist({ ...current, profiles: nextProfiles });
     },

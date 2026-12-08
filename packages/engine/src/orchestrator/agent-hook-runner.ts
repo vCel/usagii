@@ -39,6 +39,8 @@ export interface HookToolDecision {
   readonly reason?: string;
   /** Index into `profile.hooks` of the refusing rule; absent for built-in refusals. */
   readonly ruleIndex?: number;
+  /** True when an explicit `ask` tool policy requires user approval rather than auto-allow. */
+  readonly requireApproval?: boolean;
 }
 
 export interface HookRunRecord {
@@ -324,6 +326,9 @@ export class AgentHookRunner {
   private readonly executor: HookCommandExecutor;
   private readonly signal?: AbortSignal;
   private readonly allowed: ReadonlySet<string> | null;
+  private readonly denied: ReadonlySet<string>;
+  private readonly askTools: ReadonlySet<string>;
+  private readonly hasToolPolicies: boolean;
   private readonly pending: string[] = [];
   private readonly pendingSet = new Set<string>();
   private readonly allChanged = new Set<string>();
@@ -337,10 +342,35 @@ export class AgentHookRunner {
     this.readOnly = isReadOnlySubagentProfile(options.profile, options.sandboxPolicy);
     this.executor = options.executor ?? defaultHookCommandExecutor;
     this.signal = options.signal;
+
+    const denied = new Set<string>();
+    const ask = new Set<string>();
+    const policies = options.profile.toolPolicies;
+    this.hasToolPolicies = policies !== undefined && Object.keys(policies).length > 0;
+    if (policies) {
+      for (const [rawName, policy] of Object.entries(policies)) {
+        const lower = rawName.toLowerCase();
+        const canonical = canonicalizeToolName(rawName);
+        if (policy === 'deny') {
+          denied.add(lower);
+          if (canonical) denied.add(canonical);
+        } else if (policy === 'ask') {
+          ask.add(lower);
+          if (canonical) ask.add(canonical);
+        }
+      }
+    }
+    this.denied = denied;
+    this.askTools = ask;
+
     const canonicalAllowed = options.profile.allowedTools
       .map((t) => canonicalizeToolName(t))
       .filter((t): t is NonNullable<typeof t> => t !== null);
-    this.allowed = canonicalAllowed.length > 0 ? new Set(canonicalAllowed) : null;
+    // When explicit toolPolicies are configured, unlisted tools inherit the parent policy while
+    // `deny` and `ask` entries are enforced directly below. Legacy profiles without toolPolicies
+    // keep the strict allowlist when `allowedTools` is non-empty.
+    this.allowed =
+      !this.hasToolPolicies && canonicalAllowed.length > 0 ? new Set(canonicalAllowed) : null;
   }
 
   /** True when the built-in read-only block applies to this profile. */
@@ -385,21 +415,30 @@ export class AgentHookRunner {
       readonly phase?: HookToolPhase;
     } = {},
   ): Promise<HookToolDecision> {
+    let requireApproval = false;
     if (options.builtins !== false) {
       const builtin = this.checkBuiltins(toolName, options.phase ?? 'permission');
       if (!builtin.allowed) return builtin;
+      requireApproval = builtin.requireApproval === true;
     }
-    if (options.callId === undefined) return await this.runToolRules(toolName);
-    const key = `${options.callId}\u0000${toolName}`;
-    let pending = this.toolRuleCache.get(key);
-    if (!pending) {
-      pending = this.runToolRules(toolName);
-      this.toolRuleCache.set(key, pending);
-    }
-    return await pending;
+    const ruleDecision =
+      options.callId === undefined
+        ? await this.runToolRules(toolName)
+        : await (() => {
+            const key = `${options.callId}\u0000${toolName}`;
+            let pending = this.toolRuleCache.get(key);
+            if (!pending) {
+              pending = this.runToolRules(toolName);
+              this.toolRuleCache.set(key, pending);
+            }
+            return pending;
+          })();
+    return requireApproval && ruleDecision.allowed
+      ? { ...ruleDecision, requireApproval: true }
+      : ruleDecision;
   }
 
-  /** Built-in engine-boundary refusals (spawning tools, read-only write/shell, allowlist). Sync, pure. */
+  /** Built-in engine-boundary refusals (spawning tools, read-only write/shell, toolPolicies, allowlist). Sync, pure. */
   checkBuiltins(toolName: string, phase: HookToolPhase = 'permission'): HookToolDecision {
     if (isSubagentSpawningTool(toolName)) {
       return {
@@ -413,8 +452,18 @@ export class AgentHookRunner {
         reason: `${toolName} writes files or runs commands; profile ${this.profile.id} is read-only`,
       };
     }
+    const lower = toolName.toLowerCase();
+    const canonical = canonicalizeToolName(toolName);
+    if (this.denied.has(lower) || (canonical !== null && this.denied.has(canonical))) {
+      return {
+        allowed: false,
+        reason: `${toolName} is denied by profile ${this.profile.id}'s tool policy`,
+      };
+    }
+    if (this.askTools.has(lower) || (canonical !== null && this.askTools.has(canonical))) {
+      return phase === 'permission' ? { allowed: true, requireApproval: true } : { allowed: true };
+    }
     if (this.allowed) {
-      const canonical = canonicalizeToolName(toolName);
       if (canonical !== null ? !this.allowed.has(canonical) : phase === 'permission') {
         return {
           allowed: false,

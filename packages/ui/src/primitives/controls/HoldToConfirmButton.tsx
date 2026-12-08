@@ -27,7 +27,11 @@ export interface HoldToConfirmButtonProps {
   readonly ariaLabel?: string;
   readonly title?: string;
   readonly class?: string;
-  readonly onConfirm: () => void;
+  /**
+   * Called once hold completes. Return `false` (or a Promise resolving to `false` / rejecting)
+   * to signal failure and immediately reset the button back to idle.
+   */
+  readonly onConfirm: () => unknown;
   readonly onCancel?: () => void;
 }
 
@@ -76,20 +80,57 @@ export function HoldToConfirmButton(props: HoldToConfirmButtonProps): JSX.Elemen
     }
   };
 
+  const resetToIdle = (): void => {
+    if (resetTimer !== undefined) {
+      clearTimeout(resetTimer);
+      resetTimer = undefined;
+    }
+    setConfirmed(false);
+    setProgress(0);
+  };
+
   const complete = (): void => {
     stopLoop();
     setProgress(1);
     setHolding(false);
     setConfirmed(true);
-    props.onConfirm();
-    const resetMs = props.resetAfterMs;
-    if (resetMs !== undefined && resetMs > 0) {
-      resetTimer = setTimeout(() => {
-        resetTimer = undefined;
-        setConfirmed(false);
-        setProgress(0);
-      }, resetMs);
+    let result: unknown;
+    try {
+      result = props.onConfirm();
+    } catch {
+      resetToIdle();
+      return;
     }
+    if (result === false) {
+      resetToIdle();
+      return;
+    }
+    const scheduleReset = (): void => {
+      const resetMs = props.resetAfterMs;
+      if (resetMs !== undefined && resetMs > 0) {
+        resetTimer = setTimeout(() => {
+          resetTimer = undefined;
+          setConfirmed(false);
+          setProgress(0);
+        }, resetMs);
+      }
+    };
+    if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+      void Promise.resolve(result).then(
+        (resolved) => {
+          if (resolved === false) {
+            resetToIdle();
+            return;
+          }
+          scheduleReset();
+        },
+        () => {
+          resetToIdle();
+        },
+      );
+      return;
+    }
+    scheduleReset();
   };
 
   const tick = (ts: number): void => {
@@ -169,7 +210,9 @@ export function HoldToConfirmButton(props: HoldToConfirmButtonProps): JSX.Elemen
 
   const activeIcon = (): JSX.Element =>
     confirmed()
-      ? (props.confirmedIcon ?? <Check class="stroke-icon w-3.5 h-3.5 shrink-0" aria-hidden="true" />)
+      ? (props.confirmedIcon ?? (
+          <Check class="stroke-icon w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        ))
       : props.icon;
 
   return (
@@ -177,9 +220,6 @@ export function HoldToConfirmButton(props: HoldToConfirmButtonProps): JSX.Elemen
       type="button"
       disabled={props.disabled}
       aria-label={props.ariaLabel ?? props.label}
-      aria-valuenow={Math.round(progress() * 100)}
-      aria-valuemin={0}
-      aria-valuemax={100}
       title={props.title}
       data-hold-to-confirm="true"
       data-variant={variant()}

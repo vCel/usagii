@@ -1,5 +1,6 @@
 import {
   isSubagentInheritHarnessId,
+  isSubagentProfileEnabled,
   parseSpawnSlashCommand,
   SPAWN_SLASH_NAMESPACE,
   type SubagentOrchestrationSettings,
@@ -64,6 +65,13 @@ export async function runSpawnSlashCommand(
     notify('info', t('slash.spawn.unknownRole', { role: parsed.roleId }));
     return;
   }
+  if (!isSubagentProfileEnabled(profile)) {
+    notify(
+      'warning',
+      t('slash.spawn.refused', { name: profile.name, reason: 'Disabled in settings' }),
+    );
+    return;
+  }
   const threadId = options.activeThreadId();
   if (!threadId) {
     notify('info', t('slash.spawn.noThread'));
@@ -109,7 +117,7 @@ export function bindSpawnSlashCommands(options: SpawnSlashCommandOptions): void 
     const settings = options.settings();
     const dispose = settings.enableSubagents
       ? options.registry.registerMany([
-          ...settings.profiles.map((profile) => ({
+          ...settings.profiles.filter(isSubagentProfileEnabled).map((profile) => ({
             id: `${SPAWN_SLASH_NAMESPACE}:${profile.id}`,
             command: `${SPAWN_SLASH_NAMESPACE}:${profile.id}`,
             group,

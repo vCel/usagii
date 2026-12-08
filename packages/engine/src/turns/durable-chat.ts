@@ -21,6 +21,7 @@ import {
   inferSubagentRoleKind,
   isRelativeWorktreePath,
   isSubagentInheritHarnessId,
+  isSubagentProfileEnabled,
   type JsonPatchOp,
   type McpServerRecord,
   type Message,
@@ -3972,6 +3973,14 @@ export class DurableChatService implements ContextChatDelegate {
         status: 'refused',
         errorCode: 'unknown_profile',
         summary: `Unknown subagent profile: ${input.profileId}`,
+      };
+    }
+    if (!isSubagentProfileEnabled(profile)) {
+      return {
+        ok: false,
+        status: 'refused',
+        errorCode: 'role_disabled',
+        summary: `Subagent role "${profile.name}" is disabled in settings.`,
       };
     }
 
