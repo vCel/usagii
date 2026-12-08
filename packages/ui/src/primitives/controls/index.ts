@@ -44,8 +44,18 @@ export {
   nearestDetentIndex,
 } from './DetentSlider';
 export { ErrorBoundaryCard, type ErrorBoundaryCardProps } from './ErrorBoundaryCard';
+export {
+  HoldToConfirmButton,
+  type HoldToConfirmButtonProps,
+  type HoldToConfirmVariant,
+} from './HoldToConfirmButton';
 export { IconButton, type IconButtonProps } from './IconButton';
 export { InlineAlert, type InlineAlertProps, type InlineAlertTone } from './InlineAlert';
+export {
+  MiddleTruncate,
+  type MiddleTruncateProps,
+  truncateMiddleText,
+} from './MiddleTruncate';
 export { NumberStepper, type NumberStepperProps } from './NumberStepper';
 export { PillButton, type PillButtonProps, type PillButtonVariant } from './PillButton';
 export {

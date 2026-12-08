@@ -30,6 +30,8 @@ export interface PropertyRowProps {
   readonly as?: 'div' | 'li';
   /** Optional visual before the label (e.g. a thumbnail); decorative, the label still names the row. */
   readonly leading?: JSX.Element;
+  /** Softens the row visually when its setting is currently superseded (e.g. inherited). */
+  readonly disabled?: boolean;
   readonly children: JSX.Element;
 }
 
@@ -123,6 +125,7 @@ export function PropertyRow(props: PropertyRowProps): JSX.Element {
       component={props.as ?? 'div'}
       class="ura-prop-row"
       data-layout={props.layout ?? 'inline'}
+      data-disabled={props.disabled ? 'true' : undefined}
       data-setting-id={props.settingId}
     >
       <Show when={props.leading}>

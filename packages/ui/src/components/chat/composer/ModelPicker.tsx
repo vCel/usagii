@@ -29,6 +29,7 @@ export interface ModelPickerProps extends ModelPickerDataProps {
   anchor?: () => HTMLElement | undefined;
   id?: string;
   align?: 'start' | 'end';
+  placement?: 'up' | 'down';
 }
 
 const FAVORITES = Symbol('Favorites');
@@ -118,6 +119,7 @@ function OpenModelPicker(props: ModelPickerProps): JSX.Element {
       anchor={props.anchor}
       id={props.id}
       align={props.align}
+      placement={props.placement}
       role="dialog"
       label={t('chat.composer.model.label')}
       class="ura-cmp-picker"

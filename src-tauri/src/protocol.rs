@@ -1959,6 +1959,11 @@ fn validate_subagent_profile(p: &serde_json::Map<String, Value>) -> Result<(), P
             "instructions",
             "sourcePath",
             "fallbackModels",
+            // Per-profile on/off switch, appearance, and per-tool permission overrides.
+            "enabled",
+            "icon",
+            "color",
+            "toolPolicies",
         ],
     )?;
     if !bounded_chars(p.get("id"), 1, 64)
@@ -2025,6 +2030,55 @@ fn validate_subagent_profile(p: &serde_json::Map<String, Value>) -> Result<(), P
     }
     if p.get("sourcePath").is_some() && !bounded_chars(p.get("sourcePath"), 1, 512) {
         return Err(durable_rejected());
+    }
+    if let Some(enabled) = p.get("enabled") {
+        if !matches!(enabled, Value::Bool(_)) {
+            return Err(durable_rejected());
+        }
+    }
+    if let Some(icon) = p.get("icon") {
+        if !matches!(
+            icon.as_str(),
+            Some(
+                "compass"
+                    | "code"
+                    | "pr"
+                    | "checks"
+                    | "bot"
+                    | "shield"
+                    | "sparkles"
+                    | "terminal"
+                    | "bug"
+                    | "database"
+                    | "layers"
+                    | "globe"
+            )
+        ) {
+            return Err(durable_rejected());
+        }
+    }
+    if let Some(color) = p.get("color") {
+        if !matches!(
+            color.as_str(),
+            Some("honey" | "sky" | "emerald" | "violet" | "coral" | "amber" | "rose" | "slate")
+        ) {
+            return Err(durable_rejected());
+        }
+    }
+    if let Some(tool_policies) = p.get("toolPolicies") {
+        let map = tool_policies.as_object().ok_or_else(durable_rejected)?;
+        if map.len() > 128 {
+            return Err(durable_rejected());
+        }
+        for (tool, policy) in map {
+            let len = tool.chars().count();
+            if len == 0 || len > 128 {
+                return Err(durable_rejected());
+            }
+            if !matches!(policy.as_str(), Some("allow" | "ask" | "deny")) {
+                return Err(durable_rejected());
+            }
+        }
     }
     if let Some(hooks) = p.get("hooks") {
         let rules = hooks.as_array().ok_or_else(durable_rejected)?;

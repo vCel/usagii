@@ -30,6 +30,8 @@ export interface ListDetailHostProps {
   readonly emptyDetail?: JSX.Element;
   /** Label of the narrow-layout Back button (default `listLabel`). */
   readonly backLabel?: string;
+  /** Truncate long single-line list labels in the middle (`head…tail`) instead of at the end. */
+  readonly middleTruncate?: boolean;
 }
 
 /**
@@ -94,6 +96,7 @@ export function ListDetailHost(props: ListDetailHostProps): JSX.Element {
           <VerticalTabList
             variant="index"
             activeLine
+            middleTruncate={props.middleTruncate}
             ariaLabel={props.listLabel}
             items={props.items}
             activeId={hasSelection() ? props.selectedId : null}

@@ -147,12 +147,18 @@ export interface SubagentSettingsStore {
         | 'workspaceMode'
         | 'instructions'
         | 'allowedTools'
+        | 'toolPolicies'
         | 'hooks'
+        | 'enabled'
+        | 'icon'
+        | 'color'
       >
     >,
   ) => SubagentSettingsSaveResult;
   readonly addProfile: (profile: SubagentProfile) => SubagentSettingsSaveResult;
   readonly removeProfile: (profileId: string) => SubagentSettingsSaveResult;
+  /** Restores a single built-in profile back to its default configuration. */
+  readonly resetProfile?: (profileId: string) => SubagentSettingsSaveResult;
   readonly resetDefaults: () => 'saved' | 'save_failed' | 'not_ready';
   /** Hydrates settings from SQLite over IPC, migrating legacy localStorage once if SQLite holds defaults. */
   readonly syncFromEngine: () => Promise<SubagentOrchestrationSettings>;
@@ -335,9 +341,14 @@ export function createSubagentSettings(
     },
     updateProfile(profileId, patch) {
       const current = settings();
-      const nextProfiles = current.profiles.map((profile) =>
-        profile.id === profileId ? { ...profile, ...patch } : profile,
-      );
+      const nextProfiles = current.profiles.map((profile) => {
+        if (profile.id !== profileId) return profile;
+        const merged = { ...profile, ...patch } as Record<string, unknown>;
+        for (const key of Object.keys(patch)) {
+          if (merged[key] === undefined) delete merged[key];
+        }
+        return merged as unknown as SubagentProfile;
+      });
       return persist({ ...current, profiles: nextProfiles });
     },
     addProfile(profile) {
@@ -350,6 +361,17 @@ export function createSubagentSettings(
       const current = settings();
       const nextProfiles = current.profiles.filter((profile) => profile.id !== profileId);
       if (nextProfiles.length === current.profiles.length) return 'invalid';
+      return persist({ ...current, profiles: nextProfiles });
+    },
+    resetProfile(profileId) {
+      const builtin = DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.find(
+        (profile) => profile.id === profileId,
+      );
+      if (!builtin) return 'invalid';
+      const current = settings();
+      const nextProfiles = current.profiles.map((profile) =>
+        profile.id === profileId ? { ...builtin, allowedTools: [...builtin.allowedTools] } : profile,
+      );
       return persist({ ...current, profiles: nextProfiles });
     },
     resetDefaults() {

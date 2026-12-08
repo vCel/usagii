@@ -1,4 +1,5 @@
-import { createEffect, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
+import { MiddleTruncate } from '../controls/MiddleTruncate';
 import { X } from '../icon';
 import { canAnimate, createFlipList, currentTranslate, motionAnimate, stopMotion } from '../motion';
 
@@ -51,6 +52,8 @@ export interface VerticalTabListProps {
    * `soft` spring. Off by default, so hosts that do not ask for it render unchanged.
    */
   readonly activeLine?: boolean;
+  /** Truncate long single-line labels in the middle (`head…tail`) instead of at the end. */
+  readonly middleTruncate?: boolean;
 }
 
 /**
@@ -111,9 +114,16 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
     void motionAnimate(lineEl, { transform: [`translateY(${dy}px)`, 'none'] }, { spring: 'soft' });
   };
 
+  const itemIds = createMemo<readonly string[]>(() => props.items.map((item) => item.id));
+  const itemById = createMemo(() => {
+    const map = new Map<string, VerticalTabItem>();
+    for (const item of props.items) map.set(item.id, item);
+    return map;
+  });
+
   createEffect(
     on(
-      () => [props.activeId, props.items, showLine()] as const,
+      () => [props.activeId, itemIds().join('\0'), showLine()] as const,
       () => placeLine(true),
       { defer: true },
     ),
@@ -172,14 +182,20 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
           : 'relative flex flex-col gap-1 p-1 min-h-0 overflow-y-auto smart-scroll'
       }
     >
-      <For each={props.items}>
-        {(item, index) => {
-          const isActive = (): boolean => item.id === props.activeId;
-          const closable = (): boolean => item.closable !== false && Boolean(props.onClose);
-          const startsGroup = (): boolean =>
-            isIndex() &&
-            item.group !== undefined &&
-            (index() === 0 || props.items[index() - 1]?.group?.id !== item.group.id);
+      <For each={itemIds()}>
+        {(itemId, index) => {
+          const item = (): VerticalTabItem =>
+            itemById().get(itemId) ?? { id: itemId, label: itemId };
+          const isActive = (): boolean => itemId === props.activeId;
+          const closable = (): boolean => item().closable !== false && Boolean(props.onClose);
+          const startsGroup = (): boolean => {
+            const current = item();
+            return (
+              isIndex() &&
+              current.group !== undefined &&
+              (index() === 0 || props.items[index() - 1]?.group?.id !== current.group.id)
+            );
+          };
           // One reactive class string (no `classList`), so state changes never drop variant classes.
           const rowClass = (): string => {
             if (isIndex()) {
@@ -195,30 +211,30 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
             <>
               <Show when={startsGroup()}>
                 <div aria-hidden="true" class="ura-vtab-group-label">
-                  {item.group?.label}
+                  {item().group?.label}
                 </div>
               </Show>
               <div
                 data-flip-item
-                data-vtab={item.id}
+                data-vtab={itemId}
                 data-active={isActive() ? 'true' : 'false'}
                 class={rowClass()}
                 on:auxclick={(event) => {
                   if (event.button !== 1 || !closable()) return;
                   event.preventDefault();
-                  props.onClose?.(item.id);
+                  props.onClose?.(itemId);
                 }}
               >
                 <button
                   type="button"
                   role="tab"
-                  id={props.idPrefix ? `${props.idPrefix}-${item.id}` : undefined}
+                  id={props.idPrefix ? `${props.idPrefix}-${itemId}` : undefined}
                   aria-controls={props.controls}
                   aria-selected={isActive() ? 'true' : 'false'}
                   tabIndex={isActive() || (props.activeId === null && index() === 0) ? 0 : -1}
                   onClick={() => {
-                    props.onSelect(item.id);
-                    props.onActivate?.(item.id);
+                    props.onSelect(itemId);
+                    props.onActivate?.(itemId);
                   }}
                   onKeyDown={(event) => handleKeyDown(event, index())}
                   class={
@@ -231,24 +247,34 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
                     aria-hidden="true"
                     class={isIndex() ? 'ura-vtab-index-icon' : 'ura-tab-icon-slot'}
                   >
-                    <Show when={item.icon}>{(renderIcon) => renderIcon()()}</Show>
+                    <Show when={item().icon}>{(renderIcon) => renderIcon()()}</Show>
                   </span>
-                  <span class="truncate" title={isIndex() ? undefined : item.label}>
-                    {item.label}
-                  </span>
-                  <Show when={item.detail}>
-                    {(detail) => <span class="truncate text-fg-muted">{detail()}</span>}
+                  <Show
+                    when={props.middleTruncate}
+                    fallback={
+                      <span class="truncate min-w-0 flex-1 text-left" title={item().label}>
+                        {item().label}
+                      </span>
+                    }
+                  >
+                    <MiddleTruncate
+                      text={item().label}
+                      class="min-w-0 flex-1 text-left"
+                    />
+                  </Show>
+                  <Show when={item().detail}>
+                    {(detail) => <span class="ura-vtab-detail">{detail()}</span>}
                   </Show>
                 </button>
                 <Show when={closable()}>
                   <button
                     type="button"
                     tabIndex={-1}
-                    aria-label={`${props.closeLabel ?? 'Close'} ${item.label}`}
-                    title={`${props.closeLabel ?? 'Close'} ${item.label}`}
+                    aria-label={`${props.closeLabel ?? 'Close'} ${item().label}`}
+                    title={`${props.closeLabel ?? 'Close'} ${item().label}`}
                     onClick={(event) => {
                       event.stopPropagation();
-                      props.onClose?.(item.id);
+                      props.onClose?.(itemId);
                     }}
                     class="ura-tab-close border-0 bg-transparent text-fg-muted hover:text-fg-primary hover:bg-element-fill-hover cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring"
                   >

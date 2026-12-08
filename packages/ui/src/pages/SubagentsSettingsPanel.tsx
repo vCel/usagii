@@ -6,20 +6,38 @@ import {
   type AgentHookRule,
   type HarnessSummary,
   isSubagentInheritHarnessId,
+  isSubagentProfileEnabled,
   type ModelRouteRecord,
   normalizeSubagentHarnessId,
   type ProviderRecord,
+  SUBAGENT_COLOR_IDS,
   SUBAGENT_HARNESS_DEFAULT_MODEL_ID,
+  SUBAGENT_ICON_IDS,
   SUBAGENT_INHERIT_HARNESS_ID,
   SUBAGENT_MAX_DESCRIPTION_CHARS,
   SUBAGENT_MAX_FALLBACK_MODELS,
   SUBAGENT_MAX_INSTRUCTIONS_CHARS,
   SUBAGENT_MAX_SWARM_CONCURRENCY,
   SUBAGENT_MIN_SWARM_CONCURRENCY,
+  SUBAGENT_SHELL_TOOL_IDS,
+  SUBAGENT_WRITE_TOOL_IDS,
+  type SubagentColorId,
+  type SubagentIconId,
   type SubagentModelRef,
   type SubagentProfile,
+  type SubagentToolPolicy,
+  USAGII_CANONICAL_TOOL_IDS,
 } from '@usagii/shared';
-import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+} from 'solid-js';
 import { effortIdAt, effortIndexOf } from '../components/chat/composer/effort-levels';
 import { HarnessIcon } from '../components/chat/composer/harness-icons';
 import { ModelEffortCapsule } from '../components/chat/composer/ModelEffortCapsule';
@@ -35,11 +53,13 @@ import {
 import { PrimitiveErrorNote, PrimitiveStatusNote } from '../components/primitives/shared';
 import { translate } from '../i18n/catalog';
 import type { SupportedLocale } from '../i18n/types';
+import type { HarnessPickerPreferences } from '../lib/composer-preferences';
 import {
   type CatalogModel,
   catalogWithHarnessDefault,
   type HarnessTab,
   harnessTabs,
+  visibleHarnessTabs,
 } from '../lib/model-catalog';
 import {
   isBuiltInSubagentProfileId,
@@ -47,24 +67,37 @@ import {
   type SubagentSettingsSaveResult,
   type SubagentSettingsStore,
 } from '../lib/subagent-settings';
+import { HoldToConfirmButton } from '../primitives/controls/HoldToConfirmButton';
 import { IconButton } from '../primitives/controls/IconButton';
 import { NumberStepper } from '../primitives/controls/NumberStepper';
 import { PillButton } from '../primitives/controls/PillButton';
-import { TagChipInput } from '../primitives/controls/TagChipInput';
+import { SegmentedControl } from '../primitives/controls/SegmentedControl';
 import { PropertyGroup, PropertyIdentity, PropertyRow } from '../primitives/form';
 import {
   Bot,
   Code,
   Compass,
+  Cpu,
+  FlaskConical,
   GitPullRequest,
+  Globe,
+  Layers,
   ListChecks,
+  Palette,
+  Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
+  Terminal,
   Trash2,
   X,
 } from '../primitives/icon';
 import { ListDetailHost, type ListDetailItem } from '../primitives/list-detail';
+import { GlassPopover } from '../primitives/overlay/GlassPopover';
 import { ReorderList } from '../primitives/reorder/ReorderList';
 
 type SubagentHarnessInfo = Pick<
@@ -77,6 +110,8 @@ export interface SubagentsSettingsPanelProps {
   readonly locale: SupportedLocale;
   /** Full harness summaries (from `ChatSession.harnesses()`), used by the composer model picker. */
   readonly harnesses?: readonly SubagentHarnessInfo[];
+  /** Composer harness picker order & hidden preferences so the model picker matches the composer 1:1. */
+  readonly harnessPicker?: HarnessPickerPreferences;
   /** Legacy/lightweight harness label list; used when `harnesses` is omitted. */
   readonly availableHarnesses?: readonly { readonly id: string; readonly label: string }[];
   /** Registered models (`ProviderSession.models()`), shared with the composer model picker. */
@@ -85,6 +120,7 @@ export interface SubagentsSettingsPanelProps {
   readonly providers?: readonly ProviderRecord[];
   readonly onToggleFavorite?: (routeId: string) => void;
   readonly onAddProvider?: () => void;
+  readonly onOpenHarnesses?: () => void;
   /**
    * Manual **Sync Repo Agents**: the shell scans `.usagii/agents` (+ foreign folders) and opens the
    * review-before-import preview. Absent = the button is hidden. Never called automatically.
@@ -107,12 +143,40 @@ const DEFAULT_HARNESS_ENTRIES: readonly { readonly id: string; readonly label: s
   { id: 'pi', label: 'Pi' },
 ];
 
+const DEFAULT_HARNESS_PICKER: HarnessPickerPreferences = { order: [], hidden: [] };
+
 const HOOK_EVENTS: readonly AgentHookEvent[] = [
   'onBeforeToolCall',
   'onFileMutated',
   'onTurnCompleted',
 ];
-const HOOK_ACTIONS: readonly AgentHookAction[] = ['block', 'command', 'auto-fix'];
+
+const MUTATING_TOOLS = new Set<string>([...SUBAGENT_WRITE_TOOL_IDS, ...SUBAGENT_SHELL_TOOL_IDS]);
+
+interface CanonicalToolInfo {
+  readonly id: string;
+  readonly group: 'read' | 'write' | 'verify';
+  readonly desc: string;
+}
+
+const CANONICAL_TOOL_INFO: readonly CanonicalToolInfo[] = [
+  { id: 'read_file', group: 'read', desc: 'Read workspace files' },
+  { id: 'list_files', group: 'read', desc: 'List directory entries' },
+  { id: 'grep_search', group: 'read', desc: 'Search file contents' },
+  { id: 'ast_outline', group: 'read', desc: 'Inspect code symbols & outlines' },
+  { id: 'git_diff', group: 'read', desc: 'View git diffs' },
+  { id: 'git_log', group: 'read', desc: 'Inspect commit history' },
+  { id: 'web_fetch', group: 'read', desc: 'Fetch external web pages' },
+  { id: 'write_file', group: 'write', desc: 'Create or overwrite files' },
+  { id: 'edit_file', group: 'write', desc: 'Apply targeted file edits' },
+  { id: 'run_tests', group: 'verify', desc: 'Run project test suite' },
+  { id: 'typecheck', group: 'verify', desc: 'Run static typechecker' },
+  { id: 'run_command', group: 'verify', desc: 'Execute arbitrary shell commands' },
+];
+
+const CANONICAL_TOOL_MAP = new Map<string, CanonicalToolInfo>(
+  CANONICAL_TOOL_INFO.map((entry) => [entry.id, entry]),
+);
 
 type ErrorKey =
   | 'subagents.settings.error.writeFailed'
@@ -138,13 +202,62 @@ type TranslateFn = (
   params?: Parameters<typeof translate>[2],
 ) => string;
 
-function roleIcon(roleKind: SubagentProfile['roleKind'], id: string): JSX.Element {
-  const key = roleKind ?? id;
-  if (key === 'explore') return <Compass class="stroke-icon" aria-hidden="true" />;
-  if (key === 'implement') return <Code class="stroke-icon" aria-hidden="true" />;
-  if (key === 'review') return <GitPullRequest class="stroke-icon" aria-hidden="true" />;
-  if (key === 'verify') return <ListChecks class="stroke-icon" aria-hidden="true" />;
-  return <Bot class="stroke-icon" aria-hidden="true" />;
+function defaultIconForProfile(profile: Pick<SubagentProfile, 'icon' | 'roleKind' | 'id'>): SubagentIconId {
+  if (profile.icon) return profile.icon;
+  const key = profile.roleKind ?? profile.id;
+  if (key === 'explore') return 'compass';
+  if (key === 'implement') return 'code';
+  if (key === 'review') return 'pr';
+  if (key === 'verify') return 'checks';
+  return 'bot';
+}
+
+function defaultColorForProfile(profile: Pick<SubagentProfile, 'color' | 'roleKind' | 'id'>): SubagentColorId {
+  if (profile.color) return profile.color;
+  const key = profile.roleKind ?? profile.id;
+  if (key === 'explore') return 'honey';
+  if (key === 'implement') return 'sky';
+  if (key === 'review') return 'violet';
+  if (key === 'verify') return 'emerald';
+  return 'slate';
+}
+
+function renderSubagentGlyph(iconId: SubagentIconId, className = 'stroke-icon w-4 h-4'): JSX.Element {
+  switch (iconId) {
+    case 'compass':
+      return <Compass class={className} aria-hidden="true" />;
+    case 'code':
+      return <Code class={className} aria-hidden="true" />;
+    case 'pr':
+      return <GitPullRequest class={className} aria-hidden="true" />;
+    case 'checks':
+      return <ListChecks class={className} aria-hidden="true" />;
+    case 'shield':
+      return <ShieldCheck class={className} aria-hidden="true" />;
+    case 'sparkles':
+      return <Sparkles class={className} aria-hidden="true" />;
+    case 'terminal':
+      return <Terminal class={className} aria-hidden="true" />;
+    case 'bug':
+      return <FlaskConical class={className} aria-hidden="true" />;
+    case 'database':
+      return <Cpu class={className} aria-hidden="true" />;
+    case 'layers':
+      return <Layers class={className} aria-hidden="true" />;
+    case 'globe':
+      return <Globe class={className} aria-hidden="true" />;
+    default:
+      return <Bot class={className} aria-hidden="true" />;
+  }
+}
+
+function resolveToolPolicies(profile: SubagentProfile): Record<string, SubagentToolPolicy> {
+  if (profile.toolPolicies !== undefined) return { ...profile.toolPolicies };
+  const derived: Record<string, SubagentToolPolicy> = {};
+  for (const tool of profile.allowedTools) {
+    derived[tool] = 'allow';
+  }
+  return derived;
 }
 
 function nextCustomProfile(existing: readonly SubagentProfile[], t: TranslateFn): SubagentProfile {
@@ -156,12 +269,19 @@ function nextCustomProfile(existing: readonly SubagentProfile[], t: TranslateFn)
     id: `custom-${String(seq)}`,
     name: seq === 1 ? baseName : `${baseName} ${String(seq)}`,
     role: t('subagents.settings.role.defaultDescription'),
+    icon: 'sparkles',
+    color: 'amber',
     harnessId: SUBAGENT_INHERIT_HARNESS_ID,
     providerId: 'default',
     modelId: SUBAGENT_HARNESS_DEFAULT_MODEL_ID,
     reasoningEffort: 'default',
     workspaceMode: 'read_only',
     allowedTools: ['read_file', 'grep_search', 'list_files'],
+    toolPolicies: {
+      read_file: 'allow',
+      grep_search: 'allow',
+      list_files: 'allow',
+    },
     maxTurns: 10,
   };
 }
@@ -169,21 +289,14 @@ function nextCustomProfile(existing: readonly SubagentProfile[], t: TranslateFn)
 /**
  * Settings → Subagents panel.
  * Composes strictly from `<ListDetailHost />`, `<PropertyIdentity />`, `<PropertyGroup />`,
- * `<PropertyRow />`, `<ModelEffortCapsule />`, `<ReorderList />`, `<TagChipInput />`, `<Textarea />`,
- * `<Switch />`, `<NumberStepper />`, `<PillButton />`, `<IconButton />`, `<Select />`, `<Input />`,
- * `<Badge />` and the shared status/error notes on Warm Usagi semantic tokens.
- * - Left list (`VerticalTabList variant="index"`): **General › Overview** (Enable Subagents,
- *   Max Parallel Workers, Sync Repo Agents) followed by **Roles** + a **New subagent** action row.
- * - Right detail: Overview or the selected role's full editor (About: Name & Description; Model:
- *   composer model/effort capsule + reorderable Fallback models; Behavior: Max steps, Workspace,
- *   Instructions; Tools: TagChipInput; Hooks).
- * - Setting ids: `subagents.enabled`, `subagents.maxConcurrency`.
+ * `<PropertyRow />`, `<ModelEffortCapsule />`, `<ReorderList />`, `<SegmentedControl />`,
+ * `<HoldToConfirmButton />`, `<GlassPopover />`, `<Textarea />`, `<Switch />`, `<NumberStepper />`,
+ * `<PillButton />`, `<IconButton />`, `<Select />`, `<Input />`, and `<Badge />`.
  */
 export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.Element {
   const t: TranslateFn = (key, params) => translate(props.locale, key, params);
   const settings = () => props.store.settings();
 
-  /** Harness list for the model picker: prefers full `HarnessSummary[]`, falls back to defaults. */
   const harnessSummaries = createMemo<readonly SubagentHarnessInfo[]>(() => {
     if (props.harnesses && props.harnesses.length > 0) return props.harnesses;
     const entries =
@@ -216,8 +329,9 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
         : t('subagents.settings.workspace.inherit');
 
   const hydrated = (): boolean => props.store.hydrated();
-  /** Enable is editable once saved settings are loaded; everything else also needs Enable on. */
-  const dependentDisabled = (): boolean => !hydrated() || !settings().enableSubagents;
+  /** Only unhydrated loading locks editing; roles stay editable/renameable while global orchestration is off. */
+  const overviewDependentDisabled = (): boolean => !hydrated() || !settings().enableSubagents;
+  const roleEditorDisabled = (): boolean => !hydrated();
 
   const [actionError, setActionError] = createSignal<ErrorKey | null>(null);
   const track = (result: SubagentSettingsSaveResult): void => {
@@ -262,20 +376,30 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
         group: generalGroup,
       },
       ...settings().profiles.map(
-        (profile): ListDetailItem => ({
-          id: profile.id,
-          label: profile.name,
-          icon: () => roleIcon(profile.roleKind, profile.id),
-          detail: profile.sourcePath ? t('subagents.settings.role.repoTag') : undefined,
-          group: rolesGroup,
-        }),
+        (profile): ListDetailItem => {
+          const iconId = defaultIconForProfile(profile);
+          const colorId = defaultColorForProfile(profile);
+          return {
+            id: profile.id,
+            label: profile.name,
+            icon: () => (
+              <span class="ura-role-tint ura-subagent-list-icon" data-role-color={colorId}>
+                {renderSubagentGlyph(iconId, 'stroke-icon w-4 h-4')}
+              </span>
+            ),
+            detail: isSubagentProfileEnabled(profile)
+              ? t('subagents.settings.overview.on')
+              : t('subagents.settings.overview.off'),
+            group: rolesGroup,
+          };
+        },
       ),
     ];
     return items;
   });
 
   const handleAddSubagent = (): void => {
-    if (dependentDisabled() || settings().profiles.length >= MAX_PROFILES) return;
+    if (!hydrated() || settings().profiles.length >= MAX_PROFILES) return;
     const created = nextCustomProfile(settings().profiles, t);
     const result = props.store.addProfile(created);
     track(result);
@@ -283,23 +407,29 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
   };
 
   const handleDeleteSubagent = (profileId: string): void => {
-    if (dependentDisabled() || isBuiltInSubagentProfileId(profileId)) return;
+    if (!hydrated() || isBuiltInSubagentProfileId(profileId)) return;
     const result = props.store.removeProfile(profileId);
     track(result);
     if (result === 'saved' && pickedId() === profileId) setPickedId(OVERVIEW_ID);
   };
 
+  const handleResetSubagent = (profileId: string): void => {
+    if (!hydrated() || !isBuiltInSubagentProfileId(profileId) || !props.store.resetProfile) return;
+    track(props.store.resetProfile(profileId));
+  };
+
   const roleMeta = (profile: SubagentProfile): string => {
-    const modelText =
-      isSubagentInheritHarnessId(profile.harnessId) ||
-      profile.modelId === SUBAGENT_HARNESS_DEFAULT_MODEL_ID
-        ? t('subagents.settings.model.placeholder')
-        : profile.modelId;
-    const parts = [
-      harnessLabel(profile.harnessId),
-      modelText,
-      workspaceLabel(profile.workspaceMode),
-    ];
+    const parts: string[] = [];
+    if (isSubagentInheritHarnessId(profile.harnessId)) {
+      parts.push(t('subagents.settings.harness.inherit'));
+    } else {
+      const modelText =
+        profile.modelId === SUBAGENT_HARNESS_DEFAULT_MODEL_ID
+          ? t('subagents.settings.model.placeholder')
+          : profile.modelId;
+      parts.push(harnessLabel(profile.harnessId), modelText);
+    }
+    parts.push(workspaceLabel(profile.workspaceMode));
     const hooks = profile.hooks?.length ?? 0;
     if (hooks > 0) parts.push(t('subagents.settings.role.hooks', { count: String(hooks) }));
     return parts.join(' · ');
@@ -352,7 +482,7 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
             max={SUBAGENT_MAX_SWARM_CONCURRENCY}
             step={1}
             defaultValue={SUBAGENT_MAX_SWARM_CONCURRENCY}
-            disabled={dependentDisabled()}
+            disabled={overviewDependentDisabled()}
             locale={props.locale}
             onChange={(next) => {
               track(props.store.setMaxConcurrency(next));
@@ -369,10 +499,10 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
               description={t('subagents.settings.repoAgents.description')}
               info={t('subagents.settings.repoAgents.info')}
             >
-              <span ref={(el) => (syncButton = el)} class="inline-flex">
+              <span ref={(el) => (syncButton = el)} class="inline-flex shrink-0">
                 <PillButton
                   variant="secondary"
-                  size="sm"
+                  size="md"
                   leadingIcon={<RefreshCw class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
                   loading={props.syncBusy === true}
                   loadingLabel={t('subagents.settings.sync.scanning')}
@@ -404,11 +534,12 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
         items={listItems()}
         selectedId={selectedId()}
         onSelect={setPickedId}
+        middleTruncate
         listLabel={t('subagents.settings.rolesHeading')}
         backLabel={t('subagents.settings.rolesHeading')}
         addAction={{
           label: t('subagents.settings.role.add'),
-          disabled: dependentDisabled() || settings().profiles.length >= MAX_PROFILES,
+          disabled: !hydrated() || settings().profiles.length >= MAX_PROFILES,
           onClick: handleAddSubagent,
         }}
         renderDetail={(id) =>
@@ -422,15 +553,18 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
                   meta={roleMeta(profile())}
                   locale={props.locale}
                   t={t}
-                  disabled={dependentDisabled()}
+                  disabled={roleEditorDisabled()}
                   canDelete={!isBuiltInSubagentProfileId(profile().id)}
                   harnesses={harnessSummaries()}
+                  harnessPicker={props.harnessPicker ?? DEFAULT_HARNESS_PICKER}
                   registry={props.registry ?? []}
                   providers={props.providers ?? []}
                   onToggleFavorite={props.onToggleFavorite}
                   onAddProvider={props.onAddProvider}
+                  onOpenHarnesses={props.onOpenHarnesses}
                   onPatch={(patch) => track(props.store.updateProfile(profile().id, patch))}
                   onDelete={() => handleDeleteSubagent(profile().id)}
+                  onReset={() => handleResetSubagent(profile().id)}
                 />
               )}
             </Show>
@@ -446,13 +580,16 @@ interface SubagentModelFieldProps {
   readonly providerId: string;
   readonly modelId: string;
   readonly effort?: SubagentProfile['reasoningEffort'];
+  readonly surface?: 'field' | 'row';
   readonly harnesses: readonly SubagentHarnessInfo[];
+  readonly harnessPicker: HarnessPickerPreferences;
   readonly registry: readonly ModelRouteRecord[];
   readonly providers: readonly ProviderRecord[];
   readonly disabled?: boolean;
   readonly t: TranslateFn;
   readonly onToggleFavorite?: (routeId: string) => void;
   readonly onAddProvider?: () => void;
+  readonly onOpenHarnesses?: () => void;
   readonly onChange: (next: {
     readonly harnessId: string;
     readonly providerId: string;
@@ -461,50 +598,39 @@ interface SubagentModelFieldProps {
   readonly onEffortChange?: (effort: SubagentProfile['reasoningEffort']) => void;
 }
 
-/** Reuses the composer's `<ModelEffortCapsule />` + `catalogWithHarnessDefault` for a subagent model. */
+/**
+ * Reuses the composer's `<ModelEffortCapsule />` + `visibleHarnessTabs` + `catalogWithHarnessDefault`
+ * so the picker displays ONLY enabled harnesses in exact Composer order (with no synthetic Inherit tab).
+ */
 function SubagentModelField(props: SubagentModelFieldProps): JSX.Element {
   const t = props.t;
-  const currentTabId = (): string => normalizeSubagentHarnessId(props.harnessId);
+  const allAcpTabs = createMemo<readonly HarnessTab[]>(() =>
+    harnessTabs(props.harnesses).filter((tab) => tab.route === 'acp'),
+  );
+
+  const resolvedHarnessId = (): string => {
+    const normalized = normalizeSubagentHarnessId(props.harnessId);
+    if (!isSubagentInheritHarnessId(normalized)) return normalized;
+    const visible = visibleHarnessTabs(allAcpTabs(), props.harnessPicker, '');
+    return visible[0]?.id ?? allAcpTabs()[0]?.id ?? 'claude-code';
+  };
+
+  const visibleTabs = createMemo<readonly HarnessTab[]>(() =>
+    visibleHarnessTabs(allAcpTabs(), props.harnessPicker, resolvedHarnessId()),
+  );
+
   const [pickerOpen, setPickerOpen] = createSignal(false);
   const [effortOpen, setEffortOpen] = createSignal(false);
-  const [browsedTabId, setBrowsedTabId] = createSignal(currentTabId());
-
-  const tabs = createMemo<readonly HarnessTab[]>(() => {
-    const acp = harnessTabs(props.harnesses).filter((tab) => tab.route === 'acp');
-    const inheritTab: HarnessTab = {
-      id: SUBAGENT_INHERIT_HARNESS_ID,
-      name: t('subagents.settings.harness.inherit'),
-      route: 'acp',
-      harnessId: SUBAGENT_INHERIT_HARNESS_ID,
-      available: true,
-    };
-    const list = [inheritTab, ...acp];
-    const current = currentTabId();
-    if (!list.some((tab) => tab.id === current)) {
-      list.push({ id: current, name: current, route: 'acp', harnessId: current, available: true });
-    }
-    return list;
-  });
+  const [browsedTabId, setBrowsedTabId] = createSignal(resolvedHarnessId());
 
   const activeTabId = (): string =>
-    tabs().some((tab) => tab.id === browsedTabId()) ? browsedTabId() : currentTabId();
+    visibleTabs().some((tab) => tab.id === browsedTabId()) ? browsedTabId() : resolvedHarnessId();
 
-  const tabById = (id: string): HarnessTab | undefined => tabs().find((tab) => tab.id === id);
+  const tabById = (id: string): HarnessTab | undefined =>
+    visibleTabs().find((tab) => tab.id === id) ?? allAcpTabs().find((tab) => tab.id === id);
 
   const catalogFor = (tab: HarnessTab | undefined): CatalogModel[] => {
     if (!tab) return [];
-    if (isSubagentInheritHarnessId(tab.id)) {
-      return [
-        {
-          modelId: SUBAGENT_HARNESS_DEFAULT_MODEL_ID,
-          displayName: t('subagents.settings.harness.inherit'),
-          provider: t('subagents.settings.harness.inherit'),
-          favorite: false,
-          default: true,
-          reasoningEffort: 'unknown',
-        },
-      ];
-    }
     return catalogWithHarnessDefault({
       tab,
       harnesses: props.harnesses,
@@ -515,33 +641,34 @@ function SubagentModelField(props: SubagentModelFieldProps): JSX.Element {
     });
   };
 
-  const currentCatalog = createMemo(() => catalogFor(tabById(currentTabId())));
+  const currentCatalog = createMemo(() => catalogFor(tabById(resolvedHarnessId())));
   const pickerModels = createMemo(() => {
     const tab = tabById(activeTabId());
     if (!tab?.available) return [];
-    return tab.id === currentTabId() ? currentCatalog() : catalogFor(tab);
+    return tab.id === resolvedHarnessId() ? currentCatalog() : catalogFor(tab);
   });
 
   const pickerHarnesses = createMemo<readonly PickerHarness[]>(() =>
-    tabs().map((tab) => ({
+    visibleTabs().map((tab) => ({
       id: tab.id,
       name: tab.name,
       icon: <HarnessIcon id={tab.id} />,
-      inUse: tab.id === currentTabId(),
+      inUse: tab.id === resolvedHarnessId(),
       ...(tab.available ? {} : { unavailable: t('chat.composer.harnessUnavailable') }),
     })),
   );
 
   const displayName = (): string => {
-    const id = currentTabId();
-    if (isSubagentInheritHarnessId(id)) return t('subagents.settings.harness.inherit');
     const match = currentCatalog().find((model) => model.modelId === props.modelId);
     if (match) return match.displayName;
     if (props.modelId === SUBAGENT_HARNESS_DEFAULT_MODEL_ID) {
-      return `${tabById(id)?.name ?? id} · ${t('subagents.settings.model.placeholder')}`;
+      return t('subagents.settings.model.placeholder');
     }
     return props.modelId;
   };
+
+  const harnessDisplayName = (): string =>
+    tabById(resolvedHarnessId())?.name ?? resolvedHarnessId();
 
   const effortDisabled = (): boolean => {
     if (!props.onEffortChange) return true;
@@ -551,30 +678,24 @@ function SubagentModelField(props: SubagentModelFieldProps): JSX.Element {
 
   return (
     <ModelEffortCapsule
-      surface="field"
+      surface={props.surface ?? 'field'}
+      harnessLabel={harnessDisplayName()}
+      popoverPlacement="down"
       effortShortcut={false}
       disabled={props.disabled}
       harnesses={pickerHarnesses()}
       activeHarnessId={activeTabId()}
       onSelectTab={setBrowsedTabId}
       models={pickerModels()}
-      selectedModelId={activeTabId() === currentTabId() ? props.modelId : undefined}
+      selectedModelId={activeTabId() === resolvedHarnessId() ? props.modelId : undefined}
       selectedProviderId={
-        activeTabId() === currentTabId() &&
-        props.providerId !== currentTabId() &&
+        activeTabId() === resolvedHarnessId() &&
+        props.providerId !== resolvedHarnessId() &&
         props.providerId !== 'default'
           ? props.providerId
           : undefined
       }
       onSelectModel={(tabId, modelId, providerId) => {
-        if (isSubagentInheritHarnessId(tabId)) {
-          props.onChange({
-            harnessId: SUBAGENT_INHERIT_HARNESS_ID,
-            providerId: 'default',
-            modelId: SUBAGENT_HARNESS_DEFAULT_MODEL_ID,
-          });
-          return;
-        }
         props.onChange({
           harnessId: tabId,
           providerId: providerId ?? tabId,
@@ -591,6 +712,14 @@ function SubagentModelField(props: SubagentModelFieldProps): JSX.Element {
         setPickerOpen(false);
         props.onAddProvider?.();
       }}
+      onOpenHarnesses={
+        props.onOpenHarnesses
+          ? () => {
+              setPickerOpen(false);
+              props.onOpenHarnesses?.();
+            }
+          : undefined
+      }
       modelName={displayName()}
       effort={effortIndexOf(props.effort ?? 'default')}
       onEffortChange={(index) => props.onEffortChange?.(effortIdAt(index))}
@@ -598,7 +727,7 @@ function SubagentModelField(props: SubagentModelFieldProps): JSX.Element {
       pickerOpen={pickerOpen()}
       effortOpen={effortOpen()}
       setPickerOpen={(open) => {
-        if (open) setBrowsedTabId(currentTabId());
+        if (open) setBrowsedTabId(resolvedHarnessId());
         setPickerOpen(open);
       }}
       setEffortOpen={setEffortOpen}
@@ -616,23 +745,42 @@ interface SubagentRoleEditorProps {
   readonly disabled: boolean;
   readonly canDelete: boolean;
   readonly harnesses: readonly SubagentHarnessInfo[];
+  readonly harnessPicker: HarnessPickerPreferences;
   readonly registry: readonly ModelRouteRecord[];
   readonly providers: readonly ProviderRecord[];
   readonly onToggleFavorite?: (routeId: string) => void;
   readonly onAddProvider?: () => void;
+  readonly onOpenHarnesses?: () => void;
   readonly onPatch: (patch: ProfilePatch) => void;
   readonly onDelete: () => void;
+  readonly onReset: () => void;
 }
 
-/** Role detail (right side of the split): identity, about, model + fallbacks, behavior, tools, hooks. */
+/** Role detail (right side of the split): identity, status, about, model + fallbacks, behavior, tool policies, hooks, danger zone. */
 function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   const t = props.t;
   const id = () => props.profile.id;
 
-  // Debounced text drafts so typing never triggers a SQLite write per keystroke.
   const [nameDraft, setNameDraft] = createSignal(props.profile.name);
   const [descDraft, setDescDraft] = createSignal(props.profile.role);
   const [instructionsDraft, setInstructionsDraft] = createSignal(props.profile.instructions ?? '');
+  const [nameEditing, setNameEditing] = createSignal(false);
+  const [descEditing, setDescEditing] = createSignal(false);
+  const [instEditing, setInstEditing] = createSignal(false);
+
+  // Sync drafts when profile changes externally (e.g. hydration or Restore defaults).
+  createEffect(() => {
+    const incoming = props.profile.name;
+    if (!nameEditing()) setNameDraft(incoming);
+  });
+  createEffect(() => {
+    const incoming = props.profile.role;
+    if (!descEditing()) setDescDraft(incoming);
+  });
+  createEffect(() => {
+    const incoming = props.profile.instructions ?? '';
+    if (!instEditing()) setInstructionsDraft(incoming);
+  });
 
   let nameTimer: ReturnType<typeof setTimeout> | undefined;
   let descTimer: ReturnType<typeof setTimeout> | undefined;
@@ -640,11 +788,19 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
 
   const commitName = (raw: string): void => {
     const next = raw.trim();
-    if (next.length > 0 && next !== props.profile.name) props.onPatch({ name: next });
+    if (next.length > 0 && next !== props.profile.name) {
+      props.onPatch({ name: next });
+    } else if (next.length === 0) {
+      setNameDraft(props.profile.name);
+    }
   };
   const commitDesc = (raw: string): void => {
     const next = raw.trim().slice(0, SUBAGENT_MAX_DESCRIPTION_CHARS);
-    if (next.length > 0 && next !== props.profile.role) props.onPatch({ role: next });
+    if (next.length > 0 && next !== props.profile.role) {
+      props.onPatch({ role: next });
+    } else if (next.length === 0) {
+      setDescDraft(props.profile.role);
+    }
   };
   const commitInstructions = (raw: string): void => {
     const trimmed = raw.trim();
@@ -667,13 +823,63 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
     }
   });
 
+  // Appearance popover (Icon & Color)
+  const [appearanceOpen, setAppearanceOpen] = createSignal(false);
+  let appearanceAnchor: HTMLElement | undefined;
+  const activeIcon = (): SubagentIconId => defaultIconForProfile(props.profile);
+  const activeColor = (): SubagentColorId => defaultColorForProfile(props.profile);
+
+  // Model inheritance state (remembers last pinned concrete model when toggling Inherit off/on)
+  const isInheriting = (): boolean => isSubagentInheritHarnessId(props.profile.harnessId);
+  const firstEnabledHarness = (): string => {
+    const acp = harnessTabs(props.harnesses).filter((tab) => tab.route === 'acp');
+    const visible = visibleHarnessTabs(acp, props.harnessPicker, '');
+    return visible[0]?.id ?? acp[0]?.id ?? 'claude-code';
+  };
+  const [lastPinnedModel, setLastPinnedModel] = createSignal<{
+    readonly harnessId: string;
+    readonly providerId: string;
+    readonly modelId: string;
+  }>({
+    harnessId: isInheriting() ? firstEnabledHarness() : normalizeSubagentHarnessId(props.profile.harnessId),
+    providerId: isInheriting() ? firstEnabledHarness() : props.profile.providerId,
+    modelId: isInheriting() ? SUBAGENT_HARNESS_DEFAULT_MODEL_ID : props.profile.modelId,
+  });
+
+  const handleInheritToggle = (inherit: boolean): void => {
+    if (inherit) {
+      if (!isInheriting()) {
+        setLastPinnedModel({
+          harnessId: normalizeSubagentHarnessId(props.profile.harnessId),
+          providerId: props.profile.providerId,
+          modelId: props.profile.modelId,
+        });
+      }
+      props.onPatch({
+        harnessId: SUBAGENT_INHERIT_HARNESS_ID,
+        providerId: 'default',
+        modelId: SUBAGENT_HARNESS_DEFAULT_MODEL_ID,
+      });
+    } else {
+      const pinned = lastPinnedModel();
+      const targetHarness = isSubagentInheritHarnessId(pinned.harnessId)
+        ? firstEnabledHarness()
+        : pinned.harnessId;
+      props.onPatch({
+        harnessId: targetHarness,
+        providerId: pinned.providerId === 'default' ? targetHarness : pinned.providerId,
+        modelId: pinned.modelId || SUBAGENT_HARNESS_DEFAULT_MODEL_ID,
+      });
+    }
+  };
+
   const workspaceOptions = (): SelectOption[] => [
     { value: 'read_only', label: t('subagents.settings.workspace.readOnly') },
     { value: 'worktree', label: t('subagents.settings.workspace.worktree') },
     { value: 'inherit', label: t('subagents.settings.workspace.inherit') },
   ];
 
-  // Fallbacks: keyed by a stable per-entry id so ReorderList tracks rows across edits.
+  // Fallbacks
   const fallbacks = (): readonly SubagentModelRef[] => props.profile.fallbackModels ?? [];
   const fallbackItems = createMemo(() =>
     fallbacks().map((ref, index) => ({
@@ -692,140 +898,370 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
       normalizeSubagentHarnessId(props.profile.harnessId),
       ...current.map((ref) => normalizeSubagentHarnessId(ref.harnessId)),
     ]);
+    const acp = harnessTabs(props.harnesses).filter((tab) => tab.route === 'acp');
+    const visible = visibleHarnessTabs(acp, props.harnessPicker, '');
     const candidate =
-      props.harnesses.find((h) => h.availability === 'available' && !usedHarnesses.has(h.harnessId))
-        ?.harnessId ??
-      props.harnesses[0]?.harnessId ??
-      SUBAGENT_INHERIT_HARNESS_ID;
+      visible.find((tab) => tab.available && !usedHarnesses.has(tab.id))?.id ??
+      visible[0]?.id ??
+      acp[0]?.id ??
+      'claude-code';
     setFallbacks([
       ...current,
       {
         harnessId: candidate,
-        providerId: isSubagentInheritHarnessId(candidate) ? 'default' : candidate,
+        providerId: candidate,
         modelId: SUBAGENT_HARNESS_DEFAULT_MODEL_ID,
       },
     ]);
   };
 
-  // Hooks.
+  // Per-tool Allow / Ask / Deny policy overrides (unlisted = Inherit)
+  const toolPolicies = createMemo(() => resolveToolPolicies(props.profile));
+  const toolPolicyEntries = createMemo(() => Object.entries(toolPolicies()));
+  const commitToolPolicies = (nextMap: Record<string, SubagentToolPolicy>): void => {
+    const keys = Object.keys(nextMap);
+    const allowed = keys.filter((tool) => nextMap[tool] === 'allow');
+    props.onPatch({
+      allowedTools: allowed,
+      toolPolicies: keys.length > 0 ? nextMap : undefined,
+    });
+  };
+  const setToolPolicy = (tool: string, policy: SubagentToolPolicy): void => {
+    commitToolPolicies({ ...toolPolicies(), [tool]: policy });
+  };
+  const removeToolPolicy = (tool: string): void => {
+    const next = { ...toolPolicies() };
+    delete next[tool];
+    commitToolPolicies(next);
+  };
+
+  const [toolPickerOpen, setToolPickerOpen] = createSignal(false);
+  const [toolSearch, setToolSearch] = createSignal('');
+  let addToolAnchor: HTMLElement | undefined;
+
+  const availableTools = createMemo(() => {
+    const existing = new Set(Object.keys(toolPolicies()));
+    const needle = toolSearch().trim().toLowerCase();
+    return USAGII_CANONICAL_TOOL_IDS.filter((toolId) => {
+      if (existing.has(toolId)) return false;
+      if (!needle) return true;
+      const info = CANONICAL_TOOL_MAP.get(toolId);
+      return (
+        toolId.toLowerCase().includes(needle) ||
+        (info?.desc.toLowerCase().includes(needle) ?? false)
+      );
+    });
+  });
+
+  // Hooks (add + edit in place)
   const hooks = (): readonly AgentHookRule[] => props.profile.hooks ?? [];
   const setHooks = (next: readonly AgentHookRule[]): void => {
     props.onPatch({ hooks: next.length > 0 ? [...next] : undefined });
   };
-  const [addingHook, setAddingHook] = createSignal(false);
+  const [editingHookIndex, setEditingHookIndex] = createSignal<number | null>(null);
   const [hookEvent, setHookEvent] = createSignal<AgentHookEvent>('onFileMutated');
   const [hookAction, setHookAction] = createSignal<AgentHookAction>('command');
   const [hookMatcher, setHookMatcher] = createSignal('');
   const [hookCommand, setHookCommand] = createSignal('');
   const [hookTimeoutSec, setHookTimeoutSec] = createSignal(AGENT_HOOK_DEFAULT_TIMEOUT_MS / 1000);
-  const canAddHook = (): boolean => hookAction() === 'block' || hookCommand().trim() !== '';
-  const resetHookForm = (): void => {
-    setAddingHook(false);
+  const canSaveHook = (): boolean => hookAction() === 'block' || hookCommand().trim() !== '';
+
+  const openNewHookForm = (): void => {
+    setEditingHookIndex(-1);
+    setHookEvent('onFileMutated');
+    setHookAction('command');
     setHookMatcher('');
     setHookCommand('');
     setHookTimeoutSec(AGENT_HOOK_DEFAULT_TIMEOUT_MS / 1000);
   };
-  const addHook = (): void => {
-    if (!canAddHook()) return;
+  const openEditHookForm = (index: number): void => {
+    const rule = hooks()[index];
+    if (!rule) return;
+    setEditingHookIndex(index);
+    setHookEvent(rule.event);
+    setHookAction(rule.action);
+    setHookMatcher(rule.matcher ?? '');
+    setHookCommand(rule.command ?? '');
+    setHookTimeoutSec(Math.max(1, Math.round(rule.timeoutMs / 1000)));
+  };
+  const resetHookForm = (): void => {
+    setEditingHookIndex(null);
+    setHookMatcher('');
+    setHookCommand('');
+    setHookTimeoutSec(AGENT_HOOK_DEFAULT_TIMEOUT_MS / 1000);
+  };
+  const saveHook = (): void => {
+    if (!canSaveHook()) return;
     const matcher = hookMatcher().trim();
     const command = hookCommand().trim();
-    setHooks([
-      ...hooks(),
-      {
-        event: hookEvent(),
-        action: hookAction(),
-        timeoutMs: hookTimeoutSec() * 1000,
-        ...(matcher ? { matcher } : {}),
-        ...(hookAction() !== 'block' && command ? { command } : {}),
-      },
-    ]);
+    const rule: AgentHookRule = {
+      event: hookEvent(),
+      action: hookAction(),
+      timeoutMs: hookTimeoutSec() * 1000,
+      ...(hookEvent() !== 'onTurnCompleted' && matcher ? { matcher } : {}),
+      ...(hookAction() !== 'block' && command ? { command } : {}),
+    };
+    const editIdx = editingHookIndex();
+    if (editIdx !== null && editIdx >= 0) {
+      const next = [...hooks()];
+      next[editIdx] = rule;
+      setHooks(next);
+    } else {
+      setHooks([...hooks(), rule]);
+    }
     resetHookForm();
+  };
+
+  const focusNameInput = (): void => {
+    const el = document.getElementById(`subagent-profile-name-${id()}`) as HTMLInputElement | null;
+    el?.focus();
+    el?.select();
   };
 
   return (
     <div class="flex flex-col gap-5" data-subagent-role-editor={id()}>
       <PropertyIdentity
-        icon={roleIcon(props.profile.roleKind, props.profile.id)}
-        title={props.profile.name}
+        icon={
+          <button
+            ref={(el) => (appearanceAnchor = el)}
+            type="button"
+            disabled={props.disabled}
+            aria-label={t('subagents.settings.appearance.trigger')}
+            title={t('subagents.settings.appearance.trigger')}
+            class="ura-role-tint ura-subagent-avatar-btn"
+            data-role-color={activeColor()}
+            onClick={() => setAppearanceOpen((prev) => !prev)}
+          >
+            {renderSubagentGlyph(activeIcon(), 'stroke-icon w-5 h-5')}
+          </button>
+        }
+        title={
+          <span class="inline-flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              class="ura-subagent-title-btn truncate"
+              title={t('subagents.settings.about.nameLabel')}
+              onClick={focusNameInput}
+            >
+              {props.profile.name}
+            </button>
+            <span class="ura-subagent-spawn-chip">/spawn:{props.profile.id}</span>
+          </span>
+        }
         meta={props.meta}
       >
-        <Show when={props.canDelete}>
-          <PillButton
-            variant="destructive"
-            size="xs"
-            disabled={props.disabled}
-            onClick={() => props.onDelete()}
-          >
-            {t('subagents.settings.role.delete')}
-          </PillButton>
-        </Show>
+        <PillButton
+          variant="secondary"
+          size="md"
+          leadingIcon={<Palette class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
+          disabled={props.disabled}
+          onClick={(event) => {
+            appearanceAnchor = event.currentTarget;
+            setAppearanceOpen((prev) => !prev);
+          }}
+        >
+          {t('subagents.settings.appearance.button')}
+        </PillButton>
       </PropertyIdentity>
+
+      <GlassPopover
+        open={appearanceOpen()}
+        onClose={() => setAppearanceOpen(false)}
+        anchorEl={() => appearanceAnchor}
+        placement="down"
+        align="start"
+        role="dialog"
+        ariaLabel={t('subagents.settings.appearance.trigger')}
+        class="ura-subagent-appearance-pop"
+      >
+        <div class="flex flex-col gap-1.5">
+          <span class="text-caption font-label text-fg-secondary">
+            {t('subagents.settings.appearance.colorLabel')}
+          </span>
+          <div class="ura-subagent-swatch-row" role="radiogroup" aria-label={t('subagents.settings.appearance.colorLabel')}>
+            <For each={SUBAGENT_COLOR_IDS}>
+              {(colorId) => (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-label={colorId}
+                  aria-checked={activeColor() === colorId ? 'true' : 'false'}
+                  class="ura-role-tint ura-subagent-swatch"
+                  data-role-color={colorId}
+                  onClick={() => props.onPatch({ color: colorId })}
+                />
+              )}
+            </For>
+          </div>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <span class="text-caption font-label text-fg-secondary">
+            {t('subagents.settings.appearance.iconLabel')}
+          </span>
+          <div class="ura-subagent-icon-grid" role="radiogroup" aria-label={t('subagents.settings.appearance.iconLabel')}>
+            <For each={SUBAGENT_ICON_IDS}>
+              {(iconId) => (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-label={iconId}
+                  aria-checked={activeIcon() === iconId ? 'true' : 'false'}
+                  class="ura-role-tint ura-subagent-icon-choice"
+                  data-role-color={activeColor()}
+                  onClick={() => props.onPatch({ icon: iconId })}
+                >
+                  {renderSubagentGlyph(iconId, 'stroke-icon w-4 h-4')}
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
+      </GlassPopover>
+
+      <PropertyGroup label={t('subagents.settings.role.statusHeading')}>
+        <PropertyRow
+          settingId={`subagents.profile.${id()}.enabled`}
+          label={t('subagents.settings.role.enabled.label')}
+          description={t('subagents.settings.role.enabled.description')}
+        >
+          <Switch
+            id={`subagent-profile-enabled-${id()}`}
+            ariaLabel={t('subagents.settings.role.enabled.label')}
+            checked={isSubagentProfileEnabled(props.profile)}
+            disabled={props.disabled}
+            locale={props.locale}
+            onChange={(checked) => {
+              props.onPatch({ enabled: checked ? undefined : false });
+            }}
+          />
+        </PropertyRow>
+      </PropertyGroup>
 
       <PropertyGroup label={t('subagents.settings.about.heading')}>
         <PropertyRow label={t('subagents.settings.about.nameLabel')} layout="stacked">
-          <Input
-            id={`subagent-profile-name-${id()}`}
-            label={t('subagents.settings.about.nameLabel')}
-            hideLabel
-            value={nameDraft()}
-            disabled={props.disabled}
-            locale={props.locale}
-            onInput={(value) => {
-              setNameDraft(value);
-              if (nameTimer !== undefined) clearTimeout(nameTimer);
-              nameTimer = setTimeout(() => {
+          <div
+            onFocusIn={() => setNameEditing(true)}
+            onFocusOut={() => {
+              setNameEditing(false);
+              if (nameTimer !== undefined) {
+                clearTimeout(nameTimer);
                 nameTimer = undefined;
-                commitName(value);
-              }, TEXT_COMMIT_DELAY_MS);
+              }
+              commitName(nameDraft());
             }}
-          />
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                if (nameTimer !== undefined) {
+                  clearTimeout(nameTimer);
+                  nameTimer = undefined;
+                }
+                commitName(nameDraft());
+              }
+            }}
+          >
+            <Input
+              id={`subagent-profile-name-${id()}`}
+              label={t('subagents.settings.about.nameLabel')}
+              hideLabel
+              value={nameDraft()}
+              disabled={props.disabled}
+              locale={props.locale}
+              onInput={(value) => {
+                setNameDraft(value);
+                if (nameTimer !== undefined) clearTimeout(nameTimer);
+                nameTimer = setTimeout(() => {
+                  nameTimer = undefined;
+                  commitName(value);
+                }, TEXT_COMMIT_DELAY_MS);
+              }}
+            />
+          </div>
         </PropertyRow>
         <PropertyRow
           label={t('subagents.settings.about.descriptionLabel')}
           description={t('subagents.settings.about.descriptionHint')}
           layout="stacked"
         >
-          <Input
-            id={`subagent-profile-description-${id()}`}
-            label={t('subagents.settings.about.descriptionLabel')}
-            hideLabel
-            value={descDraft()}
-            placeholder={t('subagents.settings.about.descriptionPlaceholder')}
-            disabled={props.disabled}
-            locale={props.locale}
-            onInput={(value) => {
-              const clipped = value.slice(0, SUBAGENT_MAX_DESCRIPTION_CHARS);
-              setDescDraft(clipped);
-              if (descTimer !== undefined) clearTimeout(descTimer);
-              descTimer = setTimeout(() => {
+          <div
+            class="ura-subagent-desc-textarea"
+            onFocusIn={() => setDescEditing(true)}
+            onFocusOut={() => {
+              setDescEditing(false);
+              if (descTimer !== undefined) {
+                clearTimeout(descTimer);
                 descTimer = undefined;
-                commitDesc(clipped);
-              }, TEXT_COMMIT_DELAY_MS);
+              }
+              commitDesc(descDraft());
             }}
-          />
+          >
+            <Textarea
+              id={`subagent-profile-description-${id()}`}
+              label={t('subagents.settings.about.descriptionLabel')}
+              hideLabel
+              value={descDraft()}
+              placeholder={t('subagents.settings.about.descriptionPlaceholder')}
+              maxLength={SUBAGENT_MAX_DESCRIPTION_CHARS}
+              disabled={props.disabled}
+              locale={props.locale}
+              onInput={(value) => {
+                const clipped = value.slice(0, SUBAGENT_MAX_DESCRIPTION_CHARS);
+                setDescDraft(clipped);
+                if (descTimer !== undefined) clearTimeout(descTimer);
+                descTimer = setTimeout(() => {
+                  descTimer = undefined;
+                  commitDesc(clipped);
+                }, TEXT_COMMIT_DELAY_MS);
+              }}
+            />
+          </div>
         </PropertyRow>
       </PropertyGroup>
 
       <PropertyGroup label={t('subagents.settings.model.heading')}>
         <PropertyRow
+          label={t('subagents.settings.model.inheritLabel')}
+          description={t('subagents.settings.model.inheritDescription')}
+        >
+          <Switch
+            id={`subagent-profile-inherit-${id()}`}
+            ariaLabel={t('subagents.settings.model.inheritLabel')}
+            checked={isInheriting()}
+            disabled={props.disabled}
+            locale={props.locale}
+            onChange={handleInheritToggle}
+          />
+        </PropertyRow>
+
+        <PropertyRow
           label={t('subagents.settings.model.label')}
-          description={t('subagents.settings.model.description')}
+          description={
+            isInheriting()
+              ? t('subagents.settings.model.inheritedHint')
+              : t('subagents.settings.model.description')
+          }
           info={t('subagents.settings.model.info')}
+          disabled={isInheriting()}
         >
           <div data-subagent-model-picker={id()}>
             <SubagentModelField
-              harnessId={props.profile.harnessId}
-              providerId={props.profile.providerId}
-              modelId={props.profile.modelId}
+              surface="field"
+              harnessId={isInheriting() ? lastPinnedModel().harnessId : props.profile.harnessId}
+              providerId={isInheriting() ? lastPinnedModel().providerId : props.profile.providerId}
+              modelId={isInheriting() ? lastPinnedModel().modelId : props.profile.modelId}
               effort={props.profile.reasoningEffort}
               harnesses={props.harnesses}
+              harnessPicker={props.harnessPicker}
               registry={props.registry}
               providers={props.providers}
-              disabled={props.disabled}
+              disabled={props.disabled || isInheriting()}
               t={t}
               onToggleFavorite={props.onToggleFavorite}
               onAddProvider={props.onAddProvider}
-              onChange={(next) => props.onPatch(next)}
+              onOpenHarnesses={props.onOpenHarnesses}
+              onChange={(next) => {
+                setLastPinnedModel(next);
+                props.onPatch(next);
+              }}
               onEffortChange={(reasoningEffort) => props.onPatch({ reasoningEffort })}
             />
           </div>
@@ -836,13 +1272,14 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           description={t('subagents.settings.fallbacks.description')}
           layout="stacked"
         >
-          <div class="flex flex-col gap-2" data-subagent-fallbacks={id()}>
+          <div class="flex flex-col gap-2 w-full" data-subagent-fallbacks={id()}>
             <Show when={fallbackItems().length > 0}>
               <ReorderList
                 items={fallbackItems()}
                 getId={(item) => item.id}
                 showMoveButtons={false}
                 disabled={props.disabled}
+                itemClass="ura-subagent-fallback-row"
                 ariaLabel={t('subagents.settings.fallbacks.label')}
                 dragHandleLabel={(_item, index) =>
                   t('subagents.settings.fallbacks.reorder', { index: String(index + 1) })
@@ -861,47 +1298,50 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                   setFallbacks(reordered);
                 }}
                 renderItem={(item, ctx) => (
-                  <div class="flex items-center gap-2 min-w-0">
-                    <span class="text-caption text-fg-muted tabular-nums w-4">
-                      {ctx.index() + 1}
-                    </span>
-                    <SubagentModelField
-                      harnessId={item.ref.harnessId}
-                      providerId={item.ref.providerId}
-                      modelId={item.ref.modelId}
-                      effort={item.ref.reasoningEffort ?? 'default'}
-                      harnesses={props.harnesses}
-                      registry={props.registry}
-                      providers={props.providers}
-                      disabled={props.disabled}
-                      t={t}
-                      onToggleFavorite={props.onToggleFavorite}
-                      onAddProvider={props.onAddProvider}
-                      onChange={(next) => {
-                        const list = [...fallbacks()];
-                        list[item.index] = {
-                          ...next,
-                          ...(item.ref.reasoningEffort
-                            ? { reasoningEffort: item.ref.reasoningEffort }
-                            : {}),
-                        };
-                        setFallbacks(list);
-                      }}
-                      onEffortChange={(reasoningEffort) => {
-                        const list = [...fallbacks()];
-                        list[item.index] = {
-                          ...item.ref,
-                          reasoningEffort,
-                        };
-                        setFallbacks(list);
-                      }}
-                    />
+                  <div class="flex items-stretch w-full h-full min-w-0">
+                    <span class="ura-subagent-fallback-step">{ctx.index() + 1}</span>
+                    <div class="flex-1 min-w-0 h-full">
+                      <SubagentModelField
+                        surface="row"
+                        harnessId={item.ref.harnessId}
+                        providerId={item.ref.providerId}
+                        modelId={item.ref.modelId}
+                        effort={item.ref.reasoningEffort ?? 'default'}
+                        harnesses={props.harnesses}
+                        harnessPicker={props.harnessPicker}
+                        registry={props.registry}
+                        providers={props.providers}
+                        disabled={props.disabled}
+                        t={t}
+                        onToggleFavorite={props.onToggleFavorite}
+                        onAddProvider={props.onAddProvider}
+                        onOpenHarnesses={props.onOpenHarnesses}
+                        onChange={(next) => {
+                          const list = [...fallbacks()];
+                          list[item.index] = {
+                            ...next,
+                            ...(item.ref.reasoningEffort
+                              ? { reasoningEffort: item.ref.reasoningEffort }
+                              : {}),
+                          };
+                          setFallbacks(list);
+                        }}
+                        onEffortChange={(reasoningEffort) => {
+                          const list = [...fallbacks()];
+                          list[item.index] = {
+                            ...item.ref,
+                            reasoningEffort,
+                          };
+                          setFallbacks(list);
+                        }}
+                      />
+                    </div>
                   </div>
                 )}
                 trailing={(item) => (
                   <IconButton
                     variant="ghost"
-                    size="xs"
+                    size="sm"
                     ariaLabel={t('subagents.settings.fallbacks.remove')}
                     icon={<X class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
                     disabled={props.disabled}
@@ -910,19 +1350,22 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                 )}
               />
             </Show>
-            <Show when={fallbacks().length < SUBAGENT_MAX_FALLBACK_MODELS}>
-              <div>
+            <div class="flex items-center justify-between gap-2 pt-1">
+              <Show when={fallbacks().length < SUBAGENT_MAX_FALLBACK_MODELS}>
                 <PillButton
                   variant="secondary"
-                  size="xs"
+                  size="md"
                   leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
                   disabled={props.disabled}
                   onClick={addFallback}
                 >
                   {t('subagents.settings.fallbacks.add')}
                 </PillButton>
-              </div>
-            </Show>
+              </Show>
+              <span class="text-caption text-fg-muted tabular-nums ml-auto">
+                {`${String(fallbacks().length)} / ${String(SUBAGENT_MAX_FALLBACK_MODELS)}`}
+              </span>
+            </div>
           </div>
         </PropertyRow>
       </PropertyGroup>
@@ -949,7 +1392,6 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
             id={`subagent-profile-workspace-${id()}`}
             label={t('subagents.settings.workspace.label')}
             hideLabel
-            compact
             value={props.profile.workspaceMode}
             options={workspaceOptions()}
             disabled={props.disabled}
@@ -964,57 +1406,216 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           description={t('subagents.settings.instructions.description')}
           layout="stacked"
         >
-          <Textarea
-            id={`subagent-profile-instructions-${id()}`}
-            label={t('subagents.settings.instructions.label')}
-            hideLabel
-            mono
-            value={instructionsDraft()}
-            placeholder={t('subagents.settings.instructions.placeholder')}
-            maxLength={SUBAGENT_MAX_INSTRUCTIONS_CHARS}
-            disabled={props.disabled}
-            locale={props.locale}
-            onInput={(value) => {
-              setInstructionsDraft(value);
-              if (instructionsTimer !== undefined) clearTimeout(instructionsTimer);
-              instructionsTimer = setTimeout(() => {
+          <div
+            onFocusIn={() => setInstEditing(true)}
+            onFocusOut={() => {
+              setInstEditing(false);
+              if (instructionsTimer !== undefined) {
+                clearTimeout(instructionsTimer);
                 instructionsTimer = undefined;
-                commitInstructions(value);
-              }, TEXT_COMMIT_DELAY_MS);
+              }
+              commitInstructions(instructionsDraft());
             }}
-          />
-        </PropertyRow>
-      </PropertyGroup>
-
-      <PropertyGroup label={t('subagents.settings.tools.groupHeading')}>
-        <PropertyRow
-          label={t('subagents.settings.tools.heading')}
-          description={t('subagents.settings.tools.footnote')}
-          layout="stacked"
-        >
-          <div data-subagent-tools={id()}>
-            <TagChipInput
-              ariaLabel={t('subagents.settings.tools.heading')}
-              tags={props.profile.allowedTools}
-              placeholder={t('subagents.settings.tools.placeholder')}
+          >
+            <Textarea
+              id={`subagent-profile-instructions-${id()}`}
+              label={t('subagents.settings.instructions.label')}
+              hideLabel
+              mono
+              value={instructionsDraft()}
+              placeholder={t('subagents.settings.instructions.placeholder')}
+              maxLength={SUBAGENT_MAX_INSTRUCTIONS_CHARS}
               disabled={props.disabled}
-              removeTagLabel={(tool) => t('subagents.settings.tools.remove', { tool })}
-              onChange={(nextTags) => props.onPatch({ allowedTools: [...nextTags] })}
+              locale={props.locale}
+              onInput={(value) => {
+                setInstructionsDraft(value);
+                if (instructionsTimer !== undefined) clearTimeout(instructionsTimer);
+                instructionsTimer = setTimeout(() => {
+                  instructionsTimer = undefined;
+                  commitInstructions(value);
+                }, TEXT_COMMIT_DELAY_MS);
+              }}
             />
           </div>
         </PropertyRow>
       </PropertyGroup>
 
       <PropertyGroup
-        label={t('subagents.settings.hooks.heading')}
+        label={t('subagents.settings.tools.groupHeading')}
         actions={
-          <Show when={!addingHook() && hooks().length < AGENT_HOOK_MAX_RULES}>
+          <span ref={(el) => (addToolAnchor = el)} class="inline-flex">
             <PillButton
               variant="secondary"
-              size="xs"
+              size="md"
               leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
               disabled={props.disabled}
-              onClick={() => setAddingHook(true)}
+              onClick={() => {
+                setToolSearch('');
+                setToolPickerOpen((prev) => !prev);
+              }}
+            >
+              {t('subagents.settings.tools.addRule')}
+            </PillButton>
+          </span>
+        }
+      >
+        <div data-subagent-tools={id()}>
+          <For
+            each={toolPolicyEntries()}
+            fallback={
+              <PropertyRow
+                label={t('subagents.settings.tools.allInherit')}
+                description={t('subagents.settings.tools.inheritFootnote')}
+              >
+                <span />
+              </PropertyRow>
+            }
+          >
+            {([toolName, policy]) => {
+              const info = CANONICAL_TOOL_MAP.get(toolName);
+              const blockedByReadOnly = () =>
+                props.profile.workspaceMode === 'read_only' &&
+                MUTATING_TOOLS.has(toolName) &&
+                policy !== 'deny';
+              return (
+                <PropertyRow
+                  label={
+                    <span class="inline-flex items-center gap-2 min-w-0">
+                      <span class="ura-subagent-tool-dot" data-policy={policy} aria-hidden="true" />
+                      <span class="font-code text-code">{toolName}</span>
+                      <Show when={blockedByReadOnly()}>
+                        <Badge tone="warning">{t('subagents.settings.tools.readOnlyBlocked')}</Badge>
+                      </Show>
+                    </span>
+                  }
+                  description={info?.desc ?? t('subagents.settings.tools.customDesc')}
+                >
+                  <div class="inline-flex items-center gap-2">
+                    <SegmentedControl<SubagentToolPolicy>
+                      ariaLabel={`${toolName} ${t('subagents.settings.tools.policyLabel')}`}
+                      value={policy}
+                      disabled={props.disabled}
+                      options={[
+                        { value: 'allow', label: t('subagents.settings.tools.policy.allow') },
+                        { value: 'ask', label: t('subagents.settings.tools.policy.ask') },
+                        { value: 'deny', label: t('subagents.settings.tools.policy.deny') },
+                      ]}
+                      onChange={(next) => setToolPolicy(toolName, next)}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      ariaLabel={t('subagents.settings.tools.remove', { tool: toolName })}
+                      icon={<X class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
+                      disabled={props.disabled}
+                      onClick={() => removeToolPolicy(toolName)}
+                    />
+                  </div>
+                </PropertyRow>
+              );
+            }}
+          </For>
+          <Show when={toolPolicyEntries().length > 0}>
+            <PropertyRow label={t('subagents.settings.tools.inheritFootnote')}>
+              <span class="text-caption text-fg-muted tabular-nums">
+                {String(toolPolicyEntries().length)}
+              </span>
+            </PropertyRow>
+          </Show>
+        </div>
+
+        <GlassPopover
+          open={toolPickerOpen()}
+          onClose={() => setToolPickerOpen(false)}
+          anchorEl={() => addToolAnchor}
+          placement="down"
+          align="end"
+          role="dialog"
+          ariaLabel={t('subagents.settings.tools.addRule')}
+          class="ura-subagent-tool-pop"
+        >
+          <div class="flex items-center gap-2 px-2 py-1 rounded-field border border-solid border-border-subtle bg-bg-canvas">
+            <Search class="stroke-icon w-3.5 h-3.5 text-fg-muted shrink-0" aria-hidden="true" />
+            <input
+              type="search"
+              value={toolSearch()}
+              placeholder={t('subagents.settings.tools.placeholder')}
+              aria-label={t('subagents.settings.tools.placeholder')}
+              class="w-full border-0 bg-transparent text-caption font-ui text-fg-primary placeholder:text-fg-muted outline-none"
+              onInput={(event) => setToolSearch(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  const trimmed = toolSearch().trim();
+                  if (trimmed.length > 0 && !(trimmed in toolPolicies())) {
+                    setToolPolicy(trimmed, MUTATING_TOOLS.has(trimmed) ? 'ask' : 'allow');
+                    setToolPickerOpen(false);
+                  }
+                }
+              }}
+            />
+          </div>
+          <div class="ura-subagent-tool-pop-list">
+            <Show
+              when={
+                toolSearch().trim().length > 0 &&
+                !(toolSearch().trim() in toolPolicies()) &&
+                !CANONICAL_TOOL_MAP.has(toolSearch().trim())
+              }
+            >
+              <button
+                type="button"
+                class="ura-subagent-tool-pop-item"
+                onClick={() => {
+                  const custom = toolSearch().trim();
+                  setToolPolicy(custom, 'ask');
+                  setToolPickerOpen(false);
+                }}
+              >
+                <span class="font-code text-code">{toolSearch().trim()}</span>
+                <span class="text-caption text-accent-fg font-label">
+                  {t('subagents.settings.tools.add')}
+                </span>
+              </button>
+            </Show>
+            <For each={availableTools()}>
+              {(toolId) => {
+                const info = CANONICAL_TOOL_MAP.get(toolId);
+                return (
+                  <button
+                    type="button"
+                    class="ura-subagent-tool-pop-item"
+                    onClick={() => {
+                      setToolPolicy(toolId, MUTATING_TOOLS.has(toolId) ? 'ask' : 'allow');
+                      setToolPickerOpen(false);
+                    }}
+                  >
+                    <span class="flex flex-col min-w-0">
+                      <span class="font-code text-code">{toolId}</span>
+                      <Show when={info}>
+                        {(meta) => (
+                          <span class="text-caption text-fg-muted truncate">{meta().desc}</span>
+                        )}
+                      </Show>
+                    </span>
+                    <Plus class="stroke-icon w-3.5 h-3.5 text-fg-muted shrink-0" aria-hidden="true" />
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+        </GlassPopover>
+      </PropertyGroup>
+
+      <PropertyGroup
+        label={t('subagents.settings.hooks.heading')}
+        actions={
+          <Show when={editingHookIndex() === null && hooks().length < AGENT_HOOK_MAX_RULES}>
+            <PillButton
+              variant="secondary"
+              size="md"
+              leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
+              disabled={props.disabled}
+              onClick={openNewHookForm}
             >
               {t('subagents.settings.hooks.add')}
             </PillButton>
@@ -1024,7 +1625,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
         <For
           each={hooks()}
           fallback={
-            <Show when={!addingHook()}>
+            <Show when={editingHookIndex() === null}>
               <PropertyRow
                 label={t('subagents.settings.hooks.empty')}
                 description={t('subagents.settings.hooks.footnote')}
@@ -1036,12 +1637,15 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
         >
           {(hook, index) => (
             <PropertyRow
+              leading={<span class="ura-subagent-hook-step">{index() + 1}</span>}
               label={
                 <span class="inline-flex flex-wrap items-center gap-2">
                   <span>{t(eventKey(hook.event))}</span>
-                  <span class="font-code text-code text-fg-muted">
-                    {hook.matcher ?? t('subagents.settings.hooks.anyMatch')}
-                  </span>
+                  <Show when={hook.event !== 'onTurnCompleted'}>
+                    <span class="ura-subagent-hook-glob">
+                      {hook.matcher ?? t('subagents.settings.hooks.anyMatch')}
+                    </span>
+                  </Show>
                   <Badge tone={hook.action === 'block' ? 'warning' : 'neutral'}>
                     {t(actionKey(hook.action))}
                   </Badge>
@@ -1050,108 +1654,162 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               description={
                 hook.command ? (
                   <span class="font-code text-code">
-                    {hook.command} · {Math.round(hook.timeoutMs / 1000)}s
+                    {`$ ${hook.command} · ${String(Math.round(hook.timeoutMs / 1000))}s`}
                   </span>
                 ) : undefined
               }
             >
-              <IconButton
-                variant="ghost"
-                size="sm"
-                ariaLabel={t('subagents.settings.hooks.remove')}
-                icon={<Trash2 class="stroke-icon w-4 h-4" aria-hidden="true" />}
-                disabled={props.disabled}
-                onClick={() => setHooks(hooks().filter((_, i) => i !== index()))}
-              />
+              <div class="inline-flex items-center gap-1">
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  ariaLabel={t('subagents.settings.hooks.edit')}
+                  icon={<Pencil class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
+                  disabled={props.disabled}
+                  onClick={() => openEditHookForm(index())}
+                />
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  ariaLabel={t('subagents.settings.hooks.remove')}
+                  icon={<Trash2 class="stroke-icon w-4 h-4" aria-hidden="true" />}
+                  disabled={props.disabled}
+                  onClick={() => {
+                    setHooks(hooks().filter((_, i) => i !== index()));
+                    if (editingHookIndex() === index()) resetHookForm();
+                  }}
+                />
+              </div>
             </PropertyRow>
           )}
         </For>
-        <Show when={addingHook()}>
-          <PropertyRow
-            label={t('subagents.settings.hooks.add')}
-            description={t('subagents.settings.hooks.footnote')}
-            layout="stacked"
-          >
-            <div class="flex flex-col gap-3" data-subagent-hook-form={id()}>
-              <div class="grid grid-cols-2 gap-3">
-                <Select
-                  id={`subagent-hook-event-${id()}`}
-                  label={t('subagents.settings.hooks.eventLabel')}
-                  compact
-                  value={hookEvent()}
-                  options={HOOK_EVENTS.map((event) => ({
-                    value: event,
-                    label: t(eventKey(event)),
-                  }))}
-                  locale={props.locale}
-                  onChange={(event) => setHookEvent(event as AgentHookEvent)}
-                />
-                <Select
-                  id={`subagent-hook-action-${id()}`}
-                  label={t('subagents.settings.hooks.actionLabel')}
-                  compact
+
+        <Show when={editingHookIndex() !== null}>
+          <div class="ura-subagent-hook-composer" data-subagent-hook-form={id()}>
+            <div class="grid grid-cols-2 gap-3">
+              <Select
+                id={`subagent-hook-event-${id()}`}
+                label={t('subagents.settings.hooks.eventLabel')}
+                value={hookEvent()}
+                options={HOOK_EVENTS.map((event) => ({
+                  value: event,
+                  label: t(eventKey(event)),
+                }))}
+                locale={props.locale}
+                onChange={(event) => setHookEvent(event as AgentHookEvent)}
+              />
+              <div class="flex flex-col gap-2">
+                <span class="text-body font-label text-fg-primary">
+                  {t('subagents.settings.hooks.actionLabel')}
+                </span>
+                <SegmentedControl<AgentHookAction>
+                  ariaLabel={t('subagents.settings.hooks.actionLabel')}
                   value={hookAction()}
-                  options={HOOK_ACTIONS.map((action) => ({
-                    value: action,
-                    label: t(actionKey(action)),
-                  }))}
-                  locale={props.locale}
-                  onChange={(action) => setHookAction(action as AgentHookAction)}
+                  options={[
+                    { value: 'command', label: t(actionKey('command')) },
+                    { value: 'auto-fix', label: t(actionKey('auto-fix')) },
+                    { value: 'block', label: t(actionKey('block')) },
+                  ]}
+                  onChange={setHookAction}
                 />
-              </div>
-              <Show when={hookEvent() !== 'onTurnCompleted'}>
-                <Input
-                  id={`subagent-hook-matcher-${id()}`}
-                  label={t('subagents.settings.hooks.matcherLabel')}
-                  value={hookMatcher()}
-                  placeholder={t('subagents.settings.hooks.matcherPlaceholder')}
-                  spellcheck={false}
-                  autocomplete="off"
-                  locale={props.locale}
-                  onInput={setHookMatcher}
-                />
-              </Show>
-              <Show when={hookAction() !== 'block'}>
-                <div class="flex items-end gap-3">
-                  <div class="min-w-0 flex-1">
-                    <Input
-                      id={`subagent-hook-command-${id()}`}
-                      label={t('subagents.settings.hooks.commandLabel')}
-                      value={hookCommand()}
-                      spellcheck={false}
-                      autocomplete="off"
-                      required
-                      locale={props.locale}
-                      onInput={setHookCommand}
-                    />
-                  </div>
-                  <NumberStepper
-                    id={`subagent-hook-timeout-${id()}`}
-                    ariaLabel={t('subagents.settings.hooks.timeoutLabel')}
-                    value={hookTimeoutSec()}
-                    min={1}
-                    max={600}
-                    step={5}
-                    unit="s"
-                    locale={props.locale}
-                    onChange={setHookTimeoutSec}
-                  />
-                </div>
-              </Show>
-              <div class="flex justify-end gap-2">
-                <PillButton variant="secondary" size="sm" onClick={resetHookForm}>
-                  {t('subagents.settings.hooks.cancel')}
-                </PillButton>
-                <PillButton
-                  variant="primary"
-                  size="sm"
-                  disabled={props.disabled || !canAddHook()}
-                  onClick={addHook}
-                >
-                  {t('subagents.settings.hooks.save')}
-                </PillButton>
               </div>
             </div>
+            <Show when={hookEvent() !== 'onTurnCompleted'}>
+              <Input
+                id={`subagent-hook-matcher-${id()}`}
+                label={t('subagents.settings.hooks.matcherLabel')}
+                value={hookMatcher()}
+                placeholder={t('subagents.settings.hooks.matcherPlaceholder')}
+                spellcheck={false}
+                autocomplete="off"
+                locale={props.locale}
+                onInput={setHookMatcher}
+              />
+            </Show>
+            <Show when={hookAction() !== 'block'}>
+              <div class="flex items-end gap-3">
+                <div class="min-w-0 flex-1">
+                  <Input
+                    id={`subagent-hook-command-${id()}`}
+                    label={t('subagents.settings.hooks.commandLabel')}
+                    value={hookCommand()}
+                    spellcheck={false}
+                    autocomplete="off"
+                    required
+                    locale={props.locale}
+                    onInput={setHookCommand}
+                  />
+                </div>
+                <NumberStepper
+                  id={`subagent-hook-timeout-${id()}`}
+                  ariaLabel={t('subagents.settings.hooks.timeoutLabel')}
+                  value={hookTimeoutSec()}
+                  min={1}
+                  max={600}
+                  step={5}
+                  unit="s"
+                  locale={props.locale}
+                  onChange={setHookTimeoutSec}
+                />
+              </div>
+            </Show>
+            <div class="flex justify-end gap-2">
+              <PillButton variant="secondary" size="md" onClick={resetHookForm}>
+                {t('subagents.settings.hooks.cancel')}
+              </PillButton>
+              <PillButton
+                variant="primary"
+                size="md"
+                disabled={props.disabled || !canSaveHook()}
+                onClick={saveHook}
+              >
+                {t('subagents.settings.hooks.save')}
+              </PillButton>
+            </div>
+          </div>
+        </Show>
+      </PropertyGroup>
+
+      <PropertyGroup
+        label={
+          props.canDelete
+            ? t('subagents.settings.role.dangerHeading')
+            : t('subagents.settings.role.defaultsHeading')
+        }
+      >
+        <Show
+          when={props.canDelete}
+          fallback={
+            <PropertyRow
+              label={t('subagents.settings.role.resetLabel')}
+              description={t('subagents.settings.role.resetDescription')}
+            >
+              <HoldToConfirmButton
+                variant="secondary"
+                label={t('subagents.settings.role.holdToReset')}
+                holdingLabel={t('subagents.settings.role.keepHolding')}
+                confirmedLabel={t('subagents.settings.role.resetDone')}
+                icon={<RotateCcw class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
+                resetAfterMs={1200}
+                disabled={props.disabled}
+                onConfirm={() => props.onReset()}
+              />
+            </PropertyRow>
+          }
+        >
+          <PropertyRow
+            label={t('subagents.settings.role.deleteLabel')}
+            description={t('subagents.settings.role.deleteDescription')}
+          >
+            <HoldToConfirmButton
+              variant="destructive"
+              label={t('subagents.settings.role.holdToDelete')}
+              holdingLabel={t('subagents.settings.role.keepHolding')}
+              confirmedLabel={t('subagents.settings.role.deleted')}
+              icon={<Trash2 class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
+              disabled={props.disabled}
+              onConfirm={() => props.onDelete()}
+            />
           </PropertyRow>
         </Show>
       </PropertyGroup>

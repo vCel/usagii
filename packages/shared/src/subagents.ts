@@ -19,6 +19,40 @@ export type SubagentRoleKind = z.infer<typeof subagentRoleKindSchema>;
 export const subagentModelTierSchema = z.enum(['lightweight', 'flagship']);
 export type SubagentModelTier = z.infer<typeof subagentModelTierSchema>;
 
+export const SUBAGENT_ICON_IDS = [
+  'compass',
+  'code',
+  'pr',
+  'checks',
+  'bot',
+  'shield',
+  'sparkles',
+  'terminal',
+  'bug',
+  'database',
+  'layers',
+  'globe',
+] as const;
+export const subagentIconSchema = z.enum(SUBAGENT_ICON_IDS);
+export type SubagentIconId = z.infer<typeof subagentIconSchema>;
+
+export const SUBAGENT_COLOR_IDS = [
+  'honey',
+  'sky',
+  'emerald',
+  'violet',
+  'coral',
+  'amber',
+  'rose',
+  'slate',
+] as const;
+export const subagentColorSchema = z.enum(SUBAGENT_COLOR_IDS);
+export type SubagentColorId = z.infer<typeof subagentColorSchema>;
+
+export const SUBAGENT_TOOL_POLICIES = ['allow', 'ask', 'deny'] as const;
+export const subagentToolPolicySchema = z.enum(SUBAGENT_TOOL_POLICIES);
+export type SubagentToolPolicy = z.infer<typeof subagentToolPolicySchema>;
+
 /**
  * @primitive SUBAGENT_INHERIT_HARNESS_ID
  * @invariants
@@ -200,9 +234,31 @@ export const subagentProfileSchema = z.strictObject({
   sourcePath: z.string().min(1).max(512).optional(),
   /** Tried in order when the primary harness/model cannot start (unavailable or fails to launch). */
   fallbackModels: z.array(subagentModelRefSchema).max(SUBAGENT_MAX_FALLBACK_MODELS).optional(),
+  /** Per-profile switch; absent means enabled. */
+  enabled: z.boolean().optional(),
+  /** User-selected role icon (falls back to `roleKind` / `id` default). */
+  icon: subagentIconSchema.optional(),
+  /** User-selected semantic accent tint (falls back to neutral/role default). */
+  color: subagentColorSchema.optional(),
+  /** Per-tool permission overrides (`allow` | `ask` | `deny`); unlisted tools inherit parent policy. */
+  toolPolicies: z
+    .record(z.string().min(1).max(128), subagentToolPolicySchema)
+    .refine((map) => Object.keys(map).length <= 128, {
+      message: 'At most 128 tool policy overrides are allowed',
+    })
+    .optional(),
 });
 
 export type SubagentProfile = z.infer<typeof subagentProfileSchema>;
+
+/**
+ * @primitive isSubagentProfileEnabled
+ * @invariants Only an explicit `false` disables a profile; absent means enabled.
+ * @consumers `SubagentsSettingsPanel`, `DurableChatService`, `bindSpawnSlashCommands`
+ */
+export function isSubagentProfileEnabled(profile: Pick<SubagentProfile, 'enabled'>): boolean {
+  return profile.enabled !== false;
+}
 
 /**
  * The one role-kind fallback for profiles without an explicit `roleKind`, shared by routing and

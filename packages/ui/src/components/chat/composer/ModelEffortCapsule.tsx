@@ -1,5 +1,5 @@
-import { createUniqueId, type JSX } from 'solid-js';
-import { Gauge } from '../../../primitives/icon';
+import { createUniqueId, type JSX, Show } from 'solid-js';
+import { ChevronDown, Gauge } from '../../../primitives/icon';
 import { usePrimitiveTranslate } from '../../primitives/shared';
 import { EffortPopover } from './EffortPopover';
 import { effortIdAt, effortMeta } from './effort-levels';
@@ -16,13 +16,19 @@ export interface ModelEffortCapsuleProps extends ModelPickerDataProps {
   setPickerOpen: (open: boolean) => void;
   setEffortOpen: (open: boolean) => void;
   /**
-   * `composer` (default): borderless buttons in the composer toolbar. `field`: one bordered pill
-   * that sits as a form control (Settings › Subagents model rows).
+   * `composer` (default): borderless buttons in the composer toolbar. `field`: one `12px`-radius
+   * recessed split form-field control (`[ Model  Harness ⌄ ] | [ Effort ⌄ ]`) matching `<Select />`.
+   * `row`: seamless borderless split cells meant to sit inside an already-bordered `12px` row
+   * (e.g. Fallback models list).
    */
-  surface?: 'composer' | 'field';
+  surface?: 'composer' | 'field' | 'row';
+  /** Optional muted harness subtitle shown beside the model name on `field`/`row` surfaces. */
+  harnessLabel?: string;
+  /** Preferred popover direction (`up` default for composer; `down` for settings fields). */
+  popoverPlacement?: 'up' | 'down';
   /** Advertise the composer's Ctrl+T effort shortcut (default true; off outside the composer). */
   effortShortcut?: boolean;
-  /** Disables both halves (e.g. while settings are still loading). */
+  /** Disables both halves (e.g. while settings are still loading or inheriting). */
   disabled?: boolean;
 }
 
@@ -54,8 +60,11 @@ export function ModelEffortCapsule(props: ModelEffortCapsuleProps): JSX.Element 
   const shortcut = () => props.effortShortcut !== false && !effortOff();
   const openEffort = () => props.effortOpen && !effortOff();
 
+  const isFormSurface = () => props.surface === 'field' || props.surface === 'row';
+  const placement = () => props.popoverPlacement ?? (isFormSurface() ? 'down' : 'up');
+
   return (
-    <div class="ura-cmp-capsule" data-surface={props.surface === 'field' ? 'field' : undefined}>
+    <div class="ura-cmp-capsule" data-surface={props.surface && props.surface !== 'composer' ? props.surface : undefined}>
       <div class="ura-cmp-anchor ura-cmp-model-anchor">
         <button
           type="button"
@@ -77,10 +86,21 @@ export function ModelEffortCapsule(props: ModelEffortCapsuleProps): JSX.Element 
             <HarnessIcon id={harness()?.id ?? ''} />
           </span>
           <span class="ura-cmp-capsule-model">{modelName() ?? t('chat.composer.model.label')}</span>
+          <Show when={isFormSurface() && props.harnessLabel}>
+            {(label) => <span class="ura-cmp-capsule-harness">{label()}</span>}
+          </Show>
+          <Show when={isFormSurface()}>
+            <ChevronDown
+              class="ura-cmp-field-chevron stroke-icon"
+              data-open={props.pickerOpen ? 'true' : 'false'}
+              aria-hidden="true"
+            />
+          </Show>
         </button>
         <ModelPicker
           id={pickerId}
           anchor={() => modelTrigger}
+          placement={placement()}
           harnesses={props.harnesses}
           activeHarnessId={props.activeHarnessId}
           models={props.models}
@@ -119,17 +139,26 @@ export function ModelEffortCapsule(props: ModelEffortCapsuleProps): JSX.Element 
             props.setEffortOpen(!openEffort());
           }}
         >
-          <span class={`ura-cmp-effort-label ${meta().toneClass}`}>{t(meta().labelKey)}</span>
           <span
             class={`ura-cmp-trigger-icon ura-cmp-effort-icon ${meta().toneClass}`}
             aria-hidden="true"
           >
             <Gauge />
           </span>
+          <span class={`ura-cmp-effort-label ${meta().toneClass}`}>{t(meta().labelKey)}</span>
+          <Show when={isFormSurface()}>
+            <ChevronDown
+              class="ura-cmp-field-chevron stroke-icon"
+              data-open={openEffort() ? 'true' : 'false'}
+              aria-hidden="true"
+            />
+          </Show>
         </button>
         <EffortPopover
           id={effortId}
           anchor={() => effortTrigger}
+          placement={placement()}
+          showShortcut={props.effortShortcut !== false}
           open={openEffort()}
           onClose={() => props.setEffortOpen(false)}
           value={props.effort}
