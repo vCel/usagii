@@ -502,7 +502,7 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
               <span ref={(el) => (syncButton = el)} class="inline-flex shrink-0">
                 <PillButton
                   variant="secondary"
-                  size="md"
+                  size="sm"
                   leadingIcon={<RefreshCw class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
                   loading={props.syncBusy === true}
                   loadingLabel={t('subagents.settings.sync.scanning')}
@@ -1052,7 +1052,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
       >
         <PillButton
           variant="secondary"
-          size="md"
+          size="sm"
           leadingIcon={<Palette class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
           disabled={props.disabled}
           onClick={(event) => {
@@ -1354,7 +1354,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               <Show when={fallbacks().length < SUBAGENT_MAX_FALLBACK_MODELS}>
                 <PillButton
                   variant="secondary"
-                  size="md"
+                  size="sm"
                   leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
                   disabled={props.disabled}
                   onClick={addFallback}
@@ -1446,7 +1446,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           <span ref={(el) => (addToolAnchor = el)} class="inline-flex">
             <PillButton
               variant="secondary"
-              size="md"
+              size="sm"
               leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
               disabled={props.disabled}
               onClick={() => {
@@ -1493,6 +1493,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                   <div class="inline-flex items-center gap-2">
                     <SegmentedControl<SubagentToolPolicy>
                       ariaLabel={`${toolName} ${t('subagents.settings.tools.policyLabel')}`}
+                      compact
                       value={policy}
                       disabled={props.disabled}
                       options={[
@@ -1516,11 +1517,10 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
             }}
           </For>
           <Show when={toolPolicyEntries().length > 0}>
-            <PropertyRow label={t('subagents.settings.tools.inheritFootnote')}>
-              <span class="text-caption text-fg-muted tabular-nums">
-                {String(toolPolicyEntries().length)}
-              </span>
-            </PropertyRow>
+            <div class="ura-subagent-tools-footnote">
+              <span>{t('subagents.settings.tools.inheritFootnote')}</span>
+              <span class="tabular-nums">{String(toolPolicyEntries().length)}</span>
+            </div>
           </Show>
         </div>
 
@@ -1534,24 +1534,26 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           ariaLabel={t('subagents.settings.tools.addRule')}
           class="ura-subagent-tool-pop"
         >
-          <div class="flex items-center gap-2 px-2 py-1 rounded-field border border-solid border-border-subtle bg-bg-canvas">
-            <Search class="stroke-icon w-3.5 h-3.5 text-fg-muted shrink-0" aria-hidden="true" />
-            <input
+          <div
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                const trimmed = toolSearch().trim();
+                if (trimmed.length > 0 && !(trimmed in toolPolicies())) {
+                  setToolPolicy(trimmed, MUTATING_TOOLS.has(trimmed) ? 'ask' : 'allow');
+                  setToolPickerOpen(false);
+                }
+              }
+            }}
+          >
+            <Input
               type="search"
+              label={t('subagents.settings.tools.placeholder')}
+              hideLabel
               value={toolSearch()}
               placeholder={t('subagents.settings.tools.placeholder')}
-              aria-label={t('subagents.settings.tools.placeholder')}
-              class="w-full border-0 bg-transparent text-caption font-ui text-fg-primary placeholder:text-fg-muted outline-none"
-              onInput={(event) => setToolSearch(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  const trimmed = toolSearch().trim();
-                  if (trimmed.length > 0 && !(trimmed in toolPolicies())) {
-                    setToolPolicy(trimmed, MUTATING_TOOLS.has(trimmed) ? 'ask' : 'allow');
-                    setToolPickerOpen(false);
-                  }
-                }
-              }}
+              clearable
+              locale={props.locale}
+              onInput={setToolSearch}
             />
           </div>
           <div class="ura-subagent-tool-pop-list">
@@ -1612,7 +1614,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           <Show when={editingHookIndex() === null && hooks().length < AGENT_HOOK_MAX_RULES}>
             <PillButton
               variant="secondary"
-              size="md"
+              size="sm"
               leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
               disabled={props.disabled}
               onClick={openNewHookForm}
@@ -1704,6 +1706,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                 </span>
                 <SegmentedControl<AgentHookAction>
                   ariaLabel={t('subagents.settings.hooks.actionLabel')}
+                  compact
                   value={hookAction()}
                   options={[
                     { value: 'command', label: t(actionKey('command')) },
@@ -1754,12 +1757,12 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               </div>
             </Show>
             <div class="flex justify-end gap-2">
-              <PillButton variant="secondary" size="md" onClick={resetHookForm}>
+              <PillButton variant="secondary" size="sm" onClick={resetHookForm}>
                 {t('subagents.settings.hooks.cancel')}
               </PillButton>
               <PillButton
                 variant="primary"
-                size="md"
+                size="sm"
                 disabled={props.disabled || !canSaveHook()}
                 onClick={saveHook}
               >

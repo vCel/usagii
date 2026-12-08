@@ -12338,11 +12338,15 @@ span.ura-thinking-detail {
   max-height: 180px;
 }
 
+[data-subagents-settings="true"] {
+  --ura-control-height: 36px;
+}
+
 .ura-subagent-fallback-row {
   display: flex;
   align-items: stretch;
   width: 100%;
-  height: 40px;
+  height: var(--ura-control-height);
   border: 1px solid var(--ura-border-subtle);
   border-radius: var(--ura-radius-field);
   background: var(--ura-bg-canvas);
@@ -12408,6 +12412,18 @@ span.ura-thinking-detail {
 
 .ura-subagent-tool-dot[data-policy="deny"] {
   background: var(--ura-safety-error-fg);
+}
+
+.ura-subagent-tools-footnote {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ura-space-3);
+  padding: var(--ura-space-2_5) var(--ura-space-3);
+  border-top: 1px solid var(--ura-border-hairline);
+  font-size: var(--ura-type-caption);
+  color: var(--ura-fg-muted);
+  line-height: 1.4;
 }
 
 .ura-subagent-tool-pop {
