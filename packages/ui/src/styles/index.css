@@ -2031,6 +2031,53 @@ body,
   padding-inline: 0 var(--ura-space-3);
 }
 
+/* <InlineAlert variant="docked" />: a quiet tab attached to the top edge of the next surface. */
+.ura-inline-alert-docked {
+  padding: var(--ura-space-1) var(--ura-space-2) var(--ura-space-1) var(--ura-space-3);
+  border: var(--ura-cmp-hairline) solid var(--ura-border-subtle);
+  border-bottom: 0;
+  border-radius: var(--ura-radius-field) var(--ura-radius-field) 0 0;
+  background: var(--ura-bg-elevated);
+  color: var(--ura-fg-secondary);
+  animation: ura-inline-alert-dock-in var(--ura-motion-base) var(--ura-ease-expo-out) both;
+}
+
+.ura-inline-alert-docked[data-tone="warning"] {
+  --ura-inline-alert-icon: var(--ura-safety-warning-fg);
+}
+
+.ura-inline-alert-docked[data-tone="error"] {
+  --ura-inline-alert-icon: var(--ura-safety-error-fg);
+}
+
+.ura-inline-alert-docked[data-variant="docked"] > svg {
+  width: 16px;
+  height: 16px;
+  color: var(--ura-inline-alert-icon);
+}
+
+@keyframes ura-inline-alert-dock-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ura-inline-alert-docked {
+    animation: none;
+  }
+}
+
+/* Composer dock: inset so the docked tab reads as attached to the composer shell below it. */
+.ura-chat-composer-dock {
+  padding-inline: var(--ura-space-4);
+}
+
 .ura-chat-composer-note {
   margin: 0;
   padding-inline: var(--ura-space-4);

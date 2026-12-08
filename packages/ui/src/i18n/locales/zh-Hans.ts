@@ -867,7 +867,7 @@ export const ZH_HANS_CATALOG = {
   'providers.binding.noneInstalled': '未检测到其他已安装的运行器。',
   'providers.binding.noHarnesses': '此提供商尚未启用任何运行器。请安装或启用运行器后再使用模型。',
   'providers.binding.openHarnesses': '前往运行器',
-  'chat.composer.noHarnesses': '尚未启用任何运行器。请在设置中安装或启用运行器后再对话或使用模型。',
+  'chat.composer.noHarnesses': '未启用运行器，暂时无法对话或使用模型。',
   'providers.add.button': '+ 添加',
   'providers.endpoint.assignedHarnesses': '指派的运行器',
   'providers.catalog.search': '搜索内置提供商',

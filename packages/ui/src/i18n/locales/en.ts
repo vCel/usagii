@@ -892,8 +892,7 @@ export const EN_CATALOG = {
   'providers.binding.noHarnesses':
     'No harness is enabled for this provider. Install or enable a harness to use models.',
   'providers.binding.openHarnesses': 'Open Harnesses',
-  'chat.composer.noHarnesses':
-    'No harness is enabled. Install or enable a harness in Settings to chat or use models.',
+  'chat.composer.noHarnesses': 'No harness enabled — chat and models are unavailable.',
   'providers.add.button': '+ Add',
   'providers.endpoint.assignedHarnesses': 'Assigned Harnesses',
   'providers.catalog.search': 'Search built-in providers',
