@@ -71,14 +71,24 @@ describe('ProcessRunner stop latency (integration)', () => {
     // the cleanup below, and ProcessRunner makes no descendant guarantee there. The lifetime is a
     // fixed timer, not a parent-exit watcher, so it cannot mask a Windows tree-kill failure: the
     // Windows check gives up long before the grandchild would exit on its own.
+    //
+    // The child starts the grandchild only after the test writes "go" to its stdin. ProcessRunner
+    // assigns the root to its Job Object inside spawnManaged(), after the OS has started it, so a
+    // descendant created before that assignment would sit outside the job. Gating on stdin, sent
+    // after spawnManaged() returns, guarantees the grandchild is created inside the job.
+    //
+    // The grandchild's identity cannot go stale before the test reads it: nothing signals it and
+    // its only exit is the FIXTURE_LIFETIME_MS timer, so its PID cannot be reused in between.
     const pidFile = join(dir, 'grandchild.pid');
     const childScript = [
       "const { spawn } = require('node:child_process');",
       "const { renameSync, writeFileSync } = require('node:fs');",
-      `const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${FIXTURE_LIFETIME_MS})'], { stdio: 'ignore' });`,
-      'const target = process.env.USAGII_TEST_PID_FILE;',
-      "writeFileSync(target + '.tmp', String(grandchild.pid));",
-      "renameSync(target + '.tmp', target);",
+      "process.stdin.once('data', () => {",
+      `  const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${FIXTURE_LIFETIME_MS})'], { stdio: 'ignore' });`,
+      '  const target = process.env.USAGII_TEST_PID_FILE;',
+      "  writeFileSync(target + '.tmp', String(grandchild.pid));",
+      "  renameSync(target + '.tmp', target);",
+      '});',
       `setTimeout(() => {}, ${FIXTURE_LIFETIME_MS});`,
     ].join('\n');
 
@@ -89,6 +99,8 @@ describe('ProcessRunner stop latency (integration)', () => {
       env: { ...(process.env as Record<string, string>), USAGII_TEST_PID_FILE: pidFile },
       label: 'test-tree',
     });
+    // spawnManaged() has returned, so on Windows the root is already in its Job Object.
+    handle.process.stdin?.write('go\n');
 
     let grandchildPid = 0;
     let grandchildStartTime: string | null = null;
