@@ -167,7 +167,7 @@ describe('DurableChatService `Stop` Auto-Verify gate', () => {
       chat as unknown as { handleCommand: (m: DurableInboundMessage) => Promise<Message> }
     ).handleCommand = async (m) => {
       sent.push(m);
-      seenAttempt = attempts.get(m.id);
+      seenAttempt = (attempts.get(m.id) as { readonly attempt: number } | undefined)?.attempt;
       return { v: 1, id: m.id, type: 'thread.accepted', payload: {} } as unknown as Message;
     };
     const sendPayload = {
@@ -181,9 +181,14 @@ describe('DurableChatService `Stop` Auto-Verify gate', () => {
     };
     (
       chat as unknown as {
-        dispatchSelfHealTurn: (t: string, c: unknown, p: string) => void;
+        dispatchSelfHealTurn: (t: string, origin: unknown, c: unknown, p: string) => void;
       }
-    ).dispatchSelfHealTurn(sendPayload.threadId, { attempt: 1, sendPayload }, 'fix it');
+    ).dispatchSelfHealTurn(
+      sendPayload.threadId,
+      { turnId: 'turn-1', presetId: 'builder', worktreeRootKey: null },
+      { attempt: 1, sendPayload },
+      'fix it',
+    );
     await Promise.resolve();
     expect(sent).toHaveLength(1);
     const msg = sent[0] as Extract<DurableInboundMessage, { type: 'thread.send' }>;

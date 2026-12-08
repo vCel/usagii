@@ -80,11 +80,7 @@ export function ListDetailHost(props: ListDetailHostProps): JSX.Element {
       () => props.selectedId,
       (id, prev) => {
         if (prev === undefined || id === prev || !detailEl) return;
-        motionAnimate(
-          detailEl,
-          { opacity: [0.88, 1] },
-          { duration: 0.115, ease: [0.2, 0, 0, 1] },
-        );
+        motionAnimate(detailEl, { opacity: [0.88, 1] }, { duration: 0.115, ease: [0.2, 0, 0, 1] });
       },
     ),
   );
