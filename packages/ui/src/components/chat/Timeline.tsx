@@ -793,6 +793,20 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                         <span class="ura-chat-meta-field font-code">{time()}</span>
                                       )}
                                     </Show>
+                                    <Show
+                                      when={Boolean(
+                                        props.checkpointTurnIds?.has(currentTurn.turnId) ||
+                                          props.hasCheckpoint?.(currentTurn.turnId),
+                                      )}
+                                    >
+                                      <span
+                                        class="ura-checkpoint-badge"
+                                        data-checkpoint-badge={currentTurn.turnId}
+                                      >
+                                        <span class="ura-checkpoint-badge-dot" aria-hidden="true" />
+                                        <span>{t('chat.timeline.checkpointBadge')}</span>
+                                      </span>
+                                    </Show>
                                   </div>
 
                                   <div class="ura-chat-footer-controls">

@@ -30,7 +30,7 @@ export interface TabsProps<T extends string = string> {
 }
 
 const TAB_CLASS =
-  'inline-flex items-center justify-center rounded-pill border border-solid border-transparent bg-element-fill-rest hover:bg-element-fill-hover hover:text-fg-primary aria-selected:bg-element-fill-selected aria-selected:border-border-strong aria-selected:text-fg-primary aria-selected:font-heading min-h-control-height px-control-padding-inline py-control-padding-block font-ui font-label text-body text-fg-secondary cursor-pointer disabled:cursor-not-allowed disabled:text-fg-disabled disabled:border-dashed disabled:border-border-strong focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
+  'inline-flex items-center justify-center rounded-pill border border-solid border-transparent bg-element-fill-rest hover:bg-element-fill-hover hover:text-fg-primary aria-selected:bg-element-fill-selected aria-selected:border-border-strong aria-selected:text-fg-primary min-h-control-height px-control-padding-inline py-control-padding-block font-ui font-label text-body text-fg-secondary cursor-pointer disabled:cursor-not-allowed disabled:text-fg-disabled disabled:border-dashed disabled:border-border-strong focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
 
 const PANEL_CLASS =
   'bg-bg-elevated rounded-panel border border-solid border-border-subtle p-3 text-body text-fg-secondary flex flex-col gap-2';

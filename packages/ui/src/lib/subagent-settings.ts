@@ -40,10 +40,9 @@ function defaultSettings(): SubagentOrchestrationSettings {
   return {
     enableSubagents: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.enableSubagents,
     maxConcurrency: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.maxConcurrency,
-    profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((profile) => ({
-      ...profile,
-      allowedTools: [...profile.allowedTools],
-    })),
+    profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((profile) =>
+      structuredClone(profile),
+    ),
   };
 }
 
@@ -59,7 +58,7 @@ function clampConcurrency(raw: number): number {
 /**
  * Maps a stored payload (current or legacy) onto the current schema shape before validation.
  * Legacy payloads carried `allowSwarm` and `maxConcurrency` 2..4 and had no `enabled`: `allowSwarm`
- * is dropped (it never meant "subagents on"), `enableSubagents` defaults to `false`, and the cap is
+ * is dropped (it never meant "subagents on"), `enableSubagents` takes the shared default (`true`), and the cap is
  * clamped. The pre-rename `enabled` key is still read as `enableSubagents` (explicit key wins).
  */
 function normalizeStoredSettings(value: unknown): unknown {
@@ -71,7 +70,7 @@ function normalizeStoredSettings(value: unknown): unknown {
         ? record.enableSubagents
         : typeof record.enabled === 'boolean'
           ? record.enabled
-          : false,
+          : DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.enableSubagents,
     maxConcurrency:
       typeof record.maxConcurrency === 'number'
         ? clampConcurrency(record.maxConcurrency)
@@ -146,13 +145,18 @@ export interface SubagentSettingsStore {
         | 'maxTurns'
         | 'workspaceMode'
         | 'instructions'
-        | 'allowedTools'
+        | 'toolPolicies'
         | 'hooks'
+        | 'enabled'
+        | 'icon'
+        | 'color'
       >
     >,
   ) => SubagentSettingsSaveResult;
   readonly addProfile: (profile: SubagentProfile) => SubagentSettingsSaveResult;
   readonly removeProfile: (profileId: string) => SubagentSettingsSaveResult;
+  /** Restores a single built-in profile back to its default configuration. */
+  readonly resetProfile?: (profileId: string) => SubagentSettingsSaveResult;
   readonly resetDefaults: () => 'saved' | 'save_failed' | 'not_ready';
   /** Hydrates settings from SQLite over IPC, migrating legacy localStorage once if SQLite holds defaults. */
   readonly syncFromEngine: () => Promise<SubagentOrchestrationSettings>;
@@ -161,13 +165,13 @@ export interface SubagentSettingsStore {
 /**
  * @primitive createSubagentSettings
  * @invariants
- * - App-wide Orchestration & Subagents settings store (R11): `{ enableSubagents (default false),
+ * - App-wide Orchestration & Subagents settings store (R11): `{ enableSubagents (default true),
  *   maxConcurrency (1..4, default 4), profiles }`. `setMaxConcurrency` clamps into `1..4`.
  *   With an IPC port, SQLite is the source of truth (one-time import of legacy
  *   `usagii.subagents.settings.v1` localStorage values when SQLite still has defaults). Without one
  *   (unit tests / browser-only preview), persists synchronously to `storage`.
  * - Legacy payloads (`allowSwarm`, cap 2..4, no `enabled`) are mapped, not rejected: `allowSwarm`
- *   is dropped, `enableSubagents = false`, and `maxConcurrency` is clamped to `1..4`. The pre-rename
+ *   is dropped, `enableSubagents` takes the shared default (`true`), and `maxConcurrency` is clamped to `1..4`. The pre-rename
  *   `enabled` key is still read as `enableSubagents`. A legacy profile
  *   `harnessId: 'direct-api'` is read as `'inherit'` (`subagentProfileSchema` normalises it via
  *   `normalizeSubagentHarnessId`), so the import never writes `'direct-api'` to SQLite.
@@ -175,6 +179,8 @@ export interface SubagentSettingsStore {
  *   sync has succeeded, so defaults can never overwrite real SQLite profiles. Hydration retries with
  *   bounded backoff (`retryDelaysMs`, default 3 attempts); a `not_ready` mutation starts a new
  *   bounded round only when none is running.
+ * - Individual profiles switch off through `updateProfile(id, { enabled: false })`; switching one
+ *   back on patches `enabled: undefined` so the stored profile returns to the default (absent = on).
  * - A failed background `setSubagentSettings` sets `lastError = 'write_failed'` and re-syncs from
  *   the engine instead of keeping optimistic state that diverges from SQLite.
  * @consumers `AppShell` (Settings -> Subagents via `SubagentsSettingsPanel`),
@@ -335,9 +341,14 @@ export function createSubagentSettings(
     },
     updateProfile(profileId, patch) {
       const current = settings();
-      const nextProfiles = current.profiles.map((profile) =>
-        profile.id === profileId ? { ...profile, ...patch } : profile,
-      );
+      const nextProfiles = current.profiles.map((profile) => {
+        if (profile.id !== profileId) return profile;
+        const merged = { ...profile, ...patch } as Record<string, unknown>;
+        for (const key of Object.keys(patch)) {
+          if (merged[key] === undefined) delete merged[key];
+        }
+        return merged as unknown as SubagentProfile;
+      });
       return persist({ ...current, profiles: nextProfiles });
     },
     addProfile(profile) {
@@ -350,6 +361,24 @@ export function createSubagentSettings(
       const current = settings();
       const nextProfiles = current.profiles.filter((profile) => profile.id !== profileId);
       if (nextProfiles.length === current.profiles.length) return 'invalid';
+      return persist({ ...current, profiles: nextProfiles });
+    },
+    resetProfile(profileId) {
+      const builtin = DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.find(
+        (profile) => profile.id === profileId,
+      );
+      if (!builtin) return 'invalid';
+      const current = settings();
+      const nextProfiles = current.profiles.map((profile) =>
+        profile.id === profileId
+          ? {
+              // Deep-copy the mutable fields so later edits never touch the shared defaults.
+              ...structuredClone(builtin),
+              // "Restore defaults" resets configuration, not the role's on/off switch.
+              ...(profile.enabled === false ? { enabled: false } : {}),
+            }
+          : profile,
+      );
       return persist({ ...current, profiles: nextProfiles });
     },
     resetDefaults() {

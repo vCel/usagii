@@ -672,6 +672,18 @@ const turnRewindResult = durableEnvelope(
     threadId,
     turnId,
     rewound: z.boolean(),
+    /**
+     * Optional outcome: `completed` (everything restored), `partial` (some paths restored, others
+     * skipped; retry resumes), `refused` (refused before any write, see `refusalReason`), `reset`
+     * (an interrupted attempt was cleared without writing; files may be partly restored, so run a
+     * fresh rewind) or `reset_failed` (clearing that attempt failed; nothing changed).
+     */
+    outcome: z.enum(['completed', 'partial', 'refused', 'reset', 'reset_failed']).optional(),
+    /** Engine reason code when the rewind was refused before any write (`outcome: 'refused'`). */
+    refusalReason: z
+      .string()
+      .regex(/^[a-z][a-z0-9_]{0,63}$/)
+      .optional(),
     restoredFiles: z.array(relativeWorktreePath).max(REWIND_FILE_LIST_CAP),
     removedFiles: z.array(relativeWorktreePath).max(REWIND_FILE_LIST_CAP),
     skippedFiles: z.array(relativeWorktreePath).max(REWIND_FILE_LIST_CAP),
@@ -685,6 +697,52 @@ const turnRewindResult = durableEnvelope(
     truncated: z.boolean(),
     scope: rewindScopeSchema,
     turnsIncluded: safeNonnegative,
+  }),
+);
+
+const symbolRewindFailureSchema = z.enum([
+  'no_checkpoint',
+  'invalid_path',
+  'file_missing',
+  'file_changed',
+  'unsupported_span',
+  'symbol_not_in_checkpoint',
+  'symbol_not_found',
+  'symbol_ambiguous',
+  'worktree_mismatch',
+]);
+
+const turnRewindSymbol = durableEnvelope(
+  'turn.rewind.symbol',
+  z.strictObject({
+    threadId,
+    turnId,
+    filePath: relativeWorktreePath,
+    symbolName: utf8Bytes(1, 256).refine(nonWhitespace, REFINE_MSG),
+    kind: utf8Bytes(1, 64).refine(nonWhitespace, REFINE_MSG).optional(),
+    /**
+     * Absolute worktree the caller's diff was read from (1–4096 chars). It must identify the
+     * checkpoint's root or a directory inside it, else the engine replies
+     * `reason: 'worktree_mismatch'` before any write. Validation uses the root stored with the
+     * checkpoint, not the thread's current binding, so the current root of a thread rebound since
+     * the checkpoint was taken may get `worktree_mismatch`.
+     */
+    worktreePath: z.string().min(1).max(4096).refine(nonWhitespace, REFINE_MSG).optional(),
+  }),
+);
+
+const turnRewindSymbolResult = durableEnvelope(
+  'turn.rewind.symbol.result',
+  z.strictObject({
+    threadId,
+    turnId,
+    filePath: relativeWorktreePath,
+    symbolName: utf8Bytes(1, 256).refine(nonWhitespace, REFINE_MSG),
+    reverted: z.boolean(),
+    startLine: safeNonnegative.optional(),
+    endLine: safeNonnegative.optional(),
+    unchanged: z.boolean().optional(),
+    reason: symbolRewindFailureSchema.optional(),
   }),
 );
 
@@ -919,7 +977,7 @@ const subagentsSettingsResult = durableEnvelope(
  * - Sent by the composer for `/spawn:<role> <prompt>` (parsed by `parseSpawnSlashCommand`). Unlike
  *   `subagent.spawn` (bridge-token only, webview-forbidden) it carries no token: the user is the
  *   caller. The engine refuses it with `subagents_disabled` unless `enableSubagents` (or the dev
- *   override) is on, refuses unknown profiles, and runs write roles only after the user approves
+ *   override) is on, refuses unknown profiles and profiles switched off (`profile_disabled`), and runs write roles only after the user approves
  *   in the thread. It returns as soon as the run started (`status: 'started'`); progress arrives
  *   as `subagent.update` pushes. Depth is 1: the child never receives the spawn bridge.
  * - Mirrored by `validate_durable_request` in `src-tauri/src/protocol.rs`.
@@ -1091,6 +1149,8 @@ export const DURABLE_MESSAGE_TYPES = [
   'ui_action_result',
   'turn.rewind',
   'turn.rewind.result',
+  'turn.rewind.symbol',
+  'turn.rewind.symbol.result',
   'queue.list',
   'queue.cancel',
   'queue.promote',
@@ -1201,6 +1261,8 @@ export const durableMessageSchema = z.discriminatedUnion('type', [
   uiActionResult,
   turnRewind,
   turnRewindResult,
+  turnRewindSymbol,
+  turnRewindSymbolResult,
   queueList,
   queueCancel,
   queuePromote,

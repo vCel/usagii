@@ -26,7 +26,18 @@ use tauri::{Manager, State, WindowEvent};
 
 use crate::supervisor::{resolve_bun_program, AttachedInfo, EngineSpawnConfig, Supervisor};
 
+fn dev_profile_db_args() -> Vec<String> {
+    if !cfg!(debug_assertions) {
+        return Vec::new();
+    }
+    match std::env::var("USAGII_PROFILE_DB") {
+        Ok(path) if !path.trim().is_empty() => vec!["--profile-db".to_string(), path],
+        _ => Vec::new(),
+    }
+}
+
 fn resolve_engine_spawn() -> EngineSpawnConfig {
+    let extra_args = dev_profile_db_args();
     let expected_build_stamp = option_env!("USAGII_ENGINE_BUILD_STAMP");
     // Tauri externalBin places `usagii-engine.exe` next to the packaged app.
     if let Ok(exe) = std::env::current_exe() {
@@ -35,7 +46,7 @@ fn resolve_engine_spawn() -> EngineSpawnConfig {
             if sibling.exists() {
                 return EngineSpawnConfig {
                     program: sibling,
-                    base_args: vec![],
+                    base_args: extra_args,
                     expected_build_stamp,
                     resolve_error: None,
                 };
@@ -46,7 +57,7 @@ fn resolve_engine_spawn() -> EngineSpawnConfig {
             if sidecar_dev.exists() {
                 return EngineSpawnConfig {
                     program: sidecar_dev,
-                    base_args: vec![],
+                    base_args: extra_args,
                     expected_build_stamp,
                     resolve_error: None,
                 };
@@ -60,7 +71,7 @@ fn resolve_engine_spawn() -> EngineSpawnConfig {
     if compiled.exists() {
         return EngineSpawnConfig {
             program: compiled,
-            base_args: vec![],
+            base_args: extra_args,
             expected_build_stamp,
             resolve_error: None,
         };
@@ -72,7 +83,8 @@ fn resolve_engine_spawn() -> EngineSpawnConfig {
         .join("engine")
         .join("src")
         .join("main.ts");
-    let base_args = vec![entry.to_string_lossy().into_owned()];
+    let mut base_args = vec![entry.to_string_lossy().into_owned()];
+    base_args.extend(extra_args);
     match resolve_bun_program(|key| std::env::var_os(key), |path| path.is_file()) {
         Ok(program) => EngineSpawnConfig {
             program,
@@ -1886,19 +1898,33 @@ fn build_tray(app: &tauri::App, supervisor: Supervisor) -> tauri::Result<()> {
 /// Builds and runs the Tauri application; exits with code 1 if it cannot start.
 pub fn run() {
     let sid = user::current_user_sid().unwrap_or_else(|_| "local".to_string());
+    // In debug builds, `USAGII_DEV_INSTANCE` scopes the engine pipe/mutex so a worktree
+    // `tauri dev` can run side-by-side with another Usagii instance without attaching to
+    // or terminating its engine. Ignored in release builds.
+    let dev_instance = if cfg!(debug_assertions) {
+        let raw = std::env::var("USAGII_DEV_INSTANCE").ok();
+        user::sanitize_dev_instance(raw.as_deref())
+    } else {
+        None
+    };
+    let pipe_name = user::pipe_name_for_sid_with_instance(&sid, dev_instance.as_deref());
+    let lock_name = user::lock_name_for_sid_with_instance(&sid, dev_instance.as_deref());
+
     // Before the Builder: config windows create their WebView2 profile during app setup.
-    legacy_migration::run_startup_migrations(&user::legacy_lock_name_for_sid(&sid));
-    let supervisor = Supervisor::new(
-        user::pipe_name_for_sid(&sid),
-        user::lock_name_for_sid(&sid),
-        resolve_engine_spawn(),
-    )
-    .with_legacy_lock_name(user::legacy_lock_name_for_sid(&sid));
+    // Skip legacy user-data migrations for isolated dev instances.
+    if dev_instance.is_none() {
+        legacy_migration::run_startup_migrations(&user::legacy_lock_name_for_sid(&sid));
+    }
+    let mut supervisor = Supervisor::new(pipe_name.clone(), lock_name, resolve_engine_spawn());
+    if dev_instance.is_none() {
+        supervisor = supervisor.with_legacy_lock_name(user::legacy_lock_name_for_sid(&sid));
+    }
     let close_supervisor = supervisor.clone();
     let abort_supervisor = supervisor.clone();
     let tray_supervisor = supervisor.clone();
     let setup_supervisor = supervisor.clone();
-    let relay = ahp_relay::AhpRelay::new(&user::pipe_name_for_sid(&sid));
+    let setup_dev_instance = dev_instance.clone();
+    let relay = ahp_relay::AhpRelay::new(&pipe_name);
     let abort_relay = relay.clone();
     let close_relay = relay.clone();
 
@@ -1932,6 +1958,11 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .setup(move |app| {
             use tauri_plugin_global_shortcut::GlobalShortcutExt;
+            if let Some(ref inst) = setup_dev_instance {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_title(&format!("Usagii [dev:{inst}]"));
+                }
+            }
             build_tray(app, tray_supervisor.clone())?;
             let genui_app = app.handle().clone();
             setup_supervisor.set_push_sink(std::sync::Arc::new(move |line: String| {

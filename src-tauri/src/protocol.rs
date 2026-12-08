@@ -12,7 +12,7 @@ use std::fmt;
 pub const PROTOCOL_VERSION: i64 = 1;
 
 /// Every v1 message type; must equal `MESSAGE_TYPES` in `packages/shared/src/protocol.ts`.
-pub const MESSAGE_TYPES: [&str; 239] = [
+pub const MESSAGE_TYPES: [&str; 241] = [
     "hello",
     "hello.ack",
     "engine.status.get",
@@ -222,6 +222,8 @@ pub const MESSAGE_TYPES: [&str; 239] = [
     "ui_action_result",
     "turn.rewind",
     "turn.rewind.result",
+    "turn.rewind.symbol",
+    "turn.rewind.symbol.result",
     "queue.list",
     "queue.cancel",
     "queue.promote",
@@ -736,6 +738,30 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
             require_uuid(obj, "turnId")?;
             if let Some(scope) = obj.get("scope") {
                 if !matches!(scope.as_str(), Some("code" | "conversation" | "both")) {
+                    return Err(durable_rejected());
+                }
+            }
+            Ok(())
+        }
+        "turn.rewind.symbol" => {
+            require_only(
+                obj,
+                &["threadId", "turnId", "filePath", "symbolName", "kind", "worktreePath"],
+            )?;
+            require_uuid(obj, "threadId")?;
+            require_uuid(obj, "turnId")?;
+            if !bounded_text(obj.get("filePath"), 1, 1024)
+                || !bounded_text(obj.get("symbolName"), 1, 256)
+            {
+                return Err(durable_rejected());
+            }
+            if let Some(kind) = obj.get("kind") {
+                if !bounded_text(Some(kind), 1, 64) {
+                    return Err(durable_rejected());
+                }
+            }
+            if let Some(worktree_path) = obj.get("worktreePath") {
+                if !bounded_chars(Some(worktree_path), 1, 4096) {
                     return Err(durable_rejected());
                 }
             }
@@ -1817,6 +1843,7 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
         | "ui_spec_patch"
         | "ui_action_result"
         | "turn.rewind.result"
+        | "turn.rewind.symbol.result"
         | "checkpoint.list.result"
         | "queue.items"
         | "queue.updated"
@@ -1985,13 +2012,17 @@ fn validate_subagent_profile(p: &serde_json::Map<String, Value>) -> Result<(), P
             "modelId",
             "reasoningEffort",
             "workspaceMode",
-            "allowedTools",
             "maxTurns",
             // Repo agent imports add these three optional keys.
             "hooks",
             "instructions",
             "sourcePath",
             "fallbackModels",
+            // Per-profile on/off switch (absent = on), appearance, and per-tool permission overrides.
+            "enabled",
+            "icon",
+            "color",
+            "toolPolicies",
         ],
     )?;
     if !bounded_chars(p.get("id"), 1, 64)
@@ -2038,13 +2069,6 @@ fn validate_subagent_profile(p: &serde_json::Map<String, Value>) -> Result<(), P
     ) {
         return Err(durable_rejected());
     }
-    let tools = p
-        .get("allowedTools")
-        .and_then(Value::as_array)
-        .ok_or_else(durable_rejected)?;
-    if tools.len() > 128 || !tools.iter().all(|t| bounded_chars(Some(t), 1, 128)) {
-        return Err(durable_rejected());
-    }
     match as_nonnegative_int(p.get("maxTurns")) {
         Some(n) if (1..=100).contains(&n) => {}
         _ => return Err(durable_rejected()),
@@ -2058,6 +2082,55 @@ fn validate_subagent_profile(p: &serde_json::Map<String, Value>) -> Result<(), P
     }
     if p.get("sourcePath").is_some() && !bounded_chars(p.get("sourcePath"), 1, 512) {
         return Err(durable_rejected());
+    }
+    if let Some(enabled) = p.get("enabled") {
+        if !matches!(enabled, Value::Bool(_)) {
+            return Err(durable_rejected());
+        }
+    }
+    if let Some(icon) = p.get("icon") {
+        if !matches!(
+            icon.as_str(),
+            Some(
+                "compass"
+                    | "code"
+                    | "pr"
+                    | "checks"
+                    | "bot"
+                    | "shield"
+                    | "sparkles"
+                    | "terminal"
+                    | "bug"
+                    | "database"
+                    | "layers"
+                    | "globe"
+            )
+        ) {
+            return Err(durable_rejected());
+        }
+    }
+    if let Some(color) = p.get("color") {
+        if !matches!(
+            color.as_str(),
+            Some("honey" | "sky" | "emerald" | "violet" | "coral" | "amber" | "rose" | "slate")
+        ) {
+            return Err(durable_rejected());
+        }
+    }
+    if let Some(tool_policies) = p.get("toolPolicies") {
+        let map = tool_policies.as_object().ok_or_else(durable_rejected)?;
+        if map.len() > 128 {
+            return Err(durable_rejected());
+        }
+        for (tool, policy) in map {
+            let len = tool.chars().count();
+            if len == 0 || len > 128 {
+                return Err(durable_rejected());
+            }
+            if !matches!(policy.as_str(), Some("inherit" | "allow" | "ask" | "deny")) {
+                return Err(durable_rejected());
+            }
+        }
     }
     if let Some(hooks) = p.get("hooks") {
         let rules = hooks.as_array().ok_or_else(durable_rejected)?;
@@ -2680,6 +2753,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn symbol_rewind_request_accepts_bounded_worktree_path() {
+        let t = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let u = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let base = format!(
+            r#""threadId":"{t}","turnId":"{u}","filePath":"src/a.ts","symbolName":"foo""#
+        );
+        accepts("turn.rewind.symbol", &format!("{{{base}}}"));
+        accepts(
+            "turn.rewind.symbol",
+            &format!(r#"{{{base},"kind":"function","worktreePath":"C:/repo/wt"}}"#),
+        );
+        accepts(
+            "turn.rewind.symbol",
+            &format!(r#"{{{base},"worktreePath":"{}"}}"#, "w".repeat(4096)),
+        );
+        for bad in [
+            r#""worktreePath":"""#.to_string(),
+            r#""worktreePath":"   ""#.to_string(),
+            r#""worktreePath":null"#.to_string(),
+            format!(r#""worktreePath":"{}""#, "w".repeat(4097)),
+            r#""cwd":"C:/repo""#.to_string(),
+        ] {
+            rejects("turn.rewind.symbol", &format!("{{{base},{bad}}}"));
+        }
+    }
+
     fn json(raw: &str) -> Value {
         serde_json::from_str(raw).expect("test fixture JSON")
     }
@@ -3052,19 +3152,19 @@ mod tests {
         rejects("subagents.settings.get", r#"{"extra":1}"#);
         accepts(
             "subagents.settings.set",
-            r#"{"settings":{"enableSubagents":true,"maxConcurrency":3,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enableSubagents":true,"maxConcurrency":3,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         accepts(
             "subagents.settings.set",
-            r#"{"settings":{"enableSubagents":false,"maxConcurrency":1,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enableSubagents":false,"maxConcurrency":1,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         rejects(
             "subagents.settings.set",
-            r#"{"settings":{"enableSubagents":true,"maxConcurrency":5,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enableSubagents":true,"maxConcurrency":5,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         rejects(
             "subagents.settings.set",
-            r#"{"settings":{"enableSubagents":true,"maxConcurrency":0,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enableSubagents":true,"maxConcurrency":0,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         rejects(
             "subagents.settings.set",
@@ -3073,21 +3173,21 @@ mod tests {
         // `allowSwarm` was removed; a stale client sending it is rejected.
         rejects(
             "subagents.settings.set",
-            r#"{"settings":{"enableSubagents":true,"allowSwarm":true,"maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enableSubagents":true,"allowSwarm":true,"maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         rejects(
             "subagents.settings.set",
-            r#"{"settings":{"enabled":"yes","maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enabled":"yes","maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         // The pre-rename `enabled` key is still accepted (legacy SQLite rows / old UI builds).
         accepts(
             "subagents.settings.set",
-            r#"{"settings":{"enabled":true,"maxConcurrency":3,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"enabled":true,"maxConcurrency":3,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
         // Neither toggle key at all is rejected.
         rejects(
             "subagents.settings.set",
-            r#"{"settings":{"maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}]}}"#,
+            r#"{"settings":{"maxConcurrency":2,"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}]}}"#,
         );
     }
 
@@ -3126,7 +3226,7 @@ mod tests {
         );
         let profile = |id: &str| {
             format!(
-                r#"{{"id":"{id}","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}}"#
+                r#"{{"id":"{id}","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}}"#
             )
         };
         accepts(
@@ -3148,7 +3248,7 @@ mod tests {
     fn subagent_hooks_are_strictly_validated() {
         let profile = |hooks: &str| {
             format!(
-                r#"{{"profiles":[{{"id":"implement","name":"Implement","role":"Write","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"worktree","allowedTools":["edit_file"],"maxTurns":8,"hooks":[{hooks}]}}]}}"#
+                r#"{{"profiles":[{{"id":"implement","name":"Implement","role":"Write","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"worktree","maxTurns":8,"hooks":[{hooks}]}}]}}"#
             )
         };
         accepts(
@@ -3187,13 +3287,13 @@ mod tests {
         accepts(
             "subagents.repoAgents.import",
             &format!(
-                r#"{{"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8,"instructions":"Be brief","sourcePath":".usagii/agents/explore.md"}}]}}"#
+                r#"{{"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8,"instructions":"Be brief","sourcePath":".usagii/agents/explore.md"}}]}}"#
             ),
         );
         rejects(
             "subagents.repoAgents.import",
             &format!(
-                r#"{{"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8,"sourcePath":"  "}}]}}"#
+                r#"{{"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8,"sourcePath":"  "}}]}}"#
             ),
         );
     }
@@ -3287,7 +3387,7 @@ mod tests {
     fn subagents_settings_set_rejects_duplicate_profile_ids() {
         let profile = |id: &str| {
             format!(
-                r#"{{"id":"{id}","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}}"#
+                r#"{{"id":"{id}","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}}"#
             )
         };
         let settings = |profiles: &[String]| {
@@ -3307,10 +3407,42 @@ mod tests {
     }
 
     #[test]
+    fn subagents_settings_set_accepts_boolean_profile_enabled_only() {
+        let settings = |extra: &str| {
+            format!(
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8{extra}}}]}}}}"#
+            )
+        };
+        accepts("subagents.settings.set", &settings(""));
+        accepts("subagents.settings.set", &settings(r#","enabled":false"#));
+        accepts("subagents.settings.set", &settings(r#","enabled":true"#));
+        rejects("subagents.settings.set", &settings(r#","enabled":"no""#));
+        rejects("subagents.settings.set", &settings(r#","enabled":0"#));
+    }
+
+    #[test]
+    fn subagents_settings_set_validates_profile_tool_policies() {
+        let settings = |extra: &str| {
+            format!(
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8{extra}}}]}}}}"#
+            )
+        };
+        let all = r#","toolPolicies":{"a":"inherit","b":"allow","c":"ask","d":"deny"}"#;
+        accepts("subagents.settings.set", &settings(all));
+        let method = "subagents.settings.set";
+        rejects(
+            method,
+            &settings(r#","toolPolicies":{"read_file":"maybe"}"#),
+        );
+        rejects(method, &settings(r#","toolPolicies":{"":"allow"}"#));
+        rejects(method, &settings(r#","toolPolicies":["read_file"]"#));
+    }
+
+    #[test]
     fn subagents_settings_set_counts_profile_role_in_chars() {
         let settings = |role: &str| {
             format!(
-                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"{role}","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}}]}}}}"#
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"{role}","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}}]}}}}"#
             )
         };
         // 280 Japanese chars are 840 UTF-8 bytes: the TS schema's 1..=280 char bound accepts it,
@@ -3323,7 +3455,7 @@ mod tests {
     fn subagents_settings_set_validates_fallback_models() {
         let settings = |extra: &str| {
             format!(
-                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8{extra}}}]}}}}"#
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8{extra}}}]}}}}"#
             )
         };
         let fallback = |i: usize| {
@@ -3387,7 +3519,7 @@ mod tests {
     fn subagents_settings_set_role_bounds_are_280_chars() {
         let settings = |role: &str| {
             format!(
-                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"{role}","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","allowedTools":["read_file"],"maxTurns":8}}]}}}}"#
+                r#"{{"settings":{{"enableSubagents":true,"maxConcurrency":2,"profiles":[{{"id":"explore","name":"Explore","role":"{role}","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8}}]}}}}"#
             )
         };
         accepts("subagents.settings.set", &settings(&"a".repeat(200)));
@@ -3408,7 +3540,7 @@ mod tests {
         // Wire parity is unchanged: the type remains known at the envelope level, and the
         // engine's reply stays accepted.
         assert!(MESSAGE_TYPES.contains(&"subagent.spawn"));
-        assert_eq!(MESSAGE_TYPES.len(), 239);
+        assert_eq!(MESSAGE_TYPES.len(), 241);
         accepts("subagent.spawn.result", r#"{}"#);
         assert!(!is_webview_forbidden_request("subagent.spawn.result"));
         for kind in WEBVIEW_FORBIDDEN_REQUEST_TYPES {

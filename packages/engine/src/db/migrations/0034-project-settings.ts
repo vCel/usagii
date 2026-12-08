@@ -1,12 +1,12 @@
 import type { Migration } from '../migrations';
 
 /**
- * Migration v30: `project_settings` rows keyed by the workspace root path (the thread worktree
+ * Migration v34: `project_settings` rows keyed by the workspace root path (the thread worktree
  * root, verbatim) holding per-project preferences. v1 stores the `Stop` Auto-Verify gate
  * (`AutoVerifyConfig`) as JSON; it never stores secrets. `down` drops the table.
  */
-export const m0030ProjectSettings: Migration = {
-  version: 30,
+export const m0034ProjectSettings: Migration = {
+  version: 34,
   name: 'project-settings',
   up(db) {
     db.run(`CREATE TABLE project_settings (

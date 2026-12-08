@@ -15,6 +15,7 @@ import {
   SUBAGENT_MAX_INSTRUCTIONS_CHARS,
   type SubagentOrchestrationSettings,
   type SubagentProfile,
+  strictToolPolicies,
   subagentOrchestrationSettingsSchema,
   subagentProfileSchema,
   subagentRoleKindSchema,
@@ -619,7 +620,8 @@ export function normalizeRepoAgent(input: {
     modelId,
     reasoningEffort,
     workspaceMode,
-    allowedTools: allowed,
+    // The file's tool list becomes explicit rules: listed tools allow, other canonical tools deny.
+    toolPolicies: strictToolPolicies(allowed),
     maxTurns,
     ...(hooks.length > 0 ? { hooks } : {}),
     ...(instructions.text !== '' ? { instructions: instructions.text } : {}),
@@ -800,7 +802,8 @@ export class RepoAgentImportError extends Error {
  * @primitive importRepoAgents
  * @invariants Pure merge of the profiles the user ticked in the preview into `current`: each
  * profile is re-validated, spawning tools are stripped again (`maxDepth = 1` holds even for a
- * hand-edited payload), a profile with an existing id replaces it in place, new ids are appended.
+ * hand-edited payload), a profile with an existing id replaces it in place (keeping that profile's
+ * user-owned `enabled` switch; an incoming `enabled` is always dropped), new ids are appended.
  * More than `REPO_AGENT_MAX_PROFILES` (16) results throws `too_many_profiles`; nothing is written
  * here: the caller saves the returned settings (SQLite via `SubagentOrchestrator.saveSettings`).
  * @consumers `DurableChatService` (`subagents.repoAgents.import`), `packages/engine/test/subagents.test.ts`
@@ -815,11 +818,22 @@ export function importRepoAgents(
     if (!parsed.success) {
       throw new RepoAgentImportError('invalid_candidate', `Profile ${raw.id} is invalid.`);
     }
+    // The on/off switch is a user choice, never a repo file's: imports never carry it, and a
+    // re-import that replaces an existing id keeps that profile's switch.
+    const { enabled: _ignoredEnabled, ...imported } = parsed.data;
+    const index = profiles.findIndex((p) => p.id === imported.id);
+    const existingEnabled = index >= 0 ? profiles[index]?.enabled : undefined;
     const profile: SubagentProfile = {
-      ...parsed.data,
-      allowedTools: parsed.data.allowedTools.filter((t) => !isSubagentSpawningTool(t)),
+      ...imported,
+      ...(imported.toolPolicies
+        ? {
+            toolPolicies: Object.fromEntries(
+              Object.entries(imported.toolPolicies).filter(([t]) => !isSubagentSpawningTool(t)),
+            ),
+          }
+        : {}),
+      ...(existingEnabled === undefined ? {} : { enabled: existingEnabled }),
     };
-    const index = profiles.findIndex((p) => p.id === profile.id);
     if (index >= 0) profiles[index] = profile;
     else profiles.push(profile);
   }

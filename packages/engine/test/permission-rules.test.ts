@@ -393,6 +393,25 @@ describe('ApprovalPolicyEngine rule gate', () => {
     const noCall = await engine.requestApproval({ ...base, toolCallId: 'plain' });
     expect(noCall.reason).toBe('policy_allow');
   });
+
+  test('forceAsk (subagent ask policy) prompts even in Full Auto with thread grants and allow rules, but respects deny/read_only', async () => {
+    const engine = new ApprovalPolicyEngine({
+      defaultMode: 'allow',
+      initialThreadGrants: new Set(['terminal.exec']),
+      rules: [rule('allow', 'Bash(bun test*)'), rule('deny', 'Bash(rm -rf*)')],
+    });
+    expect((await engine.requestApproval({ ...req('rm -rf /'), forceAsk: true })).reason).toBe(
+      'rule_deny',
+    );
+    const requested: string[] = [];
+    const pending = engine.requestApproval(
+      { ...req('bun test'), forceAsk: true },
+      { onRequested: (r) => requested.push(r.requestId) },
+    );
+    expect(requested).toHaveLength(1);
+    engine.resolveRequest(requested[0] as string, 'allow_once');
+    expect((await pending).decision).toBe('allow_once');
+  });
 });
 
 describe('loadPermissionRules', () => {

@@ -1,0 +1,85 @@
+name: Release
+
+# Runs only for a version tag. Order of operations for a release:
+#   1. branch `chore/release-vX.Y.Z` from dev, `bun run version:bump <patch|minor|major>`, PR into dev
+#   2. promote dev -> main (branch-gate requires the bumped version)
+#   3. tag main `vX.Y.Z` and push the tag
+# `workflow_dispatch` re-runs (or repairs) the release for an existing tag.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release (default: the ref this run was started on)"
+        required: false
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.x
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Tag and manifests must be identical
+        shell: pwsh
+        run: bun run version:check -- --tag "$env:RELEASE_TAG"
+
+      - run: bun install --frozen-lockfile
+
+      - name: Build the engine sidecar
+        run: bun run build:engine
+
+      - name: Build the Windows installer
+        run: bun run tauri build
+
+      - name: Collect installers and checksums
+        shell: pwsh
+        run: |
+          $bundle = 'src-tauri/target/release/bundle'
+          $out = 'release-assets'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $installers = Get-ChildItem -Path $bundle -Recurse -File -Include '*.exe', '*.msi' |
+            Where-Object { $_.FullName -match '[\\/](nsis|msi)[\\/]' }
+          if (-not $installers) { throw "No installers found under $bundle" }
+          foreach ($file in $installers) { Copy-Item $file.FullName $out }
+          Push-Location $out
+          Get-ChildItem -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding ascii SHA256SUMS.txt
+          Pop-Location
+          Get-Content "$out/SHA256SUMS.txt"
+
+      - name: Create or update the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
+          make_latest: ${{ !contains(env.RELEASE_TAG, '-') }}
+          fail_on_unmatched_files: true
+          files: release-assets/*

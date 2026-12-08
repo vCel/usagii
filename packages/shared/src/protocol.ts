@@ -11,6 +11,7 @@ import { ContextTokenBreakdownSchema, HandoffRecordSchema } from './context';
 import { CONTEXT_MESSAGE_TYPES, contextMessageSchema } from './context-protocol';
 import { ProtocolError } from './errors';
 import { UiActionResultAgentEventSchema, UiSpecPatchAgentEventSchema } from './generative-ui';
+import { checkpointCreatedFieldsSchema, checkpointRewoundFieldsSchema } from './git';
 import { M4_MESSAGE_TYPES, m4MessageSchema } from './m4-protocol';
 import { M6_MESSAGE_TYPES, m6MessageSchema } from './m6-protocol';
 import { M7_MESSAGE_TYPES, m7MessageSchema } from './m7-protocol';
@@ -353,6 +354,18 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
     attempt: z.int().min(0).max(6),
     summary: z.string().max(512),
     diagnostics: z.string().max(8192).optional(),
+  }),
+  z.strictObject({
+    v: z.literal(AGENT_EVENT_VERSION),
+    kind: z.literal('checkpoint_created'),
+    turnId: nonEmptyId,
+    ...checkpointCreatedFieldsSchema.shape,
+  }),
+  z.strictObject({
+    v: z.literal(AGENT_EVENT_VERSION),
+    kind: z.literal('checkpoint_rewound'),
+    turnId: nonEmptyId,
+    ...checkpointRewoundFieldsSchema.shape,
   }),
 ]);
 

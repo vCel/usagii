@@ -27,6 +27,12 @@ export interface PendingApprovalRecord {
 export type ApprovalRequestInput = Omit<PendingApprovalRecord, 'requestId'> & {
   readonly requestId?: string;
   readonly permissionCall?: PermissionToolCall;
+  /**
+   * Forces an interactive approval prompt even when the parent thread is in `allow` (Full Auto),
+   * has a thread grant, or matches a declarative `allow` rule (used by subagent `ask` tool
+   * policies). Never overrides `deny` rules or a `read_only` (`defaultMode: 'deny'`) ceiling.
+   */
+  readonly forceAsk?: boolean;
 };
 
 export interface ApprovalResolution {
@@ -154,11 +160,11 @@ export class ApprovalPolicyEngine {
       return autoResolve({ decision: 'reject_once', optionId: null, reason: 'policy_deny' });
     }
 
-    if (verdict?.decision === 'allow') {
+    if (!input.forceAsk && verdict?.decision === 'allow') {
       return autoResolve({ decision: 'allow_once', optionId: 'allow_once', reason: 'rule_allow' });
     }
 
-    const forceAsk = verdict?.decision === 'ask';
+    const forceAsk = input.forceAsk === true || verdict?.decision === 'ask';
     if (!forceAsk && (this.threadToolGrants.has(input.toolKey) || this.defaultMode === 'allow')) {
       const res: ApprovalResolution = {
         decision: 'allow_once',

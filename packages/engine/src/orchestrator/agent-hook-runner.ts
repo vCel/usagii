@@ -39,6 +39,8 @@ export interface HookToolDecision {
   readonly reason?: string;
   /** Index into `profile.hooks` of the refusing rule; absent for built-in refusals. */
   readonly ruleIndex?: number;
+  /** True when an explicit `ask` tool policy requires user approval rather than auto-allow. */
+  readonly requireApproval?: boolean;
 }
 
 export interface HookRunRecord {
@@ -302,10 +304,9 @@ export const defaultHookCommandExecutor: HookCommandExecutor = async (input) => 
  * - Built-in engine-boundary rules apply before any profile hook, on both the permission path and
  *   observed tool calls, and cannot be loosened by one: subagent-spawning tools are always refused
  *   (`maxDepth = 1`, MCP-qualified names included); read-only / `explore` profiles are refused
- *   every write or shell tool under any alias (unknown mutation-looking names fail closed); a
- *   canonical tool outside a non-empty `allowedTools` is refused; on the permission path an
- *   unknown tool is refused too while an allow-list is set (fail closed where the child can be
- *   told no; observed calls of unknown kinds such as `think` pass).
+ *   every write or shell tool under any alias (unknown mutation-looking names fail closed). Then
+ *   `toolPolicies` (raw and canonical name): `deny` refuses, `ask` requires approval on the
+ *   permission path; `allow`, `inherit` and unlisted tools follow the parent thread's policy.
  * - `onBeforeToolCall`: `block` refuses; `command` refuses on a non-zero exit; `auto-fix` runs and
  *   never refuses; with a `callId` the rule part runs once per call. `onFileMutated` (queued by
  *   `recordFileMutation`, or replaced wholesale by `setMutations` from the authoritative worktree
@@ -323,7 +324,8 @@ export class AgentHookRunner {
   private readonly readOnly: boolean;
   private readonly executor: HookCommandExecutor;
   private readonly signal?: AbortSignal;
-  private readonly allowed: ReadonlySet<string> | null;
+  private readonly denied: ReadonlySet<string>;
+  private readonly askTools: ReadonlySet<string>;
   private readonly pending: string[] = [];
   private readonly pendingSet = new Set<string>();
   private readonly allChanged = new Set<string>();
@@ -337,10 +339,25 @@ export class AgentHookRunner {
     this.readOnly = isReadOnlySubagentProfile(options.profile, options.sandboxPolicy);
     this.executor = options.executor ?? defaultHookCommandExecutor;
     this.signal = options.signal;
-    const canonicalAllowed = options.profile.allowedTools
-      .map((t) => canonicalizeToolName(t))
-      .filter((t): t is NonNullable<typeof t> => t !== null);
-    this.allowed = canonicalAllowed.length > 0 ? new Set(canonicalAllowed) : null;
+
+    const denied = new Set<string>();
+    const ask = new Set<string>();
+    const policies = options.profile.toolPolicies;
+    if (policies) {
+      for (const [rawName, policy] of Object.entries(policies)) {
+        const lower = rawName.toLowerCase();
+        const canonical = canonicalizeToolName(rawName);
+        if (policy === 'deny') {
+          denied.add(lower);
+          if (canonical) denied.add(canonical);
+        } else if (policy === 'ask') {
+          ask.add(lower);
+          if (canonical) ask.add(canonical);
+        }
+      }
+    }
+    this.denied = denied;
+    this.askTools = ask;
   }
 
   /** True when the built-in read-only block applies to this profile. */
@@ -383,45 +400,81 @@ export class AgentHookRunner {
       readonly callId?: string;
       readonly builtins?: boolean;
       readonly phase?: HookToolPhase;
+      /** Original ACP tool title when `toolName` was derived from `toolKind` (e.g. `edit` for `write_file`). */
+      readonly toolTitle?: string;
     } = {},
   ): Promise<HookToolDecision> {
+    let requireApproval = false;
     if (options.builtins !== false) {
-      const builtin = this.checkBuiltins(toolName, options.phase ?? 'permission');
+      const builtin = this.checkBuiltins(
+        toolName,
+        options.phase ?? 'permission',
+        options.toolTitle,
+      );
       if (!builtin.allowed) return builtin;
+      requireApproval = builtin.requireApproval === true;
     }
-    if (options.callId === undefined) return await this.runToolRules(toolName);
-    const key = `${options.callId}\u0000${toolName}`;
-    let pending = this.toolRuleCache.get(key);
-    if (!pending) {
-      pending = this.runToolRules(toolName);
-      this.toolRuleCache.set(key, pending);
-    }
-    return await pending;
+    const ruleDecision =
+      options.callId === undefined
+        ? await this.runToolRules(toolName)
+        : await (() => {
+            const key = `${options.callId}\u0000${toolName}`;
+            let pending = this.toolRuleCache.get(key);
+            if (!pending) {
+              pending = this.runToolRules(toolName);
+              this.toolRuleCache.set(key, pending);
+            }
+            return pending;
+          })();
+    return requireApproval && ruleDecision.allowed
+      ? { ...ruleDecision, requireApproval: true }
+      : ruleDecision;
   }
 
-  /** Built-in engine-boundary refusals (spawning tools, read-only write/shell, allowlist). Sync, pure. */
-  checkBuiltins(toolName: string, phase: HookToolPhase = 'permission'): HookToolDecision {
-    if (isSubagentSpawningTool(toolName)) {
-      return {
-        allowed: false,
-        reason: `${toolName} spawns agents; subagents are limited to maxDepth = 1`,
-      };
-    }
-    if (this.readOnly && isWriteOrShellTool(toolName)) {
-      return {
-        allowed: false,
-        reason: `${toolName} writes files or runs commands; profile ${this.profile.id} is read-only`,
-      };
-    }
-    if (this.allowed) {
-      const canonical = canonicalizeToolName(toolName);
-      if (canonical !== null ? !this.allowed.has(canonical) : phase === 'permission') {
+  /** Built-in engine-boundary refusals (spawning tools, read-only write/shell) then `toolPolicies`. Sync, pure. */
+  checkBuiltins(
+    toolName: string,
+    phase: HookToolPhase = 'permission',
+    toolTitle?: string,
+  ): HookToolDecision {
+    const candidates =
+      toolTitle && toolTitle.trim().length > 0 && toolTitle !== toolName
+        ? [toolName, toolTitle]
+        : [toolName];
+    for (const candidate of candidates) {
+      if (isSubagentSpawningTool(candidate)) {
         return {
           allowed: false,
-          reason: `${toolName} is not in profile ${this.profile.id}'s allowed tools`,
+          reason: `${candidate} spawns agents; subagents are limited to maxDepth = 1`,
+        };
+      }
+      if (this.readOnly && isWriteOrShellTool(candidate)) {
+        return {
+          allowed: false,
+          reason: `${candidate} writes files or runs commands; profile ${this.profile.id} is read-only`,
         };
       }
     }
+    for (const candidate of candidates) {
+      const lower = candidate.toLowerCase();
+      const canonical = canonicalizeToolName(candidate);
+      if (this.denied.has(lower) || (canonical !== null && this.denied.has(canonical))) {
+        return {
+          allowed: false,
+          reason: `${candidate} is denied by profile ${this.profile.id}'s tool policy`,
+        };
+      }
+    }
+    for (const candidate of candidates) {
+      const lower = candidate.toLowerCase();
+      const canonical = canonicalizeToolName(candidate);
+      if (this.askTools.has(lower) || (canonical !== null && this.askTools.has(canonical))) {
+        return phase === 'permission'
+          ? { allowed: true, requireApproval: true }
+          : { allowed: true };
+      }
+    }
+    // `allow`, `inherit` and unlisted tools follow the parent thread's policy.
     return { allowed: true };
   }
 

@@ -16,12 +16,58 @@ impl std::error::Error for UserSidError {}
 
 /// Formats the per-user Windows named pipe path (`\\.\pipe\usagii-<SID>`).
 pub fn pipe_name_for_sid(sid: &str) -> String {
-    format!(r"\\.\pipe\usagii-{sid}")
+    pipe_name_for_sid_with_instance(sid, None)
+}
+
+/// Formats the per-user Windows named pipe path, optionally scoped to a dev instance
+/// (`\\.\pipe\usagii-<SID>-dev-<instance>`).
+pub fn pipe_name_for_sid_with_instance(sid: &str, instance: Option<&str>) -> String {
+    match instance {
+        Some(inst) if !inst.is_empty() => format!(r"\\.\pipe\usagii-{sid}-dev-{inst}"),
+        _ => format!(r"\\.\pipe\usagii-{sid}"),
+    }
 }
 
 /// Formats the per-user Windows kernel mutex name (`Local\usagii-engine-<SID>`).
 pub fn lock_name_for_sid(sid: &str) -> String {
-    format!(r"Local\usagii-engine-{sid}")
+    lock_name_for_sid_with_instance(sid, None)
+}
+
+/// Formats the per-user Windows kernel mutex name, optionally scoped to a dev instance
+/// (`Local\usagii-engine-<SID>-dev-<instance>`).
+pub fn lock_name_for_sid_with_instance(sid: &str, instance: Option<&str>) -> String {
+    match instance {
+        Some(inst) if !inst.is_empty() => format!(r"Local\usagii-engine-{sid}-dev-{inst}"),
+        _ => format!(r"Local\usagii-engine-{sid}"),
+    }
+}
+
+/// Sanitizes an optional dev-instance identifier into a safe ASCII slug (`[a-z0-9_-]`,
+/// max 32 chars) for pipe/mutex isolation. Returns `None` when empty or containing no
+/// valid characters.
+pub fn sanitize_dev_instance(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(raw.len().min(32));
+    for ch in raw.chars() {
+        if out.len() >= 32 {
+            break;
+        }
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() || lower == '-' || lower == '_' {
+            out.push(lower);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
 }
 
 /// Formats the pre-rename (`uraura`) per-user engine mutex name (`Local\uraura-engine-<SID>`).
@@ -278,5 +324,31 @@ mod tests {
         assert!(!is_same_user("S-1-5-21-1-2-3-1002", "S-1-5-21-1-2-3-1001"));
         assert!(!is_same_user("S-1-5-18", "S-1-5-21-1-2-3-1001"));
         assert!(!is_same_user("", ""));
+    }
+
+    #[test]
+    fn sanitizes_dev_instance_and_scopes_pipe_and_lock_names() {
+        assert_eq!(sanitize_dev_instance(None), None);
+        assert_eq!(sanitize_dev_instance(Some("   ")), None);
+        assert_eq!(sanitize_dev_instance(Some("///")), None);
+        assert_eq!(
+            sanitize_dev_instance(Some("  Feat/My Branch! ")),
+            Some("feat-my-branch".to_string())
+        );
+        let long = "a".repeat(50);
+        assert_eq!(sanitize_dev_instance(Some(&long)).map(|s| s.len()), Some(32));
+
+        assert_eq!(
+            pipe_name_for_sid_with_instance("S-1-5-21-1", Some("wt1")),
+            r"\\.\pipe\usagii-S-1-5-21-1-dev-wt1"
+        );
+        assert_eq!(
+            lock_name_for_sid_with_instance("S-1-5-21-1", Some("wt1")),
+            r"Local\usagii-engine-S-1-5-21-1-dev-wt1"
+        );
+        assert_eq!(
+            pipe_name_for_sid_with_instance("S-1-5-21-1", None),
+            pipe_name_for_sid("S-1-5-21-1")
+        );
     }
 }

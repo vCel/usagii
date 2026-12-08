@@ -48,8 +48,9 @@ describe('migration 0029 drop-direct-bindings', () => {
     insertProvider(db, 'custom:legacy-col', 'direct', '[]');
     insertProvider(db, 'custom:dupes', 'codex', '["codex","direct","codex","opencode"]');
 
-    expect(runMigrations(db, MIGRATIONS)).toEqual([29, 30]);
-    expect(currentSchemaVersion(db)).toBe(30);
+    // Stop at v29 so later migrations cannot change what this one is checked against.
+    expect(runMigrations(db, MIGRATIONS.slice(0, 29))).toEqual([29]);
+    expect(currentSchemaVersion(db)).toBe(29);
 
     expect(bindings(db, 'custom:direct-only')).toEqual({ use_with: '', use_withs_json: '[]' });
     expect(bindings(db, 'custom:mixed')).toEqual({

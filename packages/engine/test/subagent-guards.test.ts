@@ -17,7 +17,7 @@ import { StepTracker } from '../src/orchestrator/step-tracker';
 import {
   SubagentOrchestrator,
   SubagentOrchestratorError,
-  sanitizeSubagentToolAllowlist,
+  sanitizeSubagentToolPolicies,
 } from '../src/orchestrator/subagent-orchestrator';
 
 function makeDb() {
@@ -365,18 +365,18 @@ describe('Concurrency, depth and roles', () => {
 
   test('spawn_subagent aliases never reach a child', () => {
     expect(
-      sanitizeSubagentToolAllowlist([
-        'read_file',
-        'spawn_subagent',
-        'spawn-subagent',
-        'Spawn_Sub_Agent',
-        'mcp__orchestrator__spawn_subagent',
-        'subagent.spawn',
-        'Task',
-        'Agent',
-        'grep',
-      ]),
-    ).toEqual(['read_file', 'grep']);
+      sanitizeSubagentToolPolicies({
+        read_file: 'allow',
+        spawn_subagent: 'allow',
+        'spawn-subagent': 'allow',
+        Spawn_Sub_Agent: 'ask',
+        mcp__orchestrator__spawn_subagent: 'allow',
+        'subagent.spawn': 'inherit',
+        Task: 'allow',
+        Agent: 'allow',
+        grep: 'deny',
+      }),
+    ).toEqual({ read_file: 'allow', grep: 'deny' });
   });
 
   test('role inference prefers write roles and is shared with storage', () => {

@@ -175,7 +175,7 @@ export function createSubagentStore(db: Database, now: () => number = Date.now):
   const cloneDefaultProfiles = (): SubagentProfile[] =>
     DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((p) => ({
       ...p,
-      allowedTools: [...p.allowedTools],
+      ...(p.toolPolicies ? { toolPolicies: { ...p.toolPolicies } } : {}),
     }));
 
   const upsertRunStmt = db.query(`

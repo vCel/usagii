@@ -33,7 +33,8 @@ export type WorkerRequest =
   | { op: 'installedToolsOp'; method: string; input: unknown }
   | { op: 'subagentOp'; method: string; input: unknown }
   | { op: 'usageRailOp'; method: string; input: unknown }
-  | { op: 'projectSettingsOp'; method: string; input: unknown };
+  | { op: 'projectSettingsOp'; method: string; input: unknown }
+  | { op: 'checkpointOp'; method: string; input: unknown };
 
 type WorkerSuccessReply =
   | ({ ok: true; op: 'open' } & OpenedInWorker)
@@ -57,7 +58,8 @@ type WorkerSuccessReply =
   | { ok: true; op: 'installedToolsOp'; result: unknown }
   | { ok: true; op: 'subagentOp'; result: unknown }
   | { ok: true; op: 'usageRailOp'; result: unknown }
-  | { ok: true; op: 'projectSettingsOp'; result: unknown };
+  | { ok: true; op: 'projectSettingsOp'; result: unknown }
+  | { ok: true; op: 'checkpointOp'; result: unknown };
 
 /** Replies from the SQLite worker. */
 export type WorkerReply =
@@ -253,6 +255,17 @@ export class SqliteWorkerClient {
    */
   async projectSettingsOp<T>(method: string, input?: unknown): Promise<T> {
     return (await this.request({ op: 'projectSettingsOp', method, input })).result as T;
+  }
+
+  /**
+   * Runs a per-turn checkpoint operation (`CheckpointStore` method) through the serialized worker.
+   * @primitive SqliteWorkerClient.checkpointOp
+   * @invariants `method` must be a `CheckpointStore` method (`isCheckpointStoreMethod`); any other
+   * method rejects with `DbError('malformed')`. Blob bytes cross the boundary as `Uint8Array`.
+   * @consumers `createWorkerCheckpointStore` (`packages/engine/src/db/checkpoint-store.ts`)
+   */
+  async checkpointOp<T>(method: string, input?: unknown): Promise<T> {
+    return (await this.request({ op: 'checkpointOp', method, input })).result as T;
   }
 
   private request<Op extends WorkerRequest['op']>(
