@@ -1,19 +1,24 @@
-import { createCn } from 'cn/config';
+import {
+  type ConfigExtension,
+  createCn,
+  type DefaultClassGroupIds,
+  type DefaultThemeGroupIds,
+} from 'cn/config';
 
 /**
- * Canonical Tailwind CSS class-name merger for `@usagii/ui`, powered by `shadcn-ui/cn`.
+ * Teaches `cn()` the design system's `@theme inline` scales and custom `@utility` classes from
+ * `packages/ui/src/styles/index.css`.
  *
- * Primitives use `cn()` so caller layout overrides (e.g. `mt-2`, `w-full`) merge cleanly
- * without breaking closed semantic variants or design-system tokens.
+ * tailwind-merge semantics sort an unknown suffix into its prefix's catch-all group, so without
+ * this `border-glass-hairline` (a width) reads as a border colour and is dropped by
+ * `border-border-subtle`, `text-caption` (a size) is dropped by `text-fg-primary`, and `font-ui`
+ * (a family) is dropped by `font-label` (a weight).
  *
- * The merger is taught the `@theme inline` scales and custom `@utility` classes from
- * `packages/ui/src/styles/index.css`. Without this, tailwind-merge semantics classify
- * unknown suffixes by their prefix's catch-all group, so e.g. `border-glass-hairline`
- * (a width) is treated as a border colour and silently dropped by `border-border-subtle`,
- * `text-caption` (a size) is dropped by `text-fg-primary`, and `font-ui` (a family) is
- * dropped by `font-label` (a weight). Keep these lists in sync with `index.css`.
+ * Typed against the built-in group ids, so a misspelled id is a compile error instead of a
+ * silently dead group. `test/cn.test.ts` fails when `index.css` gains a token or `@utility`
+ * that is not listed here.
  */
-export const cn = createCn({
+export const CN_THEME_EXTENSION = {
   extend: {
     theme: {
       spacing: [
@@ -57,8 +62,18 @@ export const cn = createCn({
       scale: [{ scale: ['press'] }],
       'stroke-w': [{ stroke: ['icon'] }],
       'font-style': ['font-heading-accent'],
+      'scrollbar-w': [{ scrollbar: ['ura', 'none'] }],
+      'field-sizing': ['ura-autogrow'],
     },
   },
-});
+} as const satisfies ConfigExtension<DefaultClassGroupIds, DefaultThemeGroupIds>;
+
+/**
+ * Canonical Tailwind CSS class-name merger for `@usagii/ui`, powered by `shadcn-ui/cn`.
+ *
+ * Primitives use `cn()` so caller layout overrides (e.g. `mt-2`, `w-full`) merge cleanly
+ * without breaking closed semantic variants or design-system tokens.
+ */
+export const cn = createCn<never, never>(CN_THEME_EXTENSION);
 
 export type { ClassValue } from 'cn';

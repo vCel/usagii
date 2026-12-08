@@ -1,5 +1,6 @@
 import { type JSX, splitProps } from 'solid-js';
 import { POPOVER_ITEM_BASE_CLASS } from '../../components/primitives/shared';
+import { cn } from '../../lib/cn';
 
 /**
  * Closed recipes for {@link UnstyledButton}. Each recipe is a domain-free structural/visual role;
@@ -59,6 +60,7 @@ export interface UnstyledButtonProps extends JSX.ButtonHTMLAttributes<HTMLButton
  * - Native `<button>`; styling comes only from a closed `variant` recipe, so features never pass classes to it.
  * - Defaults to `type="button"` and forwards every attribute, `ref` and event handler unchanged.
  * - Recipes are verbatim copies of the classes each feature used, so no visual change.
+ * - Recipe and `classList` classes merge through `cn()`, so a state class replaces the recipe class it conflicts with.
  * - Zero `features/*` or `adapters/*` imports.
  * @consumers `features/browser/*`, `features/preview/AnnotationOverlay.tsx`, `features/usage/UsageLimitRings.tsx`
  */
@@ -71,25 +73,7 @@ export function UnstyledButton(props: UnstyledButtonProps): JSX.Element {
       type="button"
       {...rest}
       ref={local.ref}
-      class={joinClasses(
-        local.variant ? VARIANT_CLASS[local.variant] : undefined,
-        activeClasses(local.classList),
-      )}
+      class={cn(local.variant && VARIANT_CLASS[local.variant], local.classList)}
     />
   );
-}
-
-/**
- * Plain join, not `cn()`: tailwind-merge treats `text-fg-*` as a colour that overrides `text-caption`
- * (a font size) and would silently drop recipe classes.
- */
-function joinClasses(...parts: ReadonlyArray<string | undefined>): string {
-  return parts.filter((part) => part !== undefined && part !== '').join(' ');
-}
-
-function activeClasses(map: Readonly<Record<string, boolean | undefined>> | undefined): string {
-  if (!map) return '';
-  return Object.keys(map)
-    .filter((name) => map[name])
-    .join(' ');
 }
