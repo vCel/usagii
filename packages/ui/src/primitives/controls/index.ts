@@ -30,7 +30,21 @@ export {
   type ChromeIconButtonProps,
   type ChromeIconButtonVariant,
 } from './ChromeIconButton';
+export {
+  ColorPicker,
+  type ColorPickerProps,
+  type HsvColor,
+  hexToHsv,
+  hsvToHex,
+  isValidHexColor,
+} from './ColorPicker';
 export { DashedAddButton, type DashedAddButtonProps } from './DashedAddButton';
+export {
+  DatePicker,
+  type DatePickerProps,
+  formatIsoDate,
+  parseIsoDate,
+} from './DatePicker';
 export {
   clampDetentIndex,
   computeDetentMagneticDrag,
@@ -58,6 +72,11 @@ export {
   truncateMiddleText,
 } from './MiddleTruncate';
 export { NumberStepper, type NumberStepperProps } from './NumberStepper';
+export {
+  computePaginationSlots,
+  Pagination,
+  type PaginationProps,
+} from './Pagination';
 export { PillButton, type PillButtonProps, type PillButtonVariant } from './PillButton';
 export {
   RadioRowList,

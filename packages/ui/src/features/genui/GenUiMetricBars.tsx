@@ -1,4 +1,6 @@
-import { For, type JSX, Show } from 'solid-js';
+import { For, type JSX } from 'solid-js';
+import { ProgressBar } from '../../primitives/display/ProgressBar';
+import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 import type { GenUiVisualTone } from './GenUiArchitectureStack';
 
 export interface GenUiMetricBarItem {
@@ -12,16 +14,16 @@ export interface GenUiMetricBarsProps {
   readonly title?: string;
   readonly items: readonly GenUiMetricBarItem[];
   readonly caption?: string;
+  readonly onQuote?: (anchorEl: HTMLButtonElement) => void;
 }
 
 /**
- * Renders labeled horizontal percentage/allocation bars with right-aligned tabular figures and an
- * optional footnote caption.
+ * Renders informational labeled horizontal percentage/allocation bars embedded via
+ * `<EmbeddedSection />` and `<ProgressBar />` (zero inline styles in features).
  */
 export function GenUiMetricBars(props: GenUiMetricBarsProps): JSX.Element {
   return (
-    <div class="ura-genui-surface">
-      <Show when={props.title}>{(title) => <div class="ura-genui-title">{title()}</div>}</Show>
+    <EmbeddedSection title={props.title} caption={props.caption} onQuote={props.onQuote}>
       <div class="ura-genui-bars">
         <For each={props.items}>
           {(item) => {
@@ -33,19 +35,12 @@ export function GenUiMetricBars(props: GenUiMetricBarsProps): JSX.Element {
                   <span class="ura-genui-bar-label">{item.label}</span>
                   <span class="ura-genui-bar-val">{displayValue()}</span>
                 </div>
-                <div class="ura-genui-bar-track" aria-hidden="true">
-                  <div
-                    class="ura-genui-bar-fill"
-                    data-tone={item.tone ?? 'info'}
-                    style={{ '--ura-genui-bar-w': `${pct()}%` }}
-                  />
-                </div>
+                <ProgressBar value={pct()} tone={item.tone ?? 'info'} ariaLabel={item.label} />
               </div>
             );
           }}
         </For>
       </div>
-      <Show when={props.caption}>{(cap) => <p class="ura-genui-caption m-0">{cap()}</p>}</Show>
-    </div>
+    </EmbeddedSection>
   );
 }
