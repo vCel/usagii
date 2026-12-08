@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { render } from '@solidjs/testing-library';
-import { UnstyledButton } from '../src/primitives/controls/UnstyledButton';
+import { cn } from '../src/lib/cn';
+import { UNSTYLED_BUTTON_RECIPES, UnstyledButton } from '../src/primitives/controls/UnstyledButton';
 import { UnstyledInput } from '../src/primitives/controls/UnstyledInput';
 
 describe('UnstyledButton', () => {
@@ -70,6 +71,27 @@ describe('UnstyledButton', () => {
   test('without a variant it adds no classes', () => {
     const view = render(() => <UnstyledButton aria-label="Plain">p</UnstyledButton>);
     expect(view.getByRole('button', { name: 'Plain' }).className).toBe('');
+  });
+
+  for (const [variant, recipe] of Object.entries(UNSTYLED_BUTTON_RECIPES)) {
+    test(`cn() keeps every class of the ${variant} recipe`, () => {
+      expect(cn(recipe)).toBe(recipe.trim().replace(/\s+/g, ' '));
+    });
+  }
+
+  test('a classList state class replaces the recipe class it conflicts with', () => {
+    const view = render(() => (
+      <UnstyledButton
+        variant="compact-action"
+        aria-label="Match case"
+        classList={{ 'bg-element-fill-selected': true }}
+      >
+        Aa
+      </UnstyledButton>
+    ));
+    const classes = view.getByRole('button', { name: 'Match case' }).className.split(' ');
+    expect(classes).toContain('bg-element-fill-selected');
+    expect(classes).not.toContain('bg-element-fill-rest');
   });
 });
 

@@ -15,6 +15,8 @@ export interface ThemeTokens {
   /** `--duration-*` tokens and `duration-*` utilities. */
   readonly duration: ReadonlySet<string>;
   readonly customUtilities: ReadonlySet<string>;
+  /** Token aliases whose namespace none of the sets above covers; callers should expect none. */
+  readonly unclassified: ReadonlySet<string>;
 }
 
 /**
@@ -34,20 +36,23 @@ export function readThemeTokens(indexCssPath: string): ThemeTokens {
   const ease = new Set<string>();
   const duration = new Set<string>();
   const customUtilities = new Set<string>();
+  const unclassified = new Set<string>();
 
-  const namespaces: ReadonlyArray<readonly [string, Set<string>]> = [
+  // Longest prefix first, so a more specific namespace wins regardless of list order:
+  // `--font-weight-` over `--font-`, or a `--text-shadow-` entry added later over `--text-`.
+  const namespaces: Array<readonly [string, Set<string>]> = [
     ['--color-', colors],
     ['--spacing-', spacing],
     ['--radius-', radius],
     ['--shadow-', shadow],
     ['--text-', text],
-    // Must precede `--font-`, which is its prefix.
     ['--font-weight-', fontWeight],
     ['--font-', font],
     ['--blur-', blur],
     ['--ease-', ease],
     ['--duration-', duration],
   ];
+  namespaces.sort(([a], [b]) => b.length - a.length);
 
   const themeBlockRegex = /@theme\s+inline\s*\{([\s\S]*?)\}/g;
   for (const match of raw.matchAll(themeBlockRegex)) {
@@ -60,7 +65,14 @@ export function readThemeTokens(indexCssPath: string): ThemeTokens {
         continue;
       }
       const hit = namespaces.find(([prefix]) => name.startsWith(prefix));
-      if (hit) hit[1].add(name.slice(hit[0].length));
+      if (!hit) {
+        unclassified.add(name);
+        continue;
+      }
+      const token = name.slice(hit[0].length);
+      // Sub-property keys such as `--text-sm--line-height` belong to `sm`, not a token of their own.
+      if (token.includes('--')) continue;
+      hit[1].add(token);
     }
   }
 
@@ -87,5 +99,6 @@ export function readThemeTokens(indexCssPath: string): ThemeTokens {
     ease,
     duration,
     customUtilities,
+    unclassified,
   };
 }

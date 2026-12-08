@@ -14,9 +14,10 @@ import {
  * `border-border-subtle`, `text-caption` (a size) is dropped by `text-fg-primary`, and `font-ui`
  * (a family) is dropped by `font-label` (a weight).
  *
- * Typed against the built-in group ids, so a misspelled id is a compile error instead of a
- * silently dead group. `test/cn.test.ts` fails when `index.css` gains a token or `@utility`
- * that is not listed here.
+ * The `satisfies` clause types every theme key and class-group id against the built-in ids, so a
+ * misspelled id is a compile error instead of a silently dead group. `test/cn.test.ts` fails when
+ * `index.css` gains a token or `@utility` that is not listed here, unless the test lists it as
+ * deliberately unregistered (e.g. a token that a hand-written CSS rule also styles).
  */
 export const CN_THEME_EXTENSION = {
   extend: {
@@ -50,7 +51,9 @@ export const CN_THEME_EXTENSION = {
       text: ['display', 'heading-size', 'heading', 'body', 'code', 'caption', 'cjk'],
       font: ['ui', 'code', 'zh-hans', 'zh-hant', 'ja'],
       'font-weight': ['label', 'display', 'heading'],
-      blur: ['surface', 'safety', 'glass-floating'],
+      // Not 'glass-floating': `.backdrop-blur-glass-floating` is hand-written in index.css and also
+      // sets `contain` and `backface-visibility`, so cn() must never drop it for another blur.
+      blur: ['surface', 'safety'],
       ease: ['motion', 'spring', 'press'],
     },
     classGroups: {
@@ -62,7 +65,8 @@ export const CN_THEME_EXTENSION = {
       scale: [{ scale: ['press'] }],
       'stroke-w': [{ stroke: ['icon'] }],
       'font-style': ['font-heading-accent'],
-      'scrollbar-w': [{ scrollbar: ['ura', 'none'] }],
+      // `scrollbar-none` is built in; only the custom width needs registering.
+      'scrollbar-w': [{ scrollbar: ['ura'] }],
       'field-sizing': ['ura-autogrow'],
     },
   },
@@ -74,6 +78,6 @@ export const CN_THEME_EXTENSION = {
  * Primitives use `cn()` so caller layout overrides (e.g. `mt-2`, `w-full`) merge cleanly
  * without breaking closed semantic variants or design-system tokens.
  */
-export const cn = createCn<never, never>(CN_THEME_EXTENSION);
+export const cn = createCn(CN_THEME_EXTENSION);
 
 export type { ClassValue } from 'cn';

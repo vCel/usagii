@@ -27,7 +27,11 @@ export type UnstyledButtonVariant =
 const FOCUS_RING =
   'focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
 
-const VARIANT_CLASS: Readonly<Record<UnstyledButtonVariant, string>> = {
+/**
+ * Recipe classes by variant. Exported so tests can assert that `cn()` keeps every recipe intact;
+ * features never import it.
+ */
+export const UNSTYLED_BUTTON_RECIPES: Readonly<Record<UnstyledButtonVariant, string>> = {
   'toolbar-icon': `ura-browser-toolbar-btn inline-flex shrink-0 cursor-pointer items-center justify-center rounded-control border-0 bg-transparent text-fg-secondary hover:bg-element-fill-hover hover:text-fg-primary ${FOCUS_RING} disabled:cursor-not-allowed disabled:text-fg-disabled`,
   'toolbar-menu-trigger': `ura-browser-toolbar-btn inline-flex shrink-0 cursor-pointer items-center justify-center rounded-control border-0 bg-transparent text-fg-secondary hover:bg-element-fill-hover hover:text-fg-primary aria-expanded:bg-element-fill-selected aria-expanded:text-fg-primary ${FOCUS_RING}`,
   'cascade-menu-item': `ura-cascade-row ${POPOVER_ITEM_BASE_CLASS} hover:bg-element-fill-hover active:bg-element-fill-selected disabled:opacity-50 disabled:cursor-not-allowed`,
@@ -62,7 +66,7 @@ export interface UnstyledButtonProps extends JSX.ButtonHTMLAttributes<HTMLButton
  * - Recipes are verbatim copies of the classes each feature used, so no visual change.
  * - Recipe and `classList` classes merge through `cn()`, so a state class replaces the recipe class it conflicts with.
  * - Zero `features/*` or `adapters/*` imports.
- * @consumers `features/browser/*`, `features/preview/AnnotationOverlay.tsx`, `features/usage/UsageLimitRings.tsx`
+ * @consumers `features/browser/*`, `features/inspector/*`, `features/preview/AnnotationOverlay.tsx`, `features/usage/UsageLimitRings.tsx`
  */
 export function UnstyledButton(props: UnstyledButtonProps): JSX.Element {
   // `classList` is folded into the reactive `class` expression: a separate `class` prop would
@@ -73,7 +77,7 @@ export function UnstyledButton(props: UnstyledButtonProps): JSX.Element {
       type="button"
       {...rest}
       ref={local.ref}
-      class={cn(local.variant && VARIANT_CLASS[local.variant], local.classList)}
+      class={cn(local.variant && UNSTYLED_BUTTON_RECIPES[local.variant], local.classList)}
     />
   );
 }

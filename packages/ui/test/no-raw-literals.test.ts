@@ -378,7 +378,18 @@ function loadApprovedUtilities(indexCssPath: string): ApprovedUtilityRegistry {
     throw new Error(`No @theme inline token aliases found in ${indexCssPath}`);
   }
   // `font-*` classes may name either a family or a weight token.
-  return { ...tokens, font: new Set([...tokens.font, ...tokens.fontWeight]) };
+  return {
+    colors: tokens.colors,
+    spacing: tokens.spacing,
+    radius: tokens.radius,
+    shadow: tokens.shadow,
+    text: tokens.text,
+    font: new Set([...tokens.font, ...tokens.fontWeight]),
+    blur: tokens.blur,
+    ease: tokens.ease,
+    duration: tokens.duration,
+    customUtilities: tokens.customUtilities,
+  };
 }
 
 function checkCssDeclarationValue(
