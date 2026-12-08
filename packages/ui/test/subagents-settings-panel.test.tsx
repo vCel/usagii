@@ -280,6 +280,8 @@ describe('Settings -> Subagents panel', () => {
     expect(store.settings().profiles.find((p) => p.id === 'review')?.toolPolicies?.git_log).toBe(
       'ask',
     );
+    // SegmentedControl stays mounted in place so its spring-gliding indicator animates.
+    expect(container.querySelector('[aria-label*="git_log"]')).toBe(gitLogGroup);
 
     fireEvent.click(getByRole('button', { name: 'Remove git_log' }));
     expect(store.settings().profiles.find((p) => p.id === 'review')?.allowedTools).not.toContain(

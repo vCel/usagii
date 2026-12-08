@@ -917,7 +917,9 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
 
   // Per-tool Allow / Ask / Deny policy overrides (unlisted = Inherit)
   const toolPolicies = createMemo(() => resolveToolPolicies(props.profile));
-  const toolPolicyEntries = createMemo(() => Object.entries(toolPolicies()));
+  // Key the <For> list by primitive tool name strings so changing a tool's policy updates
+  // its <SegmentedControl> in place (preserving the spring-gliding indicator animation).
+  const toolPolicyNames = createMemo(() => Object.keys(toolPolicies()));
   const commitToolPolicies = (nextMap: Record<string, SubagentToolPolicy>): void => {
     const keys = Object.keys(nextMap);
     const allowed = keys.filter((tool) => nextMap[tool] === 'allow');
@@ -1461,7 +1463,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
       >
         <div data-subagent-tools={id()}>
           <For
-            each={toolPolicyEntries()}
+            each={toolPolicyNames()}
             fallback={
               <PropertyRow
                 label={t('subagents.settings.tools.allInherit')}
@@ -1471,17 +1473,22 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               </PropertyRow>
             }
           >
-            {([toolName, policy]) => {
+            {(toolName) => {
+              const policy = (): SubagentToolPolicy => toolPolicies()[toolName] ?? 'allow';
               const info = CANONICAL_TOOL_MAP.get(toolName);
               const blockedByReadOnly = () =>
                 props.profile.workspaceMode === 'read_only' &&
                 MUTATING_TOOLS.has(toolName) &&
-                policy !== 'deny';
+                policy() !== 'deny';
               return (
                 <PropertyRow
                   label={
                     <span class="inline-flex items-center gap-2 min-w-0">
-                      <span class="ura-subagent-tool-dot" data-policy={policy} aria-hidden="true" />
+                      <span
+                        class="ura-subagent-tool-dot"
+                        data-policy={policy()}
+                        aria-hidden="true"
+                      />
                       <span class="font-code text-code">{toolName}</span>
                       <Show when={blockedByReadOnly()}>
                         <Badge tone="warning">{t('subagents.settings.tools.readOnlyBlocked')}</Badge>
@@ -1494,7 +1501,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                     <SegmentedControl<SubagentToolPolicy>
                       ariaLabel={`${toolName} ${t('subagents.settings.tools.policyLabel')}`}
                       compact
-                      value={policy}
+                      value={policy()}
                       disabled={props.disabled}
                       options={[
                         { value: 'allow', label: t('subagents.settings.tools.policy.allow') },
@@ -1516,10 +1523,10 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               );
             }}
           </For>
-          <Show when={toolPolicyEntries().length > 0}>
+          <Show when={toolPolicyNames().length > 0}>
             <div class="ura-subagent-tools-footnote">
               <span>{t('subagents.settings.tools.inheritFootnote')}</span>
-              <span class="tabular-nums">{String(toolPolicyEntries().length)}</span>
+              <span class="tabular-nums">{String(toolPolicyNames().length)}</span>
             </div>
           </Show>
         </div>
