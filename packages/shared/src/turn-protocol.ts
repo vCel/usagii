@@ -1072,7 +1072,7 @@ const usageSettingsResult = durableEnvelope(
  * @primitive Project settings durable frames (`project.settings.get`, `project.settings.set`,
  * `project.settings.result`)
  * @invariants Strict envelopes keyed by the workspace `rootPath` (the thread worktree root, verbatim)
- * carrying the per-project `AutoVerifyConfig`, backed by SQLite migration v30 (`project_settings`).
+ * carrying the per-project `AutoVerifyConfig`, backed by SQLite migration v34 (`project_settings`).
  * `isDefault: true` means nothing was ever saved for that root. Never carries secrets.
  * @consumers `DurableChatService`, `ProjectSettingsStore`, `packages/ui/src/lib/project-settings.ts`,
  * `src-tauri/src/protocol.rs`

@@ -272,7 +272,7 @@ describe('DurableChatService `Stop` Auto-Verify gate', () => {
   });
 });
 
-describe('ProjectSettingsStore (SQLite, migration v30)', () => {
+describe('ProjectSettingsStore (SQLite, migration v34)', () => {
   test('defaults, validated saves, and corrupt-row fallback', () => {
     const db = new Database(':memory:');
     runMigrations(db, MIGRATIONS);

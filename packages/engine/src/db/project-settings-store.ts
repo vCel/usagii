@@ -43,7 +43,7 @@ function validRoot(rootPath: unknown): string {
  * @primitive ProjectSettingsStore
  * @invariants
  * - One row per workspace root path (verbatim thread worktree root) in `project_settings`
- *   (migration v30); `auto_verify_json` holds a strict `AutoVerifyConfig`.
+ *   (migration v34); `auto_verify_json` holds a strict `AutoVerifyConfig`.
  * - `saveSettings` validates with `AutoVerifyConfigSchema` before writing; invalid input throws and
  *   writes nothing.
  * - `getSettings` never throws on a corrupt row: it warns that the row was unreadable (never its

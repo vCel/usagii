@@ -376,7 +376,7 @@ export interface UsageSettingsIpc {
   ): Promise<PayloadOf<'usage.settings.result'>>;
 }
 
-/** Per-project settings (`project.settings.*`, SQLite v30): the `Stop` Auto-Verify gate config. */
+/** Per-project settings (`project.settings.*`, SQLite v34): the `Stop` Auto-Verify gate config. */
 export interface ProjectSettingsIpc {
   getProjectSettings(rootPath: string): Promise<PayloadOf<'project.settings.result'>>;
   setProjectSettings(

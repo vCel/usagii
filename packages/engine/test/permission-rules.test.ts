@@ -39,6 +39,10 @@ describe('ToolPermissionRule contracts', () => {
       toolName: 'mcp__github__*',
       argGlob: null,
     });
+    expect(parseToolMatcher('fs/read_text_file(**/.env*)')).toEqual({
+      toolName: 'fs/read_text_file',
+      argGlob: '**/.env*',
+    });
     expect(parseToolMatcher('Bash(')).toBeNull();
     expect(parseToolMatcher('(x)')).toBeNull();
   });
@@ -57,6 +61,19 @@ describe('ToolPermissionRule contracts', () => {
       ['user:deny:0', 'deny', 'Read(**/.env*)'],
     ]);
     expect(invalid).toEqual(['Bash(']);
+  });
+
+  test('slash-named ACP aliases are valid matchers and canonicalize like their tool', () => {
+    const { rules, invalid } = rulesFromPermissionsBlock('user', {
+      deny: ['fs/read_text_file(**/.env*)', 'terminal/create(git push*)'],
+    });
+    expect(invalid).toEqual([]);
+    expect(
+      evaluatePermissionRules(rules, { toolName: 'Read', argument: 'config/.env.local' }).decision,
+    ).toBe('deny');
+    expect(
+      evaluatePermissionRules(rules, { toolName: 'Bash', argument: 'git push origin' }).decision,
+    ).toBe('deny');
   });
 
   test('one invalid matcher never discards its valid siblings', () => {

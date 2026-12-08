@@ -99,7 +99,7 @@ export function AutoVerifySettings(props: {
 
   const commandError = (): string | undefined => {
     const d = draft();
-    if (/[\r\n]/.test(d.command) || d.command.length > MAX_COMMAND_CHARS) {
+    if (/[\r\n\0]/.test(d.command) || d.command.length > MAX_COMMAND_CHARS) {
       return t('settings.project.autoVerify.commandInvalid');
     }
     if (submitted() && d.enabled && d.command.trim().length === 0) {

@@ -1127,7 +1127,10 @@ export class DurableChatService implements ContextChatDelegate {
   private readonly projectSettingsStore: AsyncProjectSettingsStore;
   private readonly autoVerifyRunner: AutoVerifyRunner;
   private readonly permissionRulesLoader: NonNullable<DurableChatOptions['permissionRulesLoader']>;
-  /** `thread.send` command ids issued for Auto-Verify self-heal turns → their 1-based verify attempt. */
+  /**
+   * `thread.send` command ids issued for Auto-Verify self-heal turns → their 1-based verify attempt
+   * and the worktree key the self-heal turn must be admitted against (`null` = no pin).
+   */
   private readonly selfHealAttempts = new Map<
     string,
     { readonly attempt: number; readonly expectedWorktreeRootKey: string | null }
@@ -1657,7 +1660,8 @@ export class DurableChatService implements ContextChatDelegate {
             commandId: `${id}:heal-fail`.slice(0, 64),
             status: 'completed',
             needsReview: true,
-            reason: 'needs_review',
+            // Same shape as a turn that settles `needs_review` on its own finish.
+            reason: 'completed',
             usage: null,
           })
           .catch(() => undefined);

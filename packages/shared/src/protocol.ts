@@ -348,15 +348,6 @@ export const agentEventSchema = z.discriminatedUnion('kind', [
   }),
   z.strictObject({
     v: z.literal(AGENT_EVENT_VERSION),
-    kind: z.literal('auto_verify_result'),
-    turnId: nonEmptyId,
-    passed: z.boolean(),
-    attempt: z.int().min(0).max(6),
-    summary: z.string().max(512),
-    diagnostics: z.string().max(8192).optional(),
-  }),
-  z.strictObject({
-    v: z.literal(AGENT_EVENT_VERSION),
     kind: z.literal('checkpoint_created'),
     turnId: nonEmptyId,
     ...checkpointCreatedFieldsSchema.shape,

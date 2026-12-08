@@ -14,7 +14,7 @@ import { z } from 'zod';
  *   `timeoutMs` 5s..30min (default 5min). Disabled by default.
  * @consumers `packages/engine/src/security/permission-rules.ts`, `packages/engine/src/orchestrator/auto-verify.ts`,
  *   `packages/engine/src/db/project-settings-store.ts`, `packages/shared/src/turn-protocol.ts`
- *   (`project.settings.*`), `packages/shared/src/protocol.ts` (`auto_verify_result`),
+ *   (`project.settings.*`), `packages/ui/src/lib/chat-session.ts` (`auto_verify.result` rows),
  *   `packages/ui/src/lib/project-settings.ts`, `src-tauri/src/protocol.rs`
  */
 
@@ -28,8 +28,11 @@ export const TOOL_PERMISSION_DECISIONS = ['allow', 'ask', 'deny'] as const;
 export const toolPermissionDecisionSchema = z.enum(TOOL_PERMISSION_DECISIONS);
 export type ToolPermissionDecision = z.infer<typeof toolPermissionDecisionSchema>;
 
-/** `ToolName` or `ToolName(argGlob)`; tool names are identifier-ish with optional `*` wildcards. */
-export const TOOL_MATCHER_RE = /^([A-Za-z_*][A-Za-z0-9_.*-]{0,127})(?:\((.{1,1024})\))?$/s;
+/**
+ * `ToolName` or `ToolName(argGlob)`; tool names are identifier-ish with optional `*` wildcards and
+ * may contain `/` so ACP method aliases (`fs/read_text_file`, `terminal/create`) are accepted.
+ */
+export const TOOL_MATCHER_RE = /^([A-Za-z_*][A-Za-z0-9_.*/-]{0,127})(?:\((.{1,1024})\))?$/s;
 
 export const toolMatcherSchema = z
   .string()
@@ -164,8 +167,8 @@ export type AutoVerifyStatus = z.infer<typeof autoVerifyStatusSchema>;
 
 /**
  * Persisted journal payload of an `auto_verify.result` row (`AUTO_VERIFY_ROW_KIND`).
- * `diagnostics` holds truncated failure output only. For the wire `auto_verify_result`
- * `AgentEvent` body (which carries a narrower subset), see `agentEventSchema` in `protocol.ts`.
+ * `diagnostics` holds truncated failure output only. The UI hydrates receipts from these journal
+ * rows (`chat-session.ts`); there is no separate wire `AgentEvent` for them.
  */
 export const autoVerifyResultPayloadSchema = z.strictObject({
   status: autoVerifyStatusSchema,
