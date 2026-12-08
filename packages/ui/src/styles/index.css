@@ -4451,6 +4451,8 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 
 .ura-glass-tooltip {
   z-index: 70;
+  line-height: 1.45;
+  overflow-wrap: break-word;
 }
 
 /* Project Inspector diff bars, inline commit graph, and Create PR pill */
@@ -12274,11 +12276,111 @@ span.ura-thinking-detail {
 }
 
 .ura-subagent-appearance-pop {
-  width: 268px;
-  padding: var(--ura-space-3);
+  width: 284px;
+  padding: var(--ura-space-4);
   display: flex;
   flex-direction: column;
-  gap: var(--ura-space-3);
+  gap: var(--ura-space-3_5);
+}
+
+/* Shared <DashedAddButton /> primitive (packages/ui/src/primitives/controls/DashedAddButton.tsx) */
+.ura-dashed-add-wrap {
+  padding: var(--ura-space-3) var(--ura-space-4);
+  border-top: 1px solid var(--ura-border-subtle);
+}
+
+.ura-dashed-add-wrap[data-empty="true"] {
+  border-top: 0;
+  padding: var(--ura-space-3);
+}
+
+.ura-dashed-add {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ura-space-2);
+  border: 1px dashed var(--ura-border-strong);
+  border-radius: var(--ura-radius-field);
+  background: transparent;
+  color: var(--ura-fg-secondary);
+  font-family: var(--ura-font-ui);
+  font-size: var(--ura-text-body);
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  transition:
+    background-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    border-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    transform var(--ura-motion-fast) var(--ura-ease-expo-out);
+}
+
+.ura-dashed-add[data-empty="false"] {
+  min-height: 36px;
+  padding: 0 var(--ura-space-3);
+}
+
+.ura-dashed-add[data-empty="true"] {
+  flex-direction: column;
+  gap: var(--ura-space-1_5);
+  padding: var(--ura-space-6) var(--ura-space-4);
+  text-align: center;
+}
+
+.ura-dashed-add:hover:not(:disabled) {
+  background: var(--ura-element-fill-hover);
+  border-color: var(--ura-fg-muted);
+  color: var(--ura-fg-primary);
+}
+
+.ura-dashed-add:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.ura-dashed-add:focus-visible {
+  outline: var(--ura-focus-ring-width) solid var(--ura-safety-focus-ring);
+  outline-offset: var(--ura-focus-ring-offset);
+}
+
+.ura-dashed-add:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ura-dashed-add-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--ura-radius-control);
+  border: 1px solid var(--ura-border-subtle);
+  background: var(--ura-element-fill-rest);
+  display: grid;
+  place-items: center;
+  color: var(--ura-fg-secondary);
+  margin-bottom: var(--ura-space-1);
+  transition:
+    border-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    transform var(--ura-motion-fast) var(--ura-ease-spring-soft);
+}
+
+.ura-dashed-add:hover:not(:disabled) .ura-dashed-add-icon {
+  border-color: var(--ura-border-strong);
+  color: var(--ura-fg-primary);
+  transform: scale(1.05);
+}
+
+.ura-dashed-add-title {
+  font-size: var(--ura-text-body);
+  font-weight: 500;
+  color: var(--ura-fg-primary);
+}
+
+.ura-dashed-add-desc {
+  font-size: var(--ura-text-caption);
+  color: var(--ura-fg-muted);
+  max-width: 44ch;
+  line-height: 1.45;
 }
 
 .ura-subagent-swatch-row {
@@ -12504,6 +12606,8 @@ span.ura-thinking-detail {
 
 @media (prefers-reduced-motion: reduce) {
   .ura-hold-btn,
+  .ura-dashed-add,
+  .ura-dashed-add-icon,
   .ura-subagent-avatar-btn,
   .ura-subagent-swatch,
   .ura-cmp-field-chevron {

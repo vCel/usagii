@@ -67,6 +67,7 @@ import {
   type SubagentSettingsSaveResult,
   type SubagentSettingsStore,
 } from '../lib/subagent-settings';
+import { DashedAddButton } from '../primitives/controls/DashedAddButton';
 import { HoldToConfirmButton } from '../primitives/controls/HoldToConfirmButton';
 import { IconButton } from '../primitives/controls/IconButton';
 import { NumberStepper } from '../primitives/controls/NumberStepper';
@@ -841,9 +842,19 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
 
   // Appearance popover (Icon & Color)
   const [appearanceOpen, setAppearanceOpen] = createSignal(false);
+  const [appearanceAlign, setAppearanceAlign] = createSignal<'start' | 'end'>('end');
   let appearanceAnchor: HTMLElement | undefined;
   const activeIcon = (): SubagentIconId => defaultIconForProfile(props.profile);
   const activeColor = (): SubagentColorId => defaultColorForProfile(props.profile);
+  const toggleAppearance = (anchor: HTMLElement, align: 'start' | 'end'): void => {
+    if (appearanceOpen() && appearanceAnchor === anchor) {
+      setAppearanceOpen(false);
+      return;
+    }
+    appearanceAnchor = anchor;
+    setAppearanceAlign(align);
+    setAppearanceOpen(true);
+  };
 
   // Model inheritance state (remembers last pinned concrete model when toggling Inherit off/on)
   const isInheriting = (): boolean => isSubagentInheritHarnessId(props.profile.harnessId);
@@ -1116,10 +1127,19 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   return (
     <div class="flex flex-col gap-5" data-subagent-role-editor={id()}>
       <PropertyIdentity
+        iconInteractive
         icon={
-          <span class="ura-role-tint ura-subagent-avatar-btn" data-role-color={activeColor()}>
+          <button
+            type="button"
+            class="ura-role-tint ura-subagent-avatar-btn"
+            data-role-color={activeColor()}
+            aria-label={t('subagents.settings.appearance.trigger')}
+            title={t('subagents.settings.appearance.trigger')}
+            disabled={props.disabled}
+            onClick={(event) => toggleAppearance(event.currentTarget, 'start')}
+          >
             {renderSubagentGlyph(activeIcon(), 'stroke-icon w-5 h-5')}
-          </span>
+          </button>
         }
         title={
           <span class="inline-flex items-center gap-2 min-w-0">
@@ -1141,10 +1161,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           size="sm"
           leadingIcon={<Palette class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
           disabled={props.disabled}
-          onClick={(event) => {
-            appearanceAnchor = event.currentTarget;
-            setAppearanceOpen((prev) => !prev);
-          }}
+          onClick={(event) => toggleAppearance(event.currentTarget, 'end')}
         >
           {t('subagents.settings.appearance.button')}
         </PillButton>
@@ -1155,7 +1172,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
         onClose={() => setAppearanceOpen(false)}
         anchorEl={() => appearanceAnchor}
         placement="down"
-        align="start"
+        align={appearanceAlign()}
         role="dialog"
         ariaLabel={t('subagents.settings.appearance.trigger')}
         class="ura-subagent-appearance-pop"
@@ -1373,7 +1390,16 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
         </PropertyRow>
 
         <PropertyRow
-          label={t('subagents.settings.fallbacks.label')}
+          label={
+            <span class="inline-flex items-center gap-2">
+              <span>{t('subagents.settings.fallbacks.label')}</span>
+              <Badge tone={fallbacks().length >= SUBAGENT_MAX_FALLBACK_MODELS ? 'info' : 'neutral'}>
+                <span class="tabular-nums">
+                  {`${String(fallbacks().length)} / ${String(SUBAGENT_MAX_FALLBACK_MODELS)}`}
+                </span>
+              </Badge>
+            </span>
+          }
           description={t('subagents.settings.fallbacks.description')}
           layout="stacked"
         >
@@ -1455,22 +1481,16 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                 )}
               />
             </Show>
-            <div class="flex items-center justify-between gap-2 pt-1">
-              <Show when={fallbacks().length < SUBAGENT_MAX_FALLBACK_MODELS}>
-                <PillButton
-                  variant="secondary"
-                  size="sm"
-                  leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
-                  disabled={props.disabled}
-                  onClick={addFallback}
-                >
-                  {t('subagents.settings.fallbacks.add')}
-                </PillButton>
-              </Show>
-              <span class="text-caption text-fg-muted tabular-nums ml-auto">
-                {`${String(fallbacks().length)} / ${String(SUBAGENT_MAX_FALLBACK_MODELS)}`}
-              </span>
-            </div>
+            <DashedAddButton
+              bare
+              label={t('subagents.settings.fallbacks.add')}
+              empty={fallbacks().length === 0}
+              emptyTitle={t('subagents.settings.fallbacks.add')}
+              emptyDescription={t('subagents.settings.fallbacks.description')}
+              hidden={fallbacks().length >= SUBAGENT_MAX_FALLBACK_MODELS}
+              disabled={props.disabled}
+              onClick={addFallback}
+            />
           </div>
         </PropertyRow>
       </PropertyGroup>
@@ -1549,35 +1569,9 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
       <PropertyGroup
         label={t('subagents.settings.tools.groupHeading')}
         info={t('subagents.settings.tools.inheritFootnote')}
-        actions={
-          <span ref={(el) => (addToolAnchor = el)} class="inline-flex">
-            <PillButton
-              variant="ghost"
-              size="xs"
-              leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
-              disabled={props.disabled}
-              onClick={() => {
-                setToolSearch('');
-                setToolPickerOpen((prev) => !prev);
-              }}
-            >
-              {t('subagents.settings.tools.addRule')}
-            </PillButton>
-          </span>
-        }
       >
         <div data-subagent-tools={id()}>
-          <For
-            each={toolPolicyNames()}
-            fallback={
-              <PropertyRow
-                label={t('subagents.settings.tools.allInherit')}
-                description={t('subagents.settings.tools.inheritFootnote')}
-              >
-                <span />
-              </PropertyRow>
-            }
-          >
+          <For each={toolPolicyNames()}>
             {(toolName) => {
               const policy = (): SubagentToolPolicy => toolPolicies()[toolName] ?? 'allow';
               const info = CANONICAL_TOOL_MAP.get(toolName);
@@ -1631,14 +1625,27 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               );
             }}
           </For>
+          <DashedAddButton
+            ref={(el) => (addToolAnchor = el)}
+            label={t('subagents.settings.tools.addRule')}
+            empty={toolPolicyNames().length === 0}
+            emptyTitle={t('subagents.settings.tools.allInherit')}
+            emptyDescription={t('subagents.settings.tools.inheritFootnote')}
+            hidden={toolPolicyNames().length >= 128}
+            disabled={props.disabled}
+            onClick={() => {
+              setToolSearch('');
+              setToolPickerOpen((prev) => !prev);
+            }}
+          />
         </div>
 
         <GlassPopover
           open={toolPickerOpen()}
           onClose={() => setToolPickerOpen(false)}
           anchorEl={() => addToolAnchor}
-          placement="down"
-          align="end"
+          placement="up"
+          align="start"
           role="dialog"
           ariaLabel={t('subagents.settings.tools.addRule')}
           class="ura-subagent-tool-pop"
@@ -1708,35 +1715,8 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
         </GlassPopover>
       </PropertyGroup>
 
-      <PropertyGroup
-        label={t('subagents.settings.hooks.heading')}
-        actions={
-          <Show when={hookFormMode() === 'closed' && hooks().length < AGENT_HOOK_MAX_RULES}>
-            <PillButton
-              variant="secondary"
-              size="sm"
-              leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
-              disabled={props.disabled}
-              onClick={openNewHookForm}
-            >
-              {t('subagents.settings.hooks.add')}
-            </PillButton>
-          </Show>
-        }
-      >
-        <For
-          each={hooks()}
-          fallback={
-            <Show when={hookFormMode() === 'closed'}>
-              <PropertyRow
-                label={t('subagents.settings.hooks.empty')}
-                description={t('subagents.settings.hooks.footnote')}
-              >
-                <span />
-              </PropertyRow>
-            </Show>
-          }
-        >
+      <PropertyGroup label={t('subagents.settings.hooks.heading')}>
+        <For each={hooks()}>
           {(hook, index) => (
             <PropertyRow
               leading={<span class="ura-subagent-hook-step">{index() + 1}</span>}
@@ -1785,6 +1765,16 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
             </PropertyRow>
           )}
         </For>
+
+        <DashedAddButton
+          label={t('subagents.settings.hooks.add')}
+          empty={hooks().length === 0}
+          emptyTitle={t('subagents.settings.hooks.empty')}
+          emptyDescription={t('subagents.settings.hooks.footnote')}
+          hidden={hookFormMode() !== 'closed' || hooks().length >= AGENT_HOOK_MAX_RULES}
+          disabled={props.disabled}
+          onClick={openNewHookForm}
+        />
 
         <Show when={hookFormMode() !== 'closed'}>
           <div class="ura-subagent-hook-composer" data-subagent-hook-form={id()}>
