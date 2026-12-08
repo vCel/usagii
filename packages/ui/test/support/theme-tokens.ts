@@ -15,7 +15,7 @@ export interface ThemeTokens {
   /** `--duration-*` tokens and `duration-*` utilities. */
   readonly duration: ReadonlySet<string>;
   readonly customUtilities: ReadonlySet<string>;
-  /** Token aliases whose namespace none of the sets above covers; callers should expect none. */
+  /** `@theme inline` keys (alias or literal) whose namespace none of the sets above covers. */
   readonly unclassified: ReadonlySet<string>;
 }
 
@@ -61,14 +61,17 @@ export function readThemeTokens(indexCssPath: string): ThemeTokens {
     for (const decl of body.matchAll(declRegex)) {
       const name = (decl[1]?.trim() ?? '').replace(/\\\./g, '.');
       const val = decl[2]?.trim() ?? '';
-      if (val === 'initial' || name.endsWith('-*') || !val.includes('var(--ura-')) {
+      if (val === 'initial' || name.endsWith('-*')) {
         continue;
       }
       const hit = namespaces.find(([prefix]) => name.startsWith(prefix));
       if (!hit) {
+        // Any value, literal or alias: an unknown namespace must surface either way.
         unclassified.add(name);
         continue;
       }
+      // Only design-system aliases are approved tokens; literal values stay out of the sets.
+      if (!val.includes('var(--ura-')) continue;
       const token = name.slice(hit[0].length);
       // Sub-property keys such as `--text-sm--line-height` belong to `sm`, not a token of their own.
       if (token.includes('--')) continue;
@@ -101,4 +104,21 @@ export function readThemeTokens(indexCssPath: string): ThemeTokens {
     customUtilities,
     unclassified,
   };
+}
+
+/**
+ * Every class name that appears in a hand-written selector of the stylesheet (rules outside
+ * `@theme` and `@utility` blocks), e.g. `rounded-floating` from `[role='menu'].rounded-floating`.
+ */
+export function readSelectorClasses(cssPath: string): ReadonlySet<string> {
+  const raw = readFileSync(cssPath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const classes = new Set<string>();
+  // A selector is the text before `{` that does not start an at-rule.
+  for (const match of raw.matchAll(/(?:^|[{};])\s*([^@{};][^{};]*)\{/g)) {
+    const selector = match[1] ?? '';
+    for (const cls of selector.matchAll(/\.((?:\\.|[a-zA-Z0-9_-])+)/g)) {
+      classes.add((cls[1] ?? '').replace(/\\(.)/g, '$1'));
+    }
+  }
+  return classes;
 }

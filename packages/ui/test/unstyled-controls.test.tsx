@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { render } from '@solidjs/testing-library';
 import { cn } from '../src/lib/cn';
-import { UNSTYLED_BUTTON_RECIPES, UnstyledButton } from '../src/primitives/controls/UnstyledButton';
+import { UnstyledButton } from '../src/primitives/controls/UnstyledButton';
+import { UNSTYLED_BUTTON_RECIPES } from '../src/primitives/controls/UnstyledButton.recipes';
 import { UnstyledInput } from '../src/primitives/controls/UnstyledInput';
 
 describe('UnstyledButton', () => {
@@ -78,6 +82,18 @@ describe('UnstyledButton', () => {
       expect(cn(recipe)).toBe(recipe.trim().replace(/\s+/g, ' '));
     });
   }
+
+  test('no feature imports the recipe module', () => {
+    const featuresDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'features');
+    const sources = (readdirSync(featuresDir, { recursive: true }) as string[]).filter((file) =>
+      /\.tsx?$/.test(file),
+    );
+    expect(sources.some((file) => file.endsWith('FindBar.tsx'))).toBe(true);
+    const offenders = sources.filter((file) =>
+      /UnstyledButton\.recipes['"]/.test(readFileSync(join(featuresDir, file), 'utf8')),
+    );
+    expect(offenders).toEqual([]);
+  });
 
   test('a classList state class replaces the recipe class it conflicts with', () => {
     const view = render(() => (

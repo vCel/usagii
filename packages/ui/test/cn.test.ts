@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CN_THEME_EXTENSION, cn } from '../src/lib/cn';
-import { readThemeTokens } from './support/theme-tokens';
+import { readSelectorClasses, readThemeTokens } from './support/theme-tokens';
 
 const INDEX_CSS_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -107,13 +107,33 @@ function groupClassNames(groupId: string, defs: ReadonlyArray<unknown>): string[
   });
 }
 
-/** Every `@utility` that `cn()` files under a group: registered in `cn.ts` or built in. */
-const groupedUtilities = new Map<string, GroupId>([
+/** Every `@utility` that `cn()` files under a group, registered in `cn.ts` or built in, in order. */
+const groupedUtilityEntries: ReadonlyArray<readonly [string, GroupId]> = [
   ...(Object.keys(classGroups) as GroupId[]).flatMap((groupId) =>
     groupClassNames(groupId, classGroups[groupId]).map((name) => [name, groupId] as const),
   ),
   ...(Object.entries(BUILTIN_NAMED_UTILITIES) as Array<[string, GroupId]>),
-]);
+];
+const groupedUtilities = new Map<string, GroupId>(groupedUtilityEntries);
+
+/**
+ * Classes that `cn()` can merge (and so drop) yet that a hand-written `index.css` rule also
+ * targets with extra declarations. Merging a conflicting class onto such an element silently
+ * loses those declarations, so each entry says what it carries and how callers must treat it.
+ */
+const DROPPABLE_STYLE_HOOKS: Readonly<Record<string, string>> = {
+  'rounded-floating':
+    "[role='menu'].rounded-floating adds border, padding, max-height and the menu animation; never pass another radius to a popover or menu surface",
+  'bg-glass-floating-bg':
+    'adds box-shadow, and .ura-glass-tooltip.bg-glass-floating-bg adds backdrop-filter; never pass another background to a floating surface',
+  'scrollbar-ura':
+    "[role='menu'].scrollbar-ura hides the menu scrollbar; never pass another scrollbar width to a menu",
+  'flow-root':
+    'animation hook for thinking-block steps; only ever written as a static class, never merged through cn()',
+};
+
+/** True when `cn()` recognises the class: an unknown class is never deduplicated. */
+const isMergeable = (className: string): boolean => cn(className, className) === className;
 
 /** A colour from the theme, to pair with a same-prefix non-colour token. */
 const COLOR = 'fg-primary';
@@ -121,6 +141,34 @@ const COLOR = 'fg-primary';
 describe('cn() theme config stays in sync with index.css', () => {
   test('every @theme inline token belongs to a namespace the reader knows', () => {
     expect([...tokens.unclassified]).toEqual([]);
+  });
+
+  test('every extended theme key is exercised by THEME_KEYS', () => {
+    const exercised: string[] = [...THEME_KEYS];
+    expect(exercised.sort()).toEqual(Object.keys(theme).sort());
+  });
+
+  test('no class is registered in two groups', () => {
+    const names = groupedUtilityEntries.map(([name]) => name);
+    expect(names.filter((name, i) => names.indexOf(name) !== i)).toEqual([]);
+  });
+
+  test('every hand-written rule on a class cn() can drop is a documented style hook', () => {
+    // Sanity check on the detector: an unknown class is kept twice.
+    expect(isMergeable('zz-not-a-tailwind-class')).toBe(false);
+    expect(isMergeable('p-4')).toBe(true);
+    const hooks = [...readSelectorClasses(INDEX_CSS_PATH)].filter(isMergeable);
+    expect(hooks.sort()).toEqual(Object.keys(DROPPABLE_STYLE_HOOKS).sort());
+  });
+
+  test('unregistered tokens are invisible to cn()', () => {
+    for (const [key, names] of Object.entries(UNREGISTERED_TOKENS) as Array<
+      [ThemeKey, Readonly<Record<string, string>>]
+    >) {
+      for (const token of Object.keys(names)) {
+        expect(isMergeable(THEME_CLASS[key].name(token))).toBe(false);
+      }
+    }
   });
 
   for (const key of THEME_KEYS) {
@@ -197,10 +245,11 @@ describe('cn() merges design tokens by what they set', () => {
         expect(cn(name(value), builtin)).toBe(builtin);
         expect(cn(builtin, name(value))).toBe(name(value));
       }
-      const [first, ...rest] = values;
-      for (const other of rest) {
-        expect(cn(name(first ?? ''), name(other))).toBe(name(other));
-      }
+      // Each token against the next: the later one wins.
+      values.reduce((previous, next) => {
+        expect(cn(name(previous), name(next))).toBe(name(next));
+        return next;
+      });
     });
   }
 
