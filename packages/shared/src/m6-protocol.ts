@@ -7,7 +7,7 @@ const PROTOCOL_VERSION = 1 as const;
 
 const ID_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
 const CUSTOM_PROVIDER_ID_RE = /^custom:[a-z0-9][a-z0-9._-]{1,47}$/;
-const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
+const MODEL_ID_RE = /^[A-Za-z0-9@~][A-Za-z0-9._:/@~+-]{0,127}$/;
 
 const msgId = z.string().min(1).max(64);
 const safeStr = (max: number) => z.string().min(1).max(max);
