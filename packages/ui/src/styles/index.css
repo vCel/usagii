@@ -12305,7 +12305,7 @@ span.ura-thinking-detail {
   background: transparent;
   color: var(--ura-fg-secondary);
   font-family: var(--ura-font-ui);
-  font-size: var(--ura-text-body);
+  font-size: var(--ura-type-body);
   font-weight: 500;
   line-height: 1.25;
   cursor: pointer;
@@ -12371,13 +12371,13 @@ span.ura-thinking-detail {
 }
 
 .ura-dashed-add-title {
-  font-size: var(--ura-text-body);
+  font-size: var(--ura-type-body);
   font-weight: 500;
   color: var(--ura-fg-primary);
 }
 
 .ura-dashed-add-desc {
-  font-size: var(--ura-text-caption);
+  font-size: var(--ura-type-caption);
   color: var(--ura-fg-muted);
   max-width: 44ch;
   line-height: 1.45;
