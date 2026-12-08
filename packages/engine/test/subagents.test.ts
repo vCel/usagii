@@ -721,14 +721,17 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     }
     expect((await ro.beforeToolCall('Read')).allowed).toBe(true);
     expect((await ro.beforeToolCall('mcp__usagii-subagents__spawn_subagent')).allowed).toBe(false);
-    // Allowlist: web_fetch is canonical but not in explore's allowedTools.
-    expect((await ro.beforeToolCall('fetch')).reason).toContain('allowed tools');
+    // Built-in tool rules: web_fetch is canonical and explicitly denied for explore.
+    const fetchDecision = await ro.beforeToolCall('fetch');
+    expect(fetchDecision.allowed).toBe(false);
+    expect(fetchDecision.reason).toContain('tool policy');
 
     // Hooks cannot loosen the built-in block, and `block` / `command` rules refuse deterministically.
     const fake = fakeExecutor({ 'deny-check': 3, slow: 'timeout' });
     const writer: SubagentProfile = {
       ...getDefaultProfile('implement'),
       allowedTools: [...getDefaultProfile('implement').allowedTools, 'git_diff'],
+      toolPolicies: { ...getDefaultProfile('implement').toolPolicies, git_diff: 'allow' },
       hooks: [
         { event: 'onBeforeToolCall', matcher: 'git_*', action: 'block', timeoutMs: 1000 },
         {
@@ -955,15 +958,28 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     expect(frontmatter.description).toBe('# Heading kept\nline one\n  indented two');
     expect(frontmatter.maxTurns).toBe(3);
 
-    // Allow-list: unknown tools are refused where the child can be told no (permission path).
+    // Legacy allow-list (saved profile without toolPolicies): unknown tools are refused where the
+    // child can be told no (permission path).
     const explore = new AgentHookRunner({
-      profile: getDefaultProfile('explore'),
+      profile: { ...getDefaultProfile('explore'), toolPolicies: undefined },
       cwd: '/ws',
       executor: fakeExecutor({}).executor,
     });
     expect(explore.checkBuiltins('WebSearch', 'permission').allowed).toBe(false);
     expect(explore.checkBuiltins('think', 'observed').allowed).toBe(true);
     expect(explore.checkBuiltins('Bash', 'observed').allowed).toBe(false);
+
+    // Built-in defaults ship explicit rules: the 12 canonical tools are allow/deny as listed, and
+    // tools outside that set inherit the parent's policy.
+    const exploreDefault = new AgentHookRunner({
+      profile: getDefaultProfile('explore'),
+      cwd: '/ws',
+      executor: fakeExecutor({}).executor,
+    });
+    expect(exploreDefault.checkBuiltins('read_file', 'permission').allowed).toBe(true);
+    expect(exploreDefault.checkBuiltins('git_log', 'permission').allowed).toBe(false);
+    expect(exploreDefault.checkBuiltins('WebSearch', 'permission').allowed).toBe(true);
+    expect(exploreDefault.checkBuiltins('Bash', 'observed').allowed).toBe(false);
 
     // toolPolicies: deny refuses, ask requires approval, inherit/allow and unlisted tools pass through.
     const policed = new AgentHookRunner({

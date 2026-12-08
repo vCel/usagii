@@ -418,6 +418,30 @@ export const subagentOrchestrationSettingsSchema = z.preprocess(
 
 export type SubagentOrchestrationSettings = z.infer<typeof subagentOrchestrationSettingsSchema>;
 
+/**
+ * @primitive strictToolPolicies
+ * @invariants Expands a strict allowlist into explicit `toolPolicies`: every listed tool is `allow`,
+ *   every other canonical tool is `deny`, so the rules the Settings panel shows are exactly what the
+ *   engine enforces (no hidden allowlist that loosens to "unlisted inherits" on the first edit).
+ *   Non-canonical names in `allowed` are kept as `allow`.
+ * @consumers `DEFAULT_SUBAGENT_PROFILES`, `SubagentsSettingsPanel` (legacy profiles without `toolPolicies`)
+ */
+export function strictToolPolicies(allowed: readonly string[]): Record<string, SubagentToolPolicy> {
+  const policies: Record<string, SubagentToolPolicy> = {};
+  for (const tool of USAGII_CANONICAL_TOOL_IDS) {
+    policies[tool] = allowed.includes(tool) ? 'allow' : 'deny';
+  }
+  for (const tool of allowed) {
+    policies[tool] = 'allow';
+  }
+  return policies;
+}
+
+const EXPLORE_TOOLS = ['read_file', 'grep_search', 'list_files', 'ast_outline'];
+const IMPLEMENT_TOOLS = ['read_file', 'write_file', 'edit_file', 'run_command', 'grep_search'];
+const REVIEW_TOOLS = ['read_file', 'grep_search', 'git_diff', 'git_log'];
+const VERIFY_TOOLS = ['read_file', 'run_tests', 'typecheck', 'grep_search'];
+
 /** Built-in harness-locked role profiles (`explore`, `implement`, `review`, `verify`). */
 export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
   {
@@ -433,7 +457,8 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'google/gemini-2.5-flash',
     reasoningEffort: 'low',
     workspaceMode: 'read_only',
-    allowedTools: ['read_file', 'grep_search', 'list_files', 'ast_outline'],
+    allowedTools: [...EXPLORE_TOOLS],
+    toolPolicies: strictToolPolicies(EXPLORE_TOOLS),
     maxTurns: 8,
   },
   {
@@ -449,7 +474,8 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'claude-sonnet-4-5',
     reasoningEffort: 'high',
     workspaceMode: 'worktree',
-    allowedTools: ['read_file', 'write_file', 'edit_file', 'run_command', 'grep_search'],
+    allowedTools: [...IMPLEMENT_TOOLS],
+    toolPolicies: strictToolPolicies(IMPLEMENT_TOOLS),
     maxTurns: 16,
   },
   {
@@ -465,7 +491,8 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'gpt-5',
     reasoningEffort: 'high',
     workspaceMode: 'read_only',
-    allowedTools: ['read_file', 'grep_search', 'git_diff', 'git_log'],
+    allowedTools: [...REVIEW_TOOLS],
+    toolPolicies: strictToolPolicies(REVIEW_TOOLS),
     maxTurns: 8,
   },
   {
@@ -481,7 +508,8 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'gpt-4.1-mini',
     reasoningEffort: 'medium',
     workspaceMode: 'read_only',
-    allowedTools: ['read_file', 'run_tests', 'typecheck', 'grep_search'],
+    allowedTools: [...VERIFY_TOOLS],
+    toolPolicies: strictToolPolicies(VERIFY_TOOLS),
     maxTurns: 10,
   },
 ];

@@ -515,6 +515,7 @@ export {
   type SubagentStepStatus,
   type SubagentToolPolicy,
   type SubagentWorkspaceMode,
+  strictToolPolicies,
   subagentAdvanceStepInputSchema,
   subagentColorSchema,
   subagentExecutionModeSchema,

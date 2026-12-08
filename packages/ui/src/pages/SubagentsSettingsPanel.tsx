@@ -26,6 +26,7 @@ import {
   type SubagentModelRef,
   type SubagentProfile,
   type SubagentToolPolicy,
+  strictToolPolicies,
   USAGII_CANONICAL_TOOL_IDS,
 } from '@usagii/shared';
 import {
@@ -259,11 +260,9 @@ function renderSubagentGlyph(
 
 function resolveToolPolicies(profile: SubagentProfile): Record<string, SubagentToolPolicy> {
   if (profile.toolPolicies !== undefined) return { ...profile.toolPolicies };
-  const derived: Record<string, SubagentToolPolicy> = {};
-  for (const tool of profile.allowedTools) {
-    derived[tool] = 'allow';
-  }
-  return derived;
+  // Legacy profile: a non-empty `allowedTools` is a strict allowlist in the engine, so show (and on
+  // first edit persist) it as explicit allow/deny rows rather than loosening unlisted tools to inherit.
+  return profile.allowedTools.length > 0 ? strictToolPolicies(profile.allowedTools) : {};
 }
 
 function nextCustomProfile(existing: readonly SubagentProfile[], t: TranslateFn): SubagentProfile {

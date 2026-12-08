@@ -410,6 +410,32 @@ describe('Settings -> Subagents panel', () => {
     expect(review?.hooks === undefined || review.hooks !== builtin?.hooks).toBe(true);
   });
 
+  test('a saved role without tool rules shows its strict allowlist as explicit Allow/Deny rows and keeps it on edit', () => {
+    const store = createSubagentSettings(makeMemoryStorage());
+    // Simulate a pre-toolPolicies saved row: allowlist only.
+    store.updateProfile('review', { toolPolicies: undefined });
+    const { container, getByRole } = render(() => (
+      <SubagentsSettingsPanel store={store} locale="en" />
+    ));
+    fireEvent.click(getByRole('tab', { name: /^Review\b/ }));
+    const webFetch = container.querySelector('[aria-label="web_fetch permission"]');
+    expect(
+      [...(webFetch?.querySelectorAll('button') ?? [])]
+        .find((b) => b.getAttribute('aria-pressed') === 'true')
+        ?.textContent?.trim(),
+    ).toBe('Deny');
+
+    const gitLog = container.querySelector('[aria-label="git_log permission"]');
+    const ask = [...(gitLog?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent?.trim() === 'Ask',
+    );
+    if (ask) fireEvent.click(ask);
+    const review = store.settings().profiles.find((p) => p.id === 'review');
+    expect(review?.toolPolicies?.git_log).toBe('ask');
+    expect(review?.toolPolicies?.web_fetch).toBe('deny');
+    expect(review?.toolPolicies?.write_file).toBe('deny');
+  });
+
   test('each role has an Enabled switch (on by default) that turns that one role off and back on', () => {
     const store = createSubagentSettings(makeMemoryStorage());
     const { container, getByRole } = render(() => (
