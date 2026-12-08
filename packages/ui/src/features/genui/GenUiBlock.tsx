@@ -3,6 +3,7 @@ import { createMemo, type JSX, Match, Switch } from 'solid-js';
 import { Badge } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { type GenUiBlockState, resolveRootMacro } from '../../lib/genui-store';
+import { type OpenUiActionPayload, OpenUiRenderer } from '../../primitives/genui/openui-solid';
 import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 import type {
   InlineBlockComponentProps,
@@ -25,6 +26,11 @@ import { GenUiStatusCards } from './GenUiStatusCards';
 import { GenUiSteps } from './GenUiSteps';
 import { GenUiTable } from './GenUiTable';
 import { GenUiTabs } from './GenUiTabs';
+import {
+  GenUiOpenUiHostContext,
+  type GenUiOpenUiHostContextValue,
+  usagiiOpenUiLibrary,
+} from './openui-library';
 
 /** Metadata emitted when a user clicks Quote on any embedded GenUI block. */
 export interface GenUiQuoteRequest {
@@ -37,11 +43,12 @@ export interface GenUiQuoteRequest {
 /**
  * @primitive GenUiBlock
  * @invariants
- * - Domain inline-block dispatcher for validated `UiMacro` types embedded via `<EmbeddedSection />`
+ * - Domain inline-block dispatcher for both OpenUI Lang streams (`state.openuiSource` rendered via
+ *   `<OpenUiRenderer />`) and validated `UiMacro` types embedded via `<EmbeddedSection />`
  *   inside `<InlineBlockHost />` via `InlineBlockRegistry`.
  * - Zero layout chrome (`position: fixed`, custom modal backdrops, resize handles, or raw literals).
- * - Empty completed spec blocks (`isComplete && !macro`) render nothing; streaming blocks without a
- *   resolved root yet render a calm embedded streaming skeleton inside `<EmbeddedSection busy />`.
+ * - Empty completed spec blocks (`isComplete && !macro && !openuiSource`) render nothing; streaming
+ *   blocks without a resolved root yet render a calm embedded streaming skeleton inside `<EmbeddedSection busy />`.
  * @consumers `<Timeline />`, `<InlineBlockHost />`, `InlineBlockRegistry`, `AppShell.tsx`
  */
 export interface GenUiBlockPayload {
@@ -55,6 +62,10 @@ export interface GenUiBlockPayload {
 export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>): JSX.Element {
   const t = usePrimitiveTranslate();
   const macro = createMemo(() => resolveRootMacro(props.payload.block));
+  const openuiSource = createMemo(() => {
+    const raw = props.payload.block.state.openuiSource;
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw : undefined;
+  });
 
   const makeQuoteHandler = (kind: string, title: string) =>
     props.payload.onQuote
@@ -68,8 +79,58 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
         }
       : undefined;
 
+  const hostContext: GenUiOpenUiHostContextValue = {
+    status: () => props.payload.block.status,
+    submittedValue: () => props.payload.block.submittedValue,
+    rejectionCode: () => props.payload.block.rejectionCode,
+    turnActive: () => props.payload.turnActive,
+    blockState: () => props.payload.block.state,
+    makeQuoteHandler,
+  };
+
+  const handleOpenUiAction = (action: OpenUiActionPayload): void => {
+    if (action.actionName === 'local_patch' && Array.isArray(action.context?.patches)) {
+      props.payload.onLocalPatch(action.context.patches as readonly JsonPatchOp[]);
+      return;
+    }
+    if (action.actionName === 'submit' && action.context && 'value' in action.context) {
+      void props.payload.onSubmit(action.context.value);
+      return;
+    }
+    void props.payload.onSubmit({
+      actionName: action.actionName,
+      ...(action.sourceComponentId !== undefined
+        ? { sourceComponentId: action.sourceComponentId }
+        : {}),
+      ...(action.context !== undefined ? { context: action.context } : {}),
+    });
+  };
+
   return (
     <Switch fallback={null}>
+      <Match when={openuiSource()}>
+        {(source) => (
+          <GenUiOpenUiHostContext.Provider value={hostContext}>
+            <OpenUiRenderer
+              library={usagiiOpenUiLibrary}
+              streamText={source()}
+              isStreaming={!props.payload.block.isComplete}
+              onAction={handleOpenUiAction}
+              fallback={
+                !props.payload.block.isComplete ? (
+                  <EmbeddedSection
+                    busy
+                    title={t('genui.streaming')}
+                    badge={<Badge tone="info">{props.payload.block.sourceTier}</Badge>}
+                  >
+                    <div class="ura-genui-streaming-skeleton" />
+                  </EmbeddedSection>
+                ) : null
+              }
+            />
+          </GenUiOpenUiHostContext.Provider>
+        )}
+      </Match>
       <Match when={macro()?.type === 'Diagram' ? macro() : undefined} keyed>
         {(m) =>
           m.type === 'Diagram' ? (

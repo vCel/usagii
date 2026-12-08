@@ -1,0 +1,266 @@
+import './setup-dom';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { cleanup, fireEvent, render, waitFor } from '@solidjs/testing-library';
+import type { UiCapabilityTier } from '@usagii/shared';
+import { createSignal } from 'solid-js';
+import { z } from 'zod';
+import { PrimitiveI18nProvider } from '../src/components/primitives';
+import {
+  type GenUiBlockPayload,
+  registerGenUiInlineBlocks,
+  usagiiOpenUiLibrary,
+} from '../src/features/genui';
+import { createI18n } from '../src/i18n/catalog';
+import type { GenUiBlockState } from '../src/lib/genui-store';
+import { InlineBlockHost } from '../src/primitives';
+import {
+  defineComponent,
+  defineLibrary,
+  type OpenUiActionPayload,
+  OpenUiRenderer,
+} from '../src/primitives/genui/openui-solid';
+import { createInlineBlockRegistry } from '../src/registries/inlineBlockRegistry';
+
+afterEach(cleanup);
+
+const THREAD_ID = '11111111-1111-4111-8111-111111111111';
+const TURN_ID = '22222222-2222-4222-8222-222222222222';
+
+describe('openui-solid standalone SolidJS renderer', () => {
+  test('streams incremental OpenUI Lang lines and reconciles leaf signals without unmounting parent cards', () => {
+    let cardMountCount = 0;
+
+    const TextItem = defineComponent({
+      name: 'TextItem',
+      description: 'Leaf text display',
+      props: z.object({ label: z.string() }),
+      component: (ctx) => <span data-testid="leaf-text">{ctx.props.label}</span>,
+    });
+
+    const Panel = defineComponent({
+      name: 'Panel',
+      description: 'Parent card container',
+      props: z.object({
+        title: z.string(),
+        children: z.array(z.any()),
+      }),
+      component: (ctx) => {
+        cardMountCount += 1;
+        return (
+          <section data-testid="parent-panel">
+            <h3 data-testid="panel-title">{ctx.props.title}</h3>
+            <div>{ctx.renderNode(ctx.props.children)}</div>
+          </section>
+        );
+      },
+    });
+
+    const lib = defineLibrary({
+      components: [Panel, TextItem],
+      root: 'Panel',
+    });
+
+    const [streamText, setStreamText] = createSignal(
+      'root = Panel("Initial", [a])\na = TextItem("Step 1")',
+    );
+    const [isStreaming, setIsStreaming] = createSignal(true);
+
+    const view = render(() => (
+      <OpenUiRenderer library={lib} streamText={streamText()} isStreaming={isStreaming()} />
+    ));
+
+    expect(cardMountCount).toBe(1);
+    const panelEl = view.getByTestId('parent-panel');
+    expect(view.getByTestId('panel-title').textContent).toBe('Initial');
+    expect(view.getAllByTestId('leaf-text').map((el) => el.textContent)).toEqual(['Step 1']);
+
+    // Stream an additional child and mutate the title — parent Panel must NOT remount.
+    setStreamText(
+      ['root = Panel("Updated", [a, b])', 'a = TextItem("Step 1")', 'b = TextItem("Step 2")'].join(
+        '\n',
+      ),
+    );
+    setIsStreaming(false);
+
+    expect(cardMountCount).toBe(1);
+    expect(view.getByTestId('parent-panel')).toBe(panelEl);
+    expect(view.getByTestId('panel-title').textContent).toBe('Updated');
+    expect(view.getAllByTestId('leaf-text').map((el) => el.textContent)).toEqual([
+      'Step 1',
+      'Step 2',
+    ]);
+  });
+
+  test('evaluates and updates $variables local state reactively and notifies onStateChange', () => {
+    const stateSnapshots: Array<Readonly<Record<string, unknown>>> = [];
+    let counterMounts = 0;
+
+    const Counter = defineComponent({
+      name: 'Counter',
+      description: 'Interactive local $variable counter',
+      props: z.object({
+        label: z.string(),
+        value: z.number(),
+      }),
+      component: (ctx) => {
+        counterMounts += 1;
+        return (
+          <div>
+            <span data-testid="counter-display">
+              {ctx.props.label}: {String(ctx.props.value)}
+            </span>
+            <button
+              type="button"
+              data-testid="inc-btn"
+              onClick={() => {
+                const current = Number(ctx.getState('count') ?? 0);
+                ctx.setState('$count', current + 1);
+              }}
+            >
+              Increment
+            </button>
+          </div>
+        );
+      },
+    });
+
+    const lib = defineLibrary({
+      components: [Counter],
+    });
+
+    const program = ['$count = 1', 'root = Counter("Clicks", $count)'].join('\n');
+
+    const view = render(() => (
+      <OpenUiRenderer
+        library={lib}
+        streamText={program}
+        isStreaming={false}
+        onStateChange={(next) => stateSnapshots.push(next)}
+      />
+    ));
+
+    expect(counterMounts).toBe(1);
+    expect(view.getByTestId('counter-display').textContent).toBe('Clicks: 1');
+
+    fireEvent.click(view.getByTestId('inc-btn'));
+    expect(view.getByTestId('counter-display').textContent).toBe('Clicks: 2');
+    expect(counterMounts).toBe(1);
+    expect(stateSnapshots.at(-1)).toMatchObject({ $count: 2 });
+
+    fireEvent.click(view.getByTestId('inc-btn'));
+    expect(view.getByTestId('counter-display').textContent).toBe('Clicks: 3');
+    expect(counterMounts).toBe(1);
+  });
+
+  test('dispatches structured onAction payloads with actionName, sourceComponentId, and context', () => {
+    const actions: OpenUiActionPayload[] = [];
+
+    const ActionButton = defineComponent({
+      name: 'ActionButton',
+      description: 'Triggers a named action',
+      props: z.object({ label: z.string(), target: z.string() }),
+      component: (ctx) => (
+        <button
+          type="button"
+          data-testid="action-btn"
+          onClick={() => ctx.dispatchAction('deploy', { target: ctx.props.target })}
+        >
+          {ctx.props.label}
+        </button>
+      ),
+    });
+
+    const lib = defineLibrary({ components: [ActionButton] });
+
+    const view = render(() => (
+      <OpenUiRenderer
+        library={lib}
+        streamText={'root = ActionButton("Deploy", "prod")'}
+        isStreaming={false}
+        onAction={(payload) => actions.push(payload)}
+      />
+    ));
+
+    fireEvent.click(view.getByTestId('action-btn'));
+    expect(actions).toEqual([
+      {
+        actionName: 'deploy',
+        sourceComponentId: 'root',
+        context: { target: 'prod' },
+      },
+    ]);
+  });
+
+  test('binds premade --ura-* GenUI primitives (Stack, Card, Choice, KeyValueCard) and forwards submits via InlineBlockHost', async () => {
+    const submitted: unknown[] = [];
+    const i18n = createI18n('en');
+    const registry = createInlineBlockRegistry();
+    registerGenUiInlineBlocks(registry);
+
+    const openuiSource = [
+      'root = Stack([summary, pick], "vertical", "md")',
+      'summary = Card("Environment", [kv])',
+      'kv = KeyValueCard("Runtime", [{k: "engine", v: "bun"}, {k: "ui", v: "solid"}])',
+      'pick = Choice("Select target?", [{id: "staging", label: "Staging"}, {id: "prod", label: "Production"}])',
+    ].join('\n');
+
+    const block: GenUiBlockState = {
+      blockId: 'openui-blk-1',
+      turnId: TURN_ID,
+      threadId: THREAD_ID,
+      sourceTier: 'frontier-spec' as UiCapabilityTier,
+      root: null,
+      elements: {},
+      state: { openuiSource },
+      isComplete: true,
+      status: 'ready',
+    };
+
+    const view = render(() => (
+      <PrimitiveI18nProvider i18n={i18n}>
+        <InlineBlockHost<GenUiBlockPayload>
+          id="host-openui-1"
+          kind="genui-block"
+          registry={registry}
+          payload={{
+            block,
+            turnActive: true,
+            onSubmit: async (value) => {
+              submitted.push(value);
+            },
+            onLocalPatch: () => undefined,
+          }}
+        />
+      </PrimitiveI18nProvider>
+    ));
+
+    expect(view.getByText('Environment')).toBeTruthy();
+    expect(view.getByText('bun')).toBeTruthy();
+    expect(view.getByText('Select target?')).toBeTruthy();
+
+    // Select Staging option and submit -> emits structured payload to onSubmit.
+    const stagingRadio = view.getByLabelText('Staging');
+    fireEvent.click(stagingRadio);
+    const submitBtn = view.getByRole('button', { name: /submit/i });
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(submitted).toEqual([{ choiceId: 'staging' }]);
+    });
+  });
+
+  test('usagiiOpenUiLibrary registers all core GenUI primitives and layout wrappers', () => {
+    const names = Object.keys(usagiiOpenUiLibrary.components).sort();
+    expect(names).toEqual([
+      'Card',
+      'Choice',
+      'Diagram',
+      'Form',
+      'Grid',
+      'KeyValueCard',
+      'Stack',
+      'Table',
+      'Tabs',
+    ]);
+  });
+});
