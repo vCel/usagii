@@ -123,7 +123,7 @@ const groupedUtilities = new Map<string, GroupId>(groupedUtilityEntries);
  */
 const DROPPABLE_STYLE_HOOKS: Readonly<Record<string, string>> = {
   'rounded-floating':
-    'on menu/listbox/popover surfaces: border, padding, max-height, curtain animation, shadow suppression and the data-webview-pending first-frame guard (opacity 0, pointer-events none); tooltip radius and animation; composer popover overrides. Never pass another radius to those surfaces',
+    'on menu/listbox/popover surfaces: border, padding, max-height, curtain animation, shadow suppression and the data-webview-pending WebView2 handoff guard (opacity 0, pointer-events none, best-effort: 80 ms safety timeout); tooltip radius and animation; composer popover overrides. Never pass another radius to those surfaces',
   'bg-glass-floating-bg':
     'translucent background plus floating shadow; with .ura-glass-tooltip the tooltip background, shadow and backdrop-filter. Never pass another background to a floating surface',
   'scrollbar-ura':
@@ -141,6 +141,12 @@ const COLOR = 'fg-primary';
 describe('cn() theme config stays in sync with index.css', () => {
   test('every @theme inline token belongs to a namespace the reader knows', () => {
     expect([...tokens.unclassified]).toEqual([]);
+  });
+
+  test('every @theme inline token in a known namespace is a --ura-* alias', () => {
+    // A literal such as `--radius-x: 12px` would bypass the sync checks below; alias it to a
+    // `--ura-*` design token instead, or teach readThemeTokens and this test about it.
+    expect([...tokens.literals]).toEqual([]);
   });
 
   test('every extended theme key is exercised by THEME_KEYS', () => {

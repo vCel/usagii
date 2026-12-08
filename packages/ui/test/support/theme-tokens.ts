@@ -17,6 +17,11 @@ export interface ThemeTokens {
   readonly customUtilities: ReadonlySet<string>;
   /** `@theme inline` keys (alias or literal) whose namespace none of the sets above covers. */
   readonly unclassified: ReadonlySet<string>;
+  /**
+   * Keys in a known namespace whose value is not a `var(--ura-*)` alias (e.g. `--radius-x: 12px`).
+   * They are left out of the token sets above, so callers should expect none.
+   */
+  readonly literals: ReadonlySet<string>;
 }
 
 /**
@@ -37,6 +42,7 @@ export function readThemeTokens(indexCssPath: string): ThemeTokens {
   const duration = new Set<string>();
   const customUtilities = new Set<string>();
   const unclassified = new Set<string>();
+  const literals = new Set<string>();
 
   // Longest prefix first, so a more specific namespace wins regardless of list order:
   // `--font-weight-` over `--font-`, or a `--text-shadow-` entry added later over `--text-`.
@@ -71,7 +77,10 @@ export function readThemeTokens(indexCssPath: string): ThemeTokens {
         continue;
       }
       // Only design-system aliases are approved tokens; literal values stay out of the sets.
-      if (!val.includes('var(--ura-')) continue;
+      if (!val.includes('var(--ura-')) {
+        literals.add(name);
+        continue;
+      }
       const token = name.slice(hit[0].length);
       // Sub-property keys such as `--text-sm--line-height` belong to `sm`, not a token of their own.
       if (token.includes('--')) continue;
@@ -103,6 +112,7 @@ export function readThemeTokens(indexCssPath: string): ThemeTokens {
     duration,
     customUtilities,
     unclassified,
+    literals,
   };
 }
 
