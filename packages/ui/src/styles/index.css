@@ -210,7 +210,6 @@
 
 .ura-segmented-track[data-variant="accent"] > .ura-segmented-btn[aria-pressed="true"] {
   color: var(--ura-accent-on-solid);
-  font-weight: 600;
 }
 
 .ura-segmented-track[data-variant="accent"] > .ura-segmented-btn[aria-pressed="true"]:hover {
@@ -6269,10 +6268,6 @@ span.ura-thinking-detail {
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
-}
-
-.ura-vtab-index[data-active="true"] .ura-vtab-index-select {
-  font-weight: var(--ura-heading-weight);
 }
 
 .ura-vtab-detail {
