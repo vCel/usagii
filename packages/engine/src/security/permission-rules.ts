@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -46,6 +46,8 @@ export interface PermissionToolCall {
   readonly toolName: string;
   /** Primary argument: the command line, the file path, the URL, or the raw title. */
   readonly argument?: string | null;
+  /** Optional multi-path subjects for ACP calls affecting multiple locations (every path is evaluated). */
+  readonly arguments?: readonly string[];
   /** Worktree root, used to relativize absolute paths. */
   readonly worktreeRoot?: string | null;
 }
@@ -100,7 +102,8 @@ const NON_MUTATING_TOOLS = new Set(['Read', 'Search', 'WebFetch', 'Think']);
 /** Canonical tool name for a raw name; unknown names are returned trimmed (case preserved). */
 export function canonicalPermissionToolName(raw: string): string {
   const trimmed = raw.trim();
-  return ALIASES[trimmed.toLowerCase()] ?? trimmed;
+  const key = trimmed.toLowerCase();
+  return Object.hasOwn(ALIASES, key) ? (ALIASES[key] as string) : trimmed;
 }
 
 /** True when the canonical tool may change the workspace (everything but reads/search/fetch). */
@@ -108,9 +111,9 @@ export function isMutatingPermissionTool(rawToolName: string): boolean {
   return !NON_MUTATING_TOOLS.has(canonicalPermissionToolName(rawToolName));
 }
 
-/** One compiled glob element. `star` repeats zero or more times; `skip` is an epsilon jump. */
+/** One compiled glob element. `star` repeats zero or more times; `eps` is an epsilon entry with a `skip` jump. */
 interface GlobToken {
-  readonly kind: 'lit' | 'one' | 'star';
+  readonly kind: 'lit' | 'one' | 'star' | 'eps';
   readonly ch?: string;
   /** `*` and `?` stop at `/` (path globs). */
   readonly noSlash?: boolean;
@@ -132,7 +135,7 @@ function globMatcher(tokens: readonly GlobToken[], caseInsensitive: boolean): Gl
     for (let i = 0; i < m; i += 1) {
       if (!states[i]) continue;
       const tok = tokens[i] as GlobToken;
-      if (tok.kind === 'star') states[i + 1] = 1;
+      if (tok.kind === 'star' || tok.kind === 'eps') states[i + 1] = 1;
       if (tok.skip !== undefined) states[tok.skip] = 1;
     }
   };
@@ -147,6 +150,7 @@ function globMatcher(tokens: readonly GlobToken[], caseInsensitive: boolean): Gl
         for (let i = 0; i < m; i += 1) {
           if (!states[i]) continue;
           const tok = tokens[i] as GlobToken;
+          if (tok.kind === 'eps') continue;
           if (tok.kind === 'lit') {
             if (tok.ch === raw) {
               next[i + 1] = 1;
@@ -175,8 +179,12 @@ function compilePathGlob(glob: string, caseInsensitive: boolean): GlobMatcher {
     if (ch === '*') {
       if (chars[i + 1] === '*') {
         if (chars[i + 2] === '/') {
-          // `(?:.*/)?`: skip both tokens, or anything followed by `/`.
-          tokens.push({ kind: 'star', skip: tokens.length + 2 }, { kind: 'lit', ch: '/' });
+          // `(?:.*/)?`: jump over both tokens from the entry epsilon only, never from inside `*`.
+          tokens.push(
+            { kind: 'eps', skip: tokens.length + 3 },
+            { kind: 'star' },
+            { kind: 'lit', ch: '/' },
+          );
           i += 2;
         } else {
           tokens.push({ kind: 'star' });
@@ -404,6 +412,7 @@ interface PreparedCall {
   readonly tool: string;
   readonly raw: string;
   readonly argument: string | null;
+  readonly paths: readonly string[];
   readonly root: string | null;
   readonly isPath: boolean;
   /** Shell lines: every segment and wrapper payload (deny / ask). */
@@ -419,6 +428,14 @@ function prepare(call: PermissionToolCall): PreparedCall {
   const tool = canonicalPermissionToolName(call.toolName);
   const argument = call.argument?.trim() ? call.argument : null;
   const isPath = PATH_TOOLS.has(tool);
+  const paths: string[] = [];
+  if (isPath) {
+    const rawList =
+      call.arguments && call.arguments.length > 0 ? call.arguments : argument ? [argument] : [];
+    for (const p of rawList) {
+      if (p.trim()) paths.push(p);
+    }
+  }
   const isShell = tool === 'Bash';
   const expanded: ExpandedShellLine = { checks: [], leaves: [], opaque: false };
   if (isShell && argument) expandShellLine(argument, expanded, 0);
@@ -426,6 +443,7 @@ function prepare(call: PermissionToolCall): PreparedCall {
     tool,
     raw: call.toolName,
     argument,
+    paths,
     root: call.worktreeRoot ?? null,
     isPath,
     segments: expanded.checks,
@@ -441,7 +459,10 @@ function hitsAny(rule: ToolPermissionRule, call: PreparedCall): boolean {
   if (!parsed || !toolNameMatches(parsed.toolName, call.tool, call.raw)) return false;
   if (parsed.argGlob === null) return true;
   if (call.argument === null) return false;
-  if (call.isPath) return matchesPath(parsed.argGlob, call.argument, call.root);
+  if (call.isPath) {
+    if (call.paths.length === 0) return false;
+    return call.paths.some((p) => matchesPath(parsed.argGlob as string, p, call.root));
+  }
   if (matchesCommand(parsed.argGlob, call.argument)) return true;
   return call.segments.some((seg) => matchesCommand(parsed.argGlob as string, seg));
 }
@@ -470,16 +491,39 @@ function allowCovers(
   call: PreparedCall,
 ): ToolPermissionRule | null {
   if (call.tool !== 'Bash' || call.argument === null) {
+    if (call.isPath) {
+      const unrestricted = allowRules.find((rule) => {
+        const parsed = parseToolMatcher(rule.matcher);
+        return (
+          parsed !== null &&
+          parsed.argGlob === null &&
+          toolNameMatches(parsed.toolName, call.tool, call.raw)
+        );
+      });
+      if (unrestricted) return unrestricted;
+      if (call.paths.length === 0) return null;
+      let first: ToolPermissionRule | null = null;
+      for (const pathSubject of call.paths) {
+        const hit = allowRules.find((rule) => {
+          const parsed = parseToolMatcher(rule.matcher);
+          return (
+            parsed !== null &&
+            parsed.argGlob !== null &&
+            toolNameMatches(parsed.toolName, call.tool, call.raw) &&
+            matchesPath(parsed.argGlob, pathSubject, call.root)
+          );
+        });
+        if (!hit) return null;
+        first ??= hit;
+      }
+      return first;
+    }
     for (const rule of allowRules) {
       const parsed = parseToolMatcher(rule.matcher);
       if (!parsed || !toolNameMatches(parsed.toolName, call.tool, call.raw)) continue;
       if (parsed.argGlob === null) return rule;
       if (call.argument === null) continue;
-      if (
-        call.isPath
-          ? matchesPath(parsed.argGlob, call.argument, call.root)
-          : matchesCommand(parsed.argGlob, call.argument)
-      ) {
+      if (matchesCommand(parsed.argGlob, call.argument)) {
         return rule;
       }
     }
@@ -531,13 +575,43 @@ export function evaluatePermissionRules(
   return { decision: null, rule: null };
 }
 
-/** Reads `<dir>/settings.json` → its `permissions` block as scoped rules; unreadable → `[]`. */
+/** Maximum settings.json file size read synchronously on the engine thread (256 KiB). */
+const MAX_SETTINGS_FILE_BYTES = 256 * 1024;
+
+/** Reads `<dir>/settings.json` → its `permissions` block as scoped rules; unreadable → `null`. */
 function readRulesFile(path: string, scope: ToolPermissionScope): ToolPermissionRule[] | null {
-  let text: string;
+  let fd: number;
   try {
-    text = readFileSync(path, 'utf8');
+    fd = openSync(path, 'r');
   } catch {
     return null;
+  }
+  let text: string;
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return [];
+    if (stat.size > MAX_SETTINGS_FILE_BYTES) {
+      console.warn(
+        `permission rules: ${scope} settings.json exceeds ${MAX_SETTINGS_FILE_BYTES} bytes; ignoring it`,
+      );
+      return [];
+    }
+    const buf = Buffer.allocUnsafe(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const n = readSync(fd, buf, offset, stat.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    text = buf.subarray(0, offset).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore close errors
+    }
   }
   try {
     const json = JSON.parse(text) as { permissions?: unknown } | null;
@@ -606,13 +680,14 @@ function stringField(obj: unknown, keys: readonly string[]): string | null {
   return null;
 }
 
-function firstLocationPath(locations: unknown): string | null {
-  if (!Array.isArray(locations)) return null;
+function allLocationPaths(locations: unknown): string[] {
+  if (!Array.isArray(locations)) return [];
+  const out: string[] = [];
   for (const loc of locations) {
     const p = stringField(loc, ['path']);
-    if (p) return p;
+    if (p) out.push(p);
   }
-  return null;
+  return out;
 }
 
 const MCP_TOOL_RE = /^(mcp__[A-Za-z0-9_.-]+)/;
@@ -635,16 +710,33 @@ export function permissionCallFromAcpToolCall(
   if (mcp?.[1]) {
     return { toolName: mcp[1], argument: title, worktreeRoot };
   }
-  const pathArg =
-    firstLocationPath(toolCall?.locations) ??
-    stringField(raw, ['file_path', 'filePath', 'path', 'absolute_path', 'notebook_path']);
+  const locationPaths = allLocationPaths(toolCall?.locations);
+  const rawPath = stringField(raw, [
+    'file_path',
+    'filePath',
+    'path',
+    'absolute_path',
+    'notebook_path',
+  ]);
+  const affectedPaths = locationPaths.length > 0 ? locationPaths : rawPath ? [rawPath] : [];
+  const pathArg = affectedPaths[0] ?? null;
   switch (kind) {
     case 'read':
-      return { toolName: 'Read', argument: pathArg ?? title, worktreeRoot };
+      return {
+        toolName: 'Read',
+        argument: pathArg ?? title,
+        ...(affectedPaths.length > 1 ? { arguments: affectedPaths } : {}),
+        worktreeRoot,
+      };
     case 'edit':
     case 'delete':
     case 'move':
-      return { toolName: 'Edit', argument: pathArg ?? title, worktreeRoot };
+      return {
+        toolName: 'Edit',
+        argument: pathArg ?? title,
+        ...(affectedPaths.length > 1 ? { arguments: affectedPaths } : {}),
+        worktreeRoot,
+      };
     case 'execute':
       return {
         toolName: 'Bash',

@@ -66,8 +66,8 @@ export function AutoVerifySettings(props: {
   const [saveError, setSaveError] = createSignal(false);
   const [submitted, setSubmitted] = createSignal(false);
 
-  /** The draft submitted by an in-flight save; `null` when no save is pending. */
-  let inFlight: Draft | null = null;
+  /** The draft and project root submitted by an in-flight save; `null` when no save is pending. */
+  let inFlight: { readonly root: string | null; readonly draft: Draft } | null = null;
   let lastRoot: string | null = untrack(() => props.store.rootPath());
 
   createEffect(
@@ -76,9 +76,16 @@ export function AutoVerifySettings(props: {
       ([config, root]) => {
         const rootChanged = root !== lastRoot;
         lastRoot = root;
-        // Keep edits typed while a save was pending: only reset a draft that still equals
-        // what was submitted (or any draft when the project itself changed).
-        if (!rootChanged && inFlight && !sameDraft(untrack(draft), inFlight)) return;
+        // Keep edits typed while a save was pending for the same project root: only reset a draft
+        // that still equals what was submitted (or any draft when the project itself changed).
+        if (
+          !rootChanged &&
+          inFlight &&
+          inFlight.root === root &&
+          !sameDraft(untrack(draft), inFlight.draft)
+        ) {
+          return;
+        }
         setDraft(toDraft(config));
         setSaveError(false);
         setSubmitted(false);
@@ -111,7 +118,7 @@ export function AutoVerifySettings(props: {
     const d = draft();
     if (commandError() || (d.enabled && d.command.trim().length === 0)) return;
     setSaving(true);
-    inFlight = d;
+    inFlight = { root: untrack(() => props.store.rootPath()), draft: d };
     let result: Awaited<ReturnType<ProjectSettingsStore['saveAutoVerify']>>;
     try {
       result = await props.store.saveAutoVerify({

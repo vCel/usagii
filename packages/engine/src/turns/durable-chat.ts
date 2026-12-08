@@ -1128,7 +1128,10 @@ export class DurableChatService implements ContextChatDelegate {
   private readonly autoVerifyRunner: AutoVerifyRunner;
   private readonly permissionRulesLoader: NonNullable<DurableChatOptions['permissionRulesLoader']>;
   /** `thread.send` command ids issued for Auto-Verify self-heal turns → their 1-based verify attempt. */
-  private readonly selfHealAttempts = new Map<string, number>();
+  private readonly selfHealAttempts = new Map<
+    string,
+    { readonly attempt: number; readonly expectedWorktreeRootKey: string | null }
+  >();
   private readonly subagentBridgePipeName: string | undefined;
   /** Dev-only force-on (`USAGII_SUBAGENTS=1`); the persisted `enableSubagents` setting gates otherwise. */
   private readonly subagentBridgeEnvOverride: boolean;
@@ -1493,9 +1496,12 @@ export class DurableChatService implements ContextChatDelegate {
     readonly signal: AbortSignal;
   }): Promise<{ readonly needsReview: boolean; readonly healPrompt: string | null }> {
     const none = { needsReview: false, healPrompt: null } as const;
-    if (!input.worktreeRoot || !input.didMutateFiles) return none;
+    // Self-heal turns (`attempt > 1`) carry forward an outstanding failed verification and must
+    // re-run the check even if the self-heal turn made no new file mutations.
+    const shouldVerify = input.didMutateFiles || input.attempt > 1;
+    if (!input.worktreeRoot || !shouldVerify) return none;
     const { autoVerify } = await this.projectSettingsStore.getSettings(input.worktreeRoot);
-    if (!AutoVerifyRunner.shouldRun(autoVerify, input.didMutateFiles)) return none;
+    if (!AutoVerifyRunner.shouldRun(autoVerify, shouldVerify)) return none;
     const append = (payload: AutoVerifyResultPayload): Promise<unknown> =>
       this.appendAutoVerifyReceipt(input, payload);
     const command = autoVerify.command.trim().slice(0, 1024);
@@ -1509,7 +1515,7 @@ export class DurableChatService implements ContextChatDelegate {
     });
     const outcome = await this.autoVerifyRunner.run({
       config: autoVerify,
-      didMutateFiles: input.didMutateFiles,
+      didMutateFiles: shouldVerify,
       attempt: input.attempt,
       worktreeRoot: input.worktreeRoot,
       ...(input.distro ? { distro: input.distro } : {}),
@@ -1622,11 +1628,43 @@ export class DurableChatService implements ContextChatDelegate {
   /** Sends an Auto-Verify self-heal follow-up as a fresh `thread.send` with the original controls. */
   private dispatchSelfHealTurn(
     threadId: string,
+    origin: {
+      readonly turnId: string;
+      readonly presetId: PresetId;
+      readonly worktreeRootKey: string | null;
+    },
     context: NonNullable<Parameters<DurableChatService['launchTurnExecution']>[0]['autoVerify']>,
     prompt: string,
   ): void {
     const id = randomUUID();
-    this.selfHealAttempts.set(id, context.attempt + 1);
+    this.selfHealAttempts.set(id, {
+      attempt: context.attempt + 1,
+      expectedWorktreeRootKey: origin.worktreeRootKey,
+    });
+    const onHandoffFailed = async (): Promise<void> => {
+      try {
+        await this.settleUnavailableAutoVerify({
+          threadId,
+          turnId: origin.turnId,
+          presetId: origin.presetId,
+          attempt: context.attempt,
+        });
+        await this.worker
+          .turn('finishTurn', {
+            principalId: this.principalId,
+            threadId,
+            turnId: origin.turnId,
+            commandId: `${id}:heal-fail`.slice(0, 64),
+            status: 'completed',
+            needsReview: true,
+            reason: 'needs_review',
+            usage: null,
+          })
+          .catch(() => undefined);
+      } finally {
+        this.dispatchNextQueuedTurn(threadId);
+      }
+    };
     void this.handleCommand({
       v: PROTOCOL_VERSION,
       id,
@@ -1641,12 +1679,12 @@ export class DurableChatService implements ContextChatDelegate {
     })
       .then((reply) => {
         this.selfHealAttempts.delete(id);
-        // A refused self-heal send must not strand the user's queued follow-ups.
-        if (reply.type === 'error') this.dispatchNextQueuedTurn(threadId);
+        // A refused self-heal send must mark the original turn needs_review and not strand queued follow-ups.
+        if (reply.type === 'error') void onHandoffFailed();
       })
       .catch(() => {
         this.selfHealAttempts.delete(id);
-        this.dispatchNextQueuedTurn(threadId);
+        void onHandoffFailed();
       });
   }
 
@@ -3496,6 +3534,14 @@ export class DurableChatService implements ContextChatDelegate {
         const admittedRootKey = admittedRoot
           ? DurableChatService.normalizeWorktreeKey(admittedRoot)
           : undefined;
+        const pendingSelfHeal = this.selfHealAttempts.get(msg.id);
+        if (
+          pendingSelfHeal?.expectedWorktreeRootKey &&
+          admittedRootKey !== pendingSelfHeal.expectedWorktreeRootKey
+        ) {
+          this.selfHealAttempts.delete(msg.id);
+          throw new DurableChatError('invalid_request');
+        }
         if (await this.isDurableRewindBlocking(threadId, admittedRootKey)) {
           throw new DurableChatError('thread_busy');
         }
@@ -3549,7 +3595,7 @@ export class DurableChatService implements ContextChatDelegate {
             prompt,
             parts,
           });
-          const autoVerifyAttempt = this.selfHealAttempts.get(msg.id) ?? 1;
+          const autoVerifyAttempt = this.selfHealAttempts.get(msg.id)?.attempt ?? 1;
           this.selfHealAttempts.delete(msg.id);
           // Registers the active turn synchronously, so the hold can be released right after.
           try {
@@ -6810,9 +6856,15 @@ export class DurableChatService implements ContextChatDelegate {
           })
         : undefined;
       const onBeforeWrite = checkpointHooks
-        ? (safePath: string): Promise<WritePreparation> => {
-            markMutated();
-            return checkpointHooks.onBeforeWrite(safePath);
+        ? async (safePath: string): Promise<WritePreparation> => {
+            const prep = await checkpointHooks.onBeforeWrite(safePath);
+            return {
+              commit: () => {
+                markMutated();
+                prep?.commit?.();
+              },
+              cancel: () => prep?.cancel?.(),
+            };
           }
         : (): void => markMutated();
       const onBeforeTerminal = checkpointHooks
@@ -7839,7 +7891,16 @@ export class DurableChatService implements ContextChatDelegate {
           if (selfHealPrompt && input.autoVerify) {
             // Auto-Verify self-heal goes ahead of the user's queued follow-ups (it finishes the
             // same task); those dispatch when the self-heal turn ends.
-            this.dispatchSelfHealTurn(input.threadId, input.autoVerify, selfHealPrompt);
+            this.dispatchSelfHealTurn(
+              input.threadId,
+              {
+                turnId: input.turnId,
+                presetId: input.presetId,
+                worktreeRootKey: worktreeRootKey ?? null,
+              },
+              input.autoVerify,
+              selfHealPrompt,
+            );
           } else {
             // Queued means "send when idle": a failed turn does not cancel the user's follow-ups.
             this.dispatchNextQueuedTurn(input.threadId);

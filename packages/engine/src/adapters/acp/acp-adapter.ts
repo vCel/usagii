@@ -435,7 +435,7 @@ export class AcpAdapter implements AdapterContract {
               options.onBeforeTerminal?.(commandLine, this.activeTurnId || 'turn-init'),
           }
         : {}),
-      authorizeRead: (relPath) => this.authorizeRuleGatedRead(relPath),
+      authorizeRead: (relPath, signal) => this.authorizeRuleGatedRead(relPath, signal),
       authorizeMutation: async (kind, toolKey, detail, subject) => {
         if (this.options.interceptToolCall) {
           const gate = await this.options.interceptToolCall({
@@ -494,7 +494,8 @@ export class AcpAdapter implements AdapterContract {
    * approval card (allowed even in a `read_only` turn, since reading is permitted there), and
    * anything else keeps reads ungated as before.
    */
-  private async authorizeRuleGatedRead(relPath: string): Promise<boolean> {
+  private async authorizeRuleGatedRead(relPath: string, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted || this.stopRequested) return false;
     const call = {
       toolName: 'fs/read_text_file',
       argument: relPath,
@@ -503,40 +504,57 @@ export class AcpAdapter implements AdapterContract {
     const verdict = this.options.approvals.evaluateRules(call);
     if (verdict.decision === 'deny') return false;
     if (verdict.decision !== 'ask') return true;
-    const res = await this.options.approvals.requestApproval(
-      {
-        threadId: this.options.threadId,
-        turnId: this.activeTurnId || 'turn-init',
-        sessionId: this.activeSessionId ?? 'acp-session',
-        toolCallId: `fs.read:fs/read_text_file`,
-        toolKey: 'fs/read_text_file',
-        title: `Read worktree file: ${relPath.slice(0, 480)}`,
-        toolKind: 'read',
-        permissionCall: call,
-      },
-      {
-        onRequested: (rec) => {
-          this.eventQueue?.push({
-            kind: 'approval_requested',
-            requestId: rec.requestId,
-            sessionId: rec.sessionId,
-            toolCallId: rec.toolCallId,
-            toolKey: rec.toolKey,
-            title: rec.title,
-            toolKind: rec.toolKind,
-          });
+    let pendingRequestId: string | null = null;
+    const onAbort = (): void => {
+      if (pendingRequestId) {
+        this.options.approvals.cancelRequest(pendingRequestId, 'stop');
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const res = await this.options.approvals.requestApproval(
+        {
+          threadId: this.options.threadId,
+          turnId: this.activeTurnId || 'turn-init',
+          sessionId: this.activeSessionId ?? 'acp-session',
+          toolCallId: `fs.read:fs/read_text_file`,
+          toolKey: 'fs/read_text_file',
+          title: `Read worktree file: ${relPath.slice(0, 480)}`,
+          toolKind: 'read',
+          permissionCall: call,
         },
-        onResolved: (requestId, resolution) => {
-          this.eventQueue?.push({
-            kind: 'approval_resolved',
-            requestId,
-            decision: resolution.decision,
-            reason: resolution.reason,
-          });
+        {
+          onRequested: (rec) => {
+            pendingRequestId = rec.requestId;
+            if (signal?.aborted || this.stopRequested) {
+              this.options.approvals.cancelRequest(rec.requestId, 'stop');
+              return;
+            }
+            this.eventQueue?.push({
+              kind: 'approval_requested',
+              requestId: rec.requestId,
+              sessionId: rec.sessionId,
+              toolCallId: rec.toolCallId,
+              toolKey: rec.toolKey,
+              title: rec.title,
+              toolKind: rec.toolKind,
+            });
+          },
+          onResolved: (requestId, resolution) => {
+            this.eventQueue?.push({
+              kind: 'approval_resolved',
+              requestId,
+              decision: resolution.decision,
+              reason: resolution.reason,
+            });
+          },
         },
-      },
-    );
-    return res.decision === 'allow_once' || res.decision === 'allow_tool_in_thread';
+      );
+      if (signal?.aborted || this.stopRequested) return false;
+      return res.decision === 'allow_once' || res.decision === 'allow_tool_in_thread';
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   get sessionId(): string | undefined {
@@ -1363,7 +1381,7 @@ export class AcpAdapter implements AdapterContract {
       if (method === 'fs/read_text_file') {
         const parsed = fsReadSchema.safeParse(params);
         if (!parsed.success) throw new AcpRpcError(-32602, 'Invalid fs/read_text_file params');
-        const res = await this.broker.readTextFile(parsed.data);
+        const res = await this.broker.readTextFile(parsed.data, { signal });
         this.options.onFileTouch?.(parsed.data.path);
         return res;
       }

@@ -105,10 +105,12 @@ export function rulesFromPermissionsBlock(
       invalid.push(`${decision}: ${describeInvalidEntry(list)}`);
       continue;
     }
-    list.forEach((matcher: unknown, index) => {
-      if (index >= MAX_PERMISSION_RULES_PER_LIST || typeof matcher !== 'string') {
+    const limit = Math.min(list.length, MAX_PERMISSION_RULES_PER_LIST);
+    for (let index = 0; index < limit; index += 1) {
+      const matcher: unknown = list[index];
+      if (typeof matcher !== 'string') {
         invalid.push(describeInvalidEntry(matcher));
-        return;
+        continue;
       }
       const rule = ToolPermissionRuleSchema.safeParse({
         id: `${scope}:${decision}:${index}`,
@@ -118,7 +120,12 @@ export function rulesFromPermissionsBlock(
       });
       if (rule.success) rules.push(rule.data);
       else invalid.push(describeInvalidEntry(matcher));
-    });
+    }
+    if (list.length > MAX_PERMISSION_RULES_PER_LIST) {
+      invalid.push(
+        `${decision}: +${String(list.length - MAX_PERMISSION_RULES_PER_LIST)} entries over cap`,
+      );
+    }
   }
   return { rules, invalid };
 }
@@ -156,8 +163,9 @@ export const autoVerifyStatusSchema = z.enum(AUTO_VERIFY_STATUSES);
 export type AutoVerifyStatus = z.infer<typeof autoVerifyStatusSchema>;
 
 /**
- * Persisted payload of an `auto_verify.result` journal row (and the body of the
- * `auto_verify_result` `AgentEvent`). `diagnostics` holds truncated failure output only.
+ * Persisted journal payload of an `auto_verify.result` row (`AUTO_VERIFY_ROW_KIND`).
+ * `diagnostics` holds truncated failure output only. For the wire `auto_verify_result`
+ * `AgentEvent` body (which carries a narrower subset), see `agentEventSchema` in `protocol.ts`.
  */
 export const autoVerifyResultPayloadSchema = z.strictObject({
   status: autoVerifyStatusSchema,

@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   type AutoVerifyConfig,
   type AutoVerifyResultPayload,
@@ -7,6 +9,7 @@ import { isSecretEnvName } from '../acp/transport/process-tree';
 import { redactSensitiveText } from '../preview/trace-redaction';
 import { ProcessRunner } from '../process/process-runner';
 import { collapsePassingCheckOutput, stripAnsiSafe } from '../tools/output-collapser';
+import { classifyPath } from '../wsl/paths';
 
 /**
  * @primitive AutoVerifyRunner (`Stop` Auto-Verify completion gate)
@@ -127,8 +130,14 @@ export function createProcessRunnerExec(
           env[k] = v;
         }
       }
-      // Drive-letter roots run natively (`buildWorktreeSpawnSpec` ignores `distro` for them).
-      const isWindowsRoot = /^[A-Za-z]:[\\/]/.test(worktreeRoot);
+      // Classify the root so both `C:\...` and extended `\\?\C:\...` Windows roots run natively.
+      const pathInfo = classifyPath(worktreeRoot);
+      const isWindowsRoot = pathInfo.kind === 'windows';
+      const isWslRoot = pathInfo.kind === 'wsl';
+      const wslRunToken = isWslRoot ? `usagii-verify-${randomUUID()}` : null;
+      if (wslRunToken) {
+        env.USAGII_AUTO_VERIFY_RUN_ID = wslRunToken;
+      }
       const handle = runner.spawnManaged({
         worktreeRoot,
         command: isWindowsRoot ? env.ComSpec || 'cmd.exe' : 'sh',
@@ -168,17 +177,45 @@ export function createProcessRunnerExec(
         }
         resolve({
           exitCode,
-          output: redactSensitiveText(Buffer.concat(chunks).toString('utf8') + extra, secretValues),
+          output: redactSensitiveText(
+            stripAnsiSafe(Buffer.concat(chunks).toString('utf8') + extra),
+            secretValues,
+          ),
           timedOut,
         });
       };
       // Settle once termination completes even if the child never emits `close` (a survivor):
       // the gate must not outlive `timeoutMs` or the turn's abort.
+      const stopWslDistroTree = (): Promise<boolean> => {
+        if (!wslRunToken) return Promise.resolve(true);
+        const wslDistro = distro ?? (pathInfo.kind === 'wsl' ? pathInfo.distro : undefined);
+        const killScript = [
+          `tok='${wslRunToken}'`,
+          'for p in /proc/[0-9]*/environ; do',
+          '  pid="${p#/proc/}"; pid="${pid%/environ}"',
+          '  [ "$pid" = "$$" ] && continue',
+          '  if grep -aFq "USAGII_AUTO_VERIFY_RUN_ID=$tok" "$p" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi',
+          'done',
+        ].join('; ');
+        const args = wslDistro
+          ? ['-d', wslDistro, '--', 'sh', '-c', killScript]
+          : ['--', 'sh', '-c', killScript];
+        return new Promise<boolean>((done) => {
+          execFile('wsl.exe', args, { timeout: 4_000, windowsHide: true }, (err) => done(!err));
+        });
+      };
       const stop = (): void => {
-        void handle
-          .requestStop()
-          .catch(() => undefined)
-          .then(() => finish(null, '\n[auto-verify] the command was stopped'));
+        void Promise.all([
+          handle.requestStop().catch(() => undefined),
+          stopWslDistroTree().catch(() => false),
+        ]).then(([, wslStopped]) =>
+          finish(
+            null,
+            wslStopped
+              ? '\n[auto-verify] the command was stopped'
+              : '\n[auto-verify] the command was stopped (WSL child termination could not be confirmed)',
+          ),
+        );
       };
       const timer = setTimeout(() => {
         timedOut = true;
