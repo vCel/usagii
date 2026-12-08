@@ -1,4 +1,5 @@
 import { createRenderEffect, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import { cn } from '../../lib/cn';
 import { flatPillThumbStyle } from '../motion/flat-pill';
 
 /** One discrete stop on {@link DetentSlider}. */
@@ -260,7 +261,7 @@ export function DetentSlider(props: DetentSliderProps): JSX.Element {
         <div class="flex items-center justify-between px-1 text-caption font-code text-fg-muted select-none">
           <For each={props.options}>
             {(option, i) => (
-              <span classList={{ 'text-fg-primary font-label': i() === index() }}>
+              <span class={cn(i() === index() && 'text-fg-primary font-label')}>
                 {option.tickLabel ?? option.label}
               </span>
             )}

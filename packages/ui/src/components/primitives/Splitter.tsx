@@ -1,4 +1,5 @@
 import { createSignal, type JSX, onCleanup } from 'solid-js';
+import { cn } from '../../lib/cn';
 
 export interface SplitterProps {
   readonly orientation: 'vertical' | 'horizontal';
@@ -126,23 +127,26 @@ export function Splitter(props: SplitterProps): JSX.Element {
       onKeyDown={handleKeyDown}
       onDblClick={() => props.onReset()}
       onPointerDown={handlePointerDown}
-      class="m-0 border-0 rounded-pill bg-transparent shrink-0 select-none transition-colors duration-fast"
-      classList={{
+      class={cn(
+        'm-0 border-0 rounded-pill bg-transparent shrink-0 select-none transition-colors duration-fast',
         // Seams and gutters draw their own short pill (ura-seam) instead of lighting up the whole grab strip.
-        'hover:bg-element-fill-hover focus-visible:bg-element-fill-selected focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring':
-          !props.seam && !props.gutter,
-        'text-border-strong focus-visible:outline-none':
-          props.seam === true || props.gutter === true,
-        'h-full cursor-col-resize': props.orientation === 'vertical',
-        'w-full cursor-row-resize': props.orientation === 'horizontal',
-        'w-1': props.orientation === 'vertical' && !props.seam && !props.gutter,
-        'h-1': props.orientation === 'horizontal' && !props.seam && !props.gutter,
-        'ura-seam relative z-10 w-2 -mx-1': props.orientation === 'vertical' && props.seam === true,
-        'ura-seam relative z-10 h-2 -my-1':
-          props.orientation === 'horizontal' && props.seam === true,
-        'ura-seam relative z-10 w-2': props.orientation === 'vertical' && props.gutter === true,
-        'ura-seam relative z-10 h-2': props.orientation === 'horizontal' && props.gutter === true,
-      }}
+        !props.seam &&
+          !props.gutter &&
+          'hover:bg-element-fill-hover focus-visible:bg-element-fill-selected focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring',
+        (props.seam === true || props.gutter === true) &&
+          'text-border-strong focus-visible:outline-none',
+        props.orientation === 'vertical' ? 'h-full cursor-col-resize' : 'w-full cursor-row-resize',
+        props.orientation === 'vertical' && !props.seam && !props.gutter && 'w-1',
+        props.orientation === 'horizontal' && !props.seam && !props.gutter && 'h-1',
+        props.orientation === 'vertical' &&
+          props.seam === true &&
+          'ura-seam relative z-10 w-2 -mx-1',
+        props.orientation === 'horizontal' &&
+          props.seam === true &&
+          'ura-seam relative z-10 h-2 -my-1',
+        props.orientation === 'vertical' && props.gutter === true && 'ura-seam relative z-10 w-2',
+        props.orientation === 'horizontal' && props.gutter === true && 'ura-seam relative z-10 h-2',
+      )}
     />
   );
 }

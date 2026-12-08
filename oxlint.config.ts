@@ -7,8 +7,13 @@ export default defineConfig({
   },
   settings: {
     shadcn: {
-      componentImports: ['(?:^|/)primitives(?:/|$)', '(?:^|/)components/primitives(?:/|$)'],
-      ignoreImports: ['(?:^|/)primitives/icon(?:/|$)'],
+      componentImports: [
+        '(?:^|/)primitives(?:/index)?(?:/|$)',
+        '(?:^|/)components/primitives(?:/index)?(?:/|$)',
+      ],
+      ignoreImports: ['(?:^|/)primitives/icon(?:/|$)', '(?:^|/)primitives/motion(?:/|$)'],
+      themeImports: ['(?:^|/)styles/(?:index|tokens)\\.css$'],
+      mergeFunctions: ['cn'],
       note: 'See docs/DESIGN_SYSTEM.md and docs/PRIMITIVES.md for Usagii component contracts.',
     },
   },
@@ -80,8 +85,125 @@ export default defineConfig({
           'error',
           {
             allow: ['layout'],
+            message: {
+              color:
+                '"{{className}}" cannot override color on <{{component}}>. Use a semantic variant/tone prop instead.',
+              spacing:
+                '"{{className}}" cannot override padding on <{{component}}>. Use the size/compact prop, or apply margin/gap on the parent.',
+              shape:
+                '"{{className}}" cannot override border-radius on <{{component}}>. Primitives own 9999px pill vs 8px row geometry via the radius prop.',
+            },
             contracts: [
-              { pattern: '^(?:GlassPopover|SmartScrollArea)$', allow: ['layout', 'spacing'] },
+              {
+                pattern: '^(?:Button|PillButton|IconButton)$',
+                allow: [
+                  'w-full',
+                  'flex-1',
+                  'min-w-0',
+                  'shrink-0',
+                  'mt-*',
+                  'mr-*',
+                  'mb-*',
+                  'ml-*',
+                  'mx-*',
+                  'my-*',
+                  'self-*',
+                  'justify-self-*',
+                  'col-span-*',
+                  'order-*',
+                ],
+                deny: [
+                  'bg-*',
+                  'text-*',
+                  'border-*',
+                  'p-*',
+                  'px-*',
+                  'py-*',
+                  'pt-*',
+                  'pr-*',
+                  'pb-*',
+                  'pl-*',
+                  'rounded-*',
+                ],
+                message: {
+                  color:
+                    '"{{className}}" is not allowed on <{{component}}>. Use variant ("primary" | "secondary" | "ghost" | "destructive") or tone.',
+                  spacing:
+                    '"{{className}}" is not allowed on <{{component}}>. Use size ("xs" | "sm" | "md" | "lg") instead of padding overrides.',
+                  shape:
+                    '"{{className}}" is not allowed on <{{component}}>. Use radius ("pill" 9999px | "row" 8px) instead of rounded-*.',
+                },
+              },
+              {
+                pattern: '^(?:SplitMenuButton|SegmentedControl|Input|Select|Switch)$',
+                allow: [
+                  'w-full',
+                  'flex-1',
+                  'min-w-0',
+                  'shrink-0',
+                  'mt-*',
+                  'mr-*',
+                  'mb-*',
+                  'ml-*',
+                  'mx-*',
+                  'my-*',
+                  'self-*',
+                  'justify-self-*',
+                  'col-span-*',
+                  'order-*',
+                ],
+                deny: [
+                  'bg-*',
+                  'text-*',
+                  'border-*',
+                  'p-*',
+                  'px-*',
+                  'py-*',
+                  'pt-*',
+                  'pr-*',
+                  'pb-*',
+                  'pl-*',
+                  'rounded-*',
+                ],
+                message: {
+                  color:
+                    '"{{className}}" is not allowed on <{{component}}>. Use its closed variant prop instead of color overrides.',
+                  spacing:
+                    '"{{className}}" is not allowed on <{{component}}>. Use its compact/size prop or parent gap/margin.',
+                  shape:
+                    '"{{className}}" is not allowed on <{{component}}>. Radius is locked by the design system (9999px pill / 12px field).',
+                },
+              },
+              {
+                pattern: '^(?:GlassMenu|ModalShell|PaneTabBar)$',
+                allow: ['layout'],
+                deny: [
+                  'bg-*',
+                  'text-*',
+                  'border-*',
+                  'p-*',
+                  'px-*',
+                  'py-*',
+                  'pt-*',
+                  'pr-*',
+                  'pb-*',
+                  'pl-*',
+                  'rounded-*',
+                ],
+                message: {
+                  color:
+                    '"{{className}}" is not allowed on <{{component}}>. Surface colors are owned by the primitive.',
+                  spacing:
+                    '"{{className}}" is not allowed on <{{component}}>. Use its size/layout props instead of padding overrides.',
+                  shape:
+                    '"{{className}}" is not allowed on <{{component}}>. Corner radii are owned by the primitive.',
+                },
+              },
+              {
+                pattern: '^(?:GlassPopover|SmartScrollArea)$',
+                allow: ['layout', 'spacing'],
+                deny: ['bg-*', 'text-*', 'border-*', 'rounded-*'],
+              },
               { pattern: '^ActionRow$', allow: ['layout', 'ura-ctx-task-row'] },
             ],
           },

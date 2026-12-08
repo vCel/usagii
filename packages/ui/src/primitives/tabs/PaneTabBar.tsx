@@ -134,15 +134,14 @@ export function PaneTabBar(props: PaneTabBarProps): JSX.Element {
                       data-flip-item
                       data-pane-tab={tab.id}
                       data-active={isActive() ? 'true' : 'false'}
-                      class="ura-strip-tab flex min-w-control-height max-w-sidebar shrink-0 items-center"
+                      class={cn(
+                        'ura-strip-tab flex min-w-control-height max-w-sidebar shrink-0 items-center',
+                        isActive() ? 'text-fg-primary' : 'text-fg-secondary hover:text-fg-primary',
+                      )}
                       on:auxclick={(event) => {
                         if (event.button !== 1 || !closable()) return;
                         event.preventDefault();
                         props.onCloseTab(tab.id);
-                      }}
-                      classList={{
-                        'text-fg-primary': isActive(),
-                        'text-fg-secondary hover:text-fg-primary': !isActive(),
                       }}
                     >
                       <button
@@ -239,14 +238,13 @@ export function PaneTabBar(props: PaneTabBarProps): JSX.Element {
                         props.onSpawn(entry.kind);
                         setMenuOpen(false);
                       }}
-                      class={`ura-cascade-row ${POPOVER_ITEM_BASE_CLASS}`}
-                      classList={{
-                        'text-fg-primary bg-transparent hover:bg-element-fill-hover active:bg-element-fill-selected':
-                          !entry.disabled,
-                        'text-fg-disabled bg-transparent cursor-not-allowed': Boolean(
-                          entry.disabled,
-                        ),
-                      }}
+                      class={cn(
+                        'ura-cascade-row',
+                        POPOVER_ITEM_BASE_CLASS,
+                        !entry.disabled
+                          ? 'text-fg-primary bg-transparent hover:bg-element-fill-hover active:bg-element-fill-selected'
+                          : 'text-fg-disabled bg-transparent cursor-not-allowed',
+                      )}
                     >
                       <span class="inline-flex items-center gap-2 min-w-0">
                         <Show when={entry.icon}>{(renderIcon) => renderIcon()()}</Show>
@@ -305,13 +303,13 @@ export function PaneTabBar(props: PaneTabBarProps): JSX.Element {
                     setMoreOpen(false);
                     props.onSplitRight?.();
                   }}
-                  class={`ura-cascade-row ${POPOVER_ITEM_BASE_CLASS}`}
-                  classList={{
-                    'text-fg-primary bg-transparent hover:bg-element-fill-hover active:bg-element-fill-selected':
-                      props.canSplitRight !== false,
-                    'text-fg-disabled bg-transparent cursor-not-allowed':
-                      props.canSplitRight === false,
-                  }}
+                  class={cn(
+                    'ura-cascade-row',
+                    POPOVER_ITEM_BASE_CLASS,
+                    props.canSplitRight !== false
+                      ? 'text-fg-primary bg-transparent hover:bg-element-fill-hover active:bg-element-fill-selected'
+                      : 'text-fg-disabled bg-transparent cursor-not-allowed',
+                  )}
                 >
                   <span class="inline-flex items-center gap-2 min-w-0">
                     <Columns2 class="w-4 h-4 stroke-icon shrink-0" aria-hidden="true" />
@@ -331,13 +329,13 @@ export function PaneTabBar(props: PaneTabBarProps): JSX.Element {
                     setMoreOpen(false);
                     props.onSplitBottom?.();
                   }}
-                  class={`ura-cascade-row ${POPOVER_ITEM_BASE_CLASS}`}
-                  classList={{
-                    'text-fg-primary bg-transparent hover:bg-element-fill-hover active:bg-element-fill-selected':
-                      props.canSplitBottom !== false,
-                    'text-fg-disabled bg-transparent cursor-not-allowed':
-                      props.canSplitBottom === false,
-                  }}
+                  class={cn(
+                    'ura-cascade-row',
+                    POPOVER_ITEM_BASE_CLASS,
+                    props.canSplitBottom !== false
+                      ? 'text-fg-primary bg-transparent hover:bg-element-fill-hover active:bg-element-fill-selected'
+                      : 'text-fg-disabled bg-transparent cursor-not-allowed',
+                  )}
                 >
                   <span class="inline-flex items-center gap-2 min-w-0">
                     <Rows2 class="w-4 h-4 stroke-icon shrink-0" aria-hidden="true" />
@@ -357,7 +355,11 @@ export function PaneTabBar(props: PaneTabBarProps): JSX.Element {
                     setMoreOpen(false);
                     props.onClosePane?.();
                   }}
-                  class={`ura-cascade-row ${POPOVER_ITEM_BASE_CLASS} ura-danger-item bg-transparent text-safety-error-fg hover:bg-element-fill-hover`}
+                  class={cn(
+                    'ura-cascade-row',
+                    POPOVER_ITEM_BASE_CLASS,
+                    'ura-danger-item bg-transparent text-safety-error-fg hover:bg-element-fill-hover',
+                  )}
                 >
                   <span class="inline-flex items-center gap-2 min-w-0">
                     <X class="w-4 h-4 stroke-icon shrink-0" aria-hidden="true" />

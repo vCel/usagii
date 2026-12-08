@@ -1,5 +1,6 @@
 import { createEffect, createSignal, type JSX, onCleanup, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
+import { cn } from '../../lib/cn';
 import {
   clampFloatingPopover,
   createPrimitiveId,
@@ -95,13 +96,12 @@ export function Tooltip(props: TooltipProps): JSX.Element {
           ref={(el) => clampFloatingPopover(el)}
           id={tooltipId}
           role="tooltip"
-          class="rounded-floating border-glass-hairline border-solid backdrop-saturate-glass-floating shadow-floating px-3 py-1 text-caption font-ui"
-          classList={{
-            'ura-glass-tooltip bg-glass-floating-bg backdrop-blur-glass-floating border-border-subtle text-fg-primary':
-              !hasError(),
-            'bg-safety-error-bg backdrop-blur-safety border-safety-error-border text-safety-error-fg':
-              hasError(),
-          }}
+          class={cn(
+            'rounded-floating border-glass-hairline border-solid backdrop-saturate-glass-floating shadow-floating px-3 py-1 text-caption font-ui',
+            hasError()
+              ? 'bg-safety-error-bg backdrop-blur-safety border-safety-error-border text-safety-error-fg'
+              : 'ura-glass-tooltip bg-glass-floating-bg backdrop-blur-glass-floating border-border-subtle text-fg-primary',
+          )}
         >
           {props.content}
         </div>

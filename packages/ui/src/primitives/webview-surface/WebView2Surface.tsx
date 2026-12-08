@@ -1446,8 +1446,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
         props.dataNativePreviewSlot ? (props.hiddenNative ? 'true' : 'false') : undefined
       }
       aria-hidden={props.hiddenNative ? 'true' : undefined}
-      class={cn('relative flex flex-col overflow-hidden', props.class)}
-      classList={props.classList}
+      class={cn('relative flex flex-col overflow-hidden', props.class, props.classList)}
       onWheel={handleWheel}
       onPointerDown={handlePointerDown}
     >
@@ -1460,10 +1459,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
         data-cutout-motion={bloomSource() ? 'bloom' : undefined}
         data-fractional-dpi={fractionalDpr() ? 'true' : undefined}
         style={cutoutStyle()}
-        class="ura-webview2-surface-cutout"
-        classList={{
-          hidden: !swapped() || !hasFrame(),
-        }}
+        class={cn('ura-webview2-surface-cutout', (!swapped() || !hasFrame()) && 'hidden')}
       >
         <canvas
           ref={(el) => {
@@ -1473,10 +1469,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
           data-has-frame={hasFrame() ? 'true' : 'false'}
           data-inset={cutoutWrapperBox() || props.viewportInset ? 'true' : undefined}
           style={canvasStyle()}
-          class="ura-webview2-surface-canvas"
-          classList={{
-            hidden: !swapped() || !hasFrame(),
-          }}
+          class={cn('ura-webview2-surface-canvas', (!swapped() || !hasFrame()) && 'hidden')}
         />
       </div>
       {props.children}

@@ -12,6 +12,7 @@ import {
 } from 'solid-js';
 import { type I18nInstance, resolveLocale, translate } from '../../i18n/catalog';
 import type { CatalogKey, CatalogParams, SupportedLocale } from '../../i18n/types';
+import { cn } from '../../lib/cn';
 // Direct-file import (not the `primitives/controls` barrel) so shared <-> ErrorBoundaryCard never cycles.
 import { ErrorIcon, InlineAlert, WarningIcon } from '../../primitives/controls/InlineAlert';
 import { createFlipList } from '../../primitives/motion';
@@ -855,25 +856,25 @@ export function GlobalToastStack(): JSX.Element {
           <div
             data-flip-item={toast.id}
             role="status"
-            class="ura-toast-card pointer-events-auto rounded-field bg-glass-floating-bg backdrop-blur-glass-floating backdrop-saturate-glass-floating border-glass-hairline border-solid shadow-floating overflow-hidden relative"
-            classList={{
-              'border-border-subtle': toast.tone === 'info' || toast.tone === 'action',
-              'border-status-success-border': toast.tone === 'success',
-              'border-safety-warning-border': toast.tone === 'warning',
-              'border-safety-error-border': toast.tone === 'error',
-            }}
+            class={cn(
+              'ura-toast-card pointer-events-auto rounded-field bg-glass-floating-bg backdrop-blur-glass-floating backdrop-saturate-glass-floating border-glass-hairline border-solid shadow-floating overflow-hidden relative',
+              (toast.tone === 'info' || toast.tone === 'action') && 'border-border-subtle',
+              toast.tone === 'success' && 'border-status-success-border',
+              toast.tone === 'warning' && 'border-safety-warning-border',
+              toast.tone === 'error' && 'border-safety-error-border',
+            )}
           >
             <div class="px-3 py-2 flex items-center justify-between gap-2">
               <div class="flex items-center gap-2 min-w-0">
                 <span
                   aria-hidden="true"
-                  class="size-2 rounded-pill shrink-0"
-                  classList={{
-                    'bg-accent-solid': toast.tone === 'info' || toast.tone === 'action',
-                    'bg-status-success-fg': toast.tone === 'success',
-                    'bg-safety-warning-fg': toast.tone === 'warning',
-                    'bg-safety-error-solid': toast.tone === 'error',
-                  }}
+                  class={cn(
+                    'size-2 rounded-pill shrink-0',
+                    (toast.tone === 'info' || toast.tone === 'action') && 'bg-accent-solid',
+                    toast.tone === 'success' && 'bg-status-success-fg',
+                    toast.tone === 'warning' && 'bg-safety-warning-fg',
+                    toast.tone === 'error' && 'bg-safety-error-solid',
+                  )}
                 />
                 <span class="text-caption font-ui text-fg-primary truncate">{toast.message}</span>
               </div>

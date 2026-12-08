@@ -1,5 +1,6 @@
 import { createMemo, For, type JSX, Show } from 'solid-js';
 import { Splitter } from '../../components/primitives/Splitter';
+import { cn } from '../../lib/cn';
 import type { RightPaneKind, RightPaneRegistry } from '../../registries/rightPaneRegistry';
 import { motionAnimate } from '../motion/animate';
 import { createPresence, flexPresence } from '../motion/presence';
@@ -174,12 +175,11 @@ export function RightSplitHost(props: RightSplitHostProps): JSX.Element {
         data-pane-count={visiblePanes().length}
         data-split-direction={direction()}
         style={containerStyle()}
-        class="min-w-0 min-h-0 flex"
-        classList={{
-          'flex-1 basis-0': !props.overlay,
-          'overflow-hidden': !props.overlay,
-          'pl-2': !props.overlay && props.expanded === true,
-        }}
+        class={cn(
+          'min-w-0 min-h-0 flex',
+          !props.overlay && 'flex-1 basis-0 overflow-hidden',
+          !props.overlay && props.expanded === true && 'pl-2',
+        )}
       >
         <Show when={!props.overlay && !props.expanded && props.primarySplitter}>
           {(cfg) => (
@@ -204,12 +204,12 @@ export function RightSplitHost(props: RightSplitHostProps): JSX.Element {
           ref={groupRef}
           data-right-pane-group="true"
           data-split-direction={direction()}
-          class={`flex-1 min-w-0 min-h-0 flex overflow-hidden ${fused() ? props.paneClass : ''}`}
-          classList={{
-            'flex-row': direction() === 'horizontal',
-            'flex-col': direction() === 'vertical',
-            'absolute inset-0 z-20': Boolean(props.overlay),
-          }}
+          class={cn(
+            'flex-1 min-w-0 min-h-0 flex overflow-hidden',
+            fused() && props.paneClass,
+            direction() === 'horizontal' ? 'flex-row' : 'flex-col',
+            Boolean(props.overlay) && 'absolute inset-0 z-20',
+          )}
         >
           <For each={visiblePaneIds()}>
             {(paneId, indexAccessor) => {

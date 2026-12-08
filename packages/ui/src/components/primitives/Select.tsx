@@ -1,5 +1,6 @@
 import { batch, createEffect, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
+import { cn } from '../../lib/cn';
 import {
   notifyPopoverGeometryChanged,
   registerPopoverOverlayElement,
@@ -273,13 +274,15 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
       ref={(el) => {
         rootEl = el;
       }}
-      class="relative flex flex-col font-ui"
-      classList={{ 'gap-2': !props.hideLabel, 'min-w-0': Boolean(props.compact) }}
+      class={cn(
+        'relative flex flex-col font-ui',
+        !props.hideLabel && 'gap-2',
+        Boolean(props.compact) && 'min-w-0',
+      )}
     >
       <label
         for={triggerId}
-        class="text-body font-label text-fg-primary"
-        classList={{ 'sr-only': Boolean(props.hideLabel) }}
+        class={cn('text-body font-label text-fg-primary', Boolean(props.hideLabel) && 'sr-only')}
       >
         {props.label}
       </label>
@@ -303,19 +306,22 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
             ? `${props.label}: ${triggerLabel()}`
             : undefined
         }
-        class="border border-solid flex items-center gap-2 font-label focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring disabled:bg-element-fill-rest disabled:text-fg-disabled disabled:cursor-not-allowed transition-colors duration-fast ease-motion cursor-pointer"
-        classList={{
-          'w-full justify-between': !isIcon(),
-          'ura-select-trigger rounded-control bg-bg-canvas min-h-control-height px-control-padding-inline py-control-padding-block text-body text-fg-primary hover:bg-element-fill-hover hover:border-border-strong focus-visible:border-accent-solid':
-            props.variant !== 'ghost' && !isIcon(),
-          'ura-select-compact': Boolean(props.compact) && !isIcon(),
-          'border-border-subtle': props.variant !== 'ghost' && !isIcon() && !hasError(),
-          'rounded-pill bg-transparent border-transparent px-3 py-1 text-caption text-fg-secondary hover:bg-element-fill-hover hover:text-fg-primary':
-            props.variant === 'ghost' && !hasError(),
-          'rounded-pill w-8 h-8 p-0 justify-center bg-transparent border-transparent text-fg-secondary hover:bg-element-fill-hover hover:text-fg-primary aria-expanded:bg-element-fill-selected aria-expanded:text-fg-primary':
-            isIcon() && !hasError(),
-          'border-safety-error-border': hasError(),
-        }}
+        class={cn(
+          'border border-solid flex items-center gap-2 font-label focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring disabled:bg-element-fill-rest disabled:text-fg-disabled disabled:cursor-not-allowed transition-colors duration-fast ease-motion cursor-pointer',
+          !isIcon() && 'w-full justify-between',
+          props.variant !== 'ghost' &&
+            !isIcon() &&
+            'ura-select-trigger rounded-control bg-bg-canvas min-h-control-height px-control-padding-inline py-control-padding-block text-body text-fg-primary hover:bg-element-fill-hover hover:border-border-strong focus-visible:border-accent-solid',
+          Boolean(props.compact) && !isIcon() && 'ura-select-compact',
+          props.variant !== 'ghost' && !isIcon() && !hasError() && 'border-border-subtle',
+          props.variant === 'ghost' &&
+            !hasError() &&
+            'rounded-pill bg-transparent border-transparent px-3 py-1 text-caption text-fg-secondary hover:bg-element-fill-hover hover:text-fg-primary',
+          isIcon() &&
+            !hasError() &&
+            'rounded-pill w-8 h-8 p-0 justify-center bg-transparent border-transparent text-fg-secondary hover:bg-element-fill-hover hover:text-fg-primary aria-expanded:bg-element-fill-selected aria-expanded:text-fg-primary',
+          hasError() && 'border-safety-error-border',
+        )}
         onClick={toggleListbox}
         onKeyDown={handleKeyDown}
       >
@@ -353,7 +359,11 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
           id={listboxId}
           role="listbox"
           aria-hidden={!open() ? 'true' : undefined}
-          class={`ura-popover-portal-surface whitespace-nowrap ${POPOVER_SURFACE_CLASS} ${props.menuClass ?? ''}`}
+          class={cn(
+            'ura-popover-portal-surface whitespace-nowrap',
+            POPOVER_SURFACE_CLASS,
+            props.menuClass,
+          )}
           style={props.menuMinWidth ? { 'min-width': `${props.menuMinWidth}px` } : undefined}
         >
           <Show
@@ -375,8 +385,10 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
                     <Show when={showGroupHeader()}>
                       <div
                         role="presentation"
-                        class={POPOVER_SECTION_LABEL_CLASS}
-                        classList={{ 'ura-divider-t mt-1 pt-2': index() > 0 }}
+                        class={cn(
+                          POPOVER_SECTION_LABEL_CLASS,
+                          index() > 0 && 'ura-divider-t mt-1 pt-2',
+                        )}
                       >
                         {option.group}
                       </div>
@@ -387,16 +399,17 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
                       tabIndex={-1}
                       aria-selected={isSelected() ? 'true' : 'false'}
                       aria-disabled={option.disabled ? 'true' : undefined}
-                      class={POPOVER_ITEM_BASE_CLASS}
-                      classList={{
-                        'bg-element-fill-selected text-fg-primary': isSelected(),
-                        'bg-element-fill-hover text-fg-primary': !isSelected() && isActive(),
-                        'bg-transparent text-fg-primary hover:bg-element-fill-hover':
-                          !isSelected() && !isActive() && !option.disabled,
-                        'bg-transparent text-fg-disabled cursor-not-allowed': Boolean(
-                          option.disabled,
-                        ),
-                      }}
+                      class={cn(
+                        POPOVER_ITEM_BASE_CLASS,
+                        isSelected() && 'bg-element-fill-selected text-fg-primary',
+                        !isSelected() && isActive() && 'bg-element-fill-hover text-fg-primary',
+                        !isSelected() &&
+                          !isActive() &&
+                          !option.disabled &&
+                          'bg-transparent text-fg-primary hover:bg-element-fill-hover',
+                        Boolean(option.disabled) &&
+                          'bg-transparent text-fg-disabled cursor-not-allowed',
+                      )}
                       onClick={() => commitIndex(index())}
                       onKeyDown={(event) => {
                         if (open()) handleKeyDown(event);

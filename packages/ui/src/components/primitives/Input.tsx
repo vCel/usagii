@@ -1,5 +1,6 @@
 import { type JSX, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
+import { cn } from '../../lib/cn';
 import {
   CloseIcon,
   createPrimitiveId,
@@ -39,6 +40,7 @@ export interface InputProps {
  * @invariants
  * - Recessed `36px` tall field (`rounded-field`, `12px` radius) with subtle border (`--ura-border-subtle`), linked label, optional clear pill, helper text, and error-shake validation alert.
  * - `readOnly` preserves normal contrast, focus and text selection; `disabled` blocks interaction. Neither changes the stored value.
+ * - Merges state classes exclusively through `cn()` with zero `classList` usage.
  * @consumers `BrowserPreviewPanel`, settings forms, custom provider & auth modals
  */
 export function Input(props: InputProps): JSX.Element {
@@ -77,7 +79,7 @@ export function Input(props: InputProps): JSX.Element {
   };
 
   return (
-    <div class={props.hideLabel ? 'flex flex-col font-ui' : 'flex flex-col gap-2 font-ui'}>
+    <div class={cn('flex flex-col font-ui', !props.hideLabel && 'gap-2')}>
       <div class={props.hideLabel ? 'sr-only' : 'flex items-center justify-between gap-2'}>
         <label for={inputId} class="text-body font-label text-fg-primary">
           {props.label}
@@ -104,12 +106,11 @@ export function Input(props: InputProps): JSX.Element {
           aria-busy={props.loading ? 'true' : undefined}
           aria-invalid={hasError() ? 'true' : undefined}
           aria-describedby={describedBy()}
-          class="ura-input-field w-full min-h-control-height px-control-padding-inline py-control-padding-block rounded-field bg-bg-canvas border border-solid text-body text-fg-primary placeholder:text-fg-muted hover:border-border-strong focus-visible:border-accent-solid focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring disabled:bg-element-fill-rest disabled:text-fg-disabled disabled:cursor-not-allowed transition-colors duration-fast ease-motion"
-          classList={{
-            'border-border-subtle': !hasError(),
-            'border-safety-error-border': hasError(),
-            'pr-8': showClear(),
-          }}
+          class={cn(
+            'ura-input-field w-full min-h-control-height px-control-padding-inline py-control-padding-block rounded-field bg-bg-canvas border border-solid text-body text-fg-primary placeholder:text-fg-muted hover:border-border-strong focus-visible:border-accent-solid focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring disabled:bg-element-fill-rest disabled:text-fg-disabled disabled:cursor-not-allowed transition-colors duration-fast ease-motion',
+            hasError() ? 'border-safety-error-border' : 'border-border-subtle',
+            showClear() && 'pr-8',
+          )}
           onInput={(event) => props.onInput(event.currentTarget.value)}
         />
         <Show when={showClear()}>

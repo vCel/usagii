@@ -293,4 +293,79 @@ describe('check-ui-tokens', () => {
       'packages/ui/src/features/bad/RestrictedImports.tsx:2 [no-feature-restricted-import]',
     );
   });
+
+  test('fails with exit 1 on JSX classList in primitives/** and components/primitives/** and hsl/oklch raw colors in features/**', () => {
+    const root = createTempWorkspace({
+      'packages/ui/src/primitives/controls/BadClassList.tsx': [
+        'export function BadClassList(props: { active?: boolean }) {',
+        '  return <div class="ura-btn" classList={{ \'bg-accent-solid\': Boolean(props.active) }} />;',
+        '}',
+      ].join('\n'),
+      'packages/ui/src/components/primitives/LeakyCore.tsx': [
+        "import { foo } from '../../features/chat/foo';",
+        'export function LeakyCore() {',
+        '  return <div classList={{ hidden: Boolean(foo) }} />;',
+        '}',
+      ].join('\n'),
+      'packages/ui/src/features/bad/ModernColors.css': [
+        '.bad {',
+        '  color: hsl(210 50% 40%);',
+        '  background: oklch(0.7 0.1 120);',
+        '}',
+      ].join('\n'),
+    });
+
+    const proc = runCheckerCli(root);
+    const stderr = proc.stderr.toString();
+    expect(proc.exitCode).toBe(1);
+    expect(stderr).toContain(
+      'packages/ui/src/primitives/controls/BadClassList.tsx:2 [no-primitive-classlist]',
+    );
+    expect(stderr).toContain(
+      'packages/ui/src/components/primitives/LeakyCore.tsx:1 [no-primitive-boundary-import]',
+    );
+    expect(stderr).toContain(
+      'packages/ui/src/components/primitives/LeakyCore.tsx:3 [no-primitive-classlist]',
+    );
+    expect(stderr).toContain(
+      'packages/ui/src/features/bad/ModernColors.css:2 [no-hardcoded-color]',
+    );
+    expect(stderr).toContain(
+      'packages/ui/src/features/bad/ModernColors.css:3 [no-hardcoded-color]',
+    );
+  });
+
+  test('biome noRestrictedImports blocks features/* and adapters/* inside primitives/**', () => {
+    const root = createTempWorkspace({
+      'biome.json': readFileSync(join(REPO_ROOT, 'biome.json'), 'utf8'),
+      'packages/ui/src/primitives/controls/LeakyPrimitive.tsx': [
+        "import { chat } from '../../features/chat/store';",
+        "import { adapter } from '../../adapters/fake';",
+        'export const refs = [chat, adapter];',
+        '',
+      ].join('\n'),
+    });
+
+    const lint = Bun.spawnSync(
+      [
+        join(
+          REPO_ROOT,
+          'node_modules',
+          '.bin',
+          process.platform === 'win32' ? 'biome.exe' : 'biome',
+        ),
+        'lint',
+        '--vcs-enabled=false',
+        'packages/ui/src/primitives/controls/LeakyPrimitive.tsx',
+      ],
+      {
+        cwd: root,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    );
+    expect(lint.exitCode).toBe(1);
+    const output = lint.stdout.toString() + lint.stderr.toString();
+    expect(output).toContain('noRestrictedImports');
+  });
 });
