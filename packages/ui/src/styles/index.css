@@ -2875,16 +2875,25 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   background: transparent;
 }
 
+.ura-cmp-capsule:is([data-surface="field"], [data-surface="row"]) > .ura-cmp-anchor {
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+
 .ura-cmp-capsule:is([data-surface="field"], [data-surface="row"]) > .ura-cmp-model-anchor {
   flex: 1 1 auto;
   min-inline-size: 0;
 }
 
 .ura-cmp-capsule:is([data-surface="field"], [data-surface="row"]) .ura-cmp-capsule-btn {
+  display: inline-flex;
+  align-items: center;
   height: 100%;
   padding: 0 var(--ura-space-3);
   border-radius: 0;
   font-size: var(--ura-type-body);
+  line-height: 1;
 }
 
 .ura-cmp-capsule:is([data-surface="field"], [data-surface="row"])
@@ -12351,12 +12360,66 @@ span.ura-thinking-detail {
   color: var(--ura-fg-muted);
 }
 
+.ura-subagent-appearance-field-btn {
+  height: var(--ura-control-height);
+  padding: 0 var(--ura-space-3) 0 var(--ura-space-2);
+  border-radius: var(--ura-radius-field);
+  border: 1px solid var(--ura-border-subtle);
+  background: var(--ura-bg-canvas);
+  color: var(--ura-fg-primary);
+  font-family: var(--ura-font-ui);
+  font-size: var(--ura-type-body);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ura-space-2);
+  cursor: pointer;
+  transition:
+    background-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    border-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    transform var(--ura-motion-fast) var(--ura-ease-expo-out);
+}
+
+.ura-subagent-appearance-field-btn:hover:not(:disabled) {
+  background: var(--ura-element-fill-hover);
+  border-color: var(--ura-border-strong);
+}
+
+.ura-subagent-appearance-field-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.ura-subagent-appearance-field-btn:focus-visible {
+  outline: var(--ura-focus-ring-width) solid var(--ura-safety-focus-ring);
+  outline-offset: var(--ura-focus-ring-offset);
+}
+
+.ura-subagent-appearance-field-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ura-subagent-appearance-preview-tile {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--ura-role-bg, var(--ura-element-fill-selected));
+  color: var(--ura-role-fg, var(--ura-fg-primary));
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.ura-subagent-appearance-color-name {
+  text-transform: capitalize;
+}
+
 .ura-subagent-appearance-pop {
-  width: 284px;
-  padding: var(--ura-space-4);
+  width: 316px;
+  padding: var(--ura-space-5) 22px 22px;
   display: flex;
   flex-direction: column;
-  gap: var(--ura-space-3_5);
+  gap: 18px;
 }
 
 /* Shared <DashedAddButton /> primitive (packages/ui/src/primitives/controls/DashedAddButton.tsx) */
@@ -12462,7 +12525,9 @@ span.ura-thinking-detail {
 .ura-subagent-swatch-row {
   display: grid;
   grid-template-columns: repeat(8, 1fr);
-  gap: 6px;
+  gap: 10px;
+  align-items: center;
+  justify-items: center;
 }
 
 .ura-subagent-swatch {
@@ -12488,12 +12553,12 @@ span.ura-thinking-detail {
 .ura-subagent-icon-grid {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
-  gap: 5px;
+  gap: 8px;
 }
 
 .ura-subagent-icon-choice {
-  height: 34px;
-  border-radius: 8px;
+  height: 38px;
+  border-radius: 10px;
   border: 1px solid transparent;
   background: var(--ura-element-fill-rest);
   color: var(--ura-fg-secondary);
@@ -12555,6 +12620,8 @@ span.ura-thinking-detail {
 }
 
 .ura-subagent-fallback-row .ura-reorder-body {
+  display: flex;
+  align-items: center;
   height: 100%;
 }
 
@@ -12641,14 +12708,54 @@ span.ura-thinking-detail {
 }
 
 .ura-subagent-hook-composer {
-  margin: var(--ura-space-1);
-  padding: var(--ura-space-3_5);
-  border-radius: var(--ura-radius-field);
-  border: 1px solid var(--ura-border-subtle);
+  padding: 18px var(--ura-space-5) var(--ura-space-4);
   background: var(--ura-bg-subtle);
   display: flex;
   flex-direction: column;
+  gap: var(--ura-space-4);
+}
+
+.ura-subagent-hook-composer[data-has-items="true"] {
+  border-top: 1px solid var(--ura-border-subtle);
+}
+
+.ura-subagent-hook-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--ura-space-3_5);
+  align-items: end;
+}
+
+.ura-subagent-hook-cmd-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--ura-space-3);
+  align-items: end;
+}
+
+.ura-subagent-hook-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ura-subagent-hook-field-label {
+  font-size: var(--ura-type-caption);
+  font-weight: 500;
+  color: var(--ura-fg-secondary);
+}
+
+.ura-subagent-hook-composer .ura-segmented-track {
+  min-height: var(--ura-control-height);
+}
+
+.ura-subagent-hook-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ura-space-3);
+  padding-top: var(--ura-space-3_5);
+  border-top: 1px solid var(--ura-border-subtle);
 }
 
 .ura-subagent-hook-step {

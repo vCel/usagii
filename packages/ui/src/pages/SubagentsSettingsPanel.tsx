@@ -76,6 +76,7 @@ import { SegmentedControl } from '../primitives/controls/SegmentedControl';
 import { PropertyGroup, PropertyIdentity, PropertyRow } from '../primitives/form';
 import {
   Bot,
+  ChevronDown,
   Code,
   Compass,
   Cpu,
@@ -84,7 +85,6 @@ import {
   Globe,
   Layers,
   ListChecks,
-  Palette,
   Pencil,
   Plus,
   RefreshCw,
@@ -918,15 +918,28 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
     { value: 'inherit', label: t('subagents.settings.workspace.inherit') },
   ];
 
-  // Fallbacks
+  // Fallbacks — keyed by stable primitive slot IDs so editing reasoningEffort or modelId
+  // updates the row in place without unmounting <SubagentModelField> (no spurious enter animation
+  // and the effort popover stays open while scrubbing).
   const fallbacks = (): readonly SubagentModelRef[] => props.profile.fallbackModels ?? [];
-  const fallbackItems = createMemo(() =>
-    fallbacks().map((ref, index) => ({
-      id: `${String(index)}:${ref.harnessId}:${ref.modelId}`,
-      ref,
-      index,
-    })),
+  let nextFallbackSlotSeq = 0;
+  const makeSlotId = (): string => {
+    nextFallbackSlotSeq += 1;
+    return `fb-${String(nextFallbackSlotSeq)}`;
+  };
+  const [fallbackSlotIds, setFallbackSlotIds] = createSignal<readonly string[]>(
+    fallbacks().map(() => makeSlotId()),
   );
+  createEffect(() => {
+    const targetLen = fallbacks().length;
+    setFallbackSlotIds((prev) => {
+      if (prev.length === targetLen) return prev;
+      if (prev.length < targetLen) {
+        return [...prev, ...Array.from({ length: targetLen - prev.length }, makeSlotId)];
+      }
+      return prev.slice(0, targetLen);
+    });
+  });
   const setFallbacks = (next: readonly SubagentModelRef[]): void => {
     props.onPatch({ fallbackModels: next.length > 0 ? [...next] : undefined });
   };
@@ -944,6 +957,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
       visible[0]?.id ??
       acp[0]?.id ??
       'claude-code';
+    setFallbackSlotIds((prev) => [...prev, makeSlotId()]);
     setFallbacks([
       ...current,
       {
@@ -1155,17 +1169,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           </span>
         }
         meta={props.meta}
-      >
-        <PillButton
-          variant="secondary"
-          size="sm"
-          leadingIcon={<Palette class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
-          disabled={props.disabled}
-          onClick={(event) => toggleAppearance(event.currentTarget, 'end')}
-        >
-          {t('subagents.settings.appearance.button')}
-        </PillButton>
-      </PropertyIdentity>
+      />
 
       <GlassPopover
         open={appearanceOpen()}
@@ -1325,6 +1329,34 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
             />
           </div>
         </PropertyRow>
+        <PropertyRow
+          label={t('subagents.settings.appearance.button')}
+          description={t('subagents.settings.appearance.trigger')}
+        >
+          <button
+            type="button"
+            class="ura-subagent-appearance-field-btn"
+            aria-haspopup="dialog"
+            aria-expanded={appearanceOpen() && appearanceAlign() === 'end' ? 'true' : 'false'}
+            aria-label={t('subagents.settings.appearance.button')}
+            disabled={props.disabled}
+            onClick={(event) => toggleAppearance(event.currentTarget, 'end')}
+          >
+            <span
+              class="ura-role-tint ura-subagent-appearance-preview-tile"
+              data-role-color={activeColor()}
+              aria-hidden="true"
+            >
+              {renderSubagentGlyph(activeIcon(), 'stroke-icon w-3.5 h-3.5')}
+            </span>
+            <span class="ura-subagent-appearance-color-name">{activeColor()}</span>
+            <ChevronDown
+              class="ura-cmp-field-chevron stroke-icon"
+              data-open={appearanceOpen() && appearanceAlign() === 'end' ? 'true' : 'false'}
+              aria-hidden="true"
+            />
+          </button>
+        </PropertyRow>
       </PropertyGroup>
 
       <PropertyGroup label={t('subagents.settings.model.heading')}>
@@ -1404,79 +1436,100 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           layout="stacked"
         >
           <div class="flex flex-col gap-2 w-full" data-subagent-fallbacks={id()}>
-            <Show when={fallbackItems().length > 0}>
-              <ReorderList
-                items={fallbackItems()}
-                getId={(item) => item.id}
+            <Show when={fallbackSlotIds().length > 0}>
+              <ReorderList<string>
+                items={fallbackSlotIds()}
+                getId={(slotId) => slotId}
                 showMoveButtons={false}
                 disabled={props.disabled}
                 itemClass="ura-subagent-fallback-row"
                 ariaLabel={t('subagents.settings.fallbacks.label')}
-                dragHandleLabel={(_item, index) =>
+                dragHandleLabel={(_slotId, index) =>
                   t('subagents.settings.fallbacks.reorder', { index: String(index + 1) })
                 }
-                moveUpLabel={(_item, index) =>
+                moveUpLabel={(_slotId, index) =>
                   t('subagents.settings.fallbacks.moveUp', { index: String(index + 1) })
                 }
-                moveDownLabel={(_item, index) =>
+                moveDownLabel={(_slotId, index) =>
                   t('subagents.settings.fallbacks.moveDown', { index: String(index + 1) })
                 }
                 onReorder={(nextIds) => {
-                  const byId = new Map(fallbackItems().map((item) => [item.id, item.ref]));
+                  const prevIds = fallbackSlotIds();
+                  const currentList = fallbacks();
+                  const byId = new Map<string, SubagentModelRef>();
+                  for (let i = 0; i < prevIds.length; i += 1) {
+                    const slotId = prevIds[i];
+                    const ref = currentList[i];
+                    if (slotId && ref) byId.set(slotId, ref);
+                  }
                   const reordered = nextIds
                     .map((key) => byId.get(key))
                     .filter((ref): ref is SubagentModelRef => ref !== undefined);
+                  setFallbackSlotIds(nextIds);
                   setFallbacks(reordered);
                 }}
-                renderItem={(item, ctx) => (
-                  <div class="flex items-stretch w-full h-full min-w-0">
-                    <span class="ura-subagent-fallback-step">{ctx.index() + 1}</span>
-                    <div class="flex-1 min-w-0 h-full">
-                      <SubagentModelField
-                        surface="row"
-                        harnessId={item.ref.harnessId}
-                        providerId={item.ref.providerId}
-                        modelId={item.ref.modelId}
-                        effort={item.ref.reasoningEffort ?? 'default'}
-                        harnesses={props.harnesses}
-                        harnessPicker={props.harnessPicker}
-                        registry={props.registry}
-                        providers={props.providers}
-                        disabled={props.disabled}
-                        t={t}
-                        onToggleFavorite={props.onToggleFavorite}
-                        onAddProvider={props.onAddProvider}
-                        onOpenHarnesses={props.onOpenHarnesses}
-                        onChange={(next) => {
-                          const list = [...fallbacks()];
-                          list[item.index] = {
-                            ...next,
-                            ...(item.ref.reasoningEffort
-                              ? { reasoningEffort: item.ref.reasoningEffort }
-                              : {}),
-                          };
-                          setFallbacks(list);
-                        }}
-                        onEffortChange={(reasoningEffort) => {
-                          const list = [...fallbacks()];
-                          list[item.index] = {
-                            ...item.ref,
-                            reasoningEffort,
-                          };
-                          setFallbacks(list);
-                        }}
-                      />
+                renderItem={(_slotId, ctx) => {
+                  const currentRef = (): SubagentModelRef | undefined => fallbacks()[ctx.index()];
+                  return (
+                    <div class="flex items-center w-full h-full min-w-0">
+                      <span class="ura-subagent-fallback-step">{ctx.index() + 1}</span>
+                      <div class="flex-1 min-w-0 h-full">
+                        <SubagentModelField
+                          surface="row"
+                          harnessId={currentRef()?.harnessId ?? SUBAGENT_INHERIT_HARNESS_ID}
+                          providerId={currentRef()?.providerId ?? 'default'}
+                          modelId={currentRef()?.modelId ?? SUBAGENT_HARNESS_DEFAULT_MODEL_ID}
+                          effort={currentRef()?.reasoningEffort ?? 'default'}
+                          harnesses={props.harnesses}
+                          harnessPicker={props.harnessPicker}
+                          registry={props.registry}
+                          providers={props.providers}
+                          disabled={props.disabled}
+                          t={t}
+                          onToggleFavorite={props.onToggleFavorite}
+                          onAddProvider={props.onAddProvider}
+                          onOpenHarnesses={props.onOpenHarnesses}
+                          onChange={(next) => {
+                            const idx = ctx.index();
+                            const list = [...fallbacks()];
+                            const existing = list[idx];
+                            if (!existing) return;
+                            list[idx] = {
+                              ...next,
+                              ...(existing.reasoningEffort
+                                ? { reasoningEffort: existing.reasoningEffort }
+                                : {}),
+                            };
+                            setFallbacks(list);
+                          }}
+                          onEffortChange={(reasoningEffort) => {
+                            const idx = ctx.index();
+                            const list = [...fallbacks()];
+                            const existing = list[idx];
+                            if (!existing) return;
+                            list[idx] = {
+                              ...existing,
+                              reasoningEffort,
+                            };
+                            setFallbacks(list);
+                          }}
+                        />
+                      </div>
                     </div>
-                  </div>
-                )}
-                trailing={(item) => (
+                  );
+                }}
+                trailing={(_slotId, ctx) => (
                   <IconButton
                     variant="ghost"
                     size="sm"
                     ariaLabel={t('subagents.settings.fallbacks.remove')}
                     icon={<X class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
                     disabled={props.disabled}
-                    onClick={() => setFallbacks(fallbacks().filter((_, i) => i !== item.index))}
+                    onClick={() => {
+                      const idx = ctx.index();
+                      setFallbackSlotIds((prev) => prev.filter((_, i) => i !== idx));
+                      setFallbacks(fallbacks().filter((_, i) => i !== idx));
+                    }}
                   />
                 )}
               />
@@ -1777,8 +1830,12 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
         />
 
         <Show when={hookFormMode() !== 'closed'}>
-          <div class="ura-subagent-hook-composer" data-subagent-hook-form={id()}>
-            <div class="grid grid-cols-2 gap-3">
+          <div
+            class="ura-subagent-hook-composer"
+            data-subagent-hook-form={id()}
+            data-has-items={hooks().length > 0 ? 'true' : 'false'}
+          >
+            <div class="ura-subagent-hook-top-grid">
               <Select
                 id={`subagent-hook-event-${id()}`}
                 label={t('subagents.settings.hooks.eventLabel')}
@@ -1790,13 +1847,12 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                 locale={props.locale}
                 onChange={(event) => setHookEvent(event as AgentHookEvent)}
               />
-              <div class="flex flex-col gap-2">
-                <span class="text-body font-label text-fg-primary">
+              <div class="ura-subagent-hook-field">
+                <span class="ura-subagent-hook-field-label">
                   {t('subagents.settings.hooks.actionLabel')}
                 </span>
                 <SegmentedControl<AgentHookAction>
                   ariaLabel={t('subagents.settings.hooks.actionLabel')}
-                  compact
                   value={hookAction()}
                   options={[
                     { value: 'command', label: t(actionKey('command')) },
@@ -1818,7 +1874,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               onInput={setHookMatcher}
             />
             <Show when={hookAction() !== 'block'}>
-              <div class="flex items-end gap-3">
+              <div class="ura-subagent-hook-cmd-row">
                 <div class="min-w-0 flex-1">
                   <Input
                     id={`subagent-hook-command-${id()}`}
@@ -1831,34 +1887,44 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                     onInput={setHookCommand}
                   />
                 </div>
-                <NumberStepper
-                  id={`subagent-hook-timeout-${id()}`}
-                  ariaLabel={t('subagents.settings.hooks.timeoutLabel')}
-                  value={hookTimeoutSec()}
-                  min={1}
-                  max={600}
-                  step={5}
-                  unit="s"
-                  locale={props.locale}
-                  onChange={(sec) => {
-                    setHookTimeoutSec(sec);
-                    setHookTimeoutDirty(true);
-                  }}
-                />
+                <div class="ura-subagent-hook-field">
+                  <span class="ura-subagent-hook-field-label">
+                    {t('subagents.settings.hooks.timeoutLabel')}
+                  </span>
+                  <NumberStepper
+                    id={`subagent-hook-timeout-${id()}`}
+                    ariaLabel={t('subagents.settings.hooks.timeoutLabel')}
+                    value={hookTimeoutSec()}
+                    min={1}
+                    max={600}
+                    step={5}
+                    unit="s"
+                    locale={props.locale}
+                    onChange={(sec) => {
+                      setHookTimeoutSec(sec);
+                      setHookTimeoutDirty(true);
+                    }}
+                  />
+                </div>
               </div>
             </Show>
-            <div class="flex justify-end gap-2">
-              <PillButton variant="secondary" size="sm" onClick={resetHookForm}>
-                {t('subagents.settings.hooks.cancel')}
-              </PillButton>
-              <PillButton
-                variant="primary"
-                size="sm"
-                disabled={props.disabled || !canSaveHook()}
-                onClick={saveHook}
-              >
-                {t('subagents.settings.hooks.save')}
-              </PillButton>
+            <div class="ura-subagent-hook-footer">
+              <span class="text-caption text-fg-muted">
+                {t('subagents.settings.hooks.footnote')}
+              </span>
+              <div class="flex items-center gap-2 shrink-0">
+                <PillButton variant="secondary" size="sm" onClick={resetHookForm}>
+                  {t('subagents.settings.hooks.cancel')}
+                </PillButton>
+                <PillButton
+                  variant="primary"
+                  size="sm"
+                  disabled={props.disabled || !canSaveHook()}
+                  onClick={saveHook}
+                >
+                  {t('subagents.settings.hooks.save')}
+                </PillButton>
+              </div>
             </div>
           </div>
         </Show>

@@ -103,6 +103,7 @@ export function ModelEffortCapsule(props: ModelEffortCapsuleProps): JSX.Element 
         <ModelPicker
           id={pickerId}
           anchor={() => modelTrigger}
+          align={props.surface === 'row' ? 'start' : undefined}
           placement={placement()}
           harnesses={props.harnesses}
           activeHarnessId={props.activeHarnessId}
