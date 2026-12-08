@@ -30,8 +30,10 @@ export interface PropertyRowProps {
   readonly layout?: 'inline' | 'stacked';
   /** Element to render; li when the rows sit in an ordered/unordered list. Defaults to div. */
   readonly as?: 'div' | 'li';
-  /** Optional visual before the label (e.g. a thumbnail); decorative, the label still names the row. */
+  /** Optional visual before the label (e.g. a thumbnail); decorative unless `leadingInteractive` is true. */
   readonly leading?: JSX.Element;
+  /** When true, omits `aria-hidden="true"` on the leading wrapper so an interactive button stays accessible. */
+  readonly leadingInteractive?: boolean;
   /** Softens the row visually when its setting is currently superseded (e.g. inherited). */
   readonly disabled?: boolean;
   readonly children: JSX.Element;
@@ -39,8 +41,10 @@ export interface PropertyRowProps {
 
 /** Props for {@link PropertyIdentity}. */
 export interface PropertyIdentityProps {
-  /** Decorative glyph shown in a 36px `12px`-radius tile. */
+  /** Glyph or interactive button shown in a 36px `12px`-radius tile. */
   readonly icon: JSX.Element;
+  /** When true, keeps the icon slot exposed to assistive technology (e.g. an interactive avatar button). */
+  readonly iconInteractive?: boolean;
   readonly title: JSX.Element;
   /** One muted line under the title (e.g. `harness · model · workspace`). */
   readonly meta?: JSX.Element;
@@ -62,6 +66,7 @@ export function PropertyIdentity(props: PropertyIdentityProps): JSX.Element {
     <div class="ura-prop-identity">
       <PropertyRow
         leading={<span class="ura-prop-identity-tile">{props.icon}</span>}
+        leadingInteractive={props.iconInteractive}
         label={props.title}
         description={props.meta}
       >
@@ -137,7 +142,10 @@ export function PropertyRow(props: PropertyRowProps): JSX.Element {
       data-setting-id={props.settingId}
     >
       <Show when={props.leading}>
-        <div class="ura-prop-row-leading" aria-hidden="true">
+        <div
+          class="ura-prop-row-leading"
+          aria-hidden={props.leadingInteractive ? undefined : 'true'}
+        >
           {props.leading}
         </div>
       </Show>

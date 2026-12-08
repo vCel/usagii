@@ -5,8 +5,10 @@ import {
   DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
   type SubagentOrchestrationSettings,
 } from '@usagii/shared';
+import { GlobalGlassTooltip } from '../src/components/primitives/shared';
 import { createSubagentSettings, type SubagentSettingsIpcPort } from '../src/lib/subagent-settings';
 import { SubagentsSettingsPanel } from '../src/pages/SubagentsSettingsPanel';
+import { DashedAddButton } from '../src/primitives/controls/DashedAddButton';
 import { HoldToConfirmButton } from '../src/primitives/controls/HoldToConfirmButton';
 import { truncateMiddleText } from '../src/primitives/controls/MiddleTruncate';
 
@@ -678,5 +680,107 @@ describe('Settings -> Subagents panel', () => {
   test('truncateMiddleText preserves start and end of long subagent names', () => {
     expect(truncateMiddleText('Explore', 12)).toBe('Explore');
     expect(truncateMiddleText('Accessibility & Performance Auditor', 15)).toBe('Accessib…uditor');
+  });
+
+  test('DashedAddButton renders empty/compact states, hides at max capacity, and Fallback models badge tracks X / 4', () => {
+    const store = createSubagentSettings(makeMemoryStorage());
+    store.setEnabled(true);
+    const { container, getByRole, queryByRole } = render(() => (
+      <SubagentsSettingsPanel store={store} locale="en" />
+    ));
+    fireEvent.click(getByRole('tab', { name: /^Implement\b/ }));
+
+    // Fallback models starts empty (0 / 4 badge + empty-state DashedAddButton).
+    const fallbacksRegion = container.querySelector('[data-subagent-fallbacks="implement"]');
+    expect(fallbacksRegion).toBeTruthy();
+    expect(container.textContent).toContain('0 / 4');
+
+    const initialAddFallback = getByRole('button', { name: 'Add fallback' });
+    expect(initialAddFallback.getAttribute('data-dashed-add')).toBe('true');
+    expect(initialAddFallback.getAttribute('data-empty')).toBe('true');
+
+    // Add 1 fallback -> compact dashed button + 1 / 4 badge.
+    fireEvent.click(initialAddFallback);
+    expect(container.textContent).toContain('1 / 4');
+    const compactAddFallback = getByRole('button', { name: 'Add fallback' });
+    expect(compactAddFallback.getAttribute('data-empty')).toBe('false');
+
+    // Add remaining 3 fallbacks up to max capacity (4 / 4) -> DashedAddButton hides completely.
+    fireEvent.click(compactAddFallback);
+    fireEvent.click(getByRole('button', { name: 'Add fallback' }));
+    fireEvent.click(getByRole('button', { name: 'Add fallback' }));
+    expect(container.textContent).toContain('4 / 4');
+    expect(queryByRole('button', { name: 'Add fallback' })).toBeNull();
+
+    // Tools and Hooks use DashedAddButton without max-capacity badges in their headers.
+    const addToolBtn = getByRole('button', { name: 'Add tool rule' });
+    expect(addToolBtn.getAttribute('data-dashed-add')).toBe('true');
+    const addHookBtn = getByRole('button', { name: 'Add hook' });
+    expect(addHookBtn.getAttribute('data-dashed-add')).toBe('true');
+    expect(addHookBtn.getAttribute('data-empty')).toBe('true');
+  });
+
+  test('DashedAddButton primitive hides cleanly when hidden is true', () => {
+    const { container } = render(() => (
+      <DashedAddButton label="Add item" hidden onClick={() => {}} />
+    ));
+    expect(container.querySelector('[data-dashed-add="true"]')).toBeNull();
+  });
+
+  test('clicking the avatar icon opens the appearance popover under the avatar while Icon & color opens it on the right', () => {
+    const store = createSubagentSettings(makeMemoryStorage());
+    store.setEnabled(true);
+    const { getByRole } = render(() => <SubagentsSettingsPanel store={store} locale="en" />);
+    fireEvent.click(getByRole('tab', { name: /^Implement\b/ }));
+
+    // Avatar button is interactive (not hidden behind aria-hidden) and opens popover.
+    const avatarBtn = getByRole('button', { name: 'Customize icon and color' });
+    expect(avatarBtn.closest('[aria-hidden="true"]')).toBeNull();
+    fireEvent.click(avatarBtn);
+    const dialogFromAvatar = document.querySelector(
+      '[role="dialog"][aria-label="Customize icon and color"]',
+    );
+    expect(dialogFromAvatar).toBeTruthy();
+
+    // Clicking Icon & color switches the popover anchor to the right-side pill button.
+    const pillBtn = getByRole('button', { name: 'Icon & color' });
+    fireEvent.click(pillBtn);
+    const dialogFromPill = document.querySelector(
+      '[role="dialog"][aria-label="Customize icon and color"]',
+    );
+    expect(dialogFromPill).toBeTruthy();
+  });
+
+  test('GlobalGlassTooltip allows multi-line wrapping without single-line truncation', () => {
+    const longInfo =
+      "Unlisted tools inherit the parent thread's permission policy. Spawning tools are never allowed.";
+    const { getByRole } = render(() => (
+      <>
+        <button type="button" data-tooltip={longInfo}>
+          Tools info
+        </button>
+        <GlobalGlassTooltip />
+      </>
+    ));
+    const trigger = getByRole('button', { name: 'Tools info' });
+    trigger.getBoundingClientRect = () =>
+      ({
+        left: 20,
+        top: 20,
+        right: 40,
+        bottom: 40,
+        width: 20,
+        height: 20,
+        x: 20,
+        y: 20,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    fireEvent.pointerOver(trigger);
+    const tooltip = document.querySelector('[data-global-tooltip="true"]');
+    expect(tooltip).toBeTruthy();
+    expect(tooltip?.textContent).toContain(longInfo);
+    expect(tooltip?.className).toContain('whitespace-normal');
+    expect(tooltip?.className).not.toContain('whitespace-nowrap');
+    expect(tooltip?.querySelector('.truncate')).toBeNull();
   });
 });

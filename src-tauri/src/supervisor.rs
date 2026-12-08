@@ -226,6 +226,9 @@ pub struct Supervisor {
     reconnect: Arc<ReconnectTracker>,
     push_listener_gen: Arc<AtomicU64>,
     push_listener_abort: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>,
+    /// When true, `attach_or_start` replaces any already-running engine instead of reattaching
+    /// (used in debug dev builds running live workspace TypeScript via Bun).
+    force_fresh_on_start: bool,
     /// Kill-on-close job tying every attached engine to this shell process ("no shell = no engine").
     job: Arc<Option<EngineJob>>,
     /// PID of the engine currently attached (0 = none).
@@ -248,6 +251,7 @@ impl Supervisor {
             lock_name,
             legacy_lock_name: None,
             spawn,
+            force_fresh_on_start: false,
             state: Arc::new(Mutex::new(ConnectionState { client: None })),
             push_sink: Arc::new(std::sync::Mutex::new(None)),
             reconnect_sink: Arc::new(std::sync::Mutex::new(None)),
@@ -258,6 +262,14 @@ impl Supervisor {
             engine_pid: Arc::new(AtomicU32::new(0)),
             expected_exit: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Forces `attach_or_start` to restart any already-running engine instead of reattaching.
+    /// Enabled in debug dev builds that run live workspace source via Bun so stale engines are
+    /// never silently reused across branch switches or engine edits.
+    pub fn with_force_fresh_on_start(mut self, force: bool) -> Self {
+        self.force_fresh_on_start = force;
+        self
     }
 
     /// Sets the pre-rename (`uraura`) engine mutex name checked before each spawn. When that
@@ -420,13 +432,19 @@ impl Supervisor {
     pub async fn attach_or_start(&self) -> Result<AttachedInfo, SupervisorError> {
         let mut guard = self.state.lock().await;
         if let Ok((client, hello)) = self.try_connect_and_hello().await {
-            if self.attach_decision(&hello) == AttachDecision::Reattach {
+            if !self.force_fresh_on_start && self.attach_decision(&hello) == AttachDecision::Reattach
+            {
                 self.install_client(&mut guard, client);
                 self.bind_engine(hello.pid);
                 return Ok(self.attached_info(hello, true));
             }
             eprintln!(
-                "usagii: restarting stale engine (expected build stamp {:?}; reported stamp {})",
+                "usagii: restarting {} engine (expected build stamp {:?}; reported stamp {})",
+                if self.force_fresh_on_start {
+                    "existing dev"
+                } else {
+                    "stale"
+                },
                 self.spawn.expected_build_stamp,
                 if hello.build_stamp.is_some() {
                     "differs"
@@ -696,12 +714,15 @@ impl Supervisor {
             cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
         }
 
-        cmd.spawn().map_err(|err| {
+        let child = cmd.spawn().map_err(|err| {
             SupervisorError::Spawn(format!(
                 "failed to spawn {}: {err}",
                 self.spawn.program.display()
             ))
         })?;
+        // Bind immediately on spawn so the kill-on-close Job Object terminates the Bun/engine
+        // process with Tauri even if Tauri exits before handshake completes.
+        self.bind_engine(child.id());
         Ok(())
     }
 }
