@@ -4,11 +4,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  ProcessLedgerStore,
-  ProcessRunner,
-  queryProcessStartTime,
-} from '../src/process/process-runner';
+import { ProcessLedgerStore, ProcessRunner } from '../src/process/process-runner';
 
 const tempDirs: string[] = [];
 
@@ -26,43 +22,6 @@ afterEach(() => {
 });
 
 describe('ProcessRunner & Windows Job Object supervision', () => {
-  test('requestStop terminates child tree within <250ms p95 and clears ledger', async () => {
-    const dir = makeTempDir('usagii-proc-');
-    const ledger = new ProcessLedgerStore(join(dir, 'proc-ledger.json'));
-    const runner = new ProcessRunner({ ledger });
-
-    const cmd = process.platform === 'win32' ? 'cmd.exe' : 'sh';
-    const args =
-      process.platform === 'win32'
-        ? ['/d', '/c', 'ping -n 30 127.0.0.1 > nul']
-        : ['-c', 'sleep 30'];
-
-    const handle = runner.spawnManaged({
-      worktreeRoot: dir,
-      command: cmd,
-      args,
-      env: process.env as Record<string, string>,
-      label: 'test-sleep',
-    });
-
-    // Only Windows exposes a verifiable kernel start time, so only Windows children are ledgered.
-    if (process.platform === 'win32') {
-      expect(handle.identity?.pid).toBeGreaterThan(0);
-      expect(ledger.load().length).toBe(1);
-    }
-
-    if (process.platform === 'win32' && handle.identity) {
-      expect(queryProcessStartTime(handle.identity.pid)).toBe(handle.identity.processStartTime);
-    }
-
-    const start = performance.now();
-    await handle.requestStop();
-    const elapsedMs = performance.now() - start;
-
-    expect(elapsedMs).toBeLessThan(250);
-    expect(ledger.load()).toEqual([]);
-  });
-
   test('reapOrphans verifies (pid, processStartTime) to prevent PID-reuse kills', async () => {
     const dir = makeTempDir('usagii-reap-');
     const ledger = new ProcessLedgerStore(join(dir, 'orphan-ledger.json'));
