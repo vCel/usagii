@@ -22,6 +22,58 @@ afterEach(() => {
 });
 
 describe('ProcessRunner & Windows Job Object supervision', () => {
+  // Process-free counterpart of process-runner.integration.test.ts, which spawns a real tree and
+  // checks the stop latency; that file only runs on dev -> main, so the stop/ledger contract is
+  // also kept here, in the suite every dev PR runs.
+  test('requestStop terminates through the job, clears the ledger and is idempotent', async () => {
+    const dir = makeTempDir('usagii-stop-');
+    const ledger = new ProcessLedgerStore(join(dir, 'stop-ledger.json'));
+    const fakeProc = Object.assign(new EventEmitter(), {
+      pid: 4242,
+      exitCode: null as number | null,
+      kill: () => true,
+    }) as unknown as ChildProcess & { exitCode: number | null };
+    let terminations = 0;
+    let closed = 0;
+    const runner = new ProcessRunner({
+      platform: 'win32',
+      ledger,
+      spawnImpl: (() => fakeProc) as unknown as typeof spawn,
+      queryStartTime: () => '133700000000000000',
+      attachJob: () => ({
+        terminate: () => {
+          terminations += 1;
+          // The job ends the tree; the root reports its exit like a real child would.
+          fakeProc.exitCode = 1;
+          fakeProc.emit('exit', 1, null);
+          return true;
+        },
+        close: () => {
+          closed += 1;
+        },
+      }),
+    });
+
+    const handle = runner.spawnManaged({
+      worktreeRoot: dir,
+      command: 'tool.exe',
+      args: [],
+      env: {},
+      label: 'fake-tree',
+    });
+    expect(handle.identity).toEqual(
+      expect.objectContaining({ pid: 4242, processStartTime: '133700000000000000' }),
+    );
+    expect(ledger.load().map((e) => e.pid)).toEqual([4242]);
+
+    // A second, concurrent stop joins the first instead of terminating again.
+    await Promise.all([handle.requestStop(), handle.requestStop()]);
+
+    expect(terminations).toBe(1);
+    expect(closed).toBe(1);
+    expect(ledger.load()).toEqual([]);
+  });
+
   test('reapOrphans verifies (pid, processStartTime) to prevent PID-reuse kills', async () => {
     const dir = makeTempDir('usagii-reap-');
     const ledger = new ProcessLedgerStore(join(dir, 'orphan-ledger.json'));
