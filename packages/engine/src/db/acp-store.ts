@@ -23,7 +23,8 @@ export interface AppendAcpEventInput {
     | 'checkpoint.rewound'
     | 'acp.unknown'
     | 'ui.spec_patch'
-    | 'ui.action_result';
+    | 'ui.action_result'
+    | 'auto_verify.result';
   readonly idempotencyKey: string;
   readonly eventId: string;
   readonly payload: Record<string, unknown>;

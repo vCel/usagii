@@ -79,6 +79,51 @@ describe('startTurn replay classification', () => {
     });
   });
 
+  test('a later turn.ended on a closed turn only raises needs_review (self-heal refusal)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'usagii-turn-review-'));
+    try {
+      const { db } = openProfileDb(join(dir, 'profile.db'));
+      try {
+        let time = 1_700_000_000_000;
+        const store = createTurnStore(db, () => (time += 1));
+        const { threadId } = await store.createThread({
+          principalId: principal,
+          title: 'review',
+          commandId: 'c-thread',
+        });
+        const t = await start(store, threadId, 'c-turn');
+        const end = (commandId: string, status: 'completed' | 'stopped', needsReview: boolean) =>
+          store.finishTurn({
+            principalId: principal,
+            threadId,
+            turnId: t.turnId,
+            commandId,
+            status,
+            needsReview,
+            reason: status === 'stopped' ? 'requested' : 'completed',
+            usage: null,
+          });
+        const row = () =>
+          db
+            .query<{ status: string; needs_review: number }, [string]>(
+              'SELECT status, needs_review FROM turn WHERE turn_id = ?1',
+            )
+            .get(t.turnId);
+        await end('c-end', 'completed', false);
+        expect(row()).toEqual({ status: 'completed', needs_review: 0 });
+        await end('c-heal-fail', 'completed', true);
+        expect(row()).toEqual({ status: 'completed', needs_review: 1 });
+        // A later non-review end never clears the flag or rewrites the status.
+        await end('c-late', 'stopped', false);
+        expect(row()).toEqual({ status: 'completed', needs_review: 1 });
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('of two identical concurrent starts exactly one is new; the other is a replay', async () => {
     await withStore(async (store) => {
       const { threadId } = await store.createThread({

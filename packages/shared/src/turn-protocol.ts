@@ -24,6 +24,7 @@ import {
   sandboxPolicySchema,
   sendQueueModeSchema,
 } from './model-controls';
+import { AutoVerifyConfigSchema } from './permissions';
 import {
   repoAgentImportCandidateSchema,
   repoAgentScanErrorSchema,
@@ -1067,6 +1068,33 @@ const usageSettingsResult = durableEnvelope(
   }),
 );
 
+/**
+ * @primitive Project settings durable frames (`project.settings.get`, `project.settings.set`,
+ * `project.settings.result`)
+ * @invariants Strict envelopes keyed by the workspace `rootPath` (the thread worktree root, verbatim)
+ * carrying the per-project `AutoVerifyConfig`, backed by SQLite migration v34 (`project_settings`).
+ * `isDefault: true` means nothing was ever saved for that root. Never carries secrets.
+ * @consumers `DurableChatService`, `ProjectSettingsStore`, `packages/ui/src/lib/project-settings.ts`,
+ * `src-tauri/src/protocol.rs`
+ */
+const projectRootPath = utf8Bytes(1, 1024).refine(nonWhitespace, REFINE_MSG);
+const projectSettingsGet = durableEnvelope(
+  'project.settings.get',
+  z.strictObject({ rootPath: projectRootPath }),
+);
+const projectSettingsSet = durableEnvelope(
+  'project.settings.set',
+  z.strictObject({ rootPath: projectRootPath, autoVerify: AutoVerifyConfigSchema }),
+);
+const projectSettingsResult = durableEnvelope(
+  'project.settings.result',
+  z.strictObject({
+    rootPath: projectRootPath,
+    autoVerify: AutoVerifyConfigSchema,
+    isDefault: z.boolean().optional(),
+  }),
+);
+
 /** Every durable v1 request/reply frame, in fixture order. */
 export const DURABLE_MESSAGE_TYPES = [
   'thread.create',
@@ -1150,6 +1178,9 @@ export const DURABLE_MESSAGE_TYPES = [
   'usage.settings.get',
   'usage.settings.set',
   'usage.settings.result',
+  'project.settings.get',
+  'project.settings.set',
+  'project.settings.result',
 ] as const;
 
 /** Fixed, code-only error vocabulary; never carries paths, values or metadata. */
@@ -1259,6 +1290,9 @@ export const durableMessageSchema = z.discriminatedUnion('type', [
   usageSettingsGet,
   usageSettingsSet,
   usageSettingsResult,
+  projectSettingsGet,
+  projectSettingsSet,
+  projectSettingsResult,
 ]);
 
 export type DurableMessage = z.infer<typeof durableMessageSchema>;

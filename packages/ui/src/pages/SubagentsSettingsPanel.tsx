@@ -67,6 +67,7 @@ import {
   type SubagentSettingsSaveResult,
   type SubagentSettingsStore,
 } from '../lib/subagent-settings';
+import { DashedAddButton } from '../primitives/controls/DashedAddButton';
 import { HoldToConfirmButton } from '../primitives/controls/HoldToConfirmButton';
 import { IconButton } from '../primitives/controls/IconButton';
 import { NumberStepper } from '../primitives/controls/NumberStepper';
@@ -75,6 +76,7 @@ import { SegmentedControl } from '../primitives/controls/SegmentedControl';
 import { PropertyGroup, PropertyIdentity, PropertyRow } from '../primitives/form';
 import {
   Bot,
+  ChevronDown,
   Code,
   Compass,
   Cpu,
@@ -83,7 +85,6 @@ import {
   Globe,
   Layers,
   ListChecks,
-  Palette,
   Pencil,
   Plus,
   RefreshCw,
@@ -841,9 +842,19 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
 
   // Appearance popover (Icon & Color)
   const [appearanceOpen, setAppearanceOpen] = createSignal(false);
+  const [appearanceAlign, setAppearanceAlign] = createSignal<'start' | 'end'>('end');
   let appearanceAnchor: HTMLElement | undefined;
   const activeIcon = (): SubagentIconId => defaultIconForProfile(props.profile);
   const activeColor = (): SubagentColorId => defaultColorForProfile(props.profile);
+  const toggleAppearance = (anchor: HTMLElement, align: 'start' | 'end'): void => {
+    if (appearanceOpen() && appearanceAnchor === anchor) {
+      setAppearanceOpen(false);
+      return;
+    }
+    appearanceAnchor = anchor;
+    setAppearanceAlign(align);
+    setAppearanceOpen(true);
+  };
 
   // Model inheritance state (remembers last pinned concrete model when toggling Inherit off/on)
   const isInheriting = (): boolean => isSubagentInheritHarnessId(props.profile.harnessId);
@@ -907,15 +918,28 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
     { value: 'inherit', label: t('subagents.settings.workspace.inherit') },
   ];
 
-  // Fallbacks
+  // Fallbacks — keyed by stable primitive slot IDs so editing reasoningEffort or modelId
+  // updates the row in place without unmounting <SubagentModelField> (no spurious enter animation
+  // and the effort popover stays open while scrubbing).
   const fallbacks = (): readonly SubagentModelRef[] => props.profile.fallbackModels ?? [];
-  const fallbackItems = createMemo(() =>
-    fallbacks().map((ref, index) => ({
-      id: `${String(index)}:${ref.harnessId}:${ref.modelId}`,
-      ref,
-      index,
-    })),
+  let nextFallbackSlotSeq = 0;
+  const makeSlotId = (): string => {
+    nextFallbackSlotSeq += 1;
+    return `fb-${String(nextFallbackSlotSeq)}`;
+  };
+  const [fallbackSlotIds, setFallbackSlotIds] = createSignal<readonly string[]>(
+    fallbacks().map(() => makeSlotId()),
   );
+  createEffect(() => {
+    const targetLen = fallbacks().length;
+    setFallbackSlotIds((prev) => {
+      if (prev.length === targetLen) return prev;
+      if (prev.length < targetLen) {
+        return [...prev, ...Array.from({ length: targetLen - prev.length }, makeSlotId)];
+      }
+      return prev.slice(0, targetLen);
+    });
+  });
   const setFallbacks = (next: readonly SubagentModelRef[]): void => {
     props.onPatch({ fallbackModels: next.length > 0 ? [...next] : undefined });
   };
@@ -933,6 +957,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
       visible[0]?.id ??
       acp[0]?.id ??
       'claude-code';
+    setFallbackSlotIds((prev) => [...prev, makeSlotId()]);
     setFallbacks([
       ...current,
       {
@@ -1116,10 +1141,19 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   return (
     <div class="flex flex-col gap-5" data-subagent-role-editor={id()}>
       <PropertyIdentity
+        iconInteractive
         icon={
-          <span class="ura-role-tint ura-subagent-avatar-btn" data-role-color={activeColor()}>
+          <button
+            type="button"
+            class="ura-role-tint ura-subagent-avatar-btn"
+            data-role-color={activeColor()}
+            aria-label={t('subagents.settings.appearance.trigger')}
+            title={t('subagents.settings.appearance.trigger')}
+            disabled={props.disabled}
+            onClick={(event) => toggleAppearance(event.currentTarget, 'start')}
+          >
             {renderSubagentGlyph(activeIcon(), 'stroke-icon w-5 h-5')}
-          </span>
+          </button>
         }
         title={
           <span class="inline-flex items-center gap-2 min-w-0">
@@ -1135,77 +1169,66 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           </span>
         }
         meta={props.meta}
-      >
-        <PillButton
-          variant="secondary"
-          size="sm"
-          leadingIcon={<Palette class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
-          disabled={props.disabled}
-          onClick={(event) => {
-            appearanceAnchor = event.currentTarget;
-            setAppearanceOpen((prev) => !prev);
-          }}
-        >
-          {t('subagents.settings.appearance.button')}
-        </PillButton>
-      </PropertyIdentity>
+      />
 
       <GlassPopover
         open={appearanceOpen()}
         onClose={() => setAppearanceOpen(false)}
         anchorEl={() => appearanceAnchor}
         placement="down"
-        align="start"
+        align={appearanceAlign()}
         role="dialog"
         ariaLabel={t('subagents.settings.appearance.trigger')}
         class="ura-subagent-appearance-pop"
       >
-        <div class="flex flex-col gap-1.5">
-          <span class="text-caption font-label text-fg-secondary">
-            {t('subagents.settings.appearance.colorLabel')}
-          </span>
-          <fieldset
-            class="ura-subagent-swatch-row border-0 p-0 m-0"
-            aria-label={t('subagents.settings.appearance.colorLabel')}
-          >
-            <For each={SUBAGENT_COLOR_IDS}>
-              {(colorId) => (
-                <button
-                  type="button"
-                  aria-label={colorId}
-                  title={colorId}
-                  aria-pressed={activeColor() === colorId ? 'true' : 'false'}
-                  class="ura-role-tint ura-subagent-swatch"
-                  data-role-color={colorId}
-                  onClick={() => props.onPatch({ color: colorId })}
-                />
-              )}
-            </For>
-          </fieldset>
-        </div>
-        <div class="flex flex-col gap-1.5">
-          <span class="text-caption font-label text-fg-secondary">
-            {t('subagents.settings.appearance.iconLabel')}
-          </span>
-          <fieldset
-            class="ura-subagent-icon-grid border-0 p-0 m-0"
-            aria-label={t('subagents.settings.appearance.iconLabel')}
-          >
-            <For each={SUBAGENT_ICON_IDS}>
-              {(iconId) => (
-                <button
-                  type="button"
-                  aria-label={iconId}
-                  aria-pressed={activeIcon() === iconId ? 'true' : 'false'}
-                  class="ura-role-tint ura-subagent-icon-choice"
-                  data-role-color={activeColor()}
-                  onClick={() => props.onPatch({ icon: iconId })}
-                >
-                  {renderSubagentGlyph(iconId, 'stroke-icon w-4 h-4')}
-                </button>
-              )}
-            </For>
-          </fieldset>
+        <div class="ura-subagent-appearance-body">
+          <div class="flex flex-col gap-2">
+            <span class="text-caption font-label text-fg-secondary">
+              {t('subagents.settings.appearance.colorLabel')}
+            </span>
+            <fieldset
+              class="ura-subagent-swatch-row border-0 p-0 m-0"
+              aria-label={t('subagents.settings.appearance.colorLabel')}
+            >
+              <For each={SUBAGENT_COLOR_IDS}>
+                {(colorId) => (
+                  <button
+                    type="button"
+                    aria-label={colorId}
+                    title={colorId}
+                    aria-pressed={activeColor() === colorId ? 'true' : 'false'}
+                    class="ura-role-tint ura-subagent-swatch"
+                    data-role-color={colorId}
+                    onClick={() => props.onPatch({ color: colorId })}
+                  />
+                )}
+              </For>
+            </fieldset>
+          </div>
+          <div class="flex flex-col gap-2">
+            <span class="text-caption font-label text-fg-secondary">
+              {t('subagents.settings.appearance.iconLabel')}
+            </span>
+            <fieldset
+              class="ura-subagent-icon-grid border-0 p-0 m-0"
+              aria-label={t('subagents.settings.appearance.iconLabel')}
+            >
+              <For each={SUBAGENT_ICON_IDS}>
+                {(iconId) => (
+                  <button
+                    type="button"
+                    aria-label={iconId}
+                    aria-pressed={activeIcon() === iconId ? 'true' : 'false'}
+                    class="ura-role-tint ura-subagent-icon-choice"
+                    data-role-color={activeColor()}
+                    onClick={() => props.onPatch({ icon: iconId })}
+                  >
+                    {renderSubagentGlyph(iconId, 'stroke-icon w-4 h-4')}
+                  </button>
+                )}
+              </For>
+            </fieldset>
+          </div>
         </div>
       </GlassPopover>
 
@@ -1308,6 +1331,34 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
             />
           </div>
         </PropertyRow>
+        <PropertyRow
+          label={t('subagents.settings.appearance.button')}
+          description={t('subagents.settings.appearance.trigger')}
+        >
+          <button
+            type="button"
+            class="ura-subagent-appearance-field-btn"
+            aria-haspopup="dialog"
+            aria-expanded={appearanceOpen() && appearanceAlign() === 'end' ? 'true' : 'false'}
+            aria-label={t('subagents.settings.appearance.button')}
+            disabled={props.disabled}
+            onClick={(event) => toggleAppearance(event.currentTarget, 'end')}
+          >
+            <span
+              class="ura-role-tint ura-subagent-appearance-preview-tile"
+              data-role-color={activeColor()}
+              aria-hidden="true"
+            >
+              {renderSubagentGlyph(activeIcon(), 'stroke-icon w-3.5 h-3.5')}
+            </span>
+            <span class="ura-subagent-appearance-color-name">{activeColor()}</span>
+            <ChevronDown
+              class="ura-cmp-field-chevron stroke-icon"
+              data-open={appearanceOpen() && appearanceAlign() === 'end' ? 'true' : 'false'}
+              aria-hidden="true"
+            />
+          </button>
+        </PropertyRow>
       </PropertyGroup>
 
       <PropertyGroup label={t('subagents.settings.model.heading')}>
@@ -1373,104 +1424,128 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
         </PropertyRow>
 
         <PropertyRow
-          label={t('subagents.settings.fallbacks.label')}
+          label={
+            <span class="inline-flex items-center gap-2">
+              <span>{t('subagents.settings.fallbacks.label')}</span>
+              <Badge tone={fallbacks().length >= SUBAGENT_MAX_FALLBACK_MODELS ? 'info' : 'neutral'}>
+                <span class="tabular-nums">
+                  {`${String(fallbacks().length)} / ${String(SUBAGENT_MAX_FALLBACK_MODELS)}`}
+                </span>
+              </Badge>
+            </span>
+          }
           description={t('subagents.settings.fallbacks.description')}
           layout="stacked"
         >
           <div class="flex flex-col gap-2 w-full" data-subagent-fallbacks={id()}>
-            <Show when={fallbackItems().length > 0}>
-              <ReorderList
-                items={fallbackItems()}
-                getId={(item) => item.id}
+            <Show when={fallbackSlotIds().length > 0}>
+              <ReorderList<string>
+                items={fallbackSlotIds()}
+                getId={(slotId) => slotId}
                 showMoveButtons={false}
                 disabled={props.disabled}
                 itemClass="ura-subagent-fallback-row"
                 ariaLabel={t('subagents.settings.fallbacks.label')}
-                dragHandleLabel={(_item, index) =>
+                dragHandleLabel={(_slotId, index) =>
                   t('subagents.settings.fallbacks.reorder', { index: String(index + 1) })
                 }
-                moveUpLabel={(_item, index) =>
+                moveUpLabel={(_slotId, index) =>
                   t('subagents.settings.fallbacks.moveUp', { index: String(index + 1) })
                 }
-                moveDownLabel={(_item, index) =>
+                moveDownLabel={(_slotId, index) =>
                   t('subagents.settings.fallbacks.moveDown', { index: String(index + 1) })
                 }
                 onReorder={(nextIds) => {
-                  const byId = new Map(fallbackItems().map((item) => [item.id, item.ref]));
+                  const prevIds = fallbackSlotIds();
+                  const currentList = fallbacks();
+                  const byId = new Map<string, SubagentModelRef>();
+                  for (let i = 0; i < prevIds.length; i += 1) {
+                    const slotId = prevIds[i];
+                    const ref = currentList[i];
+                    if (slotId && ref) byId.set(slotId, ref);
+                  }
                   const reordered = nextIds
                     .map((key) => byId.get(key))
                     .filter((ref): ref is SubagentModelRef => ref !== undefined);
+                  setFallbackSlotIds(nextIds);
                   setFallbacks(reordered);
                 }}
-                renderItem={(item, ctx) => (
-                  <div class="flex items-stretch w-full h-full min-w-0">
-                    <span class="ura-subagent-fallback-step">{ctx.index() + 1}</span>
-                    <div class="flex-1 min-w-0 h-full">
-                      <SubagentModelField
-                        surface="row"
-                        harnessId={item.ref.harnessId}
-                        providerId={item.ref.providerId}
-                        modelId={item.ref.modelId}
-                        effort={item.ref.reasoningEffort ?? 'default'}
-                        harnesses={props.harnesses}
-                        harnessPicker={props.harnessPicker}
-                        registry={props.registry}
-                        providers={props.providers}
-                        disabled={props.disabled}
-                        t={t}
-                        onToggleFavorite={props.onToggleFavorite}
-                        onAddProvider={props.onAddProvider}
-                        onOpenHarnesses={props.onOpenHarnesses}
-                        onChange={(next) => {
-                          const list = [...fallbacks()];
-                          list[item.index] = {
-                            ...next,
-                            ...(item.ref.reasoningEffort
-                              ? { reasoningEffort: item.ref.reasoningEffort }
-                              : {}),
-                          };
-                          setFallbacks(list);
-                        }}
-                        onEffortChange={(reasoningEffort) => {
-                          const list = [...fallbacks()];
-                          list[item.index] = {
-                            ...item.ref,
-                            reasoningEffort,
-                          };
-                          setFallbacks(list);
-                        }}
-                      />
+                renderItem={(_slotId, ctx) => {
+                  const currentRef = (): SubagentModelRef | undefined => fallbacks()[ctx.index()];
+                  return (
+                    <div class="flex items-center w-full h-full min-w-0">
+                      <span class="ura-subagent-fallback-step">{ctx.index() + 1}</span>
+                      <div class="flex-1 min-w-0 h-full">
+                        <SubagentModelField
+                          surface="row"
+                          harnessId={currentRef()?.harnessId ?? SUBAGENT_INHERIT_HARNESS_ID}
+                          providerId={currentRef()?.providerId ?? 'default'}
+                          modelId={currentRef()?.modelId ?? SUBAGENT_HARNESS_DEFAULT_MODEL_ID}
+                          effort={currentRef()?.reasoningEffort ?? 'default'}
+                          harnesses={props.harnesses}
+                          harnessPicker={props.harnessPicker}
+                          registry={props.registry}
+                          providers={props.providers}
+                          disabled={props.disabled}
+                          t={t}
+                          onToggleFavorite={props.onToggleFavorite}
+                          onAddProvider={props.onAddProvider}
+                          onOpenHarnesses={props.onOpenHarnesses}
+                          onChange={(next) => {
+                            const idx = ctx.index();
+                            const list = [...fallbacks()];
+                            const existing = list[idx];
+                            if (!existing) return;
+                            list[idx] = {
+                              ...next,
+                              ...(existing.reasoningEffort
+                                ? { reasoningEffort: existing.reasoningEffort }
+                                : {}),
+                            };
+                            setFallbacks(list);
+                          }}
+                          onEffortChange={(reasoningEffort) => {
+                            const idx = ctx.index();
+                            const list = [...fallbacks()];
+                            const existing = list[idx];
+                            if (!existing) return;
+                            list[idx] = {
+                              ...existing,
+                              reasoningEffort,
+                            };
+                            setFallbacks(list);
+                          }}
+                        />
+                      </div>
                     </div>
-                  </div>
-                )}
-                trailing={(item) => (
+                  );
+                }}
+                trailing={(_slotId, ctx) => (
                   <IconButton
                     variant="ghost"
                     size="sm"
                     ariaLabel={t('subagents.settings.fallbacks.remove')}
                     icon={<X class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
                     disabled={props.disabled}
-                    onClick={() => setFallbacks(fallbacks().filter((_, i) => i !== item.index))}
+                    onClick={() => {
+                      const idx = ctx.index();
+                      setFallbackSlotIds((prev) => prev.filter((_, i) => i !== idx));
+                      setFallbacks(fallbacks().filter((_, i) => i !== idx));
+                    }}
                   />
                 )}
               />
             </Show>
-            <div class="flex items-center justify-between gap-2 pt-1">
-              <Show when={fallbacks().length < SUBAGENT_MAX_FALLBACK_MODELS}>
-                <PillButton
-                  variant="secondary"
-                  size="sm"
-                  leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
-                  disabled={props.disabled}
-                  onClick={addFallback}
-                >
-                  {t('subagents.settings.fallbacks.add')}
-                </PillButton>
-              </Show>
-              <span class="text-caption text-fg-muted tabular-nums ml-auto">
-                {`${String(fallbacks().length)} / ${String(SUBAGENT_MAX_FALLBACK_MODELS)}`}
-              </span>
-            </div>
+            <DashedAddButton
+              bare
+              label={t('subagents.settings.fallbacks.add')}
+              empty={fallbacks().length === 0}
+              emptyTitle={t('subagents.settings.fallbacks.add')}
+              emptyDescription={t('subagents.settings.fallbacks.description')}
+              hidden={fallbacks().length >= SUBAGENT_MAX_FALLBACK_MODELS}
+              disabled={props.disabled}
+              onClick={addFallback}
+            />
           </div>
         </PropertyRow>
       </PropertyGroup>
@@ -1549,35 +1624,9 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
       <PropertyGroup
         label={t('subagents.settings.tools.groupHeading')}
         info={t('subagents.settings.tools.inheritFootnote')}
-        actions={
-          <span ref={(el) => (addToolAnchor = el)} class="inline-flex">
-            <PillButton
-              variant="ghost"
-              size="xs"
-              leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
-              disabled={props.disabled}
-              onClick={() => {
-                setToolSearch('');
-                setToolPickerOpen((prev) => !prev);
-              }}
-            >
-              {t('subagents.settings.tools.addRule')}
-            </PillButton>
-          </span>
-        }
       >
         <div data-subagent-tools={id()}>
-          <For
-            each={toolPolicyNames()}
-            fallback={
-              <PropertyRow
-                label={t('subagents.settings.tools.allInherit')}
-                description={t('subagents.settings.tools.inheritFootnote')}
-              >
-                <span />
-              </PropertyRow>
-            }
-          >
+          <For each={toolPolicyNames()}>
             {(toolName) => {
               const policy = (): SubagentToolPolicy => toolPolicies()[toolName] ?? 'allow';
               const info = CANONICAL_TOOL_MAP.get(toolName);
@@ -1631,14 +1680,27 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               );
             }}
           </For>
+          <DashedAddButton
+            ref={(el) => (addToolAnchor = el)}
+            label={t('subagents.settings.tools.addRule')}
+            empty={toolPolicyNames().length === 0}
+            emptyTitle={t('subagents.settings.tools.allInherit')}
+            emptyDescription={t('subagents.settings.tools.inheritFootnote')}
+            hidden={toolPolicyNames().length >= 128}
+            disabled={props.disabled}
+            onClick={() => {
+              setToolSearch('');
+              setToolPickerOpen((prev) => !prev);
+            }}
+          />
         </div>
 
         <GlassPopover
           open={toolPickerOpen()}
           onClose={() => setToolPickerOpen(false)}
           anchorEl={() => addToolAnchor}
-          placement="down"
-          align="end"
+          placement="up"
+          align="start"
           role="dialog"
           ariaLabel={t('subagents.settings.tools.addRule')}
           class="ura-subagent-tool-pop"
@@ -1708,35 +1770,8 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
         </GlassPopover>
       </PropertyGroup>
 
-      <PropertyGroup
-        label={t('subagents.settings.hooks.heading')}
-        actions={
-          <Show when={hookFormMode() === 'closed' && hooks().length < AGENT_HOOK_MAX_RULES}>
-            <PillButton
-              variant="secondary"
-              size="sm"
-              leadingIcon={<Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
-              disabled={props.disabled}
-              onClick={openNewHookForm}
-            >
-              {t('subagents.settings.hooks.add')}
-            </PillButton>
-          </Show>
-        }
-      >
-        <For
-          each={hooks()}
-          fallback={
-            <Show when={hookFormMode() === 'closed'}>
-              <PropertyRow
-                label={t('subagents.settings.hooks.empty')}
-                description={t('subagents.settings.hooks.footnote')}
-              >
-                <span />
-              </PropertyRow>
-            </Show>
-          }
-        >
+      <PropertyGroup label={t('subagents.settings.hooks.heading')}>
+        <For each={hooks()}>
           {(hook, index) => (
             <PropertyRow
               leading={<span class="ura-subagent-hook-step">{index() + 1}</span>}
@@ -1786,9 +1821,23 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
           )}
         </For>
 
+        <DashedAddButton
+          label={t('subagents.settings.hooks.add')}
+          empty={hooks().length === 0}
+          emptyTitle={t('subagents.settings.hooks.empty')}
+          emptyDescription={t('subagents.settings.hooks.footnote')}
+          hidden={hookFormMode() !== 'closed' || hooks().length >= AGENT_HOOK_MAX_RULES}
+          disabled={props.disabled}
+          onClick={openNewHookForm}
+        />
+
         <Show when={hookFormMode() !== 'closed'}>
-          <div class="ura-subagent-hook-composer" data-subagent-hook-form={id()}>
-            <div class="grid grid-cols-2 gap-3">
+          <div
+            class="ura-subagent-hook-composer"
+            data-subagent-hook-form={id()}
+            data-has-items={hooks().length > 0 ? 'true' : 'false'}
+          >
+            <div class="ura-subagent-hook-top-grid">
               <Select
                 id={`subagent-hook-event-${id()}`}
                 label={t('subagents.settings.hooks.eventLabel')}
@@ -1800,13 +1849,12 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                 locale={props.locale}
                 onChange={(event) => setHookEvent(event as AgentHookEvent)}
               />
-              <div class="flex flex-col gap-2">
-                <span class="text-body font-label text-fg-primary">
+              <div class="ura-subagent-hook-field">
+                <span class="ura-subagent-hook-field-label">
                   {t('subagents.settings.hooks.actionLabel')}
                 </span>
                 <SegmentedControl<AgentHookAction>
                   ariaLabel={t('subagents.settings.hooks.actionLabel')}
-                  compact
                   value={hookAction()}
                   options={[
                     { value: 'command', label: t(actionKey('command')) },
@@ -1828,7 +1876,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               onInput={setHookMatcher}
             />
             <Show when={hookAction() !== 'block'}>
-              <div class="flex items-end gap-3">
+              <div class="ura-subagent-hook-cmd-row">
                 <div class="min-w-0 flex-1">
                   <Input
                     id={`subagent-hook-command-${id()}`}
@@ -1841,34 +1889,44 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
                     onInput={setHookCommand}
                   />
                 </div>
-                <NumberStepper
-                  id={`subagent-hook-timeout-${id()}`}
-                  ariaLabel={t('subagents.settings.hooks.timeoutLabel')}
-                  value={hookTimeoutSec()}
-                  min={1}
-                  max={600}
-                  step={5}
-                  unit="s"
-                  locale={props.locale}
-                  onChange={(sec) => {
-                    setHookTimeoutSec(sec);
-                    setHookTimeoutDirty(true);
-                  }}
-                />
+                <div class="ura-subagent-hook-field">
+                  <span class="ura-subagent-hook-field-label">
+                    {t('subagents.settings.hooks.timeoutLabel')}
+                  </span>
+                  <NumberStepper
+                    id={`subagent-hook-timeout-${id()}`}
+                    ariaLabel={t('subagents.settings.hooks.timeoutLabel')}
+                    value={hookTimeoutSec()}
+                    min={1}
+                    max={600}
+                    step={5}
+                    unit="s"
+                    locale={props.locale}
+                    onChange={(sec) => {
+                      setHookTimeoutSec(sec);
+                      setHookTimeoutDirty(true);
+                    }}
+                  />
+                </div>
               </div>
             </Show>
-            <div class="flex justify-end gap-2">
-              <PillButton variant="secondary" size="sm" onClick={resetHookForm}>
-                {t('subagents.settings.hooks.cancel')}
-              </PillButton>
-              <PillButton
-                variant="primary"
-                size="sm"
-                disabled={props.disabled || !canSaveHook()}
-                onClick={saveHook}
-              >
-                {t('subagents.settings.hooks.save')}
-              </PillButton>
+            <div class="ura-subagent-hook-footer">
+              <span class="text-caption text-fg-muted">
+                {t('subagents.settings.hooks.footnote')}
+              </span>
+              <div class="flex items-center gap-2 shrink-0">
+                <PillButton variant="secondary" size="sm" onClick={resetHookForm}>
+                  {t('subagents.settings.hooks.cancel')}
+                </PillButton>
+                <PillButton
+                  variant="primary"
+                  size="sm"
+                  disabled={props.disabled || !canSaveHook()}
+                  onClick={saveHook}
+                >
+                  {t('subagents.settings.hooks.save')}
+                </PillButton>
+              </div>
             </div>
           </div>
         </Show>

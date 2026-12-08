@@ -11,6 +11,7 @@ import {
   onMount,
   Show,
   Suspense,
+  untrack,
 } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
 import { SideChatDrawer } from './components/chat/SideChatDrawer';
@@ -27,6 +28,7 @@ import {
   type InspectorSubagentItem,
   InspectorTitlebarButton,
 } from './features/inspector';
+import { AutoVerifySettings } from './features/project-settings/AutoVerifySettings';
 import { SubagentSideChatPane } from './features/subagents/SubagentSideChatPane';
 import { createDemoTerminalIpc } from './features/terminal/demoTerminalIpc';
 import { TerminalHeaderActions, TerminalKeyRow } from './features/terminal/TerminalChrome';
@@ -44,6 +46,7 @@ import { createBrowserShortcuts } from './lib/browser-shortcuts';
 import { browserTabTitle } from './lib/browser-tab-title';
 import { createChatSession } from './lib/chat-session';
 import { createContextSession } from './lib/context-session';
+import type { ProjectSettingsIpc } from './lib/engine-ipc';
 import {
   AppearanceIpcError,
   type AutomationSessionIpc,
@@ -82,6 +85,7 @@ import { createPreviewHistory } from './lib/preview-history';
 import { connectKeyRelay, type PreviewIpcPort } from './lib/preview-ipc';
 import { createPreviewSession } from './lib/preview-session';
 import { createPreviewTabOwnership, createPreviewTabSession } from './lib/preview-tab-session';
+import { createProjectSettings } from './lib/project-settings';
 import { createProviderSession } from './lib/provider-session';
 import { createQualificationSession } from './lib/qualification-session';
 import { bindSpawnSlashCommands } from './lib/spawn-slash-commands';
@@ -233,6 +237,7 @@ type DrawerPanel = LeftPanelId;
 type SettingsTab =
   | 'appearance'
   | 'browser'
+  | 'project'
   | 'diagnostics'
   | 'providers'
   | 'harnesses'
@@ -346,6 +351,21 @@ export function AppShell(props: AppShellProps): JSX.Element {
       ? (props.ipc as unknown as UsageRailSettingsIpcPort)
       : undefined;
   const usageRailSettings = createUsageRailSettings(usageRailSettingsIpc);
+  // The IPC port is fixed for the shell's lifetime: feature-detect it once.
+  const projectSettingsIpc: ProjectSettingsIpc | undefined = untrack(() => {
+    const ipc = props.ipc;
+    return 'getProjectSettings' in ipc &&
+      typeof ipc.getProjectSettings === 'function' &&
+      'setProjectSettings' in ipc &&
+      typeof ipc.setProjectSettings === 'function'
+      ? (ipc as unknown as ProjectSettingsIpc)
+      : undefined;
+  });
+  // Keyed by the active workspace root: the same root the engine verifies a thread's turns in.
+  const projectSettings = createProjectSettings(
+    workspaceSession.activeWorktreePath,
+    projectSettingsIpc,
+  );
   // Real sources only: `usageMeterRegistry` ships empty, so the rail tracker stays hidden until one registers.
   const railUsageMeters = createMemo(() =>
     resolveRailUsageMeters(
@@ -1568,6 +1588,41 @@ export function AppShell(props: AppShellProps): JSX.Element {
           { id: 'browser.homepage', label: i18n.t('browser.settings.homepage') },
           { id: 'browser.playwright', label: i18n.t('browser.settings.playwrightTitle') },
           { id: 'browser.playwrightEnabled', label: i18n.t('browser.settings.playwrightEnable') },
+        ];
+      },
+    },
+    {
+      id: 'project',
+      get label() {
+        return i18n.t('shell.settings.project');
+      },
+      get description() {
+        return i18n.t('settings.description.project');
+      },
+      icon: () => <ShieldCheck class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />,
+      group: settingsGroups.workspace,
+      component: () => <AutoVerifySettings store={projectSettings} locale={i18n.locale()} />,
+      get entries() {
+        return [
+          {
+            id: 'project.autoVerify',
+            label: i18n.t('settings.project.autoVerify.enabled'),
+            keywords: [i18n.t('settings.project.autoVerify.heading'), 'verify', 'check', 'test'],
+          },
+          {
+            id: 'project.autoVerify.command',
+            label: i18n.t('settings.project.autoVerify.command'),
+            keywords: ['tsc', 'bun test', 'lint'],
+          },
+          {
+            id: 'project.autoVerify.maxRetries',
+            label: i18n.t('settings.project.autoVerify.maxRetries'),
+            keywords: ['retry', 'self-heal'],
+          },
+          {
+            id: 'project.autoVerify.timeout',
+            label: i18n.t('settings.project.autoVerify.timeout'),
+          },
         ];
       },
     },

@@ -1,8 +1,12 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import {
+  closeSync,
   existsSync,
+  fstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
   statSync,
   writeFileSync,
@@ -240,13 +244,21 @@ export interface WorktreeBrokerOptions {
   readonly worktreeRoot: string;
   /**
    * Approval gate. `toolKey` is the stable grant key (`fs/write_text_file`, `terminal/create`);
-   * `detail` is the worktree-relative path or the command line, for display in the prompt.
+   * `detail` is the worktree-relative path or the command line, clipped for display in the prompt;
+   * `subject` is the same value unclipped, for declarative permission rule matching.
    */
   readonly authorizeMutation: (
     kind: MutationKind,
     toolKey: string,
     detail?: string,
+    subject?: string,
   ) => Promise<boolean>;
+  /**
+   * Optional read gate (declarative `Read(...)` rules), called with the contained,
+   * worktree-relative path before any byte is read. `false` → `approval_denied`. Absent → reads
+   * stay ungated (the historical behaviour).
+   */
+  readonly authorizeRead?: (relPath: string, signal?: AbortSignal) => Promise<boolean>;
   /**
    * Runs after approval and before the write. May return a {@link WritePreparation}: the broker
    * commits it only once the write is actually attempted and cancels it when a stop wins.
@@ -325,6 +337,7 @@ const DEFAULT_MAX_ACTIVE_TERMINALS = 4;
 export class WorktreeBroker {
   private readonly worktreeRoot: string;
   private readonly authorizeMutation: WorktreeBrokerOptions['authorizeMutation'];
+  private readonly authorizeRead?: WorktreeBrokerOptions['authorizeRead'];
   private readonly onBeforeWrite?: WorktreeBrokerOptions['onBeforeWrite'];
   private readonly onBeforeTerminal?: WorktreeBrokerOptions['onBeforeTerminal'];
   private readonly preserveLineEndings: boolean;
@@ -361,6 +374,7 @@ export class WorktreeBroker {
   constructor(options: WorktreeBrokerOptions) {
     this.worktreeRoot = options.worktreeRoot;
     this.authorizeMutation = options.authorizeMutation;
+    this.authorizeRead = options.authorizeRead;
     this.onBeforeWrite = options.onBeforeWrite;
     this.onBeforeTerminal = options.onBeforeTerminal;
     this.preserveLineEndings = options.preserveLineEndings ?? true;
@@ -377,11 +391,18 @@ export class WorktreeBroker {
     this.collapsePassingChecks = options.collapsePassingChecks ?? false;
   }
 
-  async readTextFile(input: {
-    readonly path: string;
-    readonly line?: number;
-    readonly limit?: number;
-  }): Promise<{ readonly content: string }> {
+  async readTextFile(
+    input: {
+      readonly path: string;
+      readonly line?: number;
+      readonly limit?: number;
+    },
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<{ readonly content: string }> {
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      throw new WorktreeBrokerError('approval_denied');
+    }
     const safePath = resolveContainedPath(this.worktreeRoot, input.path, {
       forWrite: false,
       fs: this.fsPort,
@@ -392,11 +413,60 @@ export class WorktreeBroker {
     if (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit < 0)) {
       throw new WorktreeBrokerError('invalid_argument');
     }
-    const stat = this.fsPort.statSync(safePath);
-    if (stat.size > this.maxFileBytes) {
-      throw new WorktreeBrokerError('size_limit');
+    if (this.authorizeRead) {
+      const { rootReal, isWinStyle } = this.rootInfo();
+      const relPath = isWinStyle
+        ? win32.relative(rootReal, safePath)
+        : relative(rootReal, safePath);
+      if (!(await this.authorizeRead(relPath || input.path, signal))) {
+        throw new WorktreeBrokerError('approval_denied');
+      }
+      if (signal?.aborted) {
+        throw new WorktreeBrokerError('approval_denied');
+      }
+      // Revalidate containment & identity after awaiting approval so a concurrent symlink swap
+      // cannot redirect the approved read to a different target.
+      const rechecked = resolveContainedPath(this.worktreeRoot, input.path, {
+        forWrite: false,
+        fs: this.fsPort,
+      });
+      if (rechecked !== safePath) {
+        throw new WorktreeBrokerError('path_denied');
+      }
     }
-    const raw = this.fsPort.readFileSync(safePath, 'utf8');
+    let raw: string;
+    if (this.fsPort === DEFAULT_FS) {
+      const fd = openSync(safePath, 'r');
+      try {
+        const stat = fstatSync(fd);
+        if (!stat.isFile()) {
+          throw new WorktreeBrokerError('path_denied');
+        }
+        if (stat.size > this.maxFileBytes) {
+          throw new WorktreeBrokerError('size_limit');
+        }
+        const buf = Buffer.allocUnsafe(stat.size);
+        let offset = 0;
+        while (offset < stat.size) {
+          const n = readSync(fd, buf, offset, stat.size - offset, offset);
+          if (n <= 0) break;
+          offset += n;
+        }
+        raw = buf.subarray(0, offset).toString('utf8');
+      } finally {
+        try {
+          closeSync(fd);
+        } catch {
+          // ignore close errors
+        }
+      }
+    } else {
+      const stat = this.fsPort.statSync(safePath);
+      if (stat.size > this.maxFileBytes) {
+        throw new WorktreeBrokerError('size_limit');
+      }
+      raw = this.fsPort.readFileSync(safePath, 'utf8');
+    }
     if (Buffer.byteLength(raw, 'utf8') > this.maxFileBytes) {
       throw new WorktreeBrokerError('size_limit');
     }
@@ -473,6 +543,7 @@ export class WorktreeBroker {
       'fs.write',
       'fs/write_text_file',
       clipDetail(relPath),
+      relPath,
     );
     if (!allowed) {
       throw new WorktreeBrokerError('approval_denied');
@@ -575,6 +646,7 @@ export class WorktreeBroker {
         'terminal.exec',
         'terminal/create',
         clipDetail(commandLine),
+        commandLine,
       );
       if (!allowed) {
         throw new WorktreeBrokerError('approval_denied');

@@ -317,4 +317,29 @@ describe('M6 provider registry & harness roster protocol v1', () => {
       }).estimatedApiCostUsd,
     ).toBeNull();
   });
+
+  test('provider.roster accepts OpenRouter preset (@) and alias (~) model IDs', () => {
+    const baseModel = BUILTIN_PROVIDER_MODELS[0];
+    expect(baseModel).toBeDefined();
+    if (!baseModel) return;
+    const msg = decodeMessage({
+      v: 1,
+      id: 'm6-openrouter-ids',
+      type: 'provider.roster',
+      payload: {
+        providers: [],
+        models: [
+          { ...baseModel, providerId: 'openrouter', modelId: '@preset/first' },
+          { ...baseModel, providerId: 'openrouter', modelId: '~anthropic/claude-opus-latest' },
+          {
+            ...baseModel,
+            providerId: 'openrouter',
+            modelId: '~deepseek/deepseek-flash-latest:tee',
+          },
+        ],
+        harnesses: [],
+      },
+    });
+    expect(decodeMessage(encodeMessage(msg))).toEqual(msg);
+  });
 });

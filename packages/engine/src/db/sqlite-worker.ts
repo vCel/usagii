@@ -15,6 +15,7 @@ import { createExtensibilityStore, type ExtensibilityStore } from './extensibili
 import { createInstalledToolsStore, type InstalledToolsStore } from './installed-tools-store';
 import { openProfileDb } from './open';
 import { createParallelStore, type ParallelStore } from './parallel-store';
+import { createProjectSettingsStore, type ProjectSettingsStore } from './project-settings-store';
 import { createProjectStore, type ProjectStore } from './project-store';
 import { createProviderStore, type ProviderStore } from './provider-store';
 import {
@@ -47,6 +48,7 @@ let contextOps: ContextStore | undefined;
 let installedToolsOps: InstalledToolsStore | undefined;
 let subagentOps: SubagentStore | undefined;
 let usageRailOps: UsageRailStore | undefined;
+let projectSettingsOps: ProjectSettingsStore | undefined;
 let checkpointOps: CheckpointStore | undefined;
 
 function closeProfile(): void {
@@ -67,6 +69,7 @@ function closeProfile(): void {
   installedToolsOps = undefined;
   subagentOps = undefined;
   usageRailOps = undefined;
+  projectSettingsOps = undefined;
   checkpointOps = undefined;
   current?.close();
 }
@@ -92,6 +95,7 @@ async function handle(request: WorkerRequest): Promise<WorkerReply> {
     installedToolsOps = createInstalledToolsStore(db, Date.now);
     subagentOps = createSubagentStore(db, Date.now);
     usageRailOps = createUsageRailStore(db, Date.now);
+    projectSettingsOps = createProjectSettingsStore(db, Date.now);
     checkpointOps = createCheckpointStore(db, Date.now);
     return { ok: true, op, journalMode: opened.journalMode, schemaVersion: opened.schemaVersion };
   }
@@ -115,6 +119,7 @@ async function handle(request: WorkerRequest): Promise<WorkerReply> {
     !installedToolsOps ||
     !subagentOps ||
     !usageRailOps ||
+    !projectSettingsOps ||
     !checkpointOps
   ) {
     return { ok: false, op, code: 'worker_failed', message: 'SQLite worker has no open profile' };
@@ -358,6 +363,17 @@ async function handle(request: WorkerRequest): Promise<WorkerReply> {
           throw new DbError('malformed', `Unsupported usageRailOp method: ${request.method}`);
       }
     }
+    case 'projectSettingsOp': {
+      const input = request.input as Parameters<ProjectSettingsStore['saveSettings']>[0];
+      switch (request.method) {
+        case 'getSettings':
+          return { ok: true, op, result: projectSettingsOps.getSettings(input) };
+        case 'saveSettings':
+          return { ok: true, op, result: projectSettingsOps.saveSettings(input) };
+        default:
+          throw new DbError('malformed', `Unsupported projectSettingsOp method: ${request.method}`);
+      }
+    }
     case 'checkpointOp': {
       if (!isCheckpointStoreMethod(request.method)) {
         throw new DbError('malformed', `Unsupported checkpointOp method: ${request.method}`);
@@ -414,6 +430,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       op === 'installedToolsOp' ||
       op === 'subagentOp' ||
       op === 'usageRailOp' ||
+      op === 'projectSettingsOp' ||
       op === 'checkpointOp'
     ) {
       reply =

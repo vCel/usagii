@@ -30,6 +30,7 @@ export {
   type ChromeIconButtonProps,
   type ChromeIconButtonVariant,
 } from './ChromeIconButton';
+export { DashedAddButton, type DashedAddButtonProps } from './DashedAddButton';
 export {
   clampDetentIndex,
   computeDetentMagneticDrag,

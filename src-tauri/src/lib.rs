@@ -36,45 +36,93 @@ fn dev_profile_db_args() -> Vec<String> {
     }
 }
 
-fn resolve_engine_spawn() -> EngineSpawnConfig {
+/// Resolves how to launch the engine and whether startup should force-restart any existing
+/// engine (`true` in debug builds running live workspace TypeScript via Bun).
+fn resolve_engine_spawn() -> (EngineSpawnConfig, bool) {
     let extra_args = dev_profile_db_args();
     let expected_build_stamp = option_env!("USAGII_ENGINE_BUILD_STAMP");
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    // In debug builds (`tauri dev`), prefer running live workspace TypeScript directly via Bun
+    // so every launch runs the up-to-date engine source (never a stale precompiled sidecar).
+    // Set `USAGII_USE_COMPILED_ENGINE=1` to opt into testing a compiled sidecar in debug mode.
+    let use_compiled_in_dev = std::env::var("USAGII_USE_COMPILED_ENGINE")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if cfg!(debug_assertions) && !use_compiled_in_dev {
+        let entry = manifest_dir
+            .parent()
+            .unwrap_or(&manifest_dir)
+            .join("packages")
+            .join("engine")
+            .join("src")
+            .join("main.ts");
+        if entry.is_file() {
+            let mut base_args = vec![entry.to_string_lossy().into_owned()];
+            base_args.extend(extra_args);
+            let cfg = match resolve_bun_program(|key| std::env::var_os(key), |path| path.is_file())
+            {
+                Ok(program) => EngineSpawnConfig {
+                    program,
+                    base_args,
+                    expected_build_stamp: None,
+                    resolve_error: None,
+                },
+                Err(missing) => EngineSpawnConfig {
+                    program: PathBuf::new(),
+                    base_args,
+                    expected_build_stamp: None,
+                    resolve_error: Some(missing.to_string()),
+                },
+            };
+            return (cfg, true);
+        }
+    }
+
     // Tauri externalBin places `usagii-engine.exe` next to the packaged app.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let sibling = dir.join("usagii-engine.exe");
             if sibling.exists() {
-                return EngineSpawnConfig {
-                    program: sibling,
-                    base_args: extra_args,
-                    expected_build_stamp,
-                    resolve_error: None,
-                };
+                return (
+                    EngineSpawnConfig {
+                        program: sibling,
+                        base_args: extra_args,
+                        expected_build_stamp,
+                        resolve_error: None,
+                    },
+                    false,
+                );
             }
             let sidecar_dev = dir
                 .join("binaries")
                 .join("usagii-engine-x86_64-pc-windows-msvc.exe");
             if sidecar_dev.exists() {
-                return EngineSpawnConfig {
-                    program: sidecar_dev,
-                    base_args: extra_args,
-                    expected_build_stamp,
-                    resolve_error: None,
-                };
+                return (
+                    EngineSpawnConfig {
+                        program: sidecar_dev,
+                        base_args: extra_args,
+                        expected_build_stamp,
+                        resolve_error: None,
+                    },
+                    false,
+                );
             }
         }
     }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let compiled = manifest_dir
         .join("binaries")
         .join("usagii-engine-x86_64-pc-windows-msvc.exe");
     if compiled.exists() {
-        return EngineSpawnConfig {
-            program: compiled,
-            base_args: extra_args,
-            expected_build_stamp,
-            resolve_error: None,
-        };
+        return (
+            EngineSpawnConfig {
+                program: compiled,
+                base_args: extra_args,
+                expected_build_stamp,
+                resolve_error: None,
+            },
+            false,
+        );
     }
     let entry = manifest_dir
         .parent()
@@ -85,7 +133,7 @@ fn resolve_engine_spawn() -> EngineSpawnConfig {
         .join("main.ts");
     let mut base_args = vec![entry.to_string_lossy().into_owned()];
     base_args.extend(extra_args);
-    match resolve_bun_program(|key| std::env::var_os(key), |path| path.is_file()) {
+    let cfg = match resolve_bun_program(|key| std::env::var_os(key), |path| path.is_file()) {
         Ok(program) => EngineSpawnConfig {
             program,
             base_args,
@@ -98,7 +146,8 @@ fn resolve_engine_spawn() -> EngineSpawnConfig {
             expected_build_stamp: None,
             resolve_error: Some(missing.to_string()),
         },
-    }
+    };
+    (cfg, cfg!(debug_assertions))
 }
 
 /// Tauri event emitted to `"main"` with the engine link state: `"reconnecting"` or `"online"`.
@@ -1915,7 +1964,9 @@ pub fn run() {
     if dev_instance.is_none() {
         legacy_migration::run_startup_migrations(&user::legacy_lock_name_for_sid(&sid));
     }
-    let mut supervisor = Supervisor::new(pipe_name.clone(), lock_name, resolve_engine_spawn());
+    let (spawn_cfg, force_fresh_on_start) = resolve_engine_spawn();
+    let mut supervisor = Supervisor::new(pipe_name.clone(), lock_name, spawn_cfg)
+        .with_force_fresh_on_start(force_fresh_on_start);
     if dev_instance.is_none() {
         supervisor = supervisor.with_legacy_lock_name(user::legacy_lock_name_for_sid(&sid));
     }

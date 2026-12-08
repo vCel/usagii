@@ -15,6 +15,11 @@ import type {
 } from '../../registries/inlineBlockRegistry';
 import { DiffHunkActions } from '../diff/DiffHunkActions';
 import {
+  AutoVerifyReceiptBlock,
+  type AutoVerifyReceiptPayload,
+  ensureAutoVerifyInlineBlock,
+} from './blocks/AutoVerifyReceipt';
+import {
   type InlineQuestionAnswer,
   InlineQuestionCard,
   type InlineQuestionPayload,
@@ -27,6 +32,8 @@ import {
 } from './blocks/SubagentCard';
 
 export {
+  AutoVerifyReceiptBlock,
+  type AutoVerifyReceiptPayload,
   type InlineQuestionAnswer,
   InlineQuestionCard,
   type InlineQuestionPayload,
@@ -480,7 +487,7 @@ export function ChecklistBlock(
 
 /**
  * Registers built-in chat inline stream renderers (`reasoning-pill`, `approval-gate`, `inline-diff`,
- * `checklist`, `git-graph`, `inline_question`, `subagent-card`). `subagent-card` is always
+ * `checklist`, `git-graph`, `inline_question`, `subagent-card`, `auto-verify-receipt`). `subagent-card` is always
  * registered; cards only render when the thread actually has subagent runs, which the persisted
  * `subagents.enabled` setting governs engine-side.
  */
@@ -517,6 +524,11 @@ export function registerDefaultChatInlineBlocks(registry: InlineBlockRegistry): 
       component: InlineQuestionCard,
     }),
     registerSubagentInlineBlock(registry),
+    registry.register<AutoVerifyReceiptPayload>({
+      kind: 'auto-verify-receipt',
+      label: 'Auto-Verify receipt',
+      component: AutoVerifyReceiptBlock,
+    }),
   ];
 
   return () => {
@@ -571,4 +583,5 @@ export function ensureDefaultChatInlineBlocks(registry: InlineBlockRegistry): vo
     });
   }
   ensureSubagentInlineBlock(registry);
+  ensureAutoVerifyInlineBlock(registry);
 }

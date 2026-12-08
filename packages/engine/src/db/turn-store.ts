@@ -311,6 +311,16 @@ export function createTurnStore(
             WHERE turn_id = ?1 AND status = 'open'`,
           [turnId, String(payload.status), payload.needsReview ? 1 : 0],
         );
+        // A later `turn.ended` on an already-closed turn (e.g. an Auto-Verify self-heal send that
+        // was refused after the turn finished) may only raise the review flag, never clear it or
+        // change the status, so replays and rebuilds stay idempotent.
+        if (payload.needsReview) {
+          db.run(
+            `UPDATE turn SET needs_review = 1
+              WHERE turn_id = ?1 AND status != 'open' AND needs_review = 0`,
+            [turnId],
+          );
+        }
       }
     }
   }

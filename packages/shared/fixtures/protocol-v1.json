@@ -238,7 +238,10 @@
     "subagents.repoAgents.import",
     "usage.settings.get",
     "usage.settings.set",
-    "usage.settings.result"
+    "usage.settings.result",
+    "project.settings.get",
+    "project.settings.set",
+    "project.settings.result"
   ],
   "cases": [
     {
@@ -1229,6 +1232,36 @@
     {
       "name": "usage-settings-set-unknown-key-004",
       "raw": "{\"v\":1,\"id\":\"us-5\",\"type\":\"usage.settings.set\",\"payload\":{\"settings\":{\"version\":1,\"order\":[],\"hidden\":[],\"pctLeft\":90}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "project-settings-get-001",
+      "raw": "{\"v\":1,\"id\":\"ps-1\",\"type\":\"project.settings.get\",\"payload\":{\"rootPath\":\"C:\\\\repo\"}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "project-settings-set-001",
+      "raw": "{\"v\":1,\"id\":\"ps-2\",\"type\":\"project.settings.set\",\"payload\":{\"rootPath\":\"/home/u/repo\",\"autoVerify\":{\"enabled\":true,\"command\":\"bun test\",\"maxRetries\":2,\"timeoutMs\":300000}}}",
+      "expect": "ok",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "project-settings-set-retries-002",
+      "raw": "{\"v\":1,\"id\":\"ps-3\",\"type\":\"project.settings.set\",\"payload\":{\"rootPath\":\"/r\",\"autoVerify\":{\"enabled\":true,\"command\":\"bun test\",\"maxRetries\":6,\"timeoutMs\":300000}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "project-settings-set-multiline-003",
+      "raw": "{\"v\":1,\"id\":\"ps-4\",\"type\":\"project.settings.set\",\"payload\":{\"rootPath\":\"/r\",\"autoVerify\":{\"enabled\":true,\"command\":\"a\\nb\",\"maxRetries\":2,\"timeoutMs\":300000}}}",
+      "expect": "malformed",
+      "expectEnvelope": "ok"
+    },
+    {
+      "name": "project-settings-set-unknown-key-004",
+      "raw": "{\"v\":1,\"id\":\"ps-5\",\"type\":\"project.settings.set\",\"payload\":{\"rootPath\":\"/r\",\"autoVerify\":{\"enabled\":true,\"command\":\"bun test\",\"maxRetries\":2,\"timeoutMs\":300000,\"extra\":1}}}",
       "expect": "malformed",
       "expectEnvelope": "ok"
     }

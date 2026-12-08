@@ -176,6 +176,7 @@ describe('runMigrations', () => {
       { version: 31, name: 'checkpoint-rewind-progress' },
       { version: 32, name: 'checkpoint-rewind-steps' },
       { version: 33, name: 'checkpoint-ignored-at-capture' },
+      { version: 34, name: 'project-settings' },
     ]);
   });
 
@@ -188,9 +189,9 @@ describe('runMigrations', () => {
     expect(runMigrations(db, MIGRATIONS)).toEqual([]);
     expect(applied).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-      27, 28, 29, 30, 31, 32, 33,
+      27, 28, 29, 30, 31, 32, 33, 34,
     ]);
-    expect(currentSchemaVersion(db)).toBe(33);
+    expect(currentSchemaVersion(db)).toBe(34);
     expect(versions(db)).toEqual([
       { version: 1, name: 'initial' },
       { version: 2, name: 'appearance-and-themes' },
@@ -225,8 +226,9 @@ describe('runMigrations', () => {
       { version: 31, name: 'checkpoint-rewind-progress' },
       { version: 32, name: 'checkpoint-rewind-steps' },
       { version: 33, name: 'checkpoint-ignored-at-capture' },
+      { version: 34, name: 'project-settings' },
     ]);
-    expect(versions(db)).toHaveLength(33);
+    expect(versions(db)).toHaveLength(34);
   });
 
   test('an existing v1 database upgrades to v2 without disturbing profile_meta', () => {
@@ -527,7 +529,7 @@ describe('S2.11 v4 durable migration (RED until S2.15)', () => {
     await loadV4();
     expect(MIGRATIONS.map((m) => m.version)).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-      27, 28, 29, 30, 31, 32, 33,
+      27, 28, 29, 30, 31, 32, 33, 34,
     ]);
     expect(
       currentSchemaVersion(
@@ -537,7 +539,7 @@ describe('S2.11 v4 durable migration (RED until S2.15)', () => {
           return db;
         })(),
       ),
-    ).toBe(33);
+    ).toBe(34);
   });
 
   test('a fresh database applies migrations 1-16 and creates the durable projections', async () => {
@@ -545,12 +547,12 @@ describe('S2.11 v4 durable migration (RED until S2.15)', () => {
     const db = memoryDb();
     expect(runMigrations(db, MIGRATIONS)).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-      27, 28, 29, 30, 31, 32, 33,
+      27, 28, 29, 30, 31, 32, 33, 34,
     ]);
     for (const table of ['thread', 'turn', 'checklist_item']) {
       expect(tableExists(db, table)).toBe(true);
     }
-    expect(currentSchemaVersion(db)).toBe(33);
+    expect(currentSchemaVersion(db)).toBe(34);
   });
 
   test('a seeded v3 database applies 4-16 with byte-identical journal rows, receipts and appearance sentinels', async () => {
@@ -566,7 +568,7 @@ describe('S2.11 v4 durable migration (RED until S2.15)', () => {
     const before = v3Data(db);
     expect(runMigrations(db, MIGRATIONS)).toEqual([
       4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
-      29, 30, 31, 32, 33,
+      29, 30, 31, 32, 33, 34,
     ]);
     expect(v3Data(db)).toEqual(before);
     expect(versions(db)).toEqual([
@@ -603,6 +605,7 @@ describe('S2.11 v4 durable migration (RED until S2.15)', () => {
       { version: 31, name: 'checkpoint-rewind-progress' },
       { version: 32, name: 'checkpoint-rewind-steps' },
       { version: 33, name: 'checkpoint-ignored-at-capture' },
+      { version: 34, name: 'project-settings' },
     ]);
   });
 
@@ -637,7 +640,7 @@ describe('S2.11 v4 durable migration (RED until S2.15)', () => {
       expect(withV4.some((o) => (o as { name: string }).name === 'checklist_item')).toBe(true);
 
       m0004DurableTurns.down(copy);
-      expect(currentSchemaVersion(copy)).toBe(33);
+      expect(currentSchemaVersion(copy)).toBe(34);
       for (const table of ['thread', 'turn', 'checklist_item']) {
         expect(tableExists(copy, table)).toBe(false);
       }
@@ -694,7 +697,7 @@ describe('S2.27 v5 thread-op projections (RED until S2.34)', () => {
     await loadV5();
     expect(MIGRATIONS.map((m) => m.version)).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-      27, 28, 29, 30, 31, 32, 33,
+      27, 28, 29, 30, 31, 32, 33, 34,
     ]);
   });
 
@@ -703,9 +706,9 @@ describe('S2.27 v5 thread-op projections (RED until S2.34)', () => {
     const db = memoryDb();
     expect(runMigrations(db, MIGRATIONS)).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-      27, 28, 29, 30, 31, 32, 33,
+      27, 28, 29, 30, 31, 32, 33, 34,
     ]);
-    expect(currentSchemaVersion(db)).toBe(33);
+    expect(currentSchemaVersion(db)).toBe(34);
     for (const object of v5Objects(db)) {
       expect(object.exists, `missing table ${object.name}`).toBe(true);
     }
@@ -778,9 +781,9 @@ describe('M3 v6 acp-runtime projections', () => {
     const db = memoryDb();
     expect(runMigrations(db, MIGRATIONS)).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-      27, 28, 29, 30, 31, 32, 33,
+      27, 28, 29, 30, 31, 32, 33, 34,
     ]);
-    expect(currentSchemaVersion(db)).toBe(33);
+    expect(currentSchemaVersion(db)).toBe(34);
     expect(v6Tables(db).every((t) => t.exists)).toBe(true);
     const strict = db
       .query<{ name: string; strict: number }, []>(
