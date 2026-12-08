@@ -267,6 +267,14 @@ describe('Settings -> Subagents panel', () => {
     expect(container.querySelector('#subagent-profile-workspace-review')).not.toBeNull();
     expect(container.querySelector('#subagent-profile-instructions-review')).not.toBeNull();
 
+    // Built-in roles ship explicit rules: Review's unlisted canonical tools show as Deny.
+    const webFetch = container.querySelector('[aria-label="web_fetch permission"]');
+    expect(
+      [...(webFetch?.querySelectorAll('button') ?? [])]
+        .find((b) => b.getAttribute('aria-pressed') === 'true')
+        ?.textContent?.trim(),
+    ).toBe('Deny');
+
     // Switching a tool policy to Ask updates toolPolicies, and removing it returns it to Inherit.
     const editorBefore = container.querySelector('[data-subagent-role-editor="review"]');
     const gitLogGroup = container.querySelector('[aria-label*="git_log"]');
@@ -290,7 +298,6 @@ describe('Settings -> Subagents panel', () => {
     if (inheritBtn) fireEvent.click(inheritBtn);
     const reviewAfterInherit = store.settings().profiles.find((p) => p.id === 'review');
     expect(reviewAfterInherit?.toolPolicies?.git_log).toBe('inherit');
-    expect(reviewAfterInherit?.allowedTools).not.toContain('git_log');
     expect(container.querySelector('[aria-label*="git_log"]')).toBe(gitLogGroup);
 
     // The Tools heading carries the inherit explanation as an (i) hint instead of a footnote row.
@@ -301,9 +308,6 @@ describe('Settings -> Subagents panel', () => {
     expect(container.querySelector('.ura-subagent-tools-footnote')).toBeNull();
 
     fireEvent.click(getByRole('button', { name: 'Remove git_log' }));
-    expect(store.settings().profiles.find((p) => p.id === 'review')?.allowedTools).not.toContain(
-      'git_log',
-    );
     expect(
       store.settings().profiles.find((p) => p.id === 'review')?.toolPolicies?.git_log,
     ).toBeUndefined();
@@ -406,34 +410,9 @@ describe('Settings -> Subagents panel', () => {
     expect(review?.instructions).not.toBe('custom');
     expect(review?.toolPolicies).not.toEqual({ read_file: 'deny' });
     const builtin = DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.find((p) => p.id === 'review');
-    expect(review?.allowedTools).not.toBe(builtin?.allowedTools);
+    expect(review?.toolPolicies).toEqual(builtin?.toolPolicies);
+    expect(review?.toolPolicies).not.toBe(builtin?.toolPolicies);
     expect(review?.hooks === undefined || review.hooks !== builtin?.hooks).toBe(true);
-  });
-
-  test('a saved role without tool rules shows its strict allowlist as explicit Allow/Deny rows and keeps it on edit', () => {
-    const store = createSubagentSettings(makeMemoryStorage());
-    // Simulate a pre-toolPolicies saved row: allowlist only.
-    store.updateProfile('review', { toolPolicies: undefined });
-    const { container, getByRole } = render(() => (
-      <SubagentsSettingsPanel store={store} locale="en" />
-    ));
-    fireEvent.click(getByRole('tab', { name: /^Review\b/ }));
-    const webFetch = container.querySelector('[aria-label="web_fetch permission"]');
-    expect(
-      [...(webFetch?.querySelectorAll('button') ?? [])]
-        .find((b) => b.getAttribute('aria-pressed') === 'true')
-        ?.textContent?.trim(),
-    ).toBe('Deny');
-
-    const gitLog = container.querySelector('[aria-label="git_log permission"]');
-    const ask = [...(gitLog?.querySelectorAll('button') ?? [])].find(
-      (b) => b.textContent?.trim() === 'Ask',
-    );
-    if (ask) fireEvent.click(ask);
-    const review = store.settings().profiles.find((p) => p.id === 'review');
-    expect(review?.toolPolicies?.git_log).toBe('ask');
-    expect(review?.toolPolicies?.web_fetch).toBe('deny');
-    expect(review?.toolPolicies?.write_file).toBe('deny');
   });
 
   test('each role has an Enabled switch (on by default) that turns that one role off and back on', () => {

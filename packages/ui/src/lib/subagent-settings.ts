@@ -40,10 +40,9 @@ function defaultSettings(): SubagentOrchestrationSettings {
   return {
     enableSubagents: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.enableSubagents,
     maxConcurrency: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.maxConcurrency,
-    profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((profile) => ({
-      ...profile,
-      allowedTools: [...profile.allowedTools],
-    })),
+    profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((profile) =>
+      structuredClone(profile),
+    ),
   };
 }
 
@@ -146,7 +145,6 @@ export interface SubagentSettingsStore {
         | 'maxTurns'
         | 'workspaceMode'
         | 'instructions'
-        | 'allowedTools'
         | 'toolPolicies'
         | 'hooks'
         | 'enabled'

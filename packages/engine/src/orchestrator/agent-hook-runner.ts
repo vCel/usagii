@@ -304,10 +304,9 @@ export const defaultHookCommandExecutor: HookCommandExecutor = async (input) => 
  * - Built-in engine-boundary rules apply before any profile hook, on both the permission path and
  *   observed tool calls, and cannot be loosened by one: subagent-spawning tools are always refused
  *   (`maxDepth = 1`, MCP-qualified names included); read-only / `explore` profiles are refused
- *   every write or shell tool under any alias (unknown mutation-looking names fail closed); a
- *   canonical tool outside a non-empty `allowedTools` is refused; on the permission path an
- *   unknown tool is refused too while an allow-list is set (fail closed where the child can be
- *   told no; observed calls of unknown kinds such as `think` pass).
+ *   every write or shell tool under any alias (unknown mutation-looking names fail closed). Then
+ *   `toolPolicies` (raw and canonical name): `deny` refuses, `ask` requires approval on the
+ *   permission path; `allow`, `inherit` and unlisted tools follow the parent thread's policy.
  * - `onBeforeToolCall`: `block` refuses; `command` refuses on a non-zero exit; `auto-fix` runs and
  *   never refuses; with a `callId` the rule part runs once per call. `onFileMutated` (queued by
  *   `recordFileMutation`, or replaced wholesale by `setMutations` from the authoritative worktree
@@ -325,10 +324,8 @@ export class AgentHookRunner {
   private readonly readOnly: boolean;
   private readonly executor: HookCommandExecutor;
   private readonly signal?: AbortSignal;
-  private readonly allowed: ReadonlySet<string> | null;
   private readonly denied: ReadonlySet<string>;
   private readonly askTools: ReadonlySet<string>;
-  private readonly hasToolPolicies: boolean;
   private readonly pending: string[] = [];
   private readonly pendingSet = new Set<string>();
   private readonly allChanged = new Set<string>();
@@ -346,7 +343,6 @@ export class AgentHookRunner {
     const denied = new Set<string>();
     const ask = new Set<string>();
     const policies = options.profile.toolPolicies;
-    this.hasToolPolicies = policies !== undefined && Object.keys(policies).length > 0;
     if (policies) {
       for (const [rawName, policy] of Object.entries(policies)) {
         const lower = rawName.toLowerCase();
@@ -362,16 +358,6 @@ export class AgentHookRunner {
     }
     this.denied = denied;
     this.askTools = ask;
-
-    const canonicalAllowed = options.profile.allowedTools
-      .map((t) => canonicalizeToolName(t))
-      .filter((t): t is NonNullable<typeof t> => t !== null);
-    // When explicit toolPolicies are configured, unlisted tools inherit the parent policy while
-    // `deny` and `ask` entries are enforced directly below (`allow` and `inherit` entries add no
-    // restriction beyond the built-in gates). Legacy profiles without toolPolicies
-    // keep the strict allowlist when `allowedTools` is non-empty.
-    this.allowed =
-      !this.hasToolPolicies && canonicalAllowed.length > 0 ? new Set(canonicalAllowed) : null;
   }
 
   /** True when the built-in read-only block applies to this profile. */
@@ -439,7 +425,7 @@ export class AgentHookRunner {
       : ruleDecision;
   }
 
-  /** Built-in engine-boundary refusals (spawning tools, read-only write/shell, toolPolicies, allowlist). Sync, pure. */
+  /** Built-in engine-boundary refusals (spawning tools, read-only write/shell) then `toolPolicies`. Sync, pure. */
   checkBuiltins(toolName: string, phase: HookToolPhase = 'permission'): HookToolDecision {
     if (isSubagentSpawningTool(toolName)) {
       return {
@@ -464,14 +450,7 @@ export class AgentHookRunner {
     if (this.askTools.has(lower) || (canonical !== null && this.askTools.has(canonical))) {
       return phase === 'permission' ? { allowed: true, requireApproval: true } : { allowed: true };
     }
-    if (this.allowed) {
-      if (canonical !== null ? !this.allowed.has(canonical) : phase === 'permission') {
-        return {
-          allowed: false,
-          reason: `${toolName} is not in profile ${this.profile.id}'s allowed tools`,
-        };
-      }
-    }
+    // `allow`, `inherit` and unlisted tools follow the parent thread's policy.
     return { allowed: true };
   }
 

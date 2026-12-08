@@ -26,7 +26,6 @@ import {
   type SubagentModelRef,
   type SubagentProfile,
   type SubagentToolPolicy,
-  strictToolPolicies,
   USAGII_CANONICAL_TOOL_IDS,
 } from '@usagii/shared';
 import {
@@ -259,10 +258,7 @@ function renderSubagentGlyph(
 }
 
 function resolveToolPolicies(profile: SubagentProfile): Record<string, SubagentToolPolicy> {
-  if (profile.toolPolicies !== undefined) return { ...profile.toolPolicies };
-  // Legacy profile: a non-empty `allowedTools` is a strict allowlist in the engine, so show (and on
-  // first edit persist) it as explicit allow/deny rows rather than loosening unlisted tools to inherit.
-  return profile.allowedTools.length > 0 ? strictToolPolicies(profile.allowedTools) : {};
+  return { ...profile.toolPolicies };
 }
 
 function nextCustomProfile(existing: readonly SubagentProfile[], t: TranslateFn): SubagentProfile {
@@ -281,7 +277,6 @@ function nextCustomProfile(existing: readonly SubagentProfile[], t: TranslateFn)
     modelId: SUBAGENT_HARNESS_DEFAULT_MODEL_ID,
     reasoningEffort: 'default',
     workspaceMode: 'read_only',
-    allowedTools: ['read_file', 'grep_search', 'list_files'],
     toolPolicies: {
       read_file: 'allow',
       grep_search: 'allow',
@@ -940,12 +935,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   // its <SegmentedControl> in place (preserving the spring-gliding indicator animation).
   const toolPolicyNames = createMemo(() => Object.keys(toolPolicies()));
   const commitToolPolicies = (nextMap: Record<string, SubagentToolPolicy>): void => {
-    const keys = Object.keys(nextMap);
-    const allowed = keys.filter((tool) => nextMap[tool] === 'allow');
-    props.onPatch({
-      allowedTools: allowed,
-      toolPolicies: keys.length > 0 ? nextMap : undefined,
-    });
+    props.onPatch({ toolPolicies: Object.keys(nextMap).length > 0 ? nextMap : undefined });
   };
   const setToolPolicy = (tool: string, policy: SubagentToolPolicy): void => {
     commitToolPolicies({ ...toolPolicies(), [tool]: policy });

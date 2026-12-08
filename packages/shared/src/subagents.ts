@@ -4,7 +4,7 @@ import { approvalModeSchema, sandboxPolicySchema } from './model-controls';
 /**
  * @primitive SubagentProfileSchema & SubagentRunStateSchema
  * @invariants
- * - Harness-locked subagent profile (`harnessId`, `providerId`, `modelId`, `reasoningEffort`, `workspaceMode`, `allowedTools[]`, `maxTurns`).
+ * - Harness-locked subagent profile (`harnessId`, `providerId`, `modelId`, `reasoningEffort`, `workspaceMode`, `toolPolicies`, `maxTurns`).
  * - Two-tier routing (`roleKind`: `'explore' | 'verify'` -> `'lightweight'`; `'implement' | 'review'` -> `'flagship'`) while preserving static prefix bytes.
  * - Flat execution model with 1/5 -> 5/5 step roadmap and bounded <=300-token (`<=1200` char) return envelope.
  * @consumers SubagentOrchestrator, SubagentCard, Settings Subagents tab
@@ -110,12 +110,12 @@ export function isSubagentInheritHarnessId(harnessId: string): boolean {
 /**
  * @primitive USAGII_CANONICAL_TOOL_IDS
  * @invariants
- * - The canonical usagii tool ids a subagent profile's `allowedTools` speaks. Repo agent imports
+ * - The canonical usagii tool ids a subagent profile's `toolPolicies` speak. Repo agent imports
  *   map foreign aliases (`Read`, `Grep`, `Edit`, `Bash`, `run_shell_command`, ...) onto these.
  * - `SUBAGENT_WRITE_TOOL_IDS` mutate files and `SUBAGENT_SHELL_TOOL_IDS` run arbitrary commands:
  *   both are hard-blocked at the engine boundary for read-only / `explore` profiles regardless of
  *   the profile's own hooks. `run_tests` / `typecheck` are fixed verification commands, not shell.
- * @consumers `AgentHookRunner`, `scanRepoAgents`, `SubagentsSettingsPanel` tool allowlist editor
+ * @consumers `AgentHookRunner`, `scanRepoAgents`, `strictToolPolicies`, `SubagentsSettingsPanel` tool rule editor
  */
 export const USAGII_CANONICAL_TOOL_IDS = [
   'read_file',
@@ -225,7 +225,6 @@ export const subagentProfileSchema = z.strictObject({
   modelId: z.string().min(1).max(128),
   reasoningEffort: z.enum(['default', 'low', 'medium', 'high', 'xhigh', 'max']),
   workspaceMode: subagentWorkspaceModeSchema,
-  allowedTools: z.array(z.string().min(1).max(128)).max(128),
   maxTurns: z.int().min(1).max(100),
   /** Deterministic lifecycle hooks enforced by `AgentHookRunner` (on top of the built-in read-only block). */
   hooks: z.array(agentHookRuleSchema).max(AGENT_HOOK_MAX_RULES).optional(),
@@ -420,11 +419,10 @@ export type SubagentOrchestrationSettings = z.infer<typeof subagentOrchestration
 
 /**
  * @primitive strictToolPolicies
- * @invariants Expands a strict allowlist into explicit `toolPolicies`: every listed tool is `allow`,
- *   every other canonical tool is `deny`, so the rules the Settings panel shows are exactly what the
- *   engine enforces (no hidden allowlist that loosens to "unlisted inherits" on the first edit).
- *   Non-canonical names in `allowed` are kept as `allow`.
- * @consumers `DEFAULT_SUBAGENT_PROFILES`, `SubagentsSettingsPanel` (legacy profiles without `toolPolicies`)
+ * @invariants Turns a tool list into explicit `toolPolicies`: every listed tool is `allow`, every
+ *   other canonical tool is `deny`; non-canonical names in `allowed` are kept as `allow`. Tools
+ *   outside the canonical set stay unlisted, so they inherit the parent thread's policy.
+ * @consumers `DEFAULT_SUBAGENT_PROFILES`, `scanRepoAgents` (agent file `tools` / `allowedTools` frontmatter)
  */
 export function strictToolPolicies(allowed: readonly string[]): Record<string, SubagentToolPolicy> {
   const policies: Record<string, SubagentToolPolicy> = {};
@@ -457,7 +455,6 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'google/gemini-2.5-flash',
     reasoningEffort: 'low',
     workspaceMode: 'read_only',
-    allowedTools: [...EXPLORE_TOOLS],
     toolPolicies: strictToolPolicies(EXPLORE_TOOLS),
     maxTurns: 8,
   },
@@ -474,7 +471,6 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'claude-sonnet-4-5',
     reasoningEffort: 'high',
     workspaceMode: 'worktree',
-    allowedTools: [...IMPLEMENT_TOOLS],
     toolPolicies: strictToolPolicies(IMPLEMENT_TOOLS),
     maxTurns: 16,
   },
@@ -491,7 +487,6 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'gpt-5',
     reasoningEffort: 'high',
     workspaceMode: 'read_only',
-    allowedTools: [...REVIEW_TOOLS],
     toolPolicies: strictToolPolicies(REVIEW_TOOLS),
     maxTurns: 8,
   },
@@ -508,7 +503,6 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'gpt-4.1-mini',
     reasoningEffort: 'medium',
     workspaceMode: 'read_only',
-    allowedTools: [...VERIFY_TOOLS],
     toolPolicies: strictToolPolicies(VERIFY_TOOLS),
     maxTurns: 10,
   },
