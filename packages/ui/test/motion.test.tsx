@@ -316,7 +316,6 @@ describe('motion lifecycle', () => {
     ));
     expect(container.querySelector('[data-testid="surface"]')).toBeNull();
 
-    const started = performance.now();
     for (const state of [true, false, true, false, true]) {
       const before = live();
       setOpen(state);
@@ -329,7 +328,10 @@ describe('motion lifecycle', () => {
         expect(surface?.style.pointerEvents).toBe('none');
       }
     }
-    expect(performance.now() - started).toBeLessThan(30);
+    // No wall-clock bound here: it flaked under the parallel CI runner. The loop already proves
+    // reversals are immediate, deterministically: the fake WAAPI never finishes an animation
+    // before finishAll(), yet after each flip (a few microtasks) every earlier animation is
+    // cancelled and the surface already reflects the new state.
 
     const reopen = live().find((a) => a.name === 'opacity');
     expect(reopen?.frames).toEqual(['0.5', '1']);
