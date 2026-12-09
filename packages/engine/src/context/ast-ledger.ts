@@ -303,6 +303,22 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
     startIdx: number,
     startOffset: number,
   ): { readonly endLine: number; readonly endIndex: number } | null => {
+    const REGEX_PREFIX_KEYWORDS = new Set([
+      'return',
+      'case',
+      'throw',
+      'in',
+      'of',
+      'typeof',
+      'void',
+      'delete',
+      'new',
+      'yield',
+      'await',
+      'else',
+      'do',
+      'instanceof',
+    ]);
     let depth = 0;
     let sawOpen = false;
     let quote: string | null = null;
@@ -311,6 +327,8 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
     let parenDepth = 0;
     let angleDepth = 0;
     let prevSignificant = '';
+    let prevWord = '';
+    let currentWord = '';
     const firstLineEnd = lineEnds[startIdx] ?? content.length;
 
     for (let j = startOffset; j < content.length; j += 1) {
@@ -345,8 +363,56 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         j += 1;
         continue;
       }
+      if (ch === '/') {
+        const lastWord = currentWord || prevWord;
+        const canStartRegex =
+          prevSignificant === '' ||
+          /[({[,;:!?=+\-*&|^~<>]/.test(prevSignificant) ||
+          REGEX_PREFIX_KEYWORDS.has(lastWord);
+        if (canStartRegex) {
+          // Scan regex literal (`[...]` character class protects `/` and `}`); fail closed if unclosed on line.
+          let inClass = false;
+          let closed = false;
+          for (let k = j + 1; k < content.length; k += 1) {
+            const rc = content[k] as string;
+            if (rc === '\n' || rc === '\r') break;
+            if (rc === '\\') {
+              k += 1;
+              continue;
+            }
+            if (rc === '[') {
+              inClass = true;
+              continue;
+            }
+            if (rc === ']' && inClass) {
+              inClass = false;
+              continue;
+            }
+            if (rc === '/' && !inClass) {
+              j = k;
+              closed = true;
+              break;
+            }
+          }
+          if (!closed) return null;
+          prevSignificant = '/';
+          prevWord = '';
+          currentWord = '';
+          continue;
+        }
+        // After `)` (e.g. `if (x) /[}]/`), `/` could be either division or a regex literal.
+        // Fail closed when the same line contains another `/` so a brace inside a regex can never
+        // terminate the symbol span.
+        if (prevSignificant === ')') {
+          const nl = content.indexOf('\n', j + 1);
+          const lineRest = content.slice(j + 1, nl === -1 ? content.length : nl);
+          if (lineRest.includes('/')) return null;
+        }
+      }
       if (ch === "'" || ch === '"' || ch === '`') {
-        if (!sawOpen) prevSignificant = ch;
+        prevSignificant = ch;
+        prevWord = '';
+        currentWord = '';
         quote = ch;
         continue;
       }
@@ -363,7 +429,21 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
           angleDepth = Math.max(0, angleDepth - 1);
         if (ch === '{' && (parenDepth > 0 || angleDepth > 0 || /[:|&,<(=[?]/.test(prevSignificant)))
           return null;
-        if (!/\s/.test(ch)) prevSignificant = ch;
+      }
+      if (/[A-Za-z0-9_$]/.test(ch)) {
+        currentWord += ch;
+        prevSignificant = ch;
+      } else if (!/\s/.test(ch)) {
+        if (currentWord) {
+          prevWord = currentWord;
+          currentWord = '';
+        } else {
+          prevWord = '';
+        }
+        prevSignificant = ch;
+      } else if (currentWord) {
+        prevWord = currentWord;
+        currentWord = '';
       }
       if (ch === '{') {
         depth += 1;

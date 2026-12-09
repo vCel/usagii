@@ -6,7 +6,12 @@ import {
   type SubagentProfile,
 } from '@usagii/shared';
 import { buildSafeChildEnv, terminateProcessTree } from '../acp/transport/process-tree';
-import { canonicalizeToolName, isSubagentSpawningTool, isWriteOrShellTool } from './tool-aliases';
+import {
+  canonicalizeToolName,
+  isKnownWriteOrShellTool,
+  isSubagentSpawningTool,
+  isWriteOrShellTool,
+} from './tool-aliases';
 
 /** Captured output of one hook command, capped so a chatty command cannot bloat a run summary. */
 export const AGENT_HOOK_MAX_OUTPUT_CHARS = 2000;
@@ -437,22 +442,61 @@ export class AgentHookRunner {
     phase: HookToolPhase = 'permission',
     toolTitle?: string,
   ): HookToolDecision {
+    const trimmedTitle = toolTitle?.trim();
+    const titleToken =
+      trimmedTitle && trimmedTitle !== toolName
+        ? (/^([A-Za-z_][A-Za-z0-9_.:-]{0,127})(?:\s|\(|:|$)/.exec(trimmedTitle)?.[1] ?? null)
+        : null;
     const candidates =
-      toolTitle && toolTitle.trim().length > 0 && toolTitle !== toolName
-        ? [toolName, toolTitle]
+      trimmedTitle && trimmedTitle.length > 0 && trimmedTitle !== toolName
+        ? [toolName, trimmedTitle]
         : [toolName];
-    for (const candidate of candidates) {
+    const spawnCandidates =
+      titleToken && titleToken !== toolName ? [toolName, titleToken] : [toolName];
+    for (const candidate of spawnCandidates) {
       if (isSubagentSpawningTool(candidate)) {
         return {
           allowed: false,
           reason: `${candidate} spawns agents; subagents are limited to maxDepth = 1`,
         };
       }
-      if (this.readOnly && isWriteOrShellTool(candidate)) {
-        return {
-          allowed: false,
-          reason: `${candidate} writes files or runs commands; profile ${this.profile.id} is read-only`,
-        };
+    }
+    if (this.readOnly) {
+      const knownKind = canonicalizeToolName(toolName);
+      if (knownKind !== null) {
+        // Structured kind is known: trust it, plus block if the title itself is a known write/shell alias.
+        if (isKnownWriteOrShellTool(toolName)) {
+          return {
+            allowed: false,
+            reason: `${toolName} writes files or runs commands; profile ${this.profile.id} is read-only`,
+          };
+        }
+        if (trimmedTitle && isKnownWriteOrShellTool(trimmedTitle)) {
+          return {
+            allowed: false,
+            reason: `${trimmedTitle} writes files or runs commands; profile ${this.profile.id} is read-only`,
+          };
+        }
+      } else {
+        if (isWriteOrShellTool(toolName)) {
+          return {
+            allowed: false,
+            reason: `${toolName} writes files or runs commands; profile ${this.profile.id} is read-only`,
+          };
+        }
+        // For unknown kinds, inspect only a separately identified tool name (never filenames in a display title).
+        const titleTool =
+          trimmedTitle && isKnownWriteOrShellTool(trimmedTitle)
+            ? trimmedTitle
+            : titleToken && isWriteOrShellTool(titleToken)
+              ? titleToken
+              : null;
+        if (titleTool) {
+          return {
+            allowed: false,
+            reason: `${titleTool} writes files or runs commands; profile ${this.profile.id} is read-only`,
+          };
+        }
       }
     }
     for (const candidate of candidates) {

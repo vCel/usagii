@@ -192,7 +192,17 @@ export function createTurnStore(
   }
 
   function allEvents(threadId: string): BroadRow[] {
-    return journal.readPage(threadId, null, 128) as unknown as BroadRow[];
+    const out: BroadRow[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const page = journal.readPage(threadId, cursor, 128) as unknown as BroadRow[];
+      if (page.length === 0) break;
+      out.push(...page);
+      if (page.length < 128) break;
+      cursor = page[page.length - 1]?.seq ?? null;
+      if (!cursor) break;
+    }
+    return out;
   }
 
   function currentByteEnd(threadId: string, turnId: string): number {
@@ -230,14 +240,24 @@ export function createTurnStore(
   }
 
   function openTurns(threadId: string): string[] {
-    const started: string[] = [];
-    const ended = new Set<string>();
-    for (const row of allEvents(threadId)) {
-      if (row.turnId === null) continue;
-      if (row.kind === 'turn.started') started.push(row.turnId);
-      if (row.kind === 'turn.ended') ended.add(row.turnId);
-    }
-    return started.filter((t) => !ended.has(t));
+    const rows = db
+      .query<{ turn_id: string }, [string]>(
+        `SELECT s.turn_id
+           FROM event_log s
+          WHERE s.thread_id = ?1
+            AND s.turn_id IS NOT NULL
+            AND s.kind = 'turn.started'
+            AND NOT EXISTS (
+              SELECT 1 FROM event_log e
+               WHERE e.thread_id = s.thread_id
+                 AND e.turn_id = s.turn_id
+                 AND e.kind = 'turn.ended'
+            )
+          GROUP BY s.turn_id
+          ORDER BY MIN(s.seq) ASC`,
+      )
+      .all(threadId);
+    return rows.map((r) => r.turn_id);
   }
 
   function assertOwner(principal: string, threadId: string): void {

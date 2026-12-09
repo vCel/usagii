@@ -1268,9 +1268,26 @@ export class CheckpointManager {
           // blob (e.g. case alias of a tracked file) is dropped.
           const caseInsensitive = await this.isCaseInsensitiveWorktree(ctx);
           const mayHaveExisted = ignoredAtCaptureMatcher(ignoredListing, caseInsensitive);
-          replay = replay.filter(
-            (b) => targetTouched.has(b.relPath) || mayHaveExisted(b.relPath) || !b.existed,
-          );
+          const filtered: CheckpointBlobRecord[] = [];
+          for (const b of replay) {
+            if (targetTouched.has(b.relPath)) {
+              filtered.push(b);
+            } else if (mayHaveExisted(b.relPath)) {
+              if (!b.existed) {
+                // Target capture recorded this ignored path as present (with no content copy),
+                // while a later turn only recorded its absence: deleting it would destroy a file
+                // the target checkpoint knows existed. Report a conflict instead.
+                if (!completed.has(b.relPath)) {
+                  skippedReasons[b.relPath] = 'rewind_step_conflict';
+                }
+              } else {
+                filtered.push(b);
+              }
+            } else if (!b.existed) {
+              filtered.push(b);
+            }
+          }
+          replay = filtered;
         } else {
           // Pre-v33 fallback (no capture-time listing): judge by the target's restored ignore
           // files after the tree and untracked restore.

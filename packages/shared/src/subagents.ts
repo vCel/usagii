@@ -210,7 +210,30 @@ export const subagentModelRefSchema = z.strictObject({
 });
 export type SubagentModelRef = z.infer<typeof subagentModelRefSchema>;
 
-export const subagentProfileSchema = z.strictObject({
+/**
+ * Converts a pre-`toolPolicies` profile carrying `allowedTools: string[]` into `toolPolicies` via
+ * {@link strictToolPolicies} so upgraded SQLite / localStorage profiles keep their restrictions
+ * instead of being skipped as corrupt. Explicit `toolPolicies` wins; malformed `allowedTools` is
+ * left untouched so `strictObject` rejects it.
+ */
+function migrateLegacySubagentProfile(input: unknown): unknown {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return input;
+  if (!Object.hasOwn(input, 'allowedTools')) return input;
+  const { allowedTools, ...rest } = input as Record<string, unknown>;
+  if (Object.hasOwn(rest, 'toolPolicies')) return rest;
+  if (
+    !Array.isArray(allowedTools) ||
+    allowedTools.length > 128 ||
+    !allowedTools.every(
+      (t): t is string => typeof t === 'string' && t.length >= 1 && t.length <= 128,
+    )
+  ) {
+    return input;
+  }
+  return { ...rest, toolPolicies: strictToolPolicies(allowedTools) };
+}
+
+const subagentProfileObjectSchema = z.strictObject({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(80),
   /** Description shown to the parent model (when to use this role). */
@@ -255,6 +278,11 @@ export const subagentProfileSchema = z.strictObject({
     })
     .optional(),
 });
+
+export const subagentProfileSchema = z.preprocess(
+  migrateLegacySubagentProfile,
+  subagentProfileObjectSchema,
+);
 
 export type SubagentProfile = z.infer<typeof subagentProfileSchema>;
 

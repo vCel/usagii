@@ -20,7 +20,10 @@ import {
 } from '../../acp/worktree-broker';
 import { type ProfileCliHomeOptions, sanitizeChildEnv } from '../../process/env-sanitizer';
 import type { ManagedChildHandle, ProcessRunner } from '../../process/process-runner';
-import { permissionCallFromAcpToolCall } from '../../security/permission-rules';
+import {
+  extractAcpToolCallPaths,
+  permissionCallFromAcpToolCall,
+} from '../../security/permission-rules';
 import type { SessionReadHashTracker } from '../../tools/read-hashes';
 import type {
   AdapterCapabilities,
@@ -266,37 +269,48 @@ export interface AcpApprovedPermissionCall {
 
 const MAX_PERMISSION_PATHS = 32;
 
-/** Contained absolute paths a native permission request names (see `AcpApprovedPermissionCall`). */
-export function containedPermissionPaths(worktreeRoot: string, toolCall: unknown): string[] {
-  if (typeof toolCall !== 'object' || toolCall === null) return [];
-  const call = toolCall as Record<string, unknown>;
-  const raw: unknown[] = [];
-  if (Array.isArray(call.locations)) {
-    for (const loc of call.locations) {
-      raw.push(typeof loc === 'object' && loc !== null ? (loc as { path?: unknown }).path : loc);
-    }
-  }
-  const input =
-    typeof call.rawInput === 'object' && call.rawInput !== null
-      ? (call.rawInput as Record<string, unknown>)
-      : {};
-  for (const key of ['path', 'file_path', 'filePath', 'paths']) {
-    const value = input[key];
-    raw.push(...(Array.isArray(value) ? value : [value]));
-  }
+export interface ContainedPermissionPathsResult {
+  readonly paths: string[];
+  /** True when the request named more distinct contained (or raw) paths than the checkpoint cap. */
+  readonly truncated: boolean;
+}
+
+/**
+ * Contained absolute paths a native permission request names (see `AcpApprovedPermissionCall`),
+ * plus `truncated: true` when the request exceeds {@link MAX_PERMISSION_PATHS} so callers can
+ * refuse releasing an edit with an incomplete checkpoint.
+ */
+export function inspectContainedPermissionPaths(
+  worktreeRoot: string,
+  toolCall: unknown,
+): ContainedPermissionPathsResult {
+  const extracted = extractAcpToolCallPaths(toolCall);
   const out = new Set<string>();
-  for (const candidate of raw) {
-    if (typeof candidate !== 'string' || candidate.trim().length === 0) continue;
-    if (out.size >= MAX_PERMISSION_PATHS) break;
+  let truncated = extracted.truncated;
+  for (const candidate of extracted.paths) {
     try {
       // Exact name (a trailing space is part of a POSIX filename); unrepresentable names refused.
-      out.add(resolveContainedPath(worktreeRoot, candidate, { forWrite: true, exact: true }));
+      const resolved = resolveContainedPath(worktreeRoot, candidate, {
+        forWrite: true,
+        exact: true,
+      });
+      if (out.has(resolved)) continue;
+      if (out.size >= MAX_PERMISSION_PATHS) {
+        truncated = true;
+        break;
+      }
+      out.add(resolved);
     } catch {
       // Outside the worktree, invalid, or not representable on the host: not something a
       // worktree checkpoint can restore.
     }
   }
-  return [...out];
+  return { paths: [...out], truncated };
+}
+
+/** Contained absolute paths a native permission request names (see `AcpApprovedPermissionCall`). */
+export function containedPermissionPaths(worktreeRoot: string, toolCall: unknown): string[] {
+  return inspectContainedPermissionPaths(worktreeRoot, toolCall).paths;
 }
 
 class AsyncEventQueue<T> {
@@ -1346,10 +1360,14 @@ export class AcpAdapter implements AdapterContract {
       if (this.stopRequested || signal.aborted) {
         return { outcome: { outcome: 'cancelled' } };
       }
-      const affectedPaths = containedPermissionPaths(
+      const inspectedPaths = inspectContainedPermissionPaths(
         this.options.worktreeRoot,
         parsed.data.toolCall,
       );
+      if (inspectedPaths.truncated && this.options.onBeforeApprovedPermission) {
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      const affectedPaths = inspectedPaths.paths;
       const approvedCall: AcpApprovedPermissionCall = {
         callId: toolCallId,
         name: toolKey,

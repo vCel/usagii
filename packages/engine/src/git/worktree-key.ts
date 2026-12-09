@@ -1,9 +1,10 @@
+import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { posix } from 'node:path';
 import { classifyPath } from '../wsl/paths';
 
 /**
- * @primitive WorktreeKey (`canonicalWorktreeKey` / `worktreeKeysOverlap` / `worktreeKeyContains`)
+ * @primitive WorktreeKey (`canonicalWorktreeKey` / `resolveCanonicalWorktreeKey` / `worktreeKeysOverlap` / `worktreeKeyContains`)
  * @invariants
  * - One canonical, `/`-separated key per worktree root, shared by turn admission, rewind
  *   reservations and checkpoint same-root checks: `\\?\C:\repo`, `C:/repo/` and `c:\repo` map to the
@@ -12,8 +13,9 @@ import { classifyPath } from '../wsl/paths';
  *   8.3 names) and case-folded; POSIX roots keep their case and are only resolved on POSIX hosts
  *   (on a Windows host a `/home/...` root belongs to a WSL distro). WSL UNC roots
  *   (`\\wsl$\<distro>\...`) become `wsl:<distro>:<linuxPath>` with the Linux path case kept; the
- *   Linux path is normalised within that distro (`.` / `..` / repeated `/`, lexically: the share
- *   is never read, since that can boot a stopped distro), so equivalent spellings share a key.
+ *   synchronous helper resolves the Linux path lexically (never touching the share, which can boot
+ *   a stopped distro), while `resolveCanonicalWorktreeKey` resolves WSL symlinks inside the bound
+ *   distro for async admission and rewind reservations.
  * - Unclassifiable input falls back to a separator/trailing-slash normalisation, never throws.
  * - Overlap is segment-wise: a key overlaps itself and its ancestors/descendants
  *   (`c:/repo` vs `c:/repo/sub`), never a sibling with a shared prefix (`c:/repo` vs `c:/repo-wt`),
@@ -51,6 +53,62 @@ export function canonicalWorktreeKey(root: string): string {
       return trimSlashes(resolved ?? classified.path) || '/';
     }
   }
+}
+
+export type WslRealpathResolver = (distro: string, linuxPath: string) => Promise<string | null>;
+
+function defaultWslRealpath(distro: string, linuxPath: string): Promise<string | null> {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  return new Promise<string | null>((resolve) => {
+    execFile(
+      'wsl.exe',
+      ['-d', distro, '--', 'realpath', '--', linuxPath],
+      { timeout: 3_000, windowsHide: true },
+      (err, stdout) => {
+        if (err) {
+          resolve(null);
+          return;
+        }
+        const out = stdout.trim();
+        resolve(out.startsWith('/') ? out : null);
+      },
+    );
+  });
+}
+
+/**
+ * Async variant of {@link canonicalWorktreeKey} that resolves WSL directory symlinks inside the
+ * bound distro so a thread bound via a WSL symlink and a checkpoint storing Git's resolved
+ * top-level path produce the exact same checkout identity for rewind reservations and admission.
+ * Non-WSL paths resolve synchronously without spawning any process.
+ */
+export async function resolveCanonicalWorktreeKey(
+  root: string,
+  options: {
+    readonly distro?: string;
+    readonly resolveWslRealpath?: WslRealpathResolver;
+  } = {},
+): Promise<string> {
+  let classified: ReturnType<typeof classifyPath>;
+  try {
+    classified = classifyPath(root);
+  } catch {
+    return trimSlashes(root.replaceAll('\\', '/'));
+  }
+  if (classified.kind === 'wsl' || (classified.kind === 'posix' && options.distro)) {
+    const distro = classified.kind === 'wsl' ? classified.distro : (options.distro as string);
+    const rawLinux = classified.kind === 'wsl' ? classified.linuxPath : classified.path;
+    const resolver = options.resolveWslRealpath ?? defaultWslRealpath;
+    let resolved: string | null = null;
+    try {
+      resolved = await resolver(distro, rawLinux);
+    } catch {
+      resolved = null;
+    }
+    const linuxPath = posix.normalize(resolved?.startsWith('/') ? resolved : rawLinux);
+    return `wsl:${distro.toLowerCase()}:${trimSlashes(linuxPath) || '/'}`;
+  }
+  return canonicalWorktreeKey(root);
 }
 
 /** True when `a` and `b` are the same root or one is an ancestor directory of the other. */

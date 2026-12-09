@@ -150,6 +150,7 @@ import {
 import type { GitExecFn } from '../git/service';
 import {
   canonicalWorktreeKey,
+  resolveCanonicalWorktreeKey,
   worktreeKeyContains,
   worktreeKeysOverlap,
 } from '../git/worktree-key';
@@ -1497,7 +1498,11 @@ export class DurableChatService implements ContextChatDelegate {
     readonly canSelfHeal: boolean;
     readonly didMutateFiles: boolean;
     readonly signal: AbortSignal;
-  }): Promise<{ readonly needsReview: boolean; readonly healPrompt: string | null }> {
+  }): Promise<{
+    readonly needsReview: boolean;
+    readonly healPrompt: string | null;
+    readonly unconfirmedExit?: Promise<void>;
+  }> {
     const none = { needsReview: false, healPrompt: null } as const;
     // Self-heal turns (`attempt > 1`) carry forward an outstanding failed verification and must
     // re-run the check even if the self-heal turn made no new file mutations.
@@ -1524,6 +1529,7 @@ export class DurableChatService implements ContextChatDelegate {
       ...(input.distro ? { distro: input.distro } : {}),
       signal: input.signal,
     });
+    const exitHold = outcome.unconfirmedExit ? { unconfirmedExit: outcome.unconfirmedExit } : {};
     if (outcome.status === 'skipped') {
       await append({
         status: 'skipped',
@@ -1533,7 +1539,7 @@ export class DurableChatService implements ContextChatDelegate {
         command,
         summary: 'Verification cancelled',
       });
-      return none;
+      return { ...none, ...exitHold };
     }
     const canRetry = input.canSelfHeal && outcome.healPrompt !== undefined;
     const payload: AutoVerifyResultPayload =
@@ -1541,10 +1547,10 @@ export class DurableChatService implements ContextChatDelegate {
         ? { ...outcome.payload, willRetry: false }
         : outcome.payload;
     await append(payload);
-    if (outcome.status === 'passed') return none;
+    if (outcome.status === 'passed') return { ...none, ...exitHold };
     return canRetry
-      ? { needsReview: false, healPrompt: outcome.healPrompt ?? null }
-      : { needsReview: true, healPrompt: null };
+      ? { needsReview: false, healPrompt: outcome.healPrompt ?? null, ...exitHold }
+      : { needsReview: true, healPrompt: null, ...exitHold };
   }
 
   /**
@@ -1570,9 +1576,14 @@ export class DurableChatService implements ContextChatDelegate {
     readonly stopped: boolean;
     readonly needsReview: boolean;
     readonly healPrompt: string | null;
+    readonly unconfirmedExit?: Promise<void>;
   }> {
     const { isStopRequested, ...gateInput } = input;
-    let gate: { readonly needsReview: boolean; readonly healPrompt: string | null };
+    let gate: {
+      readonly needsReview: boolean;
+      readonly healPrompt: string | null;
+      readonly unconfirmedExit?: Promise<void>;
+    };
     try {
       gate = await this.runAutoVerifyGate({
         ...gateInput,
@@ -1582,7 +1593,14 @@ export class DurableChatService implements ContextChatDelegate {
       if (isStopRequested()) return { stopped: true, needsReview: false, healPrompt: null };
       gate = await this.settleUnavailableAutoVerify(input);
     }
-    if (isStopRequested()) return { stopped: true, needsReview: false, healPrompt: null };
+    if (isStopRequested()) {
+      return {
+        stopped: true,
+        needsReview: false,
+        healPrompt: null,
+        ...(gate.unconfirmedExit ? { unconfirmedExit: gate.unconfirmedExit } : {}),
+      };
+    }
     return { stopped: false, ...gate };
   }
 
@@ -1735,6 +1753,16 @@ export class DurableChatService implements ContextChatDelegate {
         if (reply.type !== 'error' || reply.payload.code !== 'thread_busy') {
           // Admitted (or failed for good): its cap slot is free now.
           this.turnQueue.settleQueuedTurn(threadId, queued);
+          // A no-launch replay (e.g. a recovered queue item whose turn was already admitted before
+          // a restart) or a non-busy error launches no execution whose completion handler would
+          // drain the next queued item: continue dispatching while the thread is still idle.
+          if (
+            !this.isThreadOccupied(threadId) &&
+            !this.switchingThreads.has(threadId) &&
+            !this.rewindingThreads.has(threadId)
+          ) {
+            this.dispatchNextQueuedTurn(threadId);
+          }
           return;
         }
         // Back at the front in its own slot (no extra reservation). Dropped when its reservation
@@ -1752,10 +1780,11 @@ export class DurableChatService implements ContextChatDelegate {
           );
         const threadRoot = bindingLookup.binding?.rootPath ?? this.defaultWorktreeRoot;
         const threadRootKey = threadRoot
-          ? DurableChatService.normalizeWorktreeKey(threadRoot)
+          ? await resolveCanonicalWorktreeKey(threadRoot)
           : undefined;
         const durableBlocked =
-          !bindingLookup.ok || (await this.isDurableRewindBlocking(threadId, threadRootKey));
+          !bindingLookup.ok ||
+          (await this.isDurableRewindBlocking(threadId, threadRootKey, threadRoot));
         const unblocked =
           !this.isThreadOccupied(threadId) &&
           !this.switchingThreads.has(threadId) &&
@@ -2186,14 +2215,31 @@ export class DurableChatService implements ContextChatDelegate {
   }
 
   /**
-   * True when an unfinished durable rewind attempt (`checkpoint_rewind_attempts`, which survives
-   * partial returns and restarts) holds `threadId` or a root overlapping `rootKey`. Fails closed
-   * if the store read throws.
+   * True when an unfinished durable rewind attempt (`checkpoint_rewind_attempts` OR legacy
+   * `TurnCheckpointStore` progress files, both of which survive partial returns and restarts)
+   * holds `threadId` or a root overlapping `rootKey`. Fails closed if either store read throws.
    */
   private async isDurableRewindBlocking(
     threadId: string | undefined,
     rootKey: string | undefined,
+    worktreeRoot?: string,
   ): Promise<boolean> {
+    // Check legacy-only unfinished rewind attempts on the target/default worktree.
+    const legacyRoots = new Set<string>();
+    if (worktreeRoot) legacyRoots.add(worktreeRoot);
+    if (this.defaultWorktreeRoot && (!worktreeRoot || threadId !== undefined)) {
+      legacyRoots.add(this.defaultWorktreeRoot);
+    }
+    for (const root of legacyRoots) {
+      if (worktreeRoot && root === worktreeRoot) {
+        if (this.checkpointStore.hasOpenRewindAttempt(root)) return true;
+      } else if (
+        threadId !== undefined &&
+        this.checkpointStore.hasOpenRewindAttempt(root, threadId)
+      ) {
+        return true;
+      }
+    }
     if (typeof this.checkpointManager.listOpenRewindAttempts !== 'function') return false;
     let open: Awaited<ReturnType<CheckpointManager['listOpenRewindAttempts']>>;
     try {
@@ -2205,8 +2251,9 @@ export class DurableChatService implements ContextChatDelegate {
     if (threadId === undefined && rootKey === undefined) return open.length > 0;
     for (const attempt of open) {
       if (threadId && attempt.threadId === threadId) return true;
-      if (rootKey && worktreeKeysOverlap(canonicalWorktreeKey(attempt.worktreeRoot), rootKey)) {
-        return true;
+      if (rootKey) {
+        const attemptKey = await resolveCanonicalWorktreeKey(attempt.worktreeRoot);
+        if (worktreeKeysOverlap(attemptKey, rootKey)) return true;
       }
     }
     return false;
@@ -2230,8 +2277,12 @@ export class DurableChatService implements ContextChatDelegate {
    * is active or launching on the thread, or a rewind holds the thread or an overlapping root, and
    * otherwise holds the thread + root until released (after active registration or on failure).
    */
-  private admitTurnLaunch(threadId: string, root: string | undefined): () => void {
-    const key = root ? canonicalWorktreeKey(root) : undefined;
+  private admitTurnLaunch(
+    threadId: string,
+    root: string | undefined,
+    precomputedKey?: string,
+  ): () => void {
+    const key = precomputedKey ?? (root ? canonicalWorktreeKey(root) : undefined);
     if (this.isThreadOccupied(threadId) || this.isRewindBlocking(threadId, key)) {
       throw new DurableChatError('thread_busy');
     }
@@ -2255,13 +2306,9 @@ export class DurableChatService implements ContextChatDelegate {
     threadId: string,
     roots: readonly (string | null | undefined)[],
   ): Promise<string[]> {
-    const keys = [
-      ...new Set(
-        roots
-          .filter((r): r is string => typeof r === 'string' && r.length > 0)
-          .map((r) => canonicalWorktreeKey(r)),
-      ),
-    ];
+    const nonEmpty = roots.filter((r): r is string => typeof r === 'string' && r.length > 0);
+    const resolvedKeys = await Promise.all(nonEmpty.map((r) => resolveCanonicalWorktreeKey(r)));
+    const keys = [...new Set(resolvedKeys)];
     const settling = [...this.worktreeHolds.values()]
       .filter(
         (h) =>
@@ -2793,19 +2840,40 @@ export class DurableChatService implements ContextChatDelegate {
       );
       // Write-ahead per snapshot: pending (durable) before the file is touched, done after. A failed
       // pending write aborts before the file changes; a failed done write leaves it pending, which a
-      // retry verifies against the snapshot instead of rewriting blindly.
+      // retry verifies against the snapshot instead of rewriting blindly, and returns a structured
+      // partial result reporting everything already restored/removed plus the progress error.
       for (const snap of legacyRoot ? plan.toApply : []) {
         const key = plan.toShadowRel(snap.relativePath) ?? snap.relativePath;
-        await this.checkpointManager.recordLegacyRewindPending(shadowStart.checkpointId, [key]);
+        try {
+          await this.checkpointManager.recordLegacyRewindPending(shadowStart.checkpointId, [key]);
+        } catch (err) {
+          legacySkipped[snap.relativePath] =
+            `progress_record_failed: ${err instanceof Error ? err.message : String(err)}`;
+          break;
+        }
         const one = this.checkpointStore.restoreSelectedSnapshots(legacyRoot as string, [snap]);
         legacyRestored.push(...one.restoredFiles);
         legacyRemoved.push(...one.removedFiles);
         Object.assign(legacySkipped, one.skippedReasons ?? {});
         if ((one.skippedFiles ?? []).length === 0) {
-          await this.checkpointManager.recordLegacyRewindProgress(shadowStart.checkpointId, [key]);
+          try {
+            await this.checkpointManager.recordLegacyRewindProgress(shadowStart.checkpointId, [
+              key,
+            ]);
+          } catch (err) {
+            legacySkipped[snap.relativePath] =
+              `progress_record_failed: ${err instanceof Error ? err.message : String(err)}`;
+            break;
+          }
         } else {
           // Skipped before the file changed (missing blob, atomic write failed, ...).
-          await this.checkpointManager.clearLegacyRewindPending(shadowStart.checkpointId, [key]);
+          try {
+            await this.checkpointManager.clearLegacyRewindPending(shadowStart.checkpointId, [key]);
+          } catch (err) {
+            legacySkipped[snap.relativePath] =
+              `${legacySkipped[snap.relativePath] ?? 'restore_failed'} (progress_clear_failed: ${err instanceof Error ? err.message : String(err)})`;
+            break;
+          }
         }
       }
       const legacyResult: RewindTurnResult = {
@@ -3536,7 +3604,7 @@ export class DurableChatService implements ContextChatDelegate {
         // a junction retarget during `startTurn` / `persistInitialTurnState` cannot slip past.
         const admittedRoot = prepared.worktreeRoot ?? this.defaultWorktreeRoot;
         const admittedRootKey = admittedRoot
-          ? DurableChatService.normalizeWorktreeKey(admittedRoot)
+          ? await resolveCanonicalWorktreeKey(admittedRoot)
           : undefined;
         const pendingSelfHeal = this.selfHealAttempts.get(msg.id);
         if (
@@ -3546,10 +3614,10 @@ export class DurableChatService implements ContextChatDelegate {
           this.selfHealAttempts.delete(msg.id);
           throw new DurableChatError('invalid_request');
         }
-        if (await this.isDurableRewindBlocking(threadId, admittedRootKey)) {
+        if (await this.isDurableRewindBlocking(threadId, admittedRootKey, admittedRoot)) {
           throw new DurableChatError('thread_busy');
         }
-        const releaseAdmission = this.admitTurnLaunch(threadId, admittedRoot);
+        const releaseAdmission = this.admitTurnLaunch(threadId, admittedRoot, admittedRootKey);
         let started: { turnId: string; receipt: Receipt; replayed?: boolean; open?: boolean };
         try {
           started = await this.worker.turn<{
@@ -3722,13 +3790,11 @@ export class DurableChatService implements ContextChatDelegate {
           activeSkillPaths: meta.activeSkillPaths,
         });
         const retryRoot = prepared.worktreeRoot ?? this.defaultWorktreeRoot;
-        const retryRootKey = retryRoot
-          ? DurableChatService.normalizeWorktreeKey(retryRoot)
-          : undefined;
-        if (await this.isDurableRewindBlocking(threadId, retryRootKey)) {
+        const retryRootKey = retryRoot ? await resolveCanonicalWorktreeKey(retryRoot) : undefined;
+        if (await this.isDurableRewindBlocking(threadId, retryRootKey, retryRoot)) {
           throw new DurableChatError('thread_busy');
         }
-        const releaseAdmission = this.admitTurnLaunch(threadId, retryRoot);
+        const releaseAdmission = this.admitTurnLaunch(threadId, retryRoot, retryRootKey);
         let started: { turnId: string; receipt: Receipt };
         try {
           started = await this.worker.turn<{ turnId: string; receipt: Receipt }>('startTurn', {
@@ -5684,10 +5750,14 @@ export class DurableChatService implements ContextChatDelegate {
     // Terminals of a write child that survived disposal: the hold stays until they exit.
     const survivingWriters: Promise<void>[] = [];
     if (isWriteRole) {
-      const rootKey = DurableChatService.normalizeWorktreeKey(bridge.worktreeRoot);
+      const rootKey = await resolveCanonicalWorktreeKey(bridge.worktreeRoot);
       // Durable lookup runs first; the live reservation check and `acquireWorktreeHold` then run
       // synchronously with no `await` in between so a rewind cannot reserve the root meanwhile.
-      const durableBlocked = await this.isDurableRewindBlocking(bridge.threadId, rootKey);
+      const durableBlocked = await this.isDurableRewindBlocking(
+        bridge.threadId,
+        rootKey,
+        bridge.worktreeRoot,
+      );
       if (durableBlocked || this.isRewindBlocking(bridge.threadId, rootKey)) {
         return {
           ok: false,
@@ -6872,8 +6942,17 @@ export class DurableChatService implements ContextChatDelegate {
           }
         : (): void => markMutated();
       const onBeforeTerminal = checkpointHooks
-        ? (commandLine: string): Promise<WritePreparation | undefined> =>
-            checkpointHooks.onBeforeTerminal(commandLine)
+        ? async (commandLine: string): Promise<WritePreparation | undefined> => {
+            const prep = await checkpointHooks.onBeforeTerminal(commandLine);
+            if (!prep) return undefined;
+            return {
+              commit: () => {
+                markMutated();
+                prep.commit?.();
+              },
+              cancel: () => prep.cancel?.(),
+            };
+          }
         : undefined;
       // Native permissions: ensure (no release) before approval returns, release or discard after.
       const permissionHooks = checkpointHooks
@@ -7776,6 +7855,7 @@ export class DurableChatService implements ContextChatDelegate {
 
         // `Stop` Auto-Verify completion gate: only for a cleanly completed turn that wrote files.
         let selfHealPrompt: string | null = null;
+        let verifierTeardown: Promise<void> | undefined;
         if (endStatus === 'completed' && !active.stopRequested && !hadAcpFailure) {
           const gate = await this.settleAutoVerifyGate({
             threadId: input.threadId,
@@ -7789,6 +7869,7 @@ export class DurableChatService implements ContextChatDelegate {
             signal: active.verifyAbort.signal,
             isStopRequested: () => active.stopRequested,
           });
+          verifierTeardown = gate.unconfirmedExit;
           if (gate.stopped) {
             // Stopped while verifying: the turn ends as a requested stop, not as completed.
             endStatus = 'stopped';
@@ -7872,14 +7953,18 @@ export class DurableChatService implements ContextChatDelegate {
         }
 
         active.finished = true;
-        if (adapterTeardown && worktreeRootKey) {
+        const settleTeardown =
+          adapterTeardown && verifierTeardown
+            ? Promise.all([adapterTeardown, verifierTeardown]).then(() => undefined)
+            : (adapterTeardown ?? verifierTeardown);
+        if (settleTeardown && worktreeRootKey) {
           // Taken before the active entry goes away, so the root is never briefly unclaimed.
           const releaseSettle = this.acquireWorktreeHold({
             kind: 'settle',
             key: worktreeRootKey,
-            settled: adapterTeardown,
+            settled: settleTeardown,
           });
-          void adapterTeardown.finally(releaseSettle);
+          void settleTeardown.finally(releaseSettle);
         }
         this.activeTurns.delete(input.threadId);
         this.notifyLifecycle((l) =>

@@ -706,19 +706,69 @@ export function AppShell(props: AppShellProps): JSX.Element {
     req?.resolve(confirmed);
   };
   /**
-   * True only when a fresh `git status` read of the active worktree confirms it is clean. The
-   * cached `gitStatus()` / `diffFiles()` may be stale, and a missing or failed read is unknown,
-   * so both count as "not clean" and the confirm modal is shown.
+   * Resolves the checkout root and distro that rewinding `threadId` will target, or `null` when
+   * the UI cannot prove which checkout the thread is bound to (e.g. multiple projects exist and
+   * the thread has no recorded project/worktree binding, so the selected workspace may differ).
+   */
+  const resolveRewindTargetCheckout = (
+    threadId: string | null,
+  ): { readonly rootPath: string; readonly distro: string | undefined } | null => {
+    if (!threadId) return null;
+    const projects = workspaceSession.projects();
+    const readStored = (key: string): string | null => {
+      try {
+        const raw = window.localStorage.getItem(key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const val = (parsed as Record<string, unknown>)[threadId];
+          return typeof val === 'string' && val.trim().length > 0 ? val : null;
+        }
+      } catch {
+        // Ignore storage errors and fall through to conservative check.
+      }
+      return null;
+    };
+    const boundWorktree = readStored('usagii.threadWorktrees');
+    const boundProjectId = readStored('usagii.threadProjects');
+    if (boundWorktree) {
+      const proj =
+        (boundProjectId ? projects.find((p) => p.projectId === boundProjectId) : undefined) ??
+        projects.find(
+          (p) =>
+            boundWorktree === p.rootPath ||
+            boundWorktree.startsWith(`${p.rootPath}/`) ||
+            boundWorktree.startsWith(`${p.rootPath}\\`),
+        );
+      return { rootPath: boundWorktree, distro: proj?.distro ?? undefined };
+    }
+    if (boundProjectId) {
+      const proj = projects.find((p) => p.projectId === boundProjectId);
+      if (!proj) return null;
+      return { rootPath: proj.rootPath, distro: proj.distro ?? undefined };
+    }
+    // Without an explicit thread binding, only a single-project workspace proves the active root
+    // is the rewind target; when multiple projects exist, selecting another project does not
+    // rebind the active thread, so we must keep the confirmation modal.
+    if (projects.length !== 1) return null;
+    const activeRoot = workspaceSession.activeWorktreePath();
+    if (!activeRoot || activeRoot !== projects[0]?.rootPath) return null;
+    return { rootPath: activeRoot, distro: projects[0]?.distro ?? undefined };
+  };
+  /**
+   * True only when a fresh `git status` read of the rewind target worktree confirms it is clean.
+   * The cached `gitStatus()` / `diffFiles()` may be stale, and a missing, ambiguous, or failed
+   * read is unknown, so all of those count as "not clean" and the confirm modal is shown.
    */
   const isWorktreeConfirmedClean = async (): Promise<boolean> => {
-    const repoPath = workspaceSession.activeWorktreePath();
-    if (!repoPath) return false;
-    const projectId = workspaceSession.activeProjectId();
-    const distro =
-      workspaceSession.projects().find((p) => p.projectId === projectId)?.distro ?? undefined;
+    const threadId = chatSession.activeThreadId();
+    const target = resolveRewindTargetCheckout(threadId);
+    if (!target) return false;
     try {
-      const status = await workspaceIpc.getGitStatus(repoPath, distro);
-      if (repoPath !== workspaceSession.activeWorktreePath()) return false;
+      const status = await workspaceIpc.getGitStatus(target.rootPath, target.distro);
+      if (chatSession.activeThreadId() !== threadId) return false;
+      const rechecked = resolveRewindTargetCheckout(threadId);
+      if (!rechecked || rechecked.rootPath !== target.rootPath) return false;
       return status.entries.length === 0;
     } catch {
       return false;

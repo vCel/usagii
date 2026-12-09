@@ -53,6 +53,11 @@ export interface AutoVerifyExecResult {
   readonly exitCode: number | null;
   readonly output: string;
   readonly timedOut: boolean;
+  /**
+   * Present only when termination was requested (timeout/abort) and the child had not yet emitted
+   * `close` when teardown finished. Resolves once the surviving process actually exits.
+   */
+  readonly unconfirmedExit?: Promise<void>;
 }
 
 /** Injectable process boundary (tests pass a fake). */
@@ -69,12 +74,18 @@ export interface AutoVerifyRunInput {
 }
 
 export type AutoVerifyOutcome =
-  | { readonly status: 'skipped'; readonly reason: 'disabled' | 'no_mutation' | 'aborted' }
+  | {
+      readonly status: 'skipped';
+      readonly reason: 'disabled' | 'no_mutation' | 'aborted';
+      readonly unconfirmedExit?: Promise<void>;
+    }
   | {
       readonly status: 'passed' | 'failed';
       readonly payload: AutoVerifyResultPayload;
       /** Present when a self-heal turn should be sent. */
       readonly healPrompt?: string;
+      /** Present when a stopped/timed-out verification child has not yet exited. */
+      readonly unconfirmedExit?: Promise<void>;
     };
 
 function truncateMiddle(text: string, max: number): string {
@@ -174,6 +185,17 @@ export function createProcessRunnerExec(
       let bytes = 0;
       let timedOut = false;
       let settled = false;
+      let exited = false;
+      let resolveExit!: () => void;
+      const exitPromise = new Promise<void>((r) => {
+        resolveExit = r;
+      });
+      const markExited = (): void => {
+        if (exited) return;
+        exited = true;
+        resolveExit();
+      };
+      let stopPromise: Promise<void> | null = null;
       const onData = (chunk: Buffer): void => {
         if (bytes >= MAX_CAPTURE_BYTES) return;
         const room = MAX_CAPTURE_BYTES - bytes;
@@ -201,21 +223,16 @@ export function createProcessRunnerExec(
             secretValues,
           ),
           timedOut,
+          ...(!exited ? { unconfirmedExit: exitPromise } : {}),
         });
       };
       // Settle once termination completes even if the child never emits `close` (a survivor):
-      // the gate must not outlive `timeoutMs` or the turn's abort.
+      // the gate must not outlive `timeoutMs` or the turn's abort, while `unconfirmedExit` keeps
+      // the worktree hold until the surviving process actually closes.
       const stopWslDistroTree = (): Promise<boolean> => {
         if (!wslRunToken) return Promise.resolve(true);
         const wslDistro = distro ?? (pathInfo.kind === 'wsl' ? pathInfo.distro : undefined);
-        const killScript = [
-          `tok='${wslRunToken}'`,
-          'for p in /proc/[0-9]*/environ; do',
-          '  pid="${p#/proc/}"; pid="${pid%/environ}"',
-          '  [ "$pid" = "$$" ] && continue',
-          '  if grep -aFq "USAGII_AUTO_VERIFY_RUN_ID=$tok" "$p" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi',
-          'done',
-        ].join('; ');
+        const killScript = buildWslAutoVerifyKillScript(wslRunToken);
         const args = wslDistro
           ? ['-d', wslDistro, '--', 'sh', '-c', killScript]
           : ['--', 'sh', '-c', killScript];
@@ -224,7 +241,8 @@ export function createProcessRunnerExec(
         });
       };
       const stop = (): void => {
-        void Promise.all([
+        if (stopPromise) return;
+        stopPromise = Promise.all([
           handle.requestStop().catch(() => undefined),
           stopWslDistroTree().catch(() => false),
         ]).then(([, wslStopped]) =>
@@ -242,9 +260,27 @@ export function createProcessRunnerExec(
       }, timeoutMs);
       if (signal?.aborted) stop();
       else signal?.addEventListener('abort', stop, { once: true });
-      proc.once('error', () => finish(null, '\n[auto-verify] failed to start the command'));
-      proc.once('close', (code) => finish(timedOut ? null : code));
+      proc.once('error', () => {
+        markExited();
+        if (!stopPromise) finish(null, '\n[auto-verify] failed to start the command');
+      });
+      proc.once('close', (code) => {
+        markExited();
+        if (!stopPromise) finish(timedOut ? null : code);
+      });
     });
+}
+
+/** Builds the POSIX `sh` script that kills lingering WSL descendants tagged with `wslRunToken`. */
+export function buildWslAutoVerifyKillScript(wslRunToken: string): string {
+  return [
+    `tok='${wslRunToken}'`,
+    'for p in /proc/[0-9]*/environ; do',
+    '  pid="${p#/proc/}"; pid="${pid%/environ}"',
+    '  [ "$pid" = "$$" ] && continue',
+    '  if grep -aFq "USAGII_AUTO_VERIFY_RUN_ID=$tok" "$p" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi',
+    'done',
+  ].join('\n');
 }
 
 export class AutoVerifyRunner {
@@ -285,7 +321,13 @@ export class AutoVerifyRunner {
         timedOut: false,
       };
     }
-    if (input.signal?.aborted) return { status: 'skipped', reason: 'aborted' };
+    if (input.signal?.aborted) {
+      return {
+        status: 'skipped',
+        reason: 'aborted',
+        ...(result.unconfirmedExit ? { unconfirmedExit: result.unconfirmedExit } : {}),
+      };
+    }
     const durationMs = Math.max(0, this.now() - started);
     const base = {
       attempt: input.attempt,
@@ -308,6 +350,7 @@ export class AutoVerifyRunner {
           passed: true,
           summary: clip(receipt.replace(/\s+/g, ' ').trim(), 512),
         },
+        ...(result.unconfirmedExit ? { unconfirmedExit: result.unconfirmedExit } : {}),
       };
     }
 
@@ -346,6 +389,7 @@ export class AutoVerifyRunner {
             }),
           }
         : {}),
+      ...(result.unconfirmedExit ? { unconfirmedExit: result.unconfirmedExit } : {}),
     };
   }
 }

@@ -31,6 +31,7 @@ import { MIGRATIONS } from '../src/db/migrations/index';
 import { CHECKPOINT_TOUCHED_MAX_BYTES, CheckpointManager } from '../src/git/checkpoint-manager';
 import type { GitExecFn } from '../src/git/service';
 import type { GitRoute } from '../src/git/which-git';
+import { isolatedNativeGitExec, runIsolatedGit } from './helpers/isolated-git';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -46,11 +47,7 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-function git(cwd: string, ...args: string[]): string {
-  const res = Bun.spawnSync(['git', '-C', cwd, ...args], { stdout: 'pipe', stderr: 'pipe' });
-  if (res.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${res.stderr.toString()}`);
-  return res.stdout.toString();
-}
+const git = runIsolatedGit;
 
 function makeRepo(files: Record<string, string>): string {
   const repo = tempDir('usagii-ev-repo-');
@@ -64,20 +61,7 @@ function makeRepo(files: Record<string, string>): string {
   return repo;
 }
 
-const nativeExec: GitExecFn = async (argv, options = {}) => {
-  const proc = Bun.spawn([...argv], {
-    stdin: options.stdin !== undefined ? new TextEncoder().encode(options.stdin) : 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: { ...process.env, ...options.env },
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { exitCode, stdout, stderr };
-};
+const nativeExec: GitExecFn = isolatedNativeGitExec;
 const nativeRoute = (root: string): GitRoute => ({ env: 'windows', command: ['git', '-C', root] });
 
 function freshStore(): CheckpointStore {

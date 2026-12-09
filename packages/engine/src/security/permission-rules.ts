@@ -48,6 +48,8 @@ export interface PermissionToolCall {
   readonly argument?: string | null;
   /** Optional multi-path subjects for ACP calls affecting multiple locations (every path is evaluated). */
   readonly arguments?: readonly string[];
+  /** True when the reported argument set was truncated or incomplete (prevents silent allow/bypass). */
+  readonly opaque?: boolean;
   /** Worktree root, used to relativize absolute paths. */
   readonly worktreeRoot?: string | null;
 }
@@ -449,7 +451,7 @@ function prepare(call: PermissionToolCall): PreparedCall {
     segments: expanded.checks,
     leaves: expanded.leaves,
     unanalyzable: isShell && argument !== null && UNANALYZABLE_SHELL_RE.test(argument),
-    opaque: expanded.opaque,
+    opaque: expanded.opaque || call.opaque === true,
   };
 }
 
@@ -467,7 +469,7 @@ function hitsAny(rule: ToolPermissionRule, call: PreparedCall): boolean {
   return call.segments.some((seg) => matchesCommand(parsed.argGlob as string, seg));
 }
 
-/** A `deny` / `ask` rule with an argument glob that applies to this shell tool. */
+/** A `deny` / `ask` rule with an argument glob that applies to this tool. */
 function restrictsArguments(rule: ToolPermissionRule, call: PreparedCall): boolean {
   if (rule.decision === 'allow') return false;
   const parsed = parseToolMatcher(rule.matcher);
@@ -501,7 +503,7 @@ function allowCovers(
         );
       });
       if (unrestricted) return unrestricted;
-      if (call.paths.length === 0) return null;
+      if (call.opaque || call.paths.length === 0) return null;
       let first: ToolPermissionRule | null = null;
       for (const pathSubject of call.paths) {
         const hit = allowRules.find((rule) => {
@@ -680,14 +682,73 @@ function stringField(obj: unknown, keys: readonly string[]): string | null {
   return null;
 }
 
-function allLocationPaths(locations: unknown): string[] {
-  if (!Array.isArray(locations)) return [];
-  const out: string[] = [];
-  for (const loc of locations) {
-    const p = stringField(loc, ['path']);
-    if (p) out.push(p);
+/** Upper bound on distinct paths extracted from a single ACP toolCall for rule evaluation. */
+export const MAX_ACP_TOOL_CALL_PATHS = 256;
+
+export interface ExtractedAcpPaths {
+  readonly paths: readonly string[];
+  /** True when the request named more distinct paths than `maxPaths` (or contained unreadable array entries). */
+  readonly truncated: boolean;
+}
+
+const ACP_RAW_INPUT_PATH_KEYS = [
+  'file_path',
+  'filePath',
+  'path',
+  'absolute_path',
+  'notebook_path',
+  'paths',
+] as const;
+
+/**
+ * Shared affected-path extractor for ACP `session/request_permission` `toolCall` payloads, used by
+ * both permission evaluation (`permissionCallFromAcpToolCall`) and checkpoint preparation
+ * (`inspectContainedPermissionPaths`). Reads `locations` and `rawInput.{file_path,filePath,path,
+ * absolute_path,notebook_path,paths}` without spreading untrusted arrays.
+ */
+export function extractAcpToolCallPaths(
+  toolCall: unknown,
+  maxPaths = MAX_ACP_TOOL_CALL_PATHS,
+): ExtractedAcpPaths {
+  if (typeof toolCall !== 'object' || toolCall === null) {
+    return { paths: [], truncated: false };
   }
-  return out;
+  const call = toolCall as Record<string, unknown>;
+  const out = new Set<string>();
+  let truncated = false;
+  const pushCandidate = (candidate: unknown): void => {
+    if (typeof candidate !== 'string' || candidate.trim().length === 0) return;
+    if (out.has(candidate)) return;
+    if (out.size >= maxPaths) {
+      truncated = true;
+      return;
+    }
+    out.add(candidate);
+  };
+  if (Array.isArray(call.locations)) {
+    for (const loc of call.locations) {
+      const candidate =
+        typeof loc === 'object' && loc !== null ? (loc as { path?: unknown }).path : loc;
+      pushCandidate(candidate);
+      if (truncated) break;
+    }
+  }
+  if (!truncated && typeof call.rawInput === 'object' && call.rawInput !== null) {
+    const input = call.rawInput as Record<string, unknown>;
+    for (const key of ACP_RAW_INPUT_PATH_KEYS) {
+      const value = input[key];
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          pushCandidate(item);
+          if (truncated) break;
+        }
+      } else {
+        pushCandidate(value);
+      }
+      if (truncated) break;
+    }
+  }
+  return { paths: [...out], truncated };
 }
 
 const MCP_TOOL_RE = /^(mcp__[A-Za-z0-9_.-]+)/;
@@ -710,15 +771,8 @@ export function permissionCallFromAcpToolCall(
   if (mcp?.[1]) {
     return { toolName: mcp[1], argument: title, worktreeRoot };
   }
-  const locationPaths = allLocationPaths(toolCall?.locations);
-  const rawPath = stringField(raw, [
-    'file_path',
-    'filePath',
-    'path',
-    'absolute_path',
-    'notebook_path',
-  ]);
-  const affectedPaths = locationPaths.length > 0 ? locationPaths : rawPath ? [rawPath] : [];
+  const extracted = extractAcpToolCallPaths(toolCall);
+  const affectedPaths = extracted.paths;
   const pathArg = affectedPaths[0] ?? null;
   switch (kind) {
     case 'read':
@@ -726,6 +780,7 @@ export function permissionCallFromAcpToolCall(
         toolName: 'Read',
         argument: pathArg ?? title,
         ...(affectedPaths.length > 1 ? { arguments: affectedPaths } : {}),
+        ...(extracted.truncated ? { opaque: true } : {}),
         worktreeRoot,
       };
     case 'edit':
@@ -735,6 +790,7 @@ export function permissionCallFromAcpToolCall(
         toolName: 'Edit',
         argument: pathArg ?? title,
         ...(affectedPaths.length > 1 ? { arguments: affectedPaths } : {}),
+        ...(extracted.truncated ? { opaque: true } : {}),
         worktreeRoot,
       };
     case 'execute':

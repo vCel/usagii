@@ -121,6 +121,12 @@ export function subagentToolLabel(toolKind: string | undefined, title: string): 
   return toolKind && toolKind !== 'other' ? toolKind : title;
 }
 
+/** True when the tool is a recognised write or shell alias (no unknown-name substring heuristic). */
+export function isKnownWriteOrShellTool(name: string): boolean {
+  const canonical = canonicalizeToolName(name);
+  return canonical !== null && (WRITE_TOOLS.has(canonical) || SHELL_TOOLS.has(canonical));
+}
+
 /** True when the tool (any alias) writes files or runs arbitrary shell commands. */
 export function isWriteOrShellTool(name: string): boolean {
   const canonical = canonicalizeToolName(name);
