@@ -541,7 +541,12 @@ export function subagentPolicyNamesForCall(call: PermissionToolCall): readonly s
  * overrides a deny (a `deny` rule, a `read_only` ceiling or a refusing gate still rejects). Child ids never collide with the parent's: `sessionId` becomes
  * `subagent:<runId>`, `toolCallId` `subagent:<runId>:<id>`, `requestId` `apr-sub-<runId>-<uuid>`.
  * `cancelAllPending` (child stop/dispose) rejects only this child's own open requests, never the
- * parent's. With `readOnly: true` (read-only subagents), `isReadOnly` is `true` and:
+ * parent's, and refuses (`stop`) every request whose async gate settles afterwards, so a stopped
+ * child never opens a parent card; `cancelRequest(id)` cancels one of the child's own forwarded
+ * requests on the parent and answers `false` for any other id. A write child's `evaluateRules` is
+ * the parent's verdict tightened by the profile's explicit tool policy (`deny` refuses, `ask`
+ * prompts), and its forwarded requests carry the same tightening, so a profile's `Read` restriction
+ * is authoritative on the direct ACP `fs/read_text_file` path. With `readOnly: true` (read-only subagents), `isReadOnly` is `true` and:
  * - Ceiling: every mutating or unclassifiable request (no `permissionCall`, or
  *   `isMutatingPermissionTool`) is refused (`policy_deny`) before any gate or parent sees it;
  *   `evaluateRules` answers `deny` for a mutating call and `hasThreadGrant` is `false` for a
@@ -558,6 +563,8 @@ export function subagentPolicyNamesForCall(call: PermissionToolCall): readonly s
  */
 export class SubagentApprovalScope extends ApprovalPolicyEngine {
   private readonly ownRequestIds = new Set<string>();
+  /** Bumped by `cancelAllPending`; a request whose gate settles under a newer epoch is refused. */
+  private cancelEpoch = 0;
 
   constructor(
     private readonly parent: ApprovalPolicyEngine,
@@ -595,8 +602,8 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
     super({ defaultMode: 'deny' });
   }
 
-  /** Explicit policy for a non-mutating call of a read-only child; `inherit` when unlisted. */
-  private readOnlyPolicy(call: PermissionToolCall): SubagentToolPolicy {
+  /** The profile's explicit tool policy for a declarative-rule call; `inherit` when unlisted. */
+  private profilePolicy(call: PermissionToolCall): SubagentToolPolicy {
     return this.options.toolPolicy?.(call) ?? 'inherit';
   }
 
@@ -618,14 +625,25 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
   }
 
   /**
-   * Write child: the parent's rules. Read-only child: a mutating call is always `deny` (fail
-   * closed); a non-mutating one gets its explicit tool policy as the verdict, or the parent's rules
-   * when the policy is `inherit` / unlisted.
+   * Write child: the parent's rules, tightened by the profile's explicit tool policy (`deny` wins;
+   * `ask` raises anything but a parent `deny` to `ask`; `allow` / `inherit` keep the parent's
+   * verdict), so a profile restriction is authoritative on the direct ACP read path too.
+   * Read-only child: a mutating call is always `deny` (fail closed); a non-mutating one gets its
+   * explicit tool policy as the verdict, or the parent's rules when the policy is `inherit` /
+   * unlisted.
    */
   override evaluateRules(call: PermissionToolCall): PermissionRuleVerdict {
-    if (!this.options.readOnly) return this.parent.evaluateRules(call);
+    if (!this.options.readOnly) {
+      const parentVerdict = this.parent.evaluateRules(call);
+      const policy = this.profilePolicy(call);
+      if (policy === 'deny') return { decision: 'deny', rule: null };
+      if (policy === 'ask' && parentVerdict.decision !== 'deny') {
+        return { decision: 'ask', rule: null };
+      }
+      return parentVerdict;
+    }
     if (isMutatingPermissionTool(call.toolName)) return { decision: 'deny', rule: null };
-    const policy = this.readOnlyPolicy(call);
+    const policy = this.profilePolicy(call);
     return policy === 'inherit'
       ? this.parent.evaluateRules(call)
       : { decision: policy, rule: null };
@@ -639,6 +657,14 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
     },
   ): Promise<ApprovalResolution> {
     const gate = this.gate;
+    // A child stop / dispose (`cancelAllPending`) while the async gate runs has no forwarded id to
+    // cancel yet; the epoch check refuses the request instead of opening a card afterwards.
+    const epoch = this.cancelEpoch;
+    const cancelled: ApprovalResolution = {
+      decision: 'reject_once',
+      optionId: null,
+      reason: 'stop',
+    };
     if (this.options.readOnly) {
       const call = input.permissionCall;
       // Mutations (and calls we cannot classify) are refused before any gate or parent sees them.
@@ -660,9 +686,10 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
             reason: decision.reason ?? 'blocked_by_hook',
           };
         }
+        if (this.cancelEpoch !== epoch) return cancelled;
         const policy = strongestToolPolicy(
           decision.requireApproval ? 'ask' : (decision.policy ?? 'inherit'),
-          this.readOnlyPolicy(call),
+          this.profilePolicy(call),
         );
         if (policy === 'deny') {
           return { decision: 'reject_once', optionId: null, reason: 'tool_policy_deny' };
@@ -688,21 +715,37 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
         reason: 'hook_gate_failed',
       }));
     }
-    if (!gate) return this.forwardToParent(input, callbacks);
-    return gate(input).then(
-      (decision) =>
-        decision.allowed
-          ? this.forwardToParent(
-              decision.requireApproval ? { ...input, forceAsk: true } : input,
-              callbacks,
-            )
-          : {
-              decision: 'reject_once',
-              optionId: null,
-              reason: decision.reason ?? 'blocked_by_hook',
-            },
-      () => ({ decision: 'reject_once', optionId: null, reason: 'hook_gate_failed' }),
-    );
+    // Write child: the gate's verdict, tightened by the profile's explicit policy for the
+    // declarative-rule call (the same lookup `evaluateRules` uses), so `deny` / `ask` hold even when
+    // the gate's tool label maps to a different policy name.
+    const decideWrite = (decision: {
+      readonly allowed: boolean;
+      readonly reason?: string;
+      readonly requireApproval?: boolean;
+    }): Promise<ApprovalResolution> | ApprovalResolution => {
+      if (!decision.allowed) {
+        return {
+          decision: 'reject_once',
+          optionId: null,
+          reason: decision.reason ?? 'blocked_by_hook',
+        };
+      }
+      if (this.cancelEpoch !== epoch) return cancelled;
+      const policy = input.permissionCall ? this.profilePolicy(input.permissionCall) : 'inherit';
+      if (policy === 'deny') {
+        return { decision: 'reject_once', optionId: null, reason: 'tool_policy_deny' };
+      }
+      return this.forwardToParent(
+        decision.requireApproval || policy === 'ask' ? { ...input, forceAsk: true } : input,
+        callbacks,
+      );
+    };
+    if (!gate) return Promise.resolve(decideWrite({ allowed: true }));
+    return gate(input).then(decideWrite, () => ({
+      decision: 'reject_once',
+      optionId: null,
+      reason: 'hook_gate_failed',
+    }));
   }
 
   private forwardToParent(
@@ -747,7 +790,24 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
     return this.parent.resolveRequest(requestId, decision, threadId);
   }
 
+  /**
+   * Cancels one of this child's own forwarded requests on the parent engine that holds it (an ACP
+   * read / terminal / write gate cancelled by the harness). Ids the child does not own (a
+   * sibling's or the parent's) are left alone and answer `false`.
+   */
+  override cancelRequest(
+    requestId: string,
+    reason: 'stop' | 'switch' | 'shutdown' | 'timeout' = 'stop',
+  ): boolean {
+    if (!this.ownRequestIds.has(requestId)) return false;
+    this.ownRequestIds.delete(requestId);
+    return this.parent.cancelRequest(requestId, reason);
+  }
+
   override cancelAllPending(reason: 'stop' | 'switch' | 'shutdown' | 'timeout' = 'stop'): number {
+    // Requests still inside the async gate are refused when it settles (see `requestApproval`); a
+    // later adapter (a fallback candidate) sharing this scope starts under the new epoch.
+    this.cancelEpoch += 1;
     let count = 0;
     for (const requestId of [...this.ownRequestIds]) {
       if (this.parent.cancelRequest(requestId, reason)) count += 1;
