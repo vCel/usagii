@@ -124,6 +124,54 @@ describe('startTurn replay classification', () => {
     }
   });
 
+  test('a reused command id with a different request is a journal_conflict, also after the turn ended', async () => {
+    await withStore(async (store) => {
+      const { threadId } = await store.createThread({
+        principalId: principal,
+        title: 'conflict',
+        commandId: 'c-thread',
+      });
+      const other = await store.createThread({
+        principalId: principal,
+        title: 'other',
+        commandId: 'c-thread-2',
+      });
+      const first = await start(store, threadId, 'c-send');
+      // A later start closes `first` with a synthetic turn.ended (changes the stored digest input).
+      await start(store, threadId, 'c-next');
+      const reuse = (input: Partial<Parameters<typeof store.startTurn>[0]>) =>
+        store.startTurn({
+          principalId: principal,
+          threadId,
+          commandId: 'c-send',
+          prompt: 'hi',
+          presetId: 'builder',
+          route: 'fake',
+          ...input,
+        });
+      await expect(reuse({ prompt: 'something else' })).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      await expect(reuse({ presetId: 'reviewer' })).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      await expect(reuse({ threadId: other.threadId })).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      // A command id that belongs to a different operation is not a start receipt.
+      await expect(reuse({ commandId: 'c-thread' })).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      // The identical retry still replays the original receipt.
+      expect(await reuse({})).toMatchObject({
+        turnId: first.turnId,
+        receipt: first.receipt,
+        replayed: true,
+        open: false,
+      });
+    });
+  });
+
   test('of two identical concurrent starts exactly one is new; the other is a replay', async () => {
     await withStore(async (store) => {
       const { threadId } = await store.createThread({

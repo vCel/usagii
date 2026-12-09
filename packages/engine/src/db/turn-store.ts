@@ -145,7 +145,10 @@ function utf8Length(s: string): number {
  * @invariants Every state change is a canonical lifecycle event appended to the append-only
  * `event_log` with one `command_receipt` per command, mirrored into the projections in the same
  * transaction; a replayed `commandId` with the same request returns its stored receipt and a
- * different request is a `journal_conflict`. Per-thread scans (`allEvents`: byte ends, checklist
+ * different request is a `journal_conflict`. `startTurn` checks a replay against the journaled
+ * `turn.started` (same thread, preset and payload: prompt, retry link, agent/controls), not the
+ * receipt digest, whose synthetic `turn.ended` entries depend on the turns open at the time; an
+ * identical retry replays the original receipt even after that turn ended. Per-thread scans (`allEvents`: byte ends, checklist
  * revisions, rebuild) page through the whole journal in 128-event pages, never just the first
  * page. Open turns (`turn.started` without `turn.ended`) are read straight from `event_log` in
  * one grouped query, so a long thread never hides a `turn.ended`.
@@ -192,6 +195,21 @@ export function createTurnStore(
 
   function storedDigest(principal: string, commandId: string): string | undefined {
     return getReceipt.get(principal, commandId)?.requestDigest;
+  }
+
+  /** The journaled `turn.started` of `turnId` (thread, preset, raw payload JSON), if any. */
+  function storedTurnStart(
+    turnId: string,
+  ): { threadId: string; presetId: string; payloadJson: string } | undefined {
+    return (
+      db
+        .query<{ threadId: string; presetId: string; payloadJson: string }, [string]>(
+          `SELECT thread_id AS threadId, preset_id AS presetId, payload_json AS payloadJson
+             FROM event_log WHERE turn_id = ?1 AND kind = 'turn.started'
+            ORDER BY seq ASC LIMIT 1`,
+        )
+        .get(turnId) ?? undefined
+    );
   }
 
   interface BroadRow {
@@ -595,19 +613,54 @@ export function createTurnStore(
         throw invalid();
       }
       if (commandId.startsWith(INTERNAL_PREFIX)) throw invalid();
-      if (storedReceipt(principalId, commandId)) {
-        const r = storedReceipt(principalId, commandId);
-        if (r) {
-          const replayedTurnId = uuid(`turn:${principalId}:${commandId}`);
-          return {
-            turnId: replayedTurnId,
-            receipt: r,
-            replayed: true,
-            open: isTurnOpen(threadId, replayedTurnId),
-          };
-        }
-      }
       const turnId = uuid(`turn:${principalId}:${commandId}`);
+      // The stable part of the request: independent of which turns happen to be open, so a replay
+      // can be checked against it after the synthetic `turn.ended` entries changed the digest.
+      const startedPayload: Record<string, unknown> = {
+        prompt,
+        retryOf: retryOf ?? null,
+        agent: {
+          instructions:
+            presetId === 'builder'
+              ? 'Answer as Builder. Provide practical implementation guidance in chat only.'
+              : 'Answer as Reviewer. Review for defects and risks in chat only.',
+          instructionsSha256: await digest([presetId]),
+          mode: presetId === 'builder' ? 'build' : 'review',
+          route,
+          model:
+            modelId ??
+            (route === 'openrouter'
+              ? 'openai/gpt-4.1-mini'
+              : route === 'acp'
+                ? (harnessId ?? 'acp')
+                : 'fake-v1'),
+          ...(modelId ? { modelId } : {}),
+          ...(activeSkillPaths?.length ? { activeSkillPaths } : {}),
+          ...(providerId ? { providerId } : {}),
+          ...(effort ? { effort } : {}),
+          ...(permission ? { permission } : {}),
+          ...(harnessId ? { harnessId } : {}),
+          permissions: route === 'acp' ? 'acp-broker' : 'chat-only',
+          maxSteps: 1,
+          tools: [],
+          delegation: [],
+        },
+      };
+      const r = storedReceipt(principalId, commandId);
+      if (r) {
+        // Only an identical start (same thread, preset and `turn.started` payload) replays the
+        // receipt, also after that turn ended; any other reuse of the command id is a conflict.
+        const stored = storedTurnStart(turnId);
+        if (
+          !stored ||
+          stored.threadId !== threadId ||
+          stored.presetId !== presetId ||
+          stored.payloadJson !== JSON.stringify(startedPayload)
+        ) {
+          throw conflict();
+        }
+        return { turnId, receipt: r, replayed: true, open: isTurnOpen(threadId, turnId) };
+      }
       const entries: Entry[] = [];
       for (const open of openTurns(threadId)) {
         entries.push({
@@ -621,40 +674,7 @@ export function createTurnStore(
           },
         });
       }
-      entries.push({
-        kind: 'turn.started',
-        turnId,
-        payload: {
-          prompt,
-          retryOf: retryOf ?? null,
-          agent: {
-            instructions:
-              presetId === 'builder'
-                ? 'Answer as Builder. Provide practical implementation guidance in chat only.'
-                : 'Answer as Reviewer. Review for defects and risks in chat only.',
-            instructionsSha256: await digest([presetId]),
-            mode: presetId === 'builder' ? 'build' : 'review',
-            route,
-            model:
-              modelId ??
-              (route === 'openrouter'
-                ? 'openai/gpt-4.1-mini'
-                : route === 'acp'
-                  ? (harnessId ?? 'acp')
-                  : 'fake-v1'),
-            ...(modelId ? { modelId } : {}),
-            ...(activeSkillPaths?.length ? { activeSkillPaths } : {}),
-            ...(providerId ? { providerId } : {}),
-            ...(effort ? { effort } : {}),
-            ...(permission ? { permission } : {}),
-            ...(harnessId ? { harnessId } : {}),
-            permissions: route === 'acp' ? 'acp-broker' : 'chat-only',
-            maxSteps: 1,
-            tools: [],
-            delegation: [],
-          },
-        },
-      });
+      entries.push({ kind: 'turn.started', turnId, payload: startedPayload });
       const { receipt, reused } = await appendDetailed(
         principalId,
         commandId,
