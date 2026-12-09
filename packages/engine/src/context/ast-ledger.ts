@@ -22,6 +22,14 @@ export interface SymbolRange {
   readonly startIndex?: number;
   readonly endIndex?: number;
   readonly signature?: string;
+  /**
+   * Brace fallback only: the declaration's end could not be found (its body holds a template
+   * interpolation, an ambiguous `/`, an unprovable first `{`, …), so `endLine` covers only the
+   * header and the declaration may still enclose any later symbol. Ownership of a symbol at or
+   * after its start is then unknown, never "top-level". Absent when the declaration provably
+   * ended without a body (`;`, or a brace-less line followed by another statement).
+   */
+  readonly extentUnknown?: true;
 }
 
 export interface AstWorkingSetEntry {
@@ -297,12 +305,15 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
    * when the first `{` cannot be proven to open the body: it sits inside the parameter list /
    * brackets / generics (`f(x = { a: 1 }) {`, `Promise<{ a: 1 }>`) or directly follows a type or
    * assignment operator (`): { a: 1 } {`, `type T = {`). Callers then omit offsets, so symbol
-   * rollback refuses with `unsupported_span` instead of splicing a partial declaration.
+   * rollback refuses with `unsupported_span` instead of splicing a partial declaration. Returns
+   * `'ended'` instead when the declaration provably ended before any body (`;`, or a brace-less
+   * line followed by another statement): it then encloses nothing after it, whereas after `null`
+   * its extent is unknown.
    */
   const findBraceSpan = (
     startIdx: number,
     startOffset: number,
-  ): { readonly endLine: number; readonly endIndex: number } | null => {
+  ): { readonly endLine: number; readonly endIndex: number } | 'ended' | null => {
     const REGEX_PREFIX_KEYWORDS = new Set([
       'return',
       'case',
@@ -402,7 +413,7 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         !/[.,?:|&+\-*/=<>)\]]/.test(ch) &&
         !/[,([{=>:|&<?.+\-*/!~^%]/.test(prevSignificant)
       ) {
-        return null;
+        return 'ended';
       }
       if (ch === '/') {
         const lastWord = currentWord || prevWord;
@@ -555,6 +566,8 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         }
       } else if (!sawOpen && j > firstLineEnd && ch === '\n') {
         // Multi-line signatures can place `{` on a later line; stop only if we hit `;` before `{`.
+      } else if (!sawOpen && ch === ';' && parenDepth === 0 && angleDepth === 0) {
+        return 'ended';
       } else if (!sawOpen && ch === ';') {
         return null;
       }
@@ -643,7 +656,8 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
             signature: line.split('{', 1)[0]?.trim().slice(0, 160),
           });
         } else {
-          const span = findBraceSpan(i, startOffset);
+          const found = findBraceSpan(i, startOffset);
+          const span = found === 'ended' ? null : found;
           const endLine = span ? span.endLine : Math.min(lines.length, i + 1);
           symbols.push({
             name,
@@ -651,6 +665,7 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
             startLine: i + 1,
             endLine: Math.max(i + 1, endLine),
             ...(span ? { startIndex: startOffset, endIndex: span.endIndex } : {}),
+            ...(found === null ? { extentUnknown: true as const } : {}),
             signature: line.split('{', 1)[0]?.trim().slice(0, 160),
           });
         }

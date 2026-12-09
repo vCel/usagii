@@ -521,3 +521,52 @@ describe('round 11: symbol rewind evidence and write-time authority', () => {
     });
   });
 });
+
+describe('PR #53: fallback symbol rewind with an enclosing span of unknown extent', () => {
+  // `.kt` has no tree-sitter grammar here, so rewindSymbol goes through the brace fallback. The
+  // enclosing function's template interpolation leaves its extent unknown (header-only lines).
+  const withOwner = (owner: string, ret: number): string =>
+    [
+      `function ${owner}() {\n  const s = \`$`,
+      `{1}\`\n  function f() { return ${ret}; }\n  return f\n}\n`,
+    ].join('');
+
+  test('a nested symbol is never rewound across an owner whose extent is unknown', async () => {
+    const root = tempDir('usagii-pr53-owner-');
+    const mod = join(root, 'mod.kt');
+    writeFileSync(mod, withOwner('A', 1));
+    const store = createCheckpointStore(freshDb());
+    const manager = managerOver(asAsyncCheckpointStore(store));
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      filePath: mod,
+    });
+    // The owner is renamed: A.f must not be written over B.f.
+    writeFileSync(mod, withOwner('B', 2));
+    expect(await manager.rewindSymbol(THREAD, T1, 'mod.kt', 'f')).toEqual({
+      reverted: false,
+      reason: 'unsupported_span',
+    });
+    expect(readFileSync(mod, 'utf8')).toBe(withOwner('B', 2));
+  });
+
+  test('a declaration that provably ended without a body does not block a later rewind', async () => {
+    const root = tempDir('usagii-pr53-ended-');
+    const mod = join(root, 'mod.kt');
+    const src = (ret: number): string => `const g = () => 1\nfunction f() {\n  return ${ret};\n}\n`;
+    writeFileSync(mod, src(1));
+    const store = createCheckpointStore(freshDb());
+    const manager = managerOver(asAsyncCheckpointStore(store));
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      filePath: mod,
+    });
+    writeFileSync(mod, src(2));
+    expect(await manager.rewindSymbol(THREAD, T1, 'mod.kt', 'f')).toMatchObject({ reverted: true });
+    expect(readFileSync(mod, 'utf8')).toBe(src(1));
+  });
+});

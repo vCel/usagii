@@ -1494,6 +1494,13 @@ export class CheckpointManager {
     if (ownerChain(oldNode, oldOutline) !== ownerChain(newNode, newOutline)) {
       return { reverted: false, reason: 'symbol_ambiguous' };
     }
+    // An earlier (or same-line) declaration whose extent is unknown may enclose the selection, so
+    // its owner chain is unknown, not empty: refuse rather than treat it as top-level.
+    const ownershipUnknown = (node: SymbolRange, outline: readonly SymbolRange[]): boolean =>
+      outline.some((o) => o !== node && o.extentUnknown === true && o.startLine <= node.startLine);
+    if (ownershipUnknown(oldNode, oldOutline) || ownershipUnknown(newNode, newOutline)) {
+      return { reverted: false, reason: 'unsupported_span' };
+    }
     if (
       oldNode.startIndex === undefined ||
       oldNode.endIndex === undefined ||
