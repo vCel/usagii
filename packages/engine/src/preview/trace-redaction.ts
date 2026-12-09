@@ -36,14 +36,17 @@ const CREDENTIAL_PATTERNS: ReadonlyArray<{
 ];
 
 /**
- * Scrubs credentials, cookies, basic-auth URLs and canary tokens from text.
- *
- * Canaries and credential secrets are matched on the ORIGINAL text (every occurrence of every
- * canary, overlapping ones included), all their spans are merged, and each merged span is replaced
- * by one `[REDACTED]`. So no canary (contained in, or partially overlapping, another) can split
- * another and leave a fragment, and a canary that overlaps a credential can never remove its label
- * before the secret has been identified: when a canary reaches into a credential match, the whole
- * match is redacted.
+ * @primitive redactSensitiveText
+ * @invariants Canaries and credential secrets are matched on the ORIGINAL text (every occurrence
+ * of every canary, overlapping ones included), all their spans are merged, and each merged span is
+ * replaced by one `[REDACTED]`. So no canary (contained in, or partially overlapping, another) can
+ * split another and leave a fragment, and a canary that overlaps a credential can never remove its
+ * label before the secret has been identified: when a canary reaches into a credential match, the
+ * whole match is redacted. Canary spans are merged once and overlap is queried by binary search, so
+ * the cost never becomes canaries x credentials.
+ * @consumers `TraceRecorder` (keystrokes, input values, console text, and a final pass over the
+ * serialized trace), `redactRecord`, `exportRedactedTrace`, `AutoVerifyRunner` (failed-check
+ * diagnostics and self-heal prompts)
  */
 export function redactSensitiveText(text: string, extraCanaries: readonly string[] = []): string {
   const spans = sensitiveSpans(text, extraCanaries);
@@ -68,18 +71,36 @@ function canarySpans(text: string, canaries: readonly string[]): Span[] {
 }
 
 function sensitiveSpans(text: string, canaries: readonly string[]): Span[] {
-  const canariesFound = canarySpans(text, canaries);
+  const canariesFound = mergeSpans(canarySpans(text, canaries));
   const spans: Span[] = [...canariesFound];
   for (const { pattern, secretGroup } of CREDENTIAL_PATTERNS) {
     for (const match of text.matchAll(pattern)) {
       const secret = match.indices?.[secretGroup];
       if (!secret) continue;
       const full: Span = [match.index, match.index + match[0].length];
-      const overlaps = canariesFound.some(([s, e]) => s < full[1] && e > full[0]);
-      spans.push(overlaps ? full : secret);
+      spans.push(overlapsAny(canariesFound, full) ? full : secret);
     }
   }
   return mergeSpans(spans);
+}
+
+/** True when the span overlaps one of `sorted` (merged, disjoint, ascending). Binary search. */
+function overlapsAny(sorted: readonly Span[], [start, end]: Span): boolean {
+  let lo = 0;
+  let hi = sorted.length - 1;
+  let atOrBefore = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if ((sorted[mid] as Span)[0] <= start) {
+      atOrBefore = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (atOrBefore >= 0 && (sorted[atOrBefore] as Span)[1] > start) return true;
+  const next = sorted[atOrBefore + 1];
+  return next !== undefined && next[0] < end;
 }
 
 function mergeSpans(spans: readonly Span[]): Span[] {
