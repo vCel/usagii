@@ -51,7 +51,7 @@ function makeRepo(files: Record<string, string>): string {
   git(repo, 'config', 'core.autocrlf', 'false');
   for (const [name, body] of Object.entries(files)) writeFileSync(join(repo, name), body);
   git(repo, 'add', '.');
-  git(repo, 'commit', '-qm', 'init');
+  git(repo, 'commit', '--no-gpg-sign', '-qm', 'init');
   return repo;
 }
 
