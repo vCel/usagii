@@ -42,8 +42,9 @@ const CREDENTIAL_PATTERNS: ReadonlyArray<{
  * replaced by one `[REDACTED]`. So no canary (contained in, or partially overlapping, another) can
  * split another and leave a fragment, and a canary that overlaps a credential can never remove its
  * label before the secret has been identified: when a canary reaches into a credential match, the
- * whole match is redacted. Canary spans are merged once and overlap is queried by binary search, so
- * the cost never becomes canaries x credentials.
+ * whole match is redacted. Each canary is found in O(text + canary) (KMP), canary spans are merged
+ * once and overlap is queried by binary search, so the cost never becomes canaries x credentials or
+ * text x canary length.
  * @consumers `TraceRecorder` (keystrokes, input values, console text, and a final pass over the
  * serialized trace), `redactRecord`, `exportRedactedTrace`, `AutoVerifyRunner` (failed-check
  * diagnostics and self-heal prompts)
@@ -59,13 +60,41 @@ export function redactSensitiveText(text: string, extraCanaries: readonly string
   return out + text.slice(cursor);
 }
 
+/**
+ * Spans covering every occurrence of every canary, overlapping occurrences included. Each canary
+ * is matched with Knuth-Morris-Pratt (O(text + canary), whatever the overlap: a repeated-character
+ * canary inside a run of that character no longer re-searches at every position), and its
+ * ascending, overlapping or touching occurrences are coalesced as they are found.
+ */
 function canarySpans(text: string, canaries: readonly string[]): Span[] {
   const spans: Span[] = [];
   for (const canary of canaries) {
-    if (canary.length === 0) continue;
-    for (let at = text.indexOf(canary); at !== -1; at = text.indexOf(canary, at + 1)) {
-      spans.push([at, at + canary.length]);
+    const m = canary.length;
+    if (m === 0 || m > text.length) continue;
+    const failure = new Int32Array(m);
+    for (let i = 1, k = 0; i < m; i += 1) {
+      while (k > 0 && canary[i] !== canary[k]) k = failure[k - 1] as number;
+      if (canary[i] === canary[k]) k += 1;
+      failure[i] = k;
     }
+    let runStart = -1;
+    let runEnd = -1;
+    for (let i = 0, k = 0; i < text.length; i += 1) {
+      while (k > 0 && text[i] !== canary[k]) k = failure[k - 1] as number;
+      if (text[i] === canary[k]) k += 1;
+      if (k === m) {
+        const start = i - m + 1;
+        if (runStart !== -1 && start <= runEnd) {
+          runEnd = i + 1;
+        } else {
+          if (runStart !== -1) spans.push([runStart, runEnd]);
+          runStart = start;
+          runEnd = i + 1;
+        }
+        k = failure[k - 1] as number;
+      }
+    }
+    if (runStart !== -1) spans.push([runStart, runEnd]);
   }
   return spans;
 }

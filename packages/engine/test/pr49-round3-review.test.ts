@@ -13,6 +13,7 @@ import { OPENCODE_ACP_DIALECT } from '../src/acp/dialects';
 import { HarnessRegistry, type LaunchResolution } from '../src/acp/registry';
 import { isAmbiguousTerminalArgv, WorktreeBroker } from '../src/acp/worktree-broker';
 import { extractOutlineFallback } from '../src/context/ast-ledger';
+import { redactSensitiveText } from '../src/preview/trace-redaction';
 
 const tempDirs: string[] = [];
 
@@ -144,6 +145,51 @@ describe('extractOutlineFallback arrow spans (R6, R7)', () => {
     // A separate statement still ends it.
     const ended = 'const f = () => 10\n!flag && run()\n';
     expect(extractOutlineFallback('x.ts', ended)[0]?.extentUnknown).toBeUndefined();
+  });
+});
+
+describe('redactSensitiveText overlapping canaries (R13)', () => {
+  test('a long repeated-character canary is matched in linear time', () => {
+    const text = 'a'.repeat(256 * 1024);
+    const started = performance.now();
+    expect(redactSensitiveText(text, ['a'.repeat(64 * 1024)])).toBe('[REDACTED]');
+    // The per-position re-search took seconds here; a linear matcher takes milliseconds.
+    expect(performance.now() - started).toBeLessThan(1_500);
+  });
+
+  test('every overlapping occurrence is still redacted (matches a brute-force reference)', () => {
+    const brute = (text: string, canaries: string[]): string => {
+      const hit = new Array<boolean>(text.length).fill(false);
+      for (const c of canaries) {
+        if (!c) continue;
+        for (let i = 0; i + c.length <= text.length; i += 1) {
+          if (text.startsWith(c, i)) for (let j = i; j < i + c.length; j += 1) hit[j] = true;
+        }
+      }
+      let out = '';
+      for (let i = 0; i < text.length; ) {
+        if (!hit[i]) {
+          out += text[i];
+          i += 1;
+          continue;
+        }
+        while (i < text.length && hit[i]) i += 1;
+        out += '[REDACTED]';
+      }
+      return out;
+    };
+    let seed = 7;
+    const rand = (n: number): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    const pick = (len: number): string =>
+      Array.from({ length: len }, () => 'abx'[rand(3)] as string).join('');
+    for (let round = 0; round < 300; round += 1) {
+      const text = pick(1 + rand(40));
+      const canaries = [pick(1 + rand(4)), pick(1 + rand(6))];
+      expect(redactSensitiveText(text, canaries)).toBe(brute(text, canaries));
+    }
   });
 });
 
