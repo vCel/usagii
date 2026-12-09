@@ -23,9 +23,10 @@ import { classifyPath } from '../wsl/paths';
  *   `config.timeoutMs` and the turn's abort signal; the child tree is killed on timeout/abort and
  *   the run settles once termination completes, even if the child never closes. The Job Object is
  *   released on every exit path. Output is capped at `MAX_CAPTURE_BYTES` (head kept).
- * - `unconfirmedExit` holds the worktree until every process the verifier started is gone, not
+ * - `unconfirmedExit` holds the worktree until the verifier's tracked processes are gone, not
  *   just the outer shell: POSIX runs are process-group leaders (`detached`) and are watched with
- *   `kill(-pid, 0)`; Windows runs pin the Job Object and are watched through its active-process
+ *   `kill(-pid, 0)`, so only processes that stay in that group are tracked (one that leaves it,
+ *   e.g. via `setsid`, is not covered by the hold); Windows runs pin the Job Object and are watched through its active-process
  *   count (closing the job on settle kills survivors); WSL runs sweep their run-token-tagged Linux
  *   descendants on exit or stop and hold until a sweep confirms none is left.
  * - Exit is only confirmed, never assumed: an unreadable job count (`null`) is retried with
