@@ -43,6 +43,7 @@ import {
   type SubagentOrchestrationSettings,
   type SubagentProfile,
   type SubagentRunState,
+  type SubagentToolPolicy,
   type SwitchPreflight,
   type SwitchReplayMode,
   type ThreadFilter,
@@ -190,6 +191,7 @@ import type { ProcessRunner } from '../process/process-runner';
 import { buildEndpointLaunch, isLocalEndpoint } from '../providers/endpoint';
 import { OPENROUTER_PROVIDER_ID, ProviderKeyStore } from '../providers/key-store';
 import {
+  canonicalPermissionToolName,
   isMutatingPermissionTool,
   loadPermissionRules,
   type PermissionRuleVerdict,
@@ -507,6 +509,27 @@ export function subagentProfileRunsHookCommands(profile: {
   );
 }
 
+const TOOL_POLICY_STRENGTH: Readonly<Record<SubagentToolPolicy, number>> = {
+  inherit: 0,
+  allow: 1,
+  ask: 2,
+  deny: 3,
+};
+
+/** The stricter of two subagent tool policies (`deny` > `ask` > `allow` > `inherit`). */
+function strongestToolPolicy(a: SubagentToolPolicy, b: SubagentToolPolicy): SubagentToolPolicy {
+  return TOOL_POLICY_STRENGTH[a] >= TOOL_POLICY_STRENGTH[b] ? a : b;
+}
+
+/**
+ * Candidate names a declarative-rule call is looked up under in a profile's `toolPolicies`: the
+ * raw name and its permission-rule canonical name (`fs/read_text_file` -> `Read` -> `read_file`).
+ */
+export function subagentPolicyNamesForCall(call: PermissionToolCall): readonly string[] {
+  const canonical = canonicalPermissionToolName(call.toolName);
+  return canonical === call.toolName ? [call.toolName] : [call.toolName, canonical];
+}
+
 /**
  * @primitive SubagentApprovalScope
  * @invariants A write subagent's approvals go through its PARENT turn's `ApprovalPolicyEngine`:
@@ -518,13 +541,20 @@ export function subagentProfileRunsHookCommands(profile: {
  * overrides a deny (a `deny` rule, a `read_only` ceiling or a refusing gate still rejects). Child ids never collide with the parent's: `sessionId` becomes
  * `subagent:<runId>`, `toolCallId` `subagent:<runId>:<id>`, `requestId` `apr-sub-<runId>-<uuid>`.
  * `cancelAllPending` (child stop/dispose) rejects only this child's own open requests, never the
- * parent's. With `readOnly: true` (read-only subagents) it is a `deny` engine with one exception:
- * a recognised non-mutating call (`permissionCall` present and `!isMutatingPermissionTool`) whose
- * gate answers `requireApproval` (profile `toolPolicies` `ask`, e.g. `read_file: ask`) is
- * forwarded to the parent with `forceAsk`. Every mutating or unrecognised request, and every other
- * non-mutating one, is still refused without reaching the parent (`policy_deny`, or the gate's
- * reason); `isReadOnly` is `true`, and its own declarative rules stay empty (reads stay ungated).
- * @consumers `DurableChatService.handleSubagentSpawn`, `packages/engine/test/durable-chat-subagents.integration.test.ts`
+ * parent's. With `readOnly: true` (read-only subagents), `isReadOnly` is `true` and:
+ * - Ceiling: every mutating or unclassifiable request (no `permissionCall`, or
+ *   `isMutatingPermissionTool`) is refused (`policy_deny`) before any gate or parent sees it;
+ *   `evaluateRules` answers `deny` for a mutating call and `hasThreadGrant` is `false` for a
+ *   mutating tool key. Nothing (parent `full`, an `allow` rule, a grant) lets the child mutate.
+ * - A non-mutating call first passes the gate (a refusal keeps the gate's reason), then follows
+ *   the role's effective `toolPolicies` entry (stricter of the gate's `policy` and the sync
+ *   `toolPolicy` lookup): `deny` refuses (`tool_policy_deny`); `ask` is forwarded with `forceAsk`
+ *   (a card on the parent); `allow` is allowed at once (`tool_policy_allow`) without the parent's
+ *   rules, mode or grants; `inherit` / unlisted is forwarded unchanged, so the parent's `deny` /
+ *   `ask` / `allow` rules, approval mode and thread grants decide exactly as for a write child.
+ *   `evaluateRules` mirrors this for callers that cannot await (the ACP `fs/read_text_file` rule
+ *   gate): the explicit policy as the verdict, else the parent's rules.
+ * @consumers `DurableChatService.handleSubagentSpawn`, `packages/engine/test/subagent-approval-scope.test.ts`, `packages/engine/test/durable-chat-subagents.integration.test.ts`
  */
 export class SubagentApprovalScope extends ApprovalPolicyEngine {
   private readonly ownRequestIds = new Set<string>();
@@ -544,17 +574,39 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
       readonly allowed: boolean;
       readonly reason?: string;
       readonly requireApproval?: boolean;
+      /** The profile's `toolPolicies` entry; absent is treated as `inherit`. */
+      readonly policy?: SubagentToolPolicy;
     }>,
-    /** Read-only subagent: deny everything except an explicit `ask` on a non-mutating call. */
-    private readonly options: { readonly readOnly?: boolean } = {},
+    private readonly options: {
+      /**
+       * Read-only subagent: every mutating or unclassifiable call is refused; a non-mutating one
+       * follows its explicit tool policy (`allow` / `ask` / `deny`) or, for `inherit` / unlisted,
+       * the parent's rules, mode and grants.
+       */
+      readonly readOnly?: boolean;
+      /**
+       * Sync tool-policy lookup for a declarative-rule call (the run's
+       * `AgentHookRunner.toolPolicyFor`), used where the async gate cannot run (`evaluateRules`).
+       * Absent means every tool inherits.
+       */
+      readonly toolPolicy?: (call: PermissionToolCall) => SubagentToolPolicy;
+    } = {},
   ) {
     super({ defaultMode: 'deny' });
   }
 
+  /** Explicit policy for a non-mutating call of a read-only child; `inherit` when unlisted. */
+  private readOnlyPolicy(call: PermissionToolCall): SubagentToolPolicy {
+    return this.options.toolPolicy?.(call) ?? 'inherit';
+  }
+
+  /**
+   * Shares the parent's thread grants. A read-only child sees them only for non-mutating tool keys
+   * (an inherited read uses the parent's grants; a grant never reports a mutation as granted).
+   */
   override hasThreadGrant(toolKey: string): boolean {
-    return this.options.readOnly
-      ? super.hasThreadGrant(toolKey)
-      : this.parent.hasThreadGrant(toolKey);
+    if (this.options.readOnly && isMutatingPermissionTool(toolKey)) return false;
+    return this.parent.hasThreadGrant(toolKey);
   }
 
   override listPending(threadId?: string): PendingApprovalRecord[] {
@@ -565,8 +617,18 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
     return this.options.readOnly === true || this.parent.isReadOnly;
   }
 
+  /**
+   * Write child: the parent's rules. Read-only child: a mutating call is always `deny` (fail
+   * closed); a non-mutating one gets its explicit tool policy as the verdict, or the parent's rules
+   * when the policy is `inherit` / unlisted.
+   */
   override evaluateRules(call: PermissionToolCall): PermissionRuleVerdict {
-    return this.options.readOnly ? super.evaluateRules(call) : this.parent.evaluateRules(call);
+    if (!this.options.readOnly) return this.parent.evaluateRules(call);
+    if (isMutatingPermissionTool(call.toolName)) return { decision: 'deny', rule: null };
+    const policy = this.readOnlyPolicy(call);
+    return policy === 'inherit'
+      ? this.parent.evaluateRules(call)
+      : { decision: policy, rule: null };
   }
 
   override requestApproval(
@@ -580,24 +642,51 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
     if (this.options.readOnly) {
       const call = input.permissionCall;
       // Mutations (and calls we cannot classify) are refused before any gate or parent sees them.
-      if (!gate || !call || isMutatingPermissionTool(call.toolName)) {
-        return super.requestApproval(input, callbacks);
+      // The call is stripped so the refusal is the `read_only` ceiling (`policy_deny`), never a rule.
+      if (!call || isMutatingPermissionTool(call.toolName)) {
+        const { permissionCall: _omit, forceAsk: _force, ...refused } = input;
+        return super.requestApproval(refused, callbacks);
       }
-      return gate(input).then(
-        (decision) => {
-          if (!decision.allowed) {
-            return {
-              decision: 'reject_once',
-              optionId: null,
-              reason: decision.reason ?? 'blocked_by_hook',
-            } satisfies ApprovalResolution;
-          }
-          return decision.requireApproval
-            ? this.forwardToParent({ ...input, forceAsk: true }, callbacks)
-            : super.requestApproval(input, callbacks);
-        },
-        () => ({ decision: 'reject_once', optionId: null, reason: 'hook_gate_failed' }),
-      );
+      const decide = (decision: {
+        readonly allowed: boolean;
+        readonly reason?: string;
+        readonly requireApproval?: boolean;
+        readonly policy?: SubagentToolPolicy;
+      }): Promise<ApprovalResolution> | ApprovalResolution => {
+        if (!decision.allowed) {
+          return {
+            decision: 'reject_once',
+            optionId: null,
+            reason: decision.reason ?? 'blocked_by_hook',
+          };
+        }
+        const policy = strongestToolPolicy(
+          decision.requireApproval ? 'ask' : (decision.policy ?? 'inherit'),
+          this.readOnlyPolicy(call),
+        );
+        if (policy === 'deny') {
+          return { decision: 'reject_once', optionId: null, reason: 'tool_policy_deny' };
+        }
+        if (policy === 'ask') return this.forwardToParent({ ...input, forceAsk: true }, callbacks);
+        if (policy === 'allow') {
+          // The child's own explicit `allow` wins over the parent's rules, mode and grants.
+          const res: ApprovalResolution = {
+            decision: 'allow_once',
+            optionId: 'allow_once',
+            reason: 'tool_policy_allow',
+          };
+          callbacks?.onResolved?.(input.requestId ?? `apr-${randomUUID()}`, res);
+          return res;
+        }
+        // `inherit` / unlisted: exactly what the parent would decide for a write child's call.
+        return this.forwardToParent(input, callbacks);
+      };
+      if (!gate) return Promise.resolve(decide({ allowed: true }));
+      return gate(input).then(decide, () => ({
+        decision: 'reject_once',
+        optionId: null,
+        reason: 'hook_gate_failed',
+      }));
     }
     if (!gate) return this.forwardToParent(input, callbacks);
     return gate(input).then(
@@ -6509,10 +6598,11 @@ export class DurableChatService implements ContextChatDelegate {
           }
           const childRoot = ctx.worktreePath ?? bridge.worktreeRoot;
           const readOnlyChild = ctx.route.sandboxPolicy === 'read-only';
-          // Read-only roles deny every mutation (an explicit profile `ask` on a non-mutating call,
-          // e.g. `read_file: ask`, still prompts through the parent); write roles route approvals
-          // through the PARENT turn's engine (ask => parent approval, full => allow) with
-          // collision-free ids.
+          // Write roles route approvals through the PARENT turn's engine (ask => parent approval,
+          // full => allow) with collision-free ids. Read-only roles refuse every mutation; a
+          // non-mutating call follows the profile's explicit tool policy (`allow` allows, `ask`
+          // prompts through the parent, `deny` refuses) and, when `inherit` / unlisted, the
+          // parent's rules, mode and grants exactly as a write role's call would.
           const childApprovals: ApprovalPolicyEngine = new SubagentApprovalScope(
             bridge.approvals,
             {
@@ -6527,7 +6617,10 @@ export class DurableChatService implements ContextChatDelegate {
                 callId: request.toolCallId,
                 toolTitle: request.title,
               }),
-            { readOnly: readOnlyChild },
+            {
+              readOnly: readOnlyChild,
+              toolPolicy: (call) => ctx.hooks.toolPolicyFor(subagentPolicyNamesForCall(call)),
+            },
           );
           // Model / effort / read-only args come from the candidate (primary, then fallbacks). An
           // `'inherit'` candidate runs on the parent's harness, where a model id means nothing; a
