@@ -356,6 +356,16 @@ describe('PR #49 review fixes', () => {
     if (fnAmbiguous?.endIndex !== undefined) {
       expect(fnAmbiguous.endIndex).toBeLessThanOrEqual(ambiguous.indexOf('function g'));
     }
+
+    // Division `/` must not be confused with a completed regex literal before prefix `!`.
+    const divThenPrefixBang = "function f(x) { return x / !/}/.test('new'); }";
+    const divSymbols = extractOutlineFallback('div-bang.js', divThenPrefixBang);
+    expect(divSymbols.find((s) => s.name === 'f')?.endIndex).toBe(divThenPrefixBang.length);
+
+    // Unicode line terminators (U+2028 / U+2029) separate statements, so `!` on the next line is prefix.
+    const lsPrefixBang = "function f(x) { x\u2028 !/}/.test('new'); }";
+    const lsSymbols = extractOutlineFallback('ls-bang.js', lsPrefixBang);
+    expect(lsSymbols.find((s) => s.name === 'f')?.endIndex).toBe(lsPrefixBang.length);
   });
 
   test('createProcessRunnerExec forwards USAGII_AUTO_VERIFY_RUN_ID via WSLENV on WSL roots', async () => {

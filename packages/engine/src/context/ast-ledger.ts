@@ -318,6 +318,8 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
       'do',
       'instanceof',
     ]);
+    const isLineTerminator = (c: string): boolean =>
+      c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
     let depth = 0;
     let sawOpen = false;
     let quote: string | null = null;
@@ -327,6 +329,7 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
     let angleDepth = 0;
     let prevSignificant = '';
     let prevWasIncDec = false;
+    let prevWasRegexLiteral = false;
     let prevWasPostfixBang = false;
     let prevWasAmbiguousBang = false;
     let sawNewlineSinceToken = false;
@@ -340,14 +343,14 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
       const ch = content[j] as string;
       const next = content[j + 1];
       if (inLineComment) {
-        if (ch === '\n') {
+        if (isLineTerminator(ch)) {
           inLineComment = false;
           sawNewlineSinceToken = true;
         }
         continue;
       }
       if (inBlockComment) {
-        if (ch === '\n' || ch === '\r') sawNewlineSinceToken = true;
+        if (isLineTerminator(ch)) sawNewlineSinceToken = true;
         if (ch === '*' && next === '/') {
           inBlockComment = false;
           j += 1;
@@ -388,7 +391,7 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
           let closed = false;
           for (let k = j + 1; k < content.length; k += 1) {
             const rc = content[k] as string;
-            if (rc === '\n' || rc === '\r') break;
+            if (isLineTerminator(rc)) break;
             if (rc === '\\') {
               k += 1;
               continue;
@@ -410,6 +413,7 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
           if (!closed) return null;
           prevSignificant = '/';
           prevWasIncDec = false;
+          prevWasRegexLiteral = true;
           prevWasPostfixBang = false;
           prevWasAmbiguousBang = false;
           sawNewlineSinceToken = false;
@@ -436,6 +440,7 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
       if (ch === "'" || ch === '"' || ch === '`') {
         prevSignificant = ch;
         prevWasIncDec = false;
+        prevWasRegexLiteral = false;
         prevWasPostfixBang = false;
         prevWasAmbiguousBang = false;
         sawNewlineSinceToken = false;
@@ -465,6 +470,7 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         currentWord += ch;
         prevSignificant = ch;
         prevWasIncDec = false;
+        prevWasRegexLiteral = false;
         prevWasPostfixBang = false;
         prevWasAmbiguousBang = false;
         sawNewlineSinceToken = false;
@@ -475,11 +481,11 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
           ch === '!' &&
           !sawNewlineSinceToken &&
           (prevWasPostfixBang ||
+            prevWasRegexLiteral ||
             prevSignificant === ']' ||
             prevSignificant === "'" ||
             prevSignificant === '"' ||
             prevSignificant === '`' ||
-            prevSignificant === '/' ||
             (/[A-Za-z0-9_$]/.test(prevSignificant) &&
               (lastWordAfterDot || !REGEX_PREFIX_KEYWORDS.has(lastWord))));
         const nextWasAmbiguousBang: boolean =
@@ -496,12 +502,13 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         prevWasIncDec =
           !prevWasIncDec &&
           ((ch === '+' && prevSignificant === '+') || (ch === '-' && prevSignificant === '-'));
+        prevWasRegexLiteral = false;
         prevWasPostfixBang = nextWasPostfixBang;
         prevWasAmbiguousBang = nextWasAmbiguousBang;
         prevSignificant = ch;
         sawNewlineSinceToken = false;
       } else {
-        if (ch === '\n' || ch === '\r') sawNewlineSinceToken = true;
+        if (isLineTerminator(ch)) sawNewlineSinceToken = true;
         if (currentWord) {
           prevWord = currentWord;
           prevWordAfterDot = currentWordAfterDot;

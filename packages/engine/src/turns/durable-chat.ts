@@ -1069,6 +1069,13 @@ export class DurableChatService implements ContextChatDelegate {
   private readonly rewindingUnresolvedDistros = new Map<string, ReadonlySet<string>>();
   /** Threads currently executing a rewind (blocks concurrent rewinds or turns on that thread). */
   private readonly rewindingThreads = new Set<string>();
+  /** Worktree roots with an in-process legacy-only rewind attempt (pruned once settled). */
+  private readonly legacyRewindRoots = new Set<string>();
+  /** Pending delayed self-heal callbacks waiting on verifier teardown; cancelled by `abortAll()`. */
+  private readonly pendingSelfHealDispatches = new Set<{
+    readonly threadId: string;
+    cancelled: boolean;
+  }>();
   /** Launch / settle / subagent worktree holds (see {@link WorktreeHold}), by hold id. */
   private readonly worktreeHolds = new Map<number, WorktreeHold>();
   private nextWorktreeHoldId = 0;
@@ -2253,18 +2260,71 @@ export class DurableChatService implements ContextChatDelegate {
     worktreeRoot?: string,
     unresolvedWslDistro?: string,
   ): Promise<boolean> {
-    // Check legacy-only unfinished rewind attempts on the target/default worktree.
-    const legacyRoots = new Set<string>();
-    if (worktreeRoot) legacyRoots.add(worktreeRoot);
-    if (this.defaultWorktreeRoot && (!worktreeRoot || threadId !== undefined)) {
-      legacyRoots.add(this.defaultWorktreeRoot);
+    // Check legacy-only unfinished rewind attempts on the target worktree, its ancestors, any
+    // overlapping default root, and any tracked legacy rewind roots (keeping unrelated roots free).
+    const legacyOverlapRoots = new Set<string>();
+    const addAncestors = (start: string): void => {
+      let cur = start;
+      while (cur.length > 0) {
+        legacyOverlapRoots.add(cur);
+        const parent = dirname(cur);
+        if (parent === cur || (parent === '.' && !cur.startsWith('.'))) break;
+        cur = parent;
+      }
+    };
+    if (worktreeRoot) {
+      addAncestors(worktreeRoot);
     }
-    for (const root of legacyRoots) {
-      if (worktreeRoot && root === worktreeRoot) {
-        if (this.checkpointStore.hasOpenRewindAttempt(root)) return true;
+    const unresolvedPrefix = unresolvedWslDistro ? `wsl:${unresolvedWslDistro}:` : null;
+    const rootOverlaps = async (candidateRoot: string): Promise<boolean> => {
+      if (!rootKey && !unresolvedPrefix) return true;
+      const resolved = await resolveCanonicalWorktreeKeyDetailed(candidateRoot);
+      if (
+        rootKey &&
+        (worktreeKeysOverlap(resolved.key, rootKey) ||
+          worktreeKeysOverlap(resolved.lexicalKey, rootKey))
+      ) {
+        return true;
+      }
+      if (
+        unresolvedPrefix &&
+        (resolved.key.startsWith(unresolvedPrefix) ||
+          resolved.lexicalKey.startsWith(unresolvedPrefix))
+      ) {
+        return true;
+      }
+      if (
+        rootKey &&
+        resolved.wslUnresolvedDistro &&
+        rootKey.startsWith(`wsl:${resolved.wslUnresolvedDistro}:`)
+      ) {
+        return true;
+      }
+      return false;
+    };
+    for (const root of legacyOverlapRoots) {
+      if (this.checkpointStore.hasOpenRewindAttempt(root)) return true;
+    }
+    if (this.defaultWorktreeRoot && !legacyOverlapRoots.has(this.defaultWorktreeRoot)) {
+      if (await rootOverlaps(this.defaultWorktreeRoot)) {
+        if (this.checkpointStore.hasOpenRewindAttempt(this.defaultWorktreeRoot)) return true;
       } else if (
         threadId !== undefined &&
-        this.checkpointStore.hasOpenRewindAttempt(root, threadId)
+        this.checkpointStore.hasOpenRewindAttempt(this.defaultWorktreeRoot, threadId)
+      ) {
+        return true;
+      }
+    }
+    for (const legacyRoot of [...this.legacyRewindRoots]) {
+      if (legacyOverlapRoots.has(legacyRoot)) continue;
+      if (!this.checkpointStore.hasOpenRewindAttempt(legacyRoot)) {
+        this.legacyRewindRoots.delete(legacyRoot);
+        continue;
+      }
+      if (
+        (threadId !== undefined &&
+          this.checkpointStore.hasOpenRewindAttempt(legacyRoot, threadId)) ||
+        (await rootOverlaps(legacyRoot))
       ) {
         return true;
       }
@@ -2278,7 +2338,6 @@ export class DurableChatService implements ContextChatDelegate {
       return true;
     }
     if (threadId === undefined && rootKey === undefined) return open.length > 0;
-    const unresolvedPrefix = unresolvedWslDistro ? `wsl:${unresolvedWslDistro}:` : null;
     for (const attempt of open) {
       if (threadId && attempt.threadId === threadId) return true;
       if (rootKey || unresolvedPrefix) {
@@ -2629,11 +2688,18 @@ export class DurableChatService implements ContextChatDelegate {
       // No known worktree root: never guess `process.cwd()` and touch unrelated files.
       return { rewound: false, restoredFiles: [], removedFiles: [] };
     }
-    return this.checkpointStore.rewindTurn({
-      threadId: input.threadId,
-      turnId: input.turnId,
-      worktreeRoot: root,
-    });
+    this.legacyRewindRoots.add(root);
+    try {
+      return this.checkpointStore.rewindTurn({
+        threadId: input.threadId,
+        turnId: input.turnId,
+        worktreeRoot: root,
+      });
+    } finally {
+      if (!this.checkpointStore.hasOpenRewindAttempt(root)) {
+        this.legacyRewindRoots.delete(root);
+      }
+    }
   }
 
   /** Rewinds all checkpoints from `turnId` through the latest recorded turn in `threadId`. */
@@ -2649,12 +2715,19 @@ export class DurableChatService implements ContextChatDelegate {
       // No known worktree root: never guess `process.cwd()` and touch unrelated files.
       return { rewound: false, restoredFiles: [], removedFiles: [], scope, turnsIncluded: 0 };
     }
-    return this.checkpointStore.rewindFromTurn({
-      threadId: input.threadId,
-      turnId: input.turnId,
-      worktreeRoot: root,
-      scope: input.scope,
-    });
+    this.legacyRewindRoots.add(root);
+    try {
+      return this.checkpointStore.rewindFromTurn({
+        threadId: input.threadId,
+        turnId: input.turnId,
+        worktreeRoot: root,
+        scope: input.scope,
+      });
+    } finally {
+      if (!this.checkpointStore.hasOpenRewindAttempt(root)) {
+        this.legacyRewindRoots.delete(root);
+      }
+    }
   }
 
   /**
@@ -3468,6 +3541,10 @@ export class DurableChatService implements ContextChatDelegate {
   }
 
   async abortAll(): Promise<void> {
+    for (const pending of this.pendingSelfHealDispatches) {
+      pending.cancelled = true;
+    }
+    this.pendingSelfHealDispatches.clear();
     this.subagentBridgeSessions.clear();
     await this.subagentOrchestrator.abortAll().catch(() => undefined);
     const entries = [...this.activeTurns.values()];
@@ -3492,6 +3569,12 @@ export class DurableChatService implements ContextChatDelegate {
    * when no turn is running on the thread.
    */
   requestAbortThread(threadId: string): boolean {
+    for (const pending of this.pendingSelfHealDispatches) {
+      if (pending.threadId === threadId) {
+        pending.cancelled = true;
+        this.pendingSelfHealDispatches.delete(pending);
+      }
+    }
     const active = this.activeTurns.get(threadId);
     if (!active || active.finished) return false;
     active.stopRequested = true;
@@ -8173,7 +8256,13 @@ export class DurableChatService implements ContextChatDelegate {
               );
             };
             if (verifierTeardown) {
-              void verifierTeardown.finally(dispatchHeal);
+              const token = { threadId: input.threadId, cancelled: false };
+              this.pendingSelfHealDispatches.add(token);
+              void verifierTeardown.finally(() => {
+                this.pendingSelfHealDispatches.delete(token);
+                if (token.cancelled) return;
+                dispatchHeal();
+              });
             } else {
               dispatchHeal();
             }
