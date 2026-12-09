@@ -2112,12 +2112,18 @@ export class DurableChatService implements ContextChatDelegate {
    * Sends the next queued follow-up for `threadId` as a fresh `thread.send` (hooks re-run). While
    * a rewind holds the thread nothing is taken from the queue; a send refused with `thread_busy`
    * (e.g. a rewind reserved its worktree meanwhile) is put back at the front of the queue (durable
-   * mirror too) and re-dispatched once the rewind releases its reservation.
+   * mirror too) and re-dispatched once the rewind releases its reservation. While the thread has a
+   * registered delayed Auto-Verify self-heal (waiting for its verifier to exit) nothing is taken
+   * either: the self-heal goes first, and the queue resumes when the healed turn ends, when its
+   * handoff fails (`onHandoffFailed`), or is cleared when it is suppressed.
    */
   private dispatchNextQueuedTurn(threadId: string): void {
     if (this.rewindingThreads.has(threadId)) {
       this.deferredQueueThreads.add(threadId);
       return;
+    }
+    for (const pending of this.pendingSelfHealDispatches) {
+      if (pending.threadId === threadId && !pending.cancelled) return;
     }
     const queued = this.turnQueue.shiftQueuedTurn(threadId);
     const queuedPayload = queued?.metadata?.payload as

@@ -58,6 +58,7 @@ interface Priv {
     teardown: Promise<void>,
     dispatch: () => void,
   ): void;
+  dispatchNextQueuedTurn(threadId: string): void;
 }
 
 function makeChat(
@@ -291,6 +292,39 @@ describe('F16: abortAll() fences launches and settles a suppressed self-heal', (
     // The review receipt and needs_review settle stay scoped to T1, recorded once.
     expect(appended.map((a) => a.idempotencyKey)).toEqual([`av:${T1}:1:failed:heal-launch-failed`]);
     expect(turnOps.filter(([m]) => m === 'finishTurn').map(([, i]) => i.turnId)).toEqual([T1]);
+  });
+
+  test('a queued follow-up is not dispatched (e.g. by thread.open) while a self-heal is pending', async () => {
+    const root = tempDir('usagii-r2-heal-queue-');
+    const { priv } = makeChat(root);
+    let exitVerifier!: () => void;
+    const teardown = new Promise<void>((resolve) => {
+      exitVerifier = resolve;
+    });
+    let dispatched = 0;
+    priv.scheduleSelfHealAfterTeardown(
+      THREAD,
+      { turnId: T1, presetId: 'builder' },
+      1,
+      teardown,
+      () => {
+        dispatched += 1;
+      },
+    );
+    priv.turnQueue.enqueue({
+      id: 'q-follow-up',
+      threadId: THREAD,
+      prompt: 'next',
+      mode: 'queue',
+      createdAt: 1,
+    } as never);
+    priv.dispatchNextQueuedTurn(THREAD);
+    expect(priv.turnQueue.list(THREAD).queue).toHaveLength(1);
+    exitVerifier();
+    await new Promise((r) => setTimeout(r, 10));
+    // The self-heal went first; the follow-up is still queued for when the healed turn ends.
+    expect(dispatched).toBe(1);
+    expect(priv.turnQueue.list(THREAD).queue).toHaveLength(1);
   });
 
   test('an uncancelled delayed self-heal dispatches once the verifier exits', async () => {
