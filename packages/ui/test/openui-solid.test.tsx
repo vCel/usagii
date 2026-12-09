@@ -249,9 +249,10 @@ describe('openui-solid standalone SolidJS renderer', () => {
     });
   });
 
-  test('usagiiOpenUiLibrary registers all 20 GenUI primitives and layout wrappers', () => {
+  test('usagiiOpenUiLibrary registers all 23 GenUI primitives, reactive controls, and layout wrappers', () => {
     const names = Object.keys(usagiiOpenUiLibrary.components).sort();
     expect(names).toEqual([
+      'ActionButton',
       'ArchitectureStack',
       'Card',
       'Chart',
@@ -266,13 +267,77 @@ describe('openui-solid standalone SolidJS renderer', () => {
       'MetricBars',
       'PagedPrompt',
       'SecretInput',
+      'Slider',
       'Stack',
       'StatRow',
       'StatusCards',
       'Steps',
       'Table',
       'Tabs',
+      'Toggle',
     ]);
+  });
+
+  test('supports live two-way reactive($var) Slider/Toggle bindings and ActionPlan (@Set, @Reset, @ToAssistant) without LLM round-trips', async () => {
+    const actions: OpenUiActionPayload[] = [];
+    const i18n = createI18n('en');
+
+    const program = [
+      '$seats = 10',
+      '$annual = false',
+      'root = Stack([s, t, stats, presetBtn, resetBtn, askBtn], "vertical", "md")',
+      's = Slider("Team seats", $seats, 1, 100, 1, "seats")',
+      't = Toggle("Annual billing", $annual)',
+      'stats = StatRow("Cost", [{value: "$" + ($annual ? $seats * 16 : $seats * 20) + "/mo", label: "Monthly"}])',
+      'presetBtn = ActionButton("Preset 50", @Set($seats, 50), "secondary")',
+      'resetBtn = ActionButton("Reset", @Reset($seats, $annual), "ghost")',
+      'askBtn = ActionButton("Ask", Action([@Set($seats, 25), @ToAssistant("Quote for 25 seats")]), "primary")',
+    ].join('\n');
+
+    const view = render(() => (
+      <PrimitiveI18nProvider i18n={i18n}>
+        <OpenUiRenderer
+          library={usagiiOpenUiLibrary}
+          streamText={program}
+          isStreaming={false}
+          onAction={(payload) => actions.push(payload)}
+        />
+      </PrimitiveI18nProvider>
+    ));
+
+    // Initial computed StatRow: 10 * 20 = $200/mo
+    expect(view.getByText('$200/mo')).toBeTruthy();
+
+    // PageUp Slider by +10 (10 -> 20) -> $400/mo live
+    const slider = view.getByRole('slider', { name: 'Team seats' });
+    fireEvent.keyDown(slider, { key: 'PageUp' });
+    expect(view.getByText('$400/mo')).toBeTruthy();
+
+    // Toggle Annual billing on -> 20 * 16 = $320/mo live
+    const toggle = view.getByRole('switch', { name: 'Annual billing' });
+    fireEvent.click(toggle);
+    expect(view.getByText('$320/mo')).toBeTruthy();
+
+    // Click @Set($seats, 50) -> 50 * 16 = $800/mo live
+    fireEvent.click(view.getByRole('button', { name: 'Preset 50' }));
+    expect(view.getByText('$800/mo')).toBeTruthy();
+
+    // Click @Reset($seats, $annual) -> back to 10 & false ($200/mo)
+    fireEvent.click(view.getByRole('button', { name: 'Reset' }));
+    expect(view.getByText('$200/mo')).toBeTruthy();
+
+    // Click Action([@Set($seats, 25), @ToAssistant(...)]) -> updates $seats to 25 ($500/mo) and dispatches continue_conversation
+    fireEvent.click(view.getByRole('button', { name: 'Ask' }));
+    await waitFor(() => {
+      expect(view.getByText('$500/mo')).toBeTruthy();
+      expect(actions).toEqual([
+        {
+          actionName: 'continue_conversation',
+          sourceComponentId: 'askBtn',
+          context: { message: 'Quote for 25 seats' },
+        },
+      ]);
+    });
   });
 
   test('renders Slice 4 StatRow + Chart via OpenUiRenderer and wires Quote-to-Composer', () => {

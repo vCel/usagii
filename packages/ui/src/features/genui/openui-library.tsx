@@ -14,13 +14,17 @@
  * @consumers `<GenUiBlock />`, `packages/ui/test/openui-solid.test.tsx`
  */
 import type { JsonPatchOp, UiActionRejectionCode } from '@usagii/shared';
-import { createContext, type JSX, useContext } from 'solid-js';
+import { createContext, type JSX, Show, useContext } from 'solid-js';
 import { z } from 'zod';
+import { Button, Switch } from '../../components/primitives';
 import { cn } from '../../lib/cn';
 import type { GenUiBlockStatus } from '../../lib/genui-store';
+import { RangeSlider } from '../../primitives/controls/RangeSlider';
 import {
+  action,
   defineComponent,
   defineLibrary,
+  reactive,
   type SolidLibrary,
 } from '../../primitives/genui/openui-solid';
 import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
@@ -611,6 +615,100 @@ export const OpenUiCodeSnippetComponent = defineComponent({
   },
 });
 
+export const OpenUiSliderComponent = defineComponent({
+  name: 'Slider',
+  description:
+    'Live two-way reactive slider bound to a $variable (updates dependent stats/charts without an LLM round-trip).',
+  props: z.object({
+    label: z.string(),
+    value: reactive(z.number()),
+    min: z.number(),
+    max: z.number(),
+    step: z.number().optional(),
+    unit: z.string().optional(),
+  }),
+  component: (ctx): JSX.Element => {
+    const fieldName = () => ctx.componentId ?? ctx.statementId ?? ctx.props.label ?? 'slider';
+    const field = () => ctx.useStateField<number>(fieldName(), ctx.props.value);
+    const currentValue = () => {
+      const v = Number(field().value);
+      return Number.isFinite(v) ? v : (ctx.props.min ?? 0);
+    };
+    const formatted = () =>
+      ctx.props.unit ? `${currentValue()} ${ctx.props.unit}` : String(currentValue());
+    return (
+      <div class="flex flex-col gap-1.5">
+        <div class="flex items-center justify-between gap-2 text-caption">
+          <span class="font-medium text-fg-primary">{ctx.props.label}</span>
+          <span class="font-code text-fg-secondary tabular-nums">{formatted()}</span>
+        </div>
+        <RangeSlider
+          min={ctx.props.min ?? 0}
+          max={ctx.props.max ?? 100}
+          step={ctx.props.step ?? 1}
+          value={currentValue()}
+          ariaLabel={ctx.props.label ?? 'Slider'}
+          valueText={formatted()}
+          onChange={(next) => {
+            field().setValue(next);
+          }}
+        />
+      </div>
+    );
+  },
+});
+
+export const OpenUiToggleComponent = defineComponent({
+  name: 'Toggle',
+  description: 'Live two-way reactive boolean toggle bound to a $variable.',
+  props: z.object({
+    label: z.string(),
+    checked: reactive(z.boolean()),
+    description: z.string().optional(),
+  }),
+  component: (ctx): JSX.Element => {
+    const fieldName = () => ctx.componentId ?? ctx.statementId ?? ctx.props.label ?? 'toggle';
+    const field = () => ctx.useStateField<boolean>(fieldName(), ctx.props.checked);
+    return (
+      <div class="flex flex-col gap-1">
+        <Switch
+          label={ctx.props.label ?? ''}
+          checked={Boolean(field().value)}
+          onChange={(next) => {
+            field().setValue(next);
+          }}
+        />
+        <Show when={ctx.props.description}>
+          {(desc) => <p class="text-caption text-fg-muted">{desc()}</p>}
+        </Show>
+      </div>
+    );
+  },
+});
+
+export const OpenUiActionButtonComponent = defineComponent({
+  name: 'ActionButton',
+  description:
+    'Interactive button executing OpenUI Lang ActionPlan steps (@Set, @Reset, @ToAssistant, @OpenUrl, Action([...])).',
+  props: z.object({
+    label: z.string(),
+    action: action().optional(),
+    variant: z.enum(['primary', 'secondary', 'ghost']).optional(),
+  }),
+  component: (ctx): JSX.Element => (
+    <Button
+      variant={ctx.props.variant ?? 'secondary'}
+      size="sm"
+      disabled={ctx.isStreaming()}
+      onClick={() => {
+        void ctx.triggerAction(ctx.props.label ?? '', ctx.props.action);
+      }}
+    >
+      {ctx.props.label}
+    </Button>
+  ),
+});
+
 export const OpenUiStackComponent = defineComponent({
   name: 'Stack',
   description: 'Vertical or horizontal flex stack grouping child GenUI components.',
@@ -692,6 +790,9 @@ export const usagiiOpenUiLibrary: SolidLibrary = defineLibrary({
     OpenUiInfoCardGridComponent,
     OpenUiMediaCardsComponent,
     OpenUiCodeSnippetComponent,
+    OpenUiSliderComponent,
+    OpenUiToggleComponent,
+    OpenUiActionButtonComponent,
     OpenUiStackComponent,
     OpenUiGridComponent,
     OpenUiCardComponent,

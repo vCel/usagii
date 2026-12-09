@@ -5,21 +5,30 @@
  * - Backs both the evaluated `ElementNode` tree and `$variables` local state with SolidJS
  *   `createStore` + `reconcile(..., { merge: true })` so streaming chunks mutate only changed leaf
  *   signals without unmounting parent cards.
+ * - Executes OpenUI Lang `ActionPlan` sequences (`@Set`, `@Reset`, `@ToAssistant`, `@OpenUrl`,
+ *   custom actions) and supports two-way `reactive(...)` `$variable` bindings via `useStateField`.
  * - Uses `cn()`, `<Show>`, `<For>`, and `<Dynamic>` exclusively (zero `classList`).
  * - Dispatches interactive actions via `onAction({ actionName, sourceComponentId, context })`.
  * @consumers `GenUiBlock`, all harnesses (`frontier-spec`), future standalone `@openuidev/solid-lang`
  */
 import {
+  ACTION_STEPS,
+  type ActionPlan,
   createStore as createLangStore,
   createStreamingParser,
   type ElementNode,
   type EvalContext,
+  type EvaluationContext,
+  evaluate,
   evaluateRoot,
   isElementNode,
   type Store as LangStore,
   type ParseResult,
+  resolveStateField,
+  type StateField,
   type StreamParser,
 } from '@openuidev/lang-core';
+import type { ActionConfig } from '@openuidev/lang-core/runtime';
 import { cn } from 'cn';
 import { createEffect, createMemo, For, type JSX, onCleanup, Show, untrack } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
@@ -41,6 +50,15 @@ function normalizeRecordKeys(
   return out;
 }
 
+function isSafeExternalUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 function buildRuntimeFunctions(library: SolidLibrary): EvalContext['ctx']['functions'] {
   if (!library.functions) return undefined;
   const schemaFns = library.toJSONSchema().functions ?? {};
@@ -54,6 +72,17 @@ function buildRuntimeFunctions(library: SolidLibrary): EvalContext['ctx']['funct
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
+function buildEvaluationContext(library: SolidLibrary, langStore: LangStore): EvaluationContext {
+  const functions = buildRuntimeFunctions(library);
+  const actions = library.toJSONSchema().actions;
+  return {
+    getState: (name: string) => langStore.get(normalizeVarName(name)),
+    resolveRef: () => undefined,
+    ...(functions ? { functions } : {}),
+    ...(actions ? { actions } : {}),
+  };
+}
+
 function evaluateParsedTree(
   result: ParseResult | null,
   library: SolidLibrary,
@@ -62,17 +91,10 @@ function evaluateParsedTree(
   if (!result) return null;
   if (!result.root && !result.rootExpression) return null;
 
-  const functions = buildRuntimeFunctions(library);
-  const actions = library.toJSONSchema().actions;
   const evalCtx: EvalContext = {
     library,
     store: langStore,
-    ctx: {
-      getState: (name: string) => langStore.get(normalizeVarName(name)),
-      resolveRef: () => undefined,
-      ...(functions ? { functions } : {}),
-      ...(actions ? { actions } : {}),
-    },
+    ctx: buildEvaluationContext(library, langStore),
   };
 
   return evaluateRoot(result, evalCtx);
@@ -81,6 +103,7 @@ function evaluateParsedTree(
 interface TreeStoreState {
   root: ElementNode | null;
   vars: Record<string, unknown>;
+  fields: Record<string, unknown>;
 }
 
 interface NodeViewProps {
@@ -89,11 +112,18 @@ interface NodeViewProps {
   readonly isStreaming: () => boolean;
   readonly getState: (name: string) => unknown;
   readonly setState: (name: string, value: unknown) => void;
+  readonly useStateField: <T = unknown>(name: string, bindingValue: unknown) => StateField<T>;
   readonly dispatchAction: (
     sourceComponentId: string | undefined,
     actionName: string,
     context?: Readonly<Record<string, unknown>>,
   ) => void;
+  readonly triggerAction: (
+    sourceComponentId: string | undefined,
+    userMessage: string,
+    action?: ActionPlan | ActionConfig,
+    formName?: string,
+  ) => Promise<void>;
 }
 
 function OpenUiNodeView(viewProps: NodeViewProps): JSX.Element {
@@ -117,7 +147,9 @@ function OpenUiNodeView(viewProps: NodeViewProps): JSX.Element {
           isStreaming={viewProps.isStreaming}
           getState={viewProps.getState}
           setState={viewProps.setState}
+          useStateField={viewProps.useStateField}
           dispatchAction={viewProps.dispatchAction}
+          triggerAction={viewProps.triggerAction}
         />
       );
     }
@@ -132,6 +164,15 @@ function OpenUiNodeView(viewProps: NodeViewProps): JSX.Element {
     viewProps.dispatchAction(sourceId, actionName, context);
   };
 
+  const handleTriggerAction = (
+    userMessage: string,
+    action?: ActionPlan | ActionConfig,
+    formName?: string,
+  ): Promise<void> => {
+    const sourceId = viewProps.node.componentId ?? viewProps.node.statementId;
+    return viewProps.triggerAction(sourceId, userMessage, action, formName);
+  };
+
   return (
     <Show when={entry()}>
       {(resolved) => (
@@ -140,6 +181,8 @@ function OpenUiNodeView(viewProps: NodeViewProps): JSX.Element {
           props={viewProps.node.props}
           renderNode={renderNode}
           dispatchAction={handleDispatch}
+          triggerAction={handleTriggerAction}
+          useStateField={viewProps.useStateField}
           getState={viewProps.getState}
           setState={viewProps.setState}
           statementId={viewProps.node.statementId}
@@ -162,6 +205,7 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
   const [treeStore, setTreeStore] = createStore<TreeStoreState>({
     root: null,
     vars: normalizeRecordKeys(untrack(() => props.initialState)),
+    fields: {},
   });
 
   const langStore = createLangStore();
@@ -175,6 +219,13 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
       lastLibraryId = library.__libraryId;
     }
     return streamParser;
+  };
+
+  const reevaluateAfterStateChange = (): void => {
+    setTreeStore('vars', reconcile(langStore.getSnapshot(), { merge: true }));
+    const evaluated = evaluateParsedTree(lastParseResult, props.library, langStore);
+    setTreeStore('root', reconcile(evaluated, { merge: true }));
+    props.onStateChange?.({ ...langStore.getSnapshot() });
   };
 
   const syncStoreAndEvaluate = (result: ParseResult | null, library: SolidLibrary): void => {
@@ -232,11 +283,36 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
   const setState = (name: string, value: unknown): void => {
     const key = normalizeVarName(name);
     langStore.set(key, value);
-    setTreeStore('vars', key, value);
-    const evaluated = evaluateParsedTree(lastParseResult, props.library, langStore);
-    setTreeStore('root', reconcile(evaluated, { merge: true }));
-    props.onStateChange?.({ ...treeStore.vars });
+    reevaluateAfterStateChange();
   };
+
+  function useStateField<T = unknown>(name: string, bindingValue: unknown): StateField<T> {
+    // Track Solid reactive store keys so callers reading field.value re-run when state changes.
+    void treeStore.vars;
+    void treeStore.fields[name];
+    const evalCtx = buildEvaluationContext(props.library, langStore);
+    const resolved = resolveStateField<T>(
+      name,
+      bindingValue,
+      langStore,
+      evalCtx,
+      (fieldName) => treeStore.fields[fieldName],
+      (fieldName, nextVal) => {
+        setTreeStore('fields', fieldName, nextVal);
+      },
+    );
+    return {
+      name: resolved.name,
+      value: resolved.value,
+      isReactive: resolved.isReactive,
+      setValue: (nextValue: T) => {
+        resolved.setValue(nextValue);
+        if (resolved.isReactive) {
+          reevaluateAfterStateChange();
+        }
+      },
+    };
+  }
 
   const dispatchAction = (
     sourceComponentId: string | undefined,
@@ -247,6 +323,88 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
       actionName,
       ...(sourceComponentId !== undefined ? { sourceComponentId } : {}),
       ...(context !== undefined ? { context } : {}),
+    });
+  };
+
+  const triggerAction = async (
+    sourceComponentId: string | undefined,
+    userMessage: string,
+    action?: ActionPlan | ActionConfig,
+    formName?: string,
+  ): Promise<void> => {
+    if (props.isStreaming) return;
+
+    if (action && 'steps' in action && Array.isArray(action.steps)) {
+      let stateMutated = false;
+      for (const step of action.steps) {
+        switch (step.type) {
+          case ACTION_STEPS.Set: {
+            if (!step.valueAST) break;
+            const evalCtx = buildEvaluationContext(props.library, langStore);
+            const evaluatedValue = evaluate(step.valueAST, evalCtx);
+            langStore.set(normalizeVarName(step.target), evaluatedValue);
+            stateMutated = true;
+            break;
+          }
+          case ACTION_STEPS.Reset: {
+            const decls = normalizeRecordKeys(lastParseResult?.stateDeclarations);
+            for (const target of step.targets) {
+              const key = normalizeVarName(target);
+              langStore.set(key, decls[key] ?? null, { pristine: true });
+            }
+            stateMutated = true;
+            break;
+          }
+          case ACTION_STEPS.ToAssistant: {
+            if (stateMutated) {
+              reevaluateAfterStateChange();
+              stateMutated = false;
+            }
+            dispatchAction(sourceComponentId, 'continue_conversation', {
+              message: step.message,
+              ...(step.context !== undefined ? { context: step.context } : {}),
+              ...(formName !== undefined ? { formName } : {}),
+            });
+            break;
+          }
+          case ACTION_STEPS.OpenUrl: {
+            if (isSafeExternalUrl(step.url)) {
+              dispatchAction(sourceComponentId, 'open_url', { url: step.url });
+            }
+            break;
+          }
+          default: {
+            if (stateMutated) {
+              reevaluateAfterStateChange();
+              stateMutated = false;
+            }
+            const customStep = step as { type: string; params?: Record<string, unknown> };
+            dispatchAction(sourceComponentId, customStep.type, {
+              ...(customStep.params ?? {}),
+              ...(formName !== undefined ? { formName } : {}),
+            });
+            break;
+          }
+        }
+      }
+      if (stateMutated) {
+        reevaluateAfterStateChange();
+      }
+      return;
+    }
+
+    if (action && !('steps' in action)) {
+      dispatchAction(sourceComponentId, action.type ?? 'continue_conversation', {
+        ...(action.params ?? {}),
+        message: userMessage,
+        ...(formName !== undefined ? { formName } : {}),
+      });
+      return;
+    }
+
+    dispatchAction(sourceComponentId, 'continue_conversation', {
+      message: userMessage,
+      ...(formName !== undefined ? { formName } : {}),
     });
   };
 
@@ -266,7 +424,9 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
             isStreaming={isStreaming}
             getState={getState}
             setState={setState}
+            useStateField={useStateField}
             dispatchAction={dispatchAction}
+            triggerAction={triggerAction}
           />
         )}
       </Show>

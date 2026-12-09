@@ -11,7 +11,13 @@
  * @consumers Context prefix compiler, engine-owned adapter tool loops, ACP gate, MCP spawn bridge,
  * `stream-parser.ts`.
  */
-import { createLibrary, defineComponent, type LibraryJSONSchema } from '@openuidev/lang-core';
+import {
+  action,
+  createLibrary,
+  defineComponent,
+  type LibraryJSONSchema,
+} from '@openuidev/lang-core';
+import { reactive } from '@openuidev/lang-core/runtime';
 import type { UiCapabilityTier, UiRenderMode } from '@usagii/shared';
 import { encode } from 'gpt-tokenizer';
 import { z } from 'zod';
@@ -345,6 +351,39 @@ const OPENUI_GENUI_LIBRARY = createLibrary({
         language: z.string().optional(),
         code: z.string(),
         highlightLines: z.array(z.number()).optional(),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'Slider',
+      description: 'Live reactive $var slider',
+      props: z.object({
+        label: z.string(),
+        value: reactive(z.number()),
+        min: z.number(),
+        max: z.number(),
+        step: z.number().optional(),
+        unit: z.string().optional(),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'Toggle',
+      description: 'Live reactive $var toggle',
+      props: z.object({
+        label: z.string(),
+        checked: reactive(z.boolean()),
+        description: z.string().optional(),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'ActionButton',
+      description: 'ActionPlan button (@Set/@Reset/@ToAssistant/@OpenUrl)',
+      props: z.object({
+        label: z.string(),
+        action: action().optional(),
+        variant: z.enum(['primary', 'secondary', 'ghost']).optional(),
       }),
       component: noopRenderer,
     }),

@@ -93,6 +93,17 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
       props.payload.onLocalPatch(action.context.patches as readonly JsonPatchOp[]);
       return;
     }
+    if (action.actionName === 'open_url' && typeof action.context?.url === 'string') {
+      try {
+        const parsed = new URL(action.context.url);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+        }
+      } catch {
+        // Ignore malformed URLs safely.
+      }
+      return;
+    }
     if (action.actionName === 'submit' && action.context && 'value' in action.context) {
       void props.payload.onSubmit(action.context.value);
       return;

@@ -6,13 +6,16 @@
  * @consumers `openui-solid/define.ts`, `openui-solid/OpenUiRenderer.tsx`, `features/genui/openui-library.tsx`
  */
 import type {
+  ActionPlan,
   ComponentGroup,
   DefinedAction,
   DefinedComponent,
   DefinedFunction,
   Library,
   ParseResult,
+  StateField,
 } from '@openuidev/lang-core';
+import type { ActionConfig } from '@openuidev/lang-core/runtime';
 import type { JSX } from 'solid-js';
 import type { z } from 'zod';
 
@@ -34,6 +37,20 @@ export interface OpenUiComponentRenderProps<P = Record<string, unknown>> {
     actionName: string,
     context?: Readonly<Record<string, unknown>>,
   ) => void;
+  /**
+   * Executes an OpenUI Lang `ActionPlan` (`@Set`, `@Reset`, `@ToAssistant`, `@OpenUrl`, `Action([...])`)
+   * or legacy `ActionConfig` sequentially against the reactive store and host `onAction` callback.
+   */
+  readonly triggerAction: (
+    userMessage: string,
+    action?: ActionPlan | ActionConfig,
+    formName?: string,
+  ) => Promise<void>;
+  /**
+   * Resolves a two-way reactive `StateField<T>` for a prop declared with `reactive(...)`.
+   * Writes update the bound `$variable` (or local field fallback) and re-evaluate dependent expressions.
+   */
+  readonly useStateField: <T = unknown>(name: string, bindingValue: unknown) => StateField<T>;
   /** Reads a reactive `$variable` from the OpenUI local state store. */
   readonly getState: (name: string) => unknown;
   /** Updates a reactive `$variable` in the OpenUI local state store. */
