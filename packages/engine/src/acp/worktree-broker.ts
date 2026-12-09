@@ -1,4 +1,5 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -14,6 +15,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve, win32 } from 'node:path';
 import { applyLineEnding, preferredLineEnding } from '../git/line-endings';
+import { buildWslAutoVerifyKillScript } from '../orchestrator/auto-verify';
 import { collapsePassingCheckOutput } from '../tools/output-collapser';
 import type { SessionReadHashTracker } from '../tools/read-hashes';
 import { classifyPath } from '../wsl/paths';
@@ -414,7 +416,32 @@ export interface WorktreeBrokerOptions {
   readonly readHashTracker?: SessionReadHashTracker;
   readonly sessionKey?: string;
   readonly collapsePassingChecks?: boolean;
+  /**
+   * Runs `wsl.exe <args>` for the Linux-side teardown sweep of a terminal launched through WSL;
+   * resolves `true` only when it exited 0 in time. Default: `execFile('wsl.exe', …)` (4 s).
+   */
+  readonly runWsl?: (args: readonly string[]) => Promise<boolean>;
+  /**
+   * Delays before each retry of a failed Linux-side sweep. Once spent without a sweep confirming
+   * every tagged Linux process gone, the terminal stays a survivor (rewinds keep waiting).
+   * Default 250 ms … 4 s.
+   */
+  readonly wslSweepRetryDelaysMs?: readonly number[];
 }
+
+/** The variable `buildWslAutoVerifyKillScript` matches in each Linux process's environment. */
+const WSL_RUN_TOKEN_ENV = 'USAGII_AUTO_VERIFY_RUN_ID';
+
+/** A terminal launched through `wsl.exe`: its Linux descendants carry `token` in their env. */
+interface WslTerminalTag {
+  readonly token: string;
+  readonly distro: string | undefined;
+}
+
+const defaultRunWsl = (args: readonly string[]): Promise<boolean> =>
+  new Promise<boolean>((done) => {
+    execFile('wsl.exe', [...args], { timeout: 4_000, windowsHide: true }, (err) => done(!err));
+  });
 
 interface ManagedTerminal {
   readonly id: string;
@@ -429,6 +456,8 @@ interface ManagedTerminal {
   signal: string | null;
   reaping?: boolean;
   readonly exited: Promise<{ exitCode: number | null; signal: string | null }>;
+  /** Set for a launch through `wsl.exe` (a WSL root): the Job Object cannot see Linux children. */
+  readonly wsl?: WslTerminalTag;
 }
 
 const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
@@ -460,6 +489,13 @@ const DEFAULT_MAX_ACTIVE_TERMINALS = 4;
  *   `survivingTerminalCount` until its process exits (or a later reap confirms it), and
  *   `whenNoSurvivingTerminals()` resolves once none is left, so callers (rewind holds) wait for the
  *   last possible writer instead of treating the worktree as quiescent or blocking it forever.
+ * - A terminal launched through `wsl.exe` (WSL root) carries a per-terminal run token in its
+ *   Linux environment (`USAGII_AUTO_VERIFY_RUN_ID`, forwarded via `WSLENV`). From the start of its
+ *   reap it counts as a survivor until a `buildWslAutoVerifyKillScript` sweep taken after the
+ *   `wsl.exe` host exited confirms no tagged Linux process is left (retried per
+ *   `wslSweepRetryDelaysMs`; when every retry fails it stays a survivor). The sweep's documented
+ *   limits apply (it cannot see processes of another user, and a double fork racing both passes
+ *   can escape it).
  * @consumers `AcpAdapter`, `CheckpointManager` (via `DurableChatService` hooks), `TurnCheckpointStore`
  */
 export class WorktreeBroker {
@@ -484,7 +520,14 @@ export class WorktreeBroker {
   private readonly pendingReaps = new Set<Promise<void>>();
   /** Terminals whose process survived its last reap (possible orphans still writing). */
   private readonly survivingTerminals = new Set<ManagedTerminal>();
-  /** Resolvers waiting for `survivingTerminals` to become empty. */
+  /**
+   * WSL terminals being torn down whose Linux descendants no sweep (taken after the `wsl.exe`
+   * host exited) has yet confirmed gone. They count as survivors.
+   */
+  private readonly wslUnswept = new Set<ManagedTerminal>();
+  private readonly runWsl: (args: readonly string[]) => Promise<boolean>;
+  private readonly wslSweepRetryDelaysMs: readonly number[];
+  /** Resolvers waiting for `survivingTerminals` and `wslUnswept` to become empty. */
   private survivorWaiters: (() => void)[] = [];
   private pendingTerminalSlots = 0;
   private disposeEpoch = 0;
@@ -517,6 +560,8 @@ export class WorktreeBroker {
     this.readHashTracker = options.readHashTracker;
     this.sessionKey = options.sessionKey ?? options.worktreeRoot;
     this.collapsePassingChecks = options.collapsePassingChecks ?? false;
+    this.runWsl = options.runWsl ?? defaultRunWsl;
+    this.wslSweepRetryDelaysMs = options.wslSweepRetryDelaysMs ?? [250, 500, 1_000, 2_000, 4_000];
   }
 
   async readTextFile(
@@ -769,6 +814,7 @@ export class WorktreeBroker {
     }
     this.pendingTerminalSlots += 1;
     let proc: ChildProcess;
+    let wslTag: WslTerminalTag | undefined;
     try {
       const commandLine = [input.command, ...(input.args ?? [])].join(' ');
       // A WSL root launches through `wsl.exe --exec`, which hands the Linux side the exact argv;
@@ -806,6 +852,19 @@ export class WorktreeBroker {
           args: input.args ?? [],
         });
         childEnv = buildSafeChildEnv(this.baseEnv, this.envAllowlist);
+        if (spec.kind === 'wsl') {
+          // Tag every Linux descendant (the Windows Job Object cannot see them) so teardown can
+          // sweep them with the auto-verify kill script, which matches this variable.
+          wslTag = { token: `usagii-term-${randomUUID()}`, distro: spec.distro };
+          childEnv[WSL_RUN_TOKEN_ENV] = wslTag.token;
+          const wslEnvKey =
+            Object.keys(childEnv).find((k) => k.toLowerCase() === 'wslenv') ?? 'WSLENV';
+          const entries = (childEnv[wslEnvKey] ?? '').split(':').filter(Boolean);
+          if (!entries.some((entry) => entry.split('/')[0] === WSL_RUN_TOKEN_ENV)) {
+            entries.push(WSL_RUN_TOKEN_ENV);
+          }
+          childEnv[wslEnvKey] = entries.join(':');
+        }
       } catch (err) {
         try {
           await prep?.cancel?.();
@@ -859,6 +918,7 @@ export class WorktreeBroker {
       exitCode: null,
       signal: null,
       exited,
+      ...(wslTag ? { wsl: wslTag } : {}),
     };
 
     // Keep the newest `byteCap` bytes: drop/trim from the head byte-wise, never whole-chunk only.
@@ -990,15 +1050,19 @@ export class WorktreeBroker {
 
   /** Terminals whose process survived termination (they may still write to the worktree). */
   get survivingTerminalCount(): number {
-    return this.survivingTerminals.size;
+    let n = this.survivingTerminals.size;
+    for (const term of this.wslUnswept) if (!this.survivingTerminals.has(term)) n += 1;
+    return n;
   }
 
   /**
    * Resolves once no terminal that survived termination is still alive (immediately when there is
-   * none). A survivor leaves the set when its process later exits, also after it was released.
+   * none). A survivor leaves the set when its process later exits, also after it was released; a
+   * WSL terminal additionally needs a Linux-side sweep, taken after `wsl.exe` exited, that
+   * confirms none of its tagged Linux descendants is left.
    */
   whenNoSurvivingTerminals(): Promise<void> {
-    if (this.survivingTerminals.size === 0) return Promise.resolve();
+    if (this.survivingTerminals.size === 0 && this.wslUnswept.size === 0) return Promise.resolve();
     return new Promise<void>((done) => this.survivorWaiters.push(done));
   }
 
@@ -1024,10 +1088,51 @@ export class WorktreeBroker {
   }
 
   private clearSurvivor(term: ManagedTerminal): void {
-    if (!this.survivingTerminals.delete(term) || this.survivingTerminals.size > 0) return;
+    if (!this.survivingTerminals.delete(term)) return;
+    this.releaseSurvivorWaitersIfClear();
+  }
+
+  private releaseSurvivorWaitersIfClear(): void {
+    if (this.survivingTerminals.size > 0 || this.wslUnswept.size > 0) return;
     const waiters = this.survivorWaiters;
     this.survivorWaiters = [];
     for (const done of waiters) done();
+  }
+
+  private sweepWslTerminal(tag: WslTerminalTag): Promise<boolean> {
+    const script = buildWslAutoVerifyKillScript(tag.token);
+    // `--exec`, not `--`: a login shell would expand the script's `$tok` / `$p` / `$$` first.
+    const args = tag.distro
+      ? ['-d', tag.distro, '--exec', 'sh', '-c', script]
+      : ['--exec', 'sh', '-c', script];
+    return this.runWsl(args).catch(() => false);
+  }
+
+  /**
+   * Called once the `wsl.exe` host has exited: sweeps the terminal's tagged Linux descendants and
+   * keeps it in `wslUnswept` until a sweep confirms none is left. The first sweep is awaited; on
+   * failure the retries (`wslSweepRetryDelaysMs`) continue in the background, and once they are
+   * spent the terminal stays a survivor (rewinds of this worktree keep waiting).
+   */
+  private async confirmWslTreeGone(term: ManagedTerminal, tag: WslTerminalTag): Promise<void> {
+    const done = (): void => {
+      if (this.wslUnswept.delete(term)) this.releaseSurvivorWaitersIfClear();
+    };
+    if (await this.sweepWslTerminal(tag)) {
+      done();
+      return;
+    }
+    void (async () => {
+      for (const delay of this.wslSweepRetryDelaysMs) {
+        await new Promise<void>((r) => {
+          setTimeout(r, delay).unref?.();
+        });
+        if (await this.sweepWslTerminal(tag)) {
+          done();
+          return;
+        }
+      }
+    })();
   }
 
   async disposeAll(): Promise<void> {
@@ -1041,14 +1146,29 @@ export class WorktreeBroker {
   /** Kills and reaps `term`, tracked in `pendingReaps` until done; records a surviving process. */
   private reap(term: ManagedTerminal): Promise<void> {
     term.reaping = true;
+    const wsl = term.wsl;
+    // `wsl.exe` exiting does not end the Linux children it started: hold the terminal as a
+    // survivor from the start of teardown until a post-exit sweep confirms them gone.
+    if (wsl) this.wslUnswept.add(term);
     const run = killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' })
-      .then((res) => {
+      .then(async (res) => {
         if (res.exited) this.clearSurvivor(term);
         else this.markSurvivor(term);
+        if (!wsl) return;
+        const hostGone = !this.survivingTerminals.has(term);
+        if (hostGone) {
+          await this.confirmWslTreeGone(term, wsl);
+          return;
+        }
+        // Kill what is reachable now; confirm only with a fresh sweep once the host exited.
+        void this.sweepWslTerminal(wsl);
+        term.proc.once('exit', () => void this.confirmWslTreeGone(term, wsl));
       })
       .catch(() => {
         // killAndReapProcess never throws; treat an unexpected failure as a possible survivor.
         this.markSurvivor(term);
+        if (wsl && !this.survivingTerminals.has(term)) void this.confirmWslTreeGone(term, wsl);
+        else if (wsl) term.proc.once('exit', () => void this.confirmWslTreeGone(term, wsl));
       })
       .finally(() => {
         this.pendingReaps.delete(run);

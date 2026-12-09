@@ -2,6 +2,7 @@
  * PR #49 round-3 review fixes.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,9 +11,11 @@ import { AcpAdapter } from '../src/acp/adapter';
 import { ApprovalPolicyEngine } from '../src/acp/approvals';
 import { OPENCODE_ACP_DIALECT } from '../src/acp/dialects';
 import { HarnessRegistry, type LaunchResolution } from '../src/acp/registry';
-import { isAmbiguousTerminalArgv } from '../src/acp/worktree-broker';
+import { isAmbiguousTerminalArgv, WorktreeBroker } from '../src/acp/worktree-broker';
 
 const tempDirs: string[] = [];
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
@@ -108,6 +111,92 @@ describe('isAmbiguousTerminalArgv fails closed for shells (blocking finding / R2
     expect(isAmbiguousTerminalArgv('wsl', ['-d', 'Ubuntu', '--', 'npm', 'test'])).toBe(false);
     expect(isAmbiguousTerminalArgv('wsl', ['-e', 'sh', '-c', 'ls'])).toBe(false);
     expect(isAmbiguousTerminalArgv('wsl', ['--unknown', 'x'])).toBe(true);
+  });
+});
+
+describe('WorktreeBroker WSL terminal teardown (R3)', () => {
+  const WSL_ROOT = '\\\\wsl.localhost\\Ubuntu\\home\\u\\repo';
+
+  function wslBroker(runWsl: (args: readonly string[]) => Promise<boolean>, delays: number[]) {
+    const spawned: { command: string; args: string[]; env: Record<string, string> }[] = [];
+    const fakeSpawn = ((command: string, args: string[], opts: { env: Record<string, string> }) => {
+      const proc = new EventEmitter() as EventEmitter & {
+        pid: undefined;
+        exitCode: number | null;
+        signalCode: string | null;
+        stdout: null;
+        stderr: null;
+        kill: () => boolean;
+      };
+      proc.pid = undefined;
+      proc.exitCode = null;
+      proc.signalCode = null;
+      proc.stdout = null;
+      proc.stderr = null;
+      // The `wsl.exe` host exits at once on kill; its Linux children are not visible here.
+      proc.kill = () => {
+        setTimeout(() => {
+          proc.exitCode = 137;
+          proc.emit('exit', 137, null);
+        }, 1);
+        return true;
+      };
+      spawned.push({ command, args, env: opts.env });
+      return proc;
+    }) as unknown as typeof import('node:child_process').spawn;
+    const broker = new WorktreeBroker({
+      worktreeRoot: WSL_ROOT,
+      authorizeMutation: async () => true,
+      baseEnv: { PATH: 'x', WSLENV: 'FOO/u' },
+      fs: {
+        realpathSync: (p) => p,
+        existsSync: () => true,
+        statSync: () => ({ size: 0 }),
+        readFileSync: () => '',
+        writeFileSync: () => {},
+        mkdirSync: () => {},
+      },
+      spawnImpl: fakeSpawn,
+      runWsl,
+      wslSweepRetryDelaysMs: delays,
+    });
+    return { broker, spawned };
+  }
+
+  test('a WSL terminal is tagged and stays a survivor until a post-exit Linux sweep succeeds', async () => {
+    const sweeps: (readonly string[])[] = [];
+    let sweepResult = false;
+    const { broker, spawned } = wslBroker(
+      async (args) => {
+        sweeps.push(args);
+        return sweepResult;
+      },
+      [20],
+    );
+    const { terminalId } = await broker.terminalCreate({ command: 'npm', args: ['test'] });
+    expect(spawned[0]?.command).toBe('wsl.exe');
+    const token = spawned[0]?.env.USAGII_AUTO_VERIFY_RUN_ID ?? '';
+    expect(token.startsWith('usagii-term-')).toBe(true);
+    expect(spawned[0]?.env.WSLENV).toBe('FOO/u:USAGII_AUTO_VERIFY_RUN_ID');
+
+    await broker.terminalKill(terminalId);
+    // The host exited, but the first Linux sweep could not confirm the tagged children gone.
+    expect(sweeps).toHaveLength(1);
+    expect(sweeps[0]).toEqual(expect.arrayContaining(['-d', 'Ubuntu', '--exec', 'sh', '-c']));
+    expect(sweeps[0]?.at(-1)).toContain(token);
+    expect(broker.survivingTerminalCount).toBe(1);
+    sweepResult = true;
+    await broker.whenNoSurvivingTerminals();
+    expect(sweeps).toHaveLength(2);
+    expect(broker.survivingTerminalCount).toBe(0);
+  });
+
+  test('when every sweep fails the terminal stays a survivor', async () => {
+    const { broker } = wslBroker(async () => false, [1, 1]);
+    const { terminalId } = await broker.terminalCreate({ command: 'npm', args: ['test'] });
+    await broker.terminalRelease(terminalId);
+    await sleep(30);
+    expect(broker.survivingTerminalCount).toBe(1);
   });
 });
 
