@@ -324,6 +324,8 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
    * `'ended'` instead when the declaration provably ended before any body (`;`, or a brace-less
    * line followed by another statement, only when `mayBeBraceless`: a `const` arrow binding or a
    * `type` alias): it then encloses nothing after it, whereas after `null` its extent is unknown.
+   * A header left on `function` or `class` is never `'ended'`: an unfinished expression header has
+   * an unknown extent.
    */
   const findBraceSpan = (
     startIdx: number,
@@ -432,7 +434,10 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         !/[,([{=>:|&<?.+\-*/!~^%]/.test(prevSignificant) &&
         !HEADER_CONTINUATION_RE.test(content.slice(j, j + 12))
       ) {
-        return mayBeBraceless ? 'ended' : null;
+        // A header that ends on `function` or `class` (including `async function`) is an unfinished
+        // expression header (`const f = () => function`): its extent is unknown.
+        if (mayBeBraceless && prevWord !== 'function' && prevWord !== 'class') return 'ended';
+        return null;
       }
       if (ch === '/') {
         const lastWord = currentWord || prevWord;
