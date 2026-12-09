@@ -434,9 +434,12 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         !/[,([{=>:|&<?.+\-*/!~^%]/.test(prevSignificant) &&
         !HEADER_CONTINUATION_RE.test(content.slice(j, j + 12))
       ) {
-        // A header that ends on `function` or `class` (including `async function`) is an unfinished
-        // expression header (`const f = () => function`): its extent is unknown.
-        if (mayBeBraceless && prevWord !== 'function' && prevWord !== 'class') return 'ended';
+        // A header that ends on a bare `function` or `class` keyword (including `async function`)
+        // is an unfinished expression header (`const f = () => function`): extent unknown. After a
+        // dot it is a property name (`handlers.function`), so the declaration did end.
+        const unfinishedHeader =
+          (prevWord === 'function' || prevWord === 'class') && !prevWordAfterDot;
+        if (mayBeBraceless && !unfinishedHeader) return 'ended';
         return null;
       }
       if (ch === '/') {

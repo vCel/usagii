@@ -163,6 +163,9 @@ describe('extractOutlineFallback span safety', () => {
       expect(first?.extentUnknown).toBe(true);
       expect(first?.endIndex).toBeUndefined();
     }
+    // A property named `function`/`class` after a dot is not an unfinished expression header.
+    const prop = 'const f = () => handlers.function\nfunction g() { return 1; }\n';
+    expect(extractOutlineFallback('x.ts', prop)[0]?.extentUnknown).toBeUndefined();
   });
 });
 
