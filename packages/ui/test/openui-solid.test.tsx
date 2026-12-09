@@ -249,18 +249,81 @@ describe('openui-solid standalone SolidJS renderer', () => {
     });
   });
 
-  test('usagiiOpenUiLibrary registers all core GenUI primitives and layout wrappers', () => {
+  test('usagiiOpenUiLibrary registers all 20 GenUI primitives and layout wrappers', () => {
     const names = Object.keys(usagiiOpenUiLibrary.components).sort();
     expect(names).toEqual([
+      'ArchitectureStack',
       'Card',
+      'Chart',
       'Choice',
+      'CodeSnippet',
       'Diagram',
       'Form',
       'Grid',
+      'InfoCardGrid',
       'KeyValueCard',
+      'MediaCards',
+      'MetricBars',
+      'PagedPrompt',
+      'SecretInput',
       'Stack',
+      'StatRow',
+      'StatusCards',
+      'Steps',
       'Table',
       'Tabs',
+    ]);
+  });
+
+  test('renders Slice 4 StatRow + Chart via OpenUiRenderer and wires Quote-to-Composer', () => {
+    const quoted: Array<{ blockId: string; kind: string; title: string }> = [];
+    const i18n = createI18n('en');
+    const registry = createInlineBlockRegistry();
+    registerGenUiInlineBlocks(registry);
+
+    const openuiSource = [
+      'root = Stack([stats, chart], "vertical", "md")',
+      'stats = StatRow("Q1 Metrics", [{value: "$7.3M", label: "Spend", delta: "+4.8%", deltaDir: "up"}])',
+      'chart = Chart("Monthly", "bar", ["Jan", "Feb"], [{name: "Revenue", values: [12, 18]}])',
+    ].join('\n');
+
+    const block: GenUiBlockState = {
+      blockId: 'openui-blk-slice4',
+      turnId: TURN_ID,
+      threadId: THREAD_ID,
+      sourceTier: 'frontier-spec' as UiCapabilityTier,
+      root: null,
+      elements: {},
+      state: { openuiSource },
+      isComplete: true,
+      status: 'ready',
+    };
+
+    const view = render(() => (
+      <PrimitiveI18nProvider i18n={i18n}>
+        <InlineBlockHost<GenUiBlockPayload>
+          id="host-openui-slice4"
+          kind="genui-block"
+          registry={registry}
+          payload={{
+            block,
+            turnActive: true,
+            onSubmit: async () => undefined,
+            onLocalPatch: () => undefined,
+            onQuote: (req) =>
+              quoted.push({ blockId: req.blockId, kind: req.kind, title: req.title }),
+          }}
+        />
+      </PrimitiveI18nProvider>
+    ));
+
+    expect(view.getByText('$7.3M')).toBeTruthy();
+    expect(view.getByText('Monthly')).toBeTruthy();
+    const quoteButtons = view.getAllByRole('button', { name: /quote/i });
+    expect(quoteButtons.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(quoteButtons[0] as HTMLButtonElement);
+    expect(quoted).toEqual([
+      { blockId: 'openui-blk-slice4', kind: 'StatRow', title: 'Q1 Metrics' },
     ]);
   });
 });

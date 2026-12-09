@@ -1,17 +1,20 @@
 /**
  * @primitive Usagii OpenUI GenUI Library
  * @invariants
- * - Binds Usagii's premade `--ura-*` SolidJS GenUI primitives (`Choice`, `Form`, `Table`, `Tabs`,
- *   `Diagram`, `KeyValueCard`) plus layout wrappers (`Stack`, `Grid`, `Card`) into a single
- *   `@openuidev/lang-core` library via `openui-solid`'s `defineComponent` / `defineLibrary`.
+ * - Binds Usagii's embedded `--ura-*` SolidJS GenUI components (`Choice`, `Form`, `Table`, `Tabs`,
+ *   `Diagram`, `KeyValueCard`, `ArchitectureStack`, `Steps`, `MetricBars`, `StatusCards`,
+ *   `SecretInput`, `PagedPrompt`, `StatRow`, `Chart`, `InfoCardGrid`, `MediaCards`, `CodeSnippet`)
+ *   plus layout wrappers (`Stack`, `Grid`, `Card`) into a single `@openuidev/lang-core` library
+ *   via `openui-solid`'s `defineComponent` / `defineLibrary`.
  * - Zero layout chrome (`position: fixed`, custom modal backdrops, resize handles, or raw literals);
- *   uses `cn()` and canonical `--ura-*` classes/tokens only.
- * - Interactive actions (`Choice`, `Form`) dispatch structured payloads via `dispatchAction` so
- *   `<GenUiBlock />` emits `ui_interaction_submit` back to the active harness.
+ *   uses `cn()`, `<EmbeddedSection />`, and canonical `--ura-*` classes/tokens only.
+ * - Interactive actions (`Choice`, `Form`, `SecretInput`, `PagedPrompt`) dispatch structured
+ *   payloads via `dispatchAction` so `<GenUiBlock />` emits `ui_interaction_submit` back to the
+ *   active harness.
  * @consumers `<GenUiBlock />`, `packages/ui/test/openui-solid.test.tsx`
  */
 import type { JsonPatchOp, UiActionRejectionCode } from '@usagii/shared';
-import { createContext, type JSX, Show, useContext } from 'solid-js';
+import { createContext, type JSX, useContext } from 'solid-js';
 import { z } from 'zod';
 import { cn } from '../../lib/cn';
 import type { GenUiBlockStatus } from '../../lib/genui-store';
@@ -20,20 +23,36 @@ import {
   defineLibrary,
   type SolidLibrary,
 } from '../../primitives/genui/openui-solid';
+import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
+import { GenUiArchitectureStack } from './GenUiArchitectureStack';
+import { GenUiChart } from './GenUiChart';
 import { GenUiChoice } from './GenUiChoice';
+import { GenUiCodeSnippet } from './GenUiCodeSnippet';
 import { GenUiDiagram } from './GenUiDiagram';
 import { GenUiForm } from './GenUiForm';
+import { GenUiInfoCardGrid } from './GenUiInfoCardGrid';
 import { GenUiKeyValueCard } from './GenUiKeyValueCard';
+import { GenUiMediaCards } from './GenUiMediaCards';
+import { GenUiMetricBars } from './GenUiMetricBars';
+import { GenUiPagedPrompt } from './GenUiPagedPrompt';
+import { GenUiSecretInput } from './GenUiSecretInput';
+import { GenUiStatRow } from './GenUiStatRow';
+import { GenUiStatusCards } from './GenUiStatusCards';
+import { GenUiSteps } from './GenUiSteps';
 import { GenUiTable } from './GenUiTable';
 import { GenUiTabs } from './GenUiTabs';
 
-/** Optional host context supplied by `<GenUiBlock />` for interactive block settlement & local patches. */
+/** Optional host context supplied by `<GenUiBlock />` for interactive block settlement, local patches, and quoting. */
 export interface GenUiOpenUiHostContextValue {
   readonly status: () => GenUiBlockStatus;
   readonly submittedValue: () => unknown;
   readonly rejectionCode: () => UiActionRejectionCode | undefined;
   readonly turnActive: () => boolean;
   readonly blockState: () => Readonly<Record<string, unknown>>;
+  readonly makeQuoteHandler?: (
+    kind: string,
+    title: string,
+  ) => ((anchorEl: HTMLButtonElement) => void) | undefined;
 }
 
 const DEFAULT_HOST_CONTEXT: GenUiOpenUiHostContextValue = {
@@ -47,6 +66,8 @@ const DEFAULT_HOST_CONTEXT: GenUiOpenUiHostContextValue = {
 export const GenUiOpenUiHostContext =
   createContext<GenUiOpenUiHostContextValue>(DEFAULT_HOST_CONTEXT);
 
+const VisualToneSchema = z.enum(['neutral', 'accent', 'info', 'success', 'warning', 'error']);
+
 const ChoiceOptionSchema = z.object({
   id: z.string(),
   label: z.string(),
@@ -56,9 +77,26 @@ const ChoiceOptionSchema = z.object({
 const FormFieldSchema = z.object({
   name: z.string(),
   label: z.string(),
-  type: z.enum(['text', 'number', 'select', 'boolean']),
+  type: z.enum([
+    'text',
+    'textarea',
+    'number',
+    'stepper',
+    'range',
+    'select',
+    'segmented',
+    'boolean',
+    'checkbox',
+    'date',
+    'color',
+  ]),
   def: z.unknown().optional(),
   opts: z.array(z.string()).optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  step: z.number().optional(),
+  unit: z.string().optional(),
+  placeholder: z.string().optional(),
 });
 
 const TabItemSchema = z.object({
@@ -85,11 +123,14 @@ const GRID_COL_CLASSES: Readonly<Record<1 | 2 | 3, string>> = {
 
 export const OpenUiChoiceComponent = defineComponent({
   name: 'Choice',
-  description: 'Interactive single-select choice card that submits the chosen option ID.',
+  description:
+    'Interactive single-select, multi-select, or card-grid choice that submits the chosen option ID(s).',
   props: z.object({
     q: z.string(),
     opts: z.array(ChoiceOptionSchema),
     submitLabel: z.string().optional(),
+    multiple: z.boolean().optional(),
+    layout: z.enum(['list', 'cards']).optional(),
   }),
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
@@ -98,6 +139,8 @@ export const OpenUiChoiceComponent = defineComponent({
         question={ctx.props.q ?? ''}
         options={Array.isArray(ctx.props.opts) ? ctx.props.opts : []}
         submitLabel={ctx.props.submitLabel}
+        multiple={ctx.props.multiple}
+        layout={ctx.props.layout}
         status={host.status()}
         submittedValue={host.submittedValue()}
         rejectionCode={host.rejectionCode()}
@@ -105,6 +148,7 @@ export const OpenUiChoiceComponent = defineComponent({
         onSubmit={async (value) => {
           ctx.dispatchAction('submit', { component: 'Choice', value });
         }}
+        onQuote={host.makeQuoteHandler?.('Choice', ctx.props.q ?? 'Choice')}
       />
     );
   },
@@ -113,7 +157,7 @@ export const OpenUiChoiceComponent = defineComponent({
 export const OpenUiFormComponent = defineComponent({
   name: 'Form',
   description:
-    'Interactive structured input form supporting text, number, select, and boolean fields.',
+    'Interactive structured input form supporting text, textarea, number, stepper, range, select, segmented, boolean, checkbox, date, and color fields.',
   props: z.object({
     title: z.string(),
     fields: z.array(FormFieldSchema),
@@ -131,6 +175,7 @@ export const OpenUiFormComponent = defineComponent({
         onSubmit={async (values) => {
           ctx.dispatchAction('submit', { component: 'Form', value: values });
         }}
+        onQuote={host.makeQuoteHandler?.('Form', ctx.props.title ?? 'Form')}
       />
     );
   },
@@ -138,23 +183,29 @@ export const OpenUiFormComponent = defineComponent({
 
 export const OpenUiTableComponent = defineComponent({
   name: 'Table',
-  description: 'Sortable structured data table rendered with Usagii DataTable.',
+  description:
+    'Sortable, optionally paginated structured data table rendered with Usagii DataTable.',
   props: z.object({
     cols: z.array(z.string()),
     rows: z.array(z.array(z.string())),
     sortable: z.boolean().optional(),
+    title: z.string().optional(),
+    pageSize: z.number().optional(),
   }),
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
     return (
       <GenUiTable
+        title={ctx.props.title}
         cols={Array.isArray(ctx.props.cols) ? ctx.props.cols : []}
         rows={Array.isArray(ctx.props.rows) ? ctx.props.rows : []}
         sortable={ctx.props.sortable}
+        pageSize={ctx.props.pageSize}
         blockState={host.blockState()}
         onLocalPatch={(patches: readonly JsonPatchOp[]) => {
           ctx.dispatchAction('local_patch', { component: 'Table', patches });
         }}
+        onQuote={host.makeQuoteHandler?.('Table', ctx.props.title ?? 'Table')}
       />
     );
   },
@@ -162,19 +213,21 @@ export const OpenUiTableComponent = defineComponent({
 
 export const OpenUiTabsComponent = defineComponent({
   name: 'Tabs',
-  description: 'Compact tabbed markdown panels with local active-tab state.',
+  description: 'Quiet hairline-underlined tabbed markdown panels with local active-tab state.',
   props: z.object({
     items: z.array(TabItemSchema),
   }),
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
+    const items = () => (Array.isArray(ctx.props.items) ? ctx.props.items : []);
     return (
       <GenUiTabs
-        items={Array.isArray(ctx.props.items) ? ctx.props.items : []}
+        items={items()}
         blockState={host.blockState()}
         onLocalPatch={(patches: readonly JsonPatchOp[]) => {
           ctx.dispatchAction('local_patch', { component: 'Tabs', patches });
         }}
+        onQuote={host.makeQuoteHandler?.('Tabs', items()[0]?.label ?? 'Tabs')}
       />
     );
   },
@@ -187,24 +240,375 @@ export const OpenUiDiagramComponent = defineComponent({
     kind: z.enum(['flowchart', 'sequence', 'er']),
     code: z.string(),
   }),
-  component: (ctx): JSX.Element => (
-    <GenUiDiagram kind={ctx.props.kind ?? 'flowchart'} code={ctx.props.code ?? ''} />
-  ),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    const kind = () => ctx.props.kind ?? 'flowchart';
+    return (
+      <GenUiDiagram
+        kind={kind()}
+        code={ctx.props.code ?? ''}
+        onQuote={host.makeQuoteHandler?.('Diagram', `${kind()} diagram`)}
+      />
+    );
+  },
 });
 
 export const OpenUiKeyValueCardComponent = defineComponent({
   name: 'KeyValueCard',
-  description: 'Compact key-value summary card with copy action.',
+  description: 'Embedded key-value summary list with copy action.',
   props: z.object({
     title: z.string().optional(),
     items: z.array(KeyValueItemSchema),
   }),
-  component: (ctx): JSX.Element => (
-    <GenUiKeyValueCard
-      title={ctx.props.title}
-      items={Array.isArray(ctx.props.items) ? ctx.props.items : []}
-    />
-  ),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    return (
+      <GenUiKeyValueCard
+        title={ctx.props.title}
+        items={Array.isArray(ctx.props.items) ? ctx.props.items : []}
+        onQuote={host.makeQuoteHandler?.('KeyValueCard', ctx.props.title ?? 'Key-Value Summary')}
+      />
+    );
+  },
+});
+
+export const OpenUiArchitectureStackComponent = defineComponent({
+  name: 'ArchitectureStack',
+  description: 'Layered system architecture diagram with columns, chips, and connectors.',
+  props: z.object({
+    title: z.string().optional(),
+    layers: z.array(
+      z.object({
+        title: z.string(),
+        subtitle: z.string().optional(),
+        tone: VisualToneSchema.optional(),
+        chips: z.array(z.string()).optional(),
+        bullets: z.array(z.string()).optional(),
+        columns: z
+          .array(
+            z.object({
+              title: z.string(),
+              subtitle: z.string().optional(),
+              tone: VisualToneSchema.optional(),
+            }),
+          )
+          .optional(),
+        connector: z.enum(['down', 'both', 'none']).optional(),
+      }),
+    ),
+    caption: z.string().optional(),
+  }),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    return (
+      <GenUiArchitectureStack
+        title={ctx.props.title}
+        layers={Array.isArray(ctx.props.layers) ? ctx.props.layers : []}
+        caption={ctx.props.caption}
+        onQuote={host.makeQuoteHandler?.('ArchitectureStack', ctx.props.title ?? 'Architecture')}
+      />
+    );
+  },
+});
+
+export const OpenUiStepsComponent = defineComponent({
+  name: 'Steps',
+  description: 'Numbered vertical step timeline with optional badges and tones.',
+  props: z.object({
+    title: z.string().optional(),
+    items: z.array(
+      z.object({
+        title: z.string(),
+        description: z.string().optional(),
+        badge: z.string().optional(),
+        tone: VisualToneSchema.optional(),
+      }),
+    ),
+  }),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    return (
+      <GenUiSteps
+        title={ctx.props.title}
+        items={Array.isArray(ctx.props.items) ? ctx.props.items : []}
+        onQuote={host.makeQuoteHandler?.('Steps', ctx.props.title ?? 'Steps')}
+      />
+    );
+  },
+});
+
+export const OpenUiMetricBarsComponent = defineComponent({
+  name: 'MetricBars',
+  description: 'Horizontal percentage metric bars with optional display labels and caption.',
+  props: z.object({
+    title: z.string().optional(),
+    items: z.array(
+      z.object({
+        label: z.string(),
+        value: z.number(),
+        display: z.string().optional(),
+        tone: VisualToneSchema.optional(),
+      }),
+    ),
+    caption: z.string().optional(),
+  }),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    return (
+      <GenUiMetricBars
+        title={ctx.props.title}
+        items={Array.isArray(ctx.props.items) ? ctx.props.items : []}
+        caption={ctx.props.caption}
+        onQuote={host.makeQuoteHandler?.('MetricBars', ctx.props.title ?? 'Metrics')}
+      />
+    );
+  },
+});
+
+export const OpenUiStatusCardsComponent = defineComponent({
+  name: 'StatusCards',
+  description: 'Responsive grid of status summary cards with optional bullets and links.',
+  props: z.object({
+    title: z.string().optional(),
+    items: z.array(
+      z.object({
+        title: z.string(),
+        badge: z.string().optional(),
+        tone: VisualToneSchema.optional(),
+        description: z.string().optional(),
+        bullets: z.array(z.string()).optional(),
+        linkLabel: z.string().optional(),
+        linkUrl: z.string().optional(),
+      }),
+    ),
+  }),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    return (
+      <GenUiStatusCards
+        title={ctx.props.title}
+        items={Array.isArray(ctx.props.items) ? ctx.props.items : []}
+        onQuote={host.makeQuoteHandler?.('StatusCards', ctx.props.title ?? 'Status')}
+      />
+    );
+  },
+});
+
+export const OpenUiSecretInputComponent = defineComponent({
+  name: 'SecretInput',
+  description: 'Ephemeral masked credential/API key prompt scrubbed immediately after submission.',
+  props: z.object({
+    title: z.string(),
+    envVar: z.string().optional(),
+    description: z.string().optional(),
+    placeholder: z.string().optional(),
+    submitLabel: z.string().optional(),
+  }),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    return (
+      <GenUiSecretInput
+        title={ctx.props.title ?? ''}
+        envVar={ctx.props.envVar}
+        description={ctx.props.description}
+        placeholder={ctx.props.placeholder}
+        submitLabel={ctx.props.submitLabel}
+        status={host.status()}
+        submittedValue={host.submittedValue()}
+        rejectionCode={host.rejectionCode()}
+        turnActive={host.turnActive()}
+        onSubmit={async (value) => {
+          ctx.dispatchAction('submit', { component: 'SecretInput', value });
+        }}
+        onQuote={host.makeQuoteHandler?.('SecretInput', ctx.props.title ?? 'Secret')}
+      />
+    );
+  },
+});
+
+export const OpenUiPagedPromptComponent = defineComponent({
+  name: 'PagedPrompt',
+  description: 'Multi-step wizard prompt for structured Q&A or grill sessions.',
+  props: z.object({
+    title: z.string(),
+    pages: z.array(
+      z.object({
+        id: z.string(),
+        question: z.string(),
+        kind: z.enum(['choice', 'multi-choice', 'text']),
+        opts: z.array(ChoiceOptionSchema).optional(),
+        placeholder: z.string().optional(),
+      }),
+    ),
+  }),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    return (
+      <GenUiPagedPrompt
+        title={ctx.props.title ?? ''}
+        pages={Array.isArray(ctx.props.pages) ? ctx.props.pages : []}
+        status={host.status()}
+        submittedValue={host.submittedValue()}
+        rejectionCode={host.rejectionCode()}
+        turnActive={host.turnActive()}
+        onSubmit={async (value) => {
+          ctx.dispatchAction('submit', { component: 'PagedPrompt', value });
+        }}
+        onQuote={host.makeQuoteHandler?.('PagedPrompt', ctx.props.title ?? 'Prompt')}
+      />
+    );
+  },
+});
+
+export const OpenUiStatRowComponent = defineComponent({
+  name: 'StatRow',
+  description: 'Horizontal KPI stat strip with optional trend deltas.',
+  props: z.object({
+    title: z.string().optional(),
+    items: z.array(
+      z.object({
+        value: z.string(),
+        label: z.string(),
+        delta: z.string().optional(),
+        deltaDir: z.enum(['up', 'down', 'flat']).optional(),
+      }),
+    ),
+  }),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    return (
+      <GenUiStatRow
+        title={ctx.props.title}
+        items={Array.isArray(ctx.props.items) ? ctx.props.items : []}
+        onQuote={host.makeQuoteHandler?.('StatRow', ctx.props.title ?? 'Summary')}
+      />
+    );
+  },
+});
+
+export const OpenUiChartComponent = defineComponent({
+  name: 'Chart',
+  description: 'Pure-SVG bar, line, donut, or radar chart with interactive hover readout.',
+  props: z.object({
+    title: z.string().optional(),
+    kind: z.enum(['bar', 'line', 'donut', 'radar']),
+    labels: z.array(z.string()),
+    series: z.array(
+      z.object({
+        name: z.string(),
+        values: z.array(z.number()),
+        tone: VisualToneSchema.optional(),
+      }),
+    ),
+    caption: z.string().optional(),
+  }),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    const kind = () => ctx.props.kind ?? 'bar';
+    return (
+      <GenUiChart
+        title={ctx.props.title}
+        kind={kind()}
+        labels={Array.isArray(ctx.props.labels) ? ctx.props.labels : []}
+        series={Array.isArray(ctx.props.series) ? ctx.props.series : []}
+        caption={ctx.props.caption}
+        onQuote={host.makeQuoteHandler?.('Chart', ctx.props.title ?? `${kind()} chart`)}
+      />
+    );
+  },
+});
+
+export const OpenUiInfoCardGridComponent = defineComponent({
+  name: 'InfoCardGrid',
+  description: 'Compact 2–3 column structured information cards with optional summary chips.',
+  props: z.object({
+    title: z.string().optional(),
+    subtitle: z.string().optional(),
+    chips: z.array(z.string()).optional(),
+    items: z.array(
+      z.object({
+        title: z.string(),
+        subtitle: z.string().optional(),
+        metric: z.string().optional(),
+        metricContext: z.string().optional(),
+        tone: VisualToneSchema.optional(),
+      }),
+    ),
+  }),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    return (
+      <GenUiInfoCardGrid
+        title={ctx.props.title}
+        subtitle={ctx.props.subtitle}
+        chips={ctx.props.chips}
+        items={Array.isArray(ctx.props.items) ? ctx.props.items : []}
+        onQuote={host.makeQuoteHandler?.('InfoCardGrid', ctx.props.title ?? 'Snapshot')}
+      />
+    );
+  },
+});
+
+export const OpenUiMediaCardsComponent = defineComponent({
+  name: 'MediaCards',
+  description:
+    'Composable media card gallery (overlay, split, or compact) with CSP-safe image sources.',
+  props: z.object({
+    title: z.string().optional(),
+    subtitle: z.string().optional(),
+    layout: z.enum(['carousel', 'stack', 'grid']).optional(),
+    items: z.array(
+      z.object({
+        variant: z.enum(['overlay', 'split', 'compact']).optional(),
+        src: z.string().optional(),
+        alt: z.string().optional(),
+        title: z.string(),
+        subtitle: z.string().optional(),
+        badge: z.string().optional(),
+        chips: z.array(z.string()).optional(),
+        href: z.string().optional(),
+      }),
+    ),
+  }),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    return (
+      <GenUiMediaCards
+        title={ctx.props.title}
+        subtitle={ctx.props.subtitle}
+        layout={ctx.props.layout}
+        items={Array.isArray(ctx.props.items) ? ctx.props.items : []}
+        onQuote={host.makeQuoteHandler?.('MediaCards', ctx.props.title ?? 'Media')}
+      />
+    );
+  },
+});
+
+export const OpenUiCodeSnippetComponent = defineComponent({
+  name: 'CodeSnippet',
+  description:
+    'Embedded code snippet with filename, line numbers, optional highlighted lines, and copy button.',
+  props: z.object({
+    filename: z.string().optional(),
+    language: z.string().optional(),
+    code: z.string(),
+    highlightLines: z.array(z.number()).optional(),
+  }),
+  component: (ctx): JSX.Element => {
+    const host = useContext(GenUiOpenUiHostContext);
+    return (
+      <GenUiCodeSnippet
+        filename={ctx.props.filename}
+        language={ctx.props.language}
+        code={ctx.props.code ?? ''}
+        highlightLines={ctx.props.highlightLines}
+        onQuote={host.makeQuoteHandler?.(
+          'CodeSnippet',
+          ctx.props.filename ?? ctx.props.language ?? 'Code',
+        )}
+      />
+    );
+  },
 });
 
 export const OpenUiStackComponent = defineComponent({
@@ -253,26 +657,21 @@ export const OpenUiGridComponent = defineComponent({
 
 export const OpenUiCardComponent = defineComponent({
   name: 'Card',
-  description: 'Elevated `--ura-*` surface card wrapping titled child GenUI components.',
+  description: 'Embedded hairline section container wrapping titled child GenUI components.',
   props: z.object({
     title: z.string().optional(),
     children: z.array(z.any()),
   }),
   component: (ctx): JSX.Element => (
-    <section data-openui-card="true" class={cn('ura-genui-surface', 'flex flex-col gap-3')}>
-      <Show when={ctx.props.title}>
-        {(title) => (
-          <div class="ura-genui-header">
-            <span class="ura-genui-title">{title()}</span>
-          </div>
-        )}
-      </Show>
-      <div class="flex flex-col gap-3">{ctx.renderNode(ctx.props.children)}</div>
-    </section>
+    <div data-openui-card="true">
+      <EmbeddedSection title={ctx.props.title}>
+        <div class="flex flex-col gap-3">{ctx.renderNode(ctx.props.children)}</div>
+      </EmbeddedSection>
+    </div>
   ),
 });
 
-/** Canonical Usagii OpenUI Lang component library bound to premade `--ura-*` SolidJS primitives. */
+/** Canonical Usagii OpenUI Lang component library bound to embedded `--ura-*` SolidJS primitives. */
 export const usagiiOpenUiLibrary: SolidLibrary = defineLibrary({
   id: 'usagii-genui',
   components: [
@@ -282,6 +681,17 @@ export const usagiiOpenUiLibrary: SolidLibrary = defineLibrary({
     OpenUiTabsComponent,
     OpenUiDiagramComponent,
     OpenUiKeyValueCardComponent,
+    OpenUiArchitectureStackComponent,
+    OpenUiStepsComponent,
+    OpenUiMetricBarsComponent,
+    OpenUiStatusCardsComponent,
+    OpenUiSecretInputComponent,
+    OpenUiPagedPromptComponent,
+    OpenUiStatRowComponent,
+    OpenUiChartComponent,
+    OpenUiInfoCardGridComponent,
+    OpenUiMediaCardsComponent,
+    OpenUiCodeSnippetComponent,
     OpenUiStackComponent,
     OpenUiGridComponent,
     OpenUiCardComponent,

@@ -30,6 +30,12 @@ export interface GenUiCatalogBundle {
 }
 
 const noopRenderer = () => null;
+const VisualToneSchema = z.enum(['neutral', 'accent', 'info', 'success', 'warning', 'error']);
+const ChoiceOptionSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  desc: z.string().optional(),
+});
 
 const OPENUI_GENUI_LIBRARY = createLibrary({
   id: 'usagii-genui',
@@ -56,7 +62,7 @@ const OPENUI_GENUI_LIBRARY = createLibrary({
     }),
     defineComponent({
       name: 'Card',
-      description: 'Titled surface card',
+      description: 'Titled embedded section',
       props: z.object({
         title: z.string().optional(),
         children: z.array(z.any()),
@@ -65,11 +71,13 @@ const OPENUI_GENUI_LIBRARY = createLibrary({
     }),
     defineComponent({
       name: 'Choice',
-      description: 'Single-select choice',
+      description: 'Single/multi/card choice',
       props: z.object({
         q: z.string(),
-        opts: z.array(z.object({ id: z.string(), label: z.string(), desc: z.string().optional() })),
+        opts: z.array(ChoiceOptionSchema),
         submitLabel: z.string().optional(),
+        multiple: z.boolean().optional(),
+        layout: z.enum(['list', 'cards']).optional(),
       }),
       component: noopRenderer,
     }),
@@ -82,9 +90,26 @@ const OPENUI_GENUI_LIBRARY = createLibrary({
           z.object({
             name: z.string(),
             label: z.string(),
-            type: z.enum(['text', 'number', 'select', 'boolean']),
+            type: z.enum([
+              'text',
+              'textarea',
+              'number',
+              'stepper',
+              'range',
+              'select',
+              'segmented',
+              'boolean',
+              'checkbox',
+              'date',
+              'color',
+            ]),
             def: z.unknown().optional(),
             opts: z.array(z.string()).optional(),
+            min: z.number().optional(),
+            max: z.number().optional(),
+            step: z.number().optional(),
+            unit: z.string().optional(),
+            placeholder: z.string().optional(),
           }),
         ),
       }),
@@ -97,6 +122,8 @@ const OPENUI_GENUI_LIBRARY = createLibrary({
         cols: z.array(z.string()),
         rows: z.array(z.array(z.string())),
         sortable: z.boolean().optional(),
+        title: z.string().optional(),
+        pageSize: z.number().optional(),
       }),
       component: noopRenderer,
     }),
@@ -119,10 +146,205 @@ const OPENUI_GENUI_LIBRARY = createLibrary({
     }),
     defineComponent({
       name: 'KeyValueCard',
-      description: 'Key-value summary card',
+      description: 'Key-value summary',
       props: z.object({
         title: z.string().optional(),
         items: z.array(z.object({ k: z.string(), v: z.string() })),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'ArchitectureStack',
+      description: 'Layered architecture stack',
+      props: z.object({
+        title: z.string().optional(),
+        layers: z.array(
+          z.object({
+            title: z.string(),
+            subtitle: z.string().optional(),
+            tone: VisualToneSchema.optional(),
+            chips: z.array(z.string()).optional(),
+            bullets: z.array(z.string()).optional(),
+            columns: z
+              .array(
+                z.object({
+                  title: z.string(),
+                  subtitle: z.string().optional(),
+                  tone: VisualToneSchema.optional(),
+                }),
+              )
+              .optional(),
+            connector: z.enum(['down', 'both', 'none']).optional(),
+          }),
+        ),
+        caption: z.string().optional(),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'Steps',
+      description: 'Numbered step list',
+      props: z.object({
+        title: z.string().optional(),
+        items: z.array(
+          z.object({
+            title: z.string(),
+            description: z.string().optional(),
+            badge: z.string().optional(),
+            tone: VisualToneSchema.optional(),
+          }),
+        ),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'MetricBars',
+      description: 'Horizontal metric bars',
+      props: z.object({
+        title: z.string().optional(),
+        items: z.array(
+          z.object({
+            label: z.string(),
+            value: z.number(),
+            display: z.string().optional(),
+            tone: VisualToneSchema.optional(),
+          }),
+        ),
+        caption: z.string().optional(),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'StatusCards',
+      description: 'Status card grid',
+      props: z.object({
+        title: z.string().optional(),
+        items: z.array(
+          z.object({
+            title: z.string(),
+            badge: z.string().optional(),
+            tone: VisualToneSchema.optional(),
+            description: z.string().optional(),
+            bullets: z.array(z.string()).optional(),
+            linkLabel: z.string().optional(),
+            linkUrl: z.string().optional(),
+          }),
+        ),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'SecretInput',
+      description: 'Ephemeral secret input',
+      props: z.object({
+        title: z.string(),
+        envVar: z.string().optional(),
+        description: z.string().optional(),
+        placeholder: z.string().optional(),
+        submitLabel: z.string().optional(),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'PagedPrompt',
+      description: 'Multi-step wizard prompt',
+      props: z.object({
+        title: z.string(),
+        pages: z.array(
+          z.object({
+            id: z.string(),
+            question: z.string(),
+            kind: z.enum(['choice', 'multi-choice', 'text']),
+            opts: z.array(ChoiceOptionSchema).optional(),
+            placeholder: z.string().optional(),
+          }),
+        ),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'StatRow',
+      description: 'KPI stat strip',
+      props: z.object({
+        title: z.string().optional(),
+        items: z.array(
+          z.object({
+            value: z.string(),
+            label: z.string(),
+            delta: z.string().optional(),
+            deltaDir: z.enum(['up', 'down', 'flat']).optional(),
+          }),
+        ),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'Chart',
+      description: 'SVG bar/line/donut/radar chart',
+      props: z.object({
+        title: z.string().optional(),
+        kind: z.enum(['bar', 'line', 'donut', 'radar']),
+        labels: z.array(z.string()),
+        series: z.array(
+          z.object({
+            name: z.string(),
+            values: z.array(z.number()),
+            tone: VisualToneSchema.optional(),
+          }),
+        ),
+        caption: z.string().optional(),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'InfoCardGrid',
+      description: 'Structured info card grid',
+      props: z.object({
+        title: z.string().optional(),
+        subtitle: z.string().optional(),
+        chips: z.array(z.string()).optional(),
+        items: z.array(
+          z.object({
+            title: z.string(),
+            subtitle: z.string().optional(),
+            metric: z.string().optional(),
+            metricContext: z.string().optional(),
+            tone: VisualToneSchema.optional(),
+          }),
+        ),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'MediaCards',
+      description: 'Composable media card gallery',
+      props: z.object({
+        title: z.string().optional(),
+        subtitle: z.string().optional(),
+        layout: z.enum(['carousel', 'stack', 'grid']).optional(),
+        items: z.array(
+          z.object({
+            variant: z.enum(['overlay', 'split', 'compact']).optional(),
+            src: z.string().optional(),
+            alt: z.string().optional(),
+            title: z.string(),
+            subtitle: z.string().optional(),
+            badge: z.string().optional(),
+            chips: z.array(z.string()).optional(),
+            href: z.string().optional(),
+          }),
+        ),
+      }),
+      component: noopRenderer,
+    }),
+    defineComponent({
+      name: 'CodeSnippet',
+      description: 'Highlighted code snippet',
+      props: z.object({
+        filename: z.string().optional(),
+        language: z.string().optional(),
+        code: z.string(),
+        highlightLines: z.array(z.number()).optional(),
       }),
       component: noopRenderer,
     }),
@@ -134,11 +356,27 @@ export const OPENUI_GENUI_JSON_SCHEMA: LibraryJSONSchema = deepFreeze(
   OPENUI_GENUI_LIBRARY.toJSONSchema(),
 );
 
-const OPENUI_COMPONENT_SIGNATURES = Object.values(OPENUI_GENUI_LIBRARY.toSpec().components)
-  .map((entry) => entry.signature)
-  .join('; ');
+const CORE_OPENUI_NAMES = [
+  'Stack',
+  'Grid',
+  'Card',
+  'Choice',
+  'Form',
+  'Table',
+  'Tabs',
+  'Diagram',
+  'KeyValueCard',
+] as const;
 
-const FRONTIER = `Prefer \`\`\`openui UI blocks for choices, forms, tables, tabs, diagrams, summaries; no ASCII boxes or HTML. Emit positional OpenUI Lang statements (root = Component(...), $var = default for local state). Example: root = Choice("Pick", [{id:"a",label:"A"}]). Components: ${OPENUI_COMPONENT_SIGNATURES}. Prose outside fences.`;
+const OPENUI_SPEC_COMPONENTS = OPENUI_GENUI_LIBRARY.toSpec().components;
+const CORE_SIGNATURES = CORE_OPENUI_NAMES.map((name) => OPENUI_SPEC_COMPONENTS[name]?.signature)
+  .filter(Boolean)
+  .join('; ');
+const EXTRA_NAMES = Object.keys(OPENUI_SPEC_COMPONENTS)
+  .filter((name) => !(CORE_OPENUI_NAMES as readonly string[]).includes(name))
+  .join(', ');
+
+const FRONTIER = `Use \`\`\`openui (no ASCII/HTML). root=Component(...), $var=default. Ex: root=Choice("Pick",[{id:"a",label:"A"}]). ${CORE_SIGNATURES}. Also: ${EXTRA_NAMES}.`;
 
 // Tool names are referenced name-agnostically: on ACP harnesses the same tools arrive through the
 // `usagii-subagents` MCP server and the harness may prefix them (e.g. `mcp__usagii-subagents__`).
