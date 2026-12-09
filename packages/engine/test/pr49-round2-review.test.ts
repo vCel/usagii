@@ -109,7 +109,8 @@ describe('extractOutlineFallback span safety', () => {
   });
 
   test('a template interpolation omits offsets instead of publishing a partial span', () => {
-    const src = 'function f() { return `${`}`}`; }\nfunction g() {}\n';
+    // Source text `function f() { return \`${`}`}\`; }` (an interpolation holding a template).
+    const src = ['function f() { return `$', '{`}`}`; }\nfunction g() {}\n'].join('');
     const f = extractOutlineFallback('x.ts', src).find((s) => s.name === 'f');
     expect(f).toBeDefined();
     expect(f?.endIndex).toBeUndefined();
