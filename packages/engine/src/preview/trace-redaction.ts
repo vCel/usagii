@@ -23,10 +23,19 @@ const REDACTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/([?&](?:token|key|secret|auth|session|cookie)=)([^&\s"',}\\]+)/gi, '$1[REDACTED]'],
 ];
 
-/** Scrubs credentials, cookies, basic-auth URLs and canary tokens from text. */
+/**
+ * Scrubs credentials, cookies, basic-auth URLs and canary tokens from text.
+ *
+ * Canaries are replaced longest first, so a short canary that is a substring of a longer one
+ * never splits it and leaves fragments of the longer value in the output.
+ */
 export function redactSensitiveText(text: string, extraCanaries: readonly string[] = []): string {
   let out = text;
-  for (const canary of extraCanaries) {
+  const ordered =
+    extraCanaries.length > 1
+      ? [...extraCanaries].sort((a, b) => b.length - a.length)
+      : extraCanaries;
+  for (const canary of ordered) {
     if (canary.length > 0) {
       out = out.split(canary).join('[REDACTED]');
     }

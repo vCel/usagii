@@ -299,6 +299,23 @@ describe('createProcessRunnerExec', () => {
     expect(result.output).toContain('[REDACTED]');
   });
 
+  test('a short withheld secret never exposes a fragment of a longer one it overlaps', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    const exec = createProcessRunnerExec(fake.runner, {
+      PATH: '/usr/bin',
+      // The short value comes first and is a substring of the longer one.
+      DEPLOY_TOKEN: 'k7Qz9xA',
+      SERVICE_TOKEN: 'qrstuvk7Qz9xAwxyz5678',
+    });
+    const pending = exec({ command: 'bun test', worktreeRoot: '/repo', timeoutMs: 60_000 });
+    fake.proc.stdout.emit('data', Buffer.from('leaked qrstuvk7Qz9xAwxyz5678 here\n'));
+    fake.proc.emit('close', 1);
+    const result = await pending;
+    expect(result.output).not.toContain('qrstuv');
+    expect(result.output).not.toContain('wxyz5678');
+    expect(result.output).toContain('leaked [REDACTED] here');
+  });
+
   test('a short withheld secret printed as a bare value is scrubbed; flag words are not', async () => {
     const fake = fakeRunner({ closeOnStop: true });
     const exec = createProcessRunnerExec(fake.runner, {
