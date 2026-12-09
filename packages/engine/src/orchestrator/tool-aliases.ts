@@ -92,6 +92,32 @@ export function isSubagentSpawningTool(name: string): boolean {
   return SPAWNING_EXACT.has(c) || SPAWNING_EXACT.has(base);
 }
 
+const GENUI_AND_USER_PROMPT_EXACT = new Set<string>([
+  'askuserchoice',
+  'requestuserform',
+  'renderdiagram',
+  'askuserquestion',
+  'askquestion',
+  'requestuserinput',
+  'elicitation',
+]);
+
+/**
+ * True for any GenUI or direct user-prompt tool (`ask_user_choice`, `request_user_form`,
+ * `render_diagram`, `AskUserQuestion`, `elicitation`, bare or MCP-qualified). Subagents may
+ * never emit GenUI or prompt the user directly — they must ask the parent agent instead.
+ */
+export function isGenUiOrUserPromptTool(name: string): boolean {
+  const c = compact(name);
+  const base = compact(
+    name
+      .trim()
+      .split(/__|[./:]/)
+      .at(-1) ?? name,
+  );
+  return GENUI_AND_USER_PROMPT_EXACT.has(c) || GENUI_AND_USER_PROMPT_EXACT.has(base);
+}
+
 /**
  * Maps a canonical, foreign or MCP-qualified (`mcp__server__tool`) tool name to a canonical usagii
  * tool id, or `null` when it has no equivalent.

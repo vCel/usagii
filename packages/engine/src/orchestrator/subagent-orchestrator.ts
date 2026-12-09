@@ -27,7 +27,7 @@ import {
   StepTracker,
   type StepTrackerTimers,
 } from './step-tracker';
-import { isSubagentSpawningTool } from './tool-aliases';
+import { isGenUiOrUserPromptTool, isSubagentSpawningTool } from './tool-aliases';
 
 export const SUBAGENT_MAX_DEPTH = 1;
 export const SUBAGENT_MAX_PARALLEL = 4;
@@ -36,8 +36,48 @@ export const SUBAGENT_MAX_RETURN_TOKENS = 300;
 export const SUBAGENT_ABORT_DEADLINE_MS = 250;
 export const SUBAGENT_WORKTREE_CLEANUP_TIMEOUT_MS = 15_000;
 
-/** Tool names a child may never get: anything that spawns another agent (`maxDepth = 1`). */
-const isBlockedChildTool = isSubagentSpawningTool;
+/**
+ * Instruction appended to every subagent turn forbidding GenUI generation and direct user prompts,
+ * directing the child worker to escalate any required user input back to the parent agent.
+ */
+export const SUBAGENT_NO_GENUI_GUARDRAIL =
+  'Subagent rule: Never emit Generative UI blocks (```openui or ```spec) or prompt the user directly. If you need user input, clarification, or a decision to proceed, return the question clearly to the parent agent so it can ask the user.';
+
+/** Tool names a child may never get: spawning tools (`maxDepth = 1`) and GenUI / user-prompt tools. */
+const isBlockedChildTool = (name: string): boolean =>
+  isSubagentSpawningTool(name) || isGenUiOrUserPromptTool(name);
+
+/**
+ * Strips any ` ```openui `, ` ```openui-lang `, or ` ```spec ` fenced blocks from subagent output
+ * while preserving ordinary prose and normal code fences (e.g. ` ```ts `).
+ */
+export function stripGenUiBlocksFromSubagentOutput(text: string): string {
+  if (!text.includes('```')) return text;
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let mode: 'prose' | 'code' | 'genui' = 'prose';
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (mode === 'prose') {
+      if (/^\s*```(?:openui|openui-lang|spec)\s*$/.test(line)) {
+        mode = 'genui';
+        continue;
+      }
+      if (/^\s*```/.test(line)) {
+        mode = 'code';
+      }
+      out.push(rawLine);
+    } else if (mode === 'code') {
+      if (/^\s*```\s*$/.test(line)) {
+        mode = 'prose';
+      }
+      out.push(rawLine);
+    } else if (/^\s*```\s*$/.test(line)) {
+      mode = 'prose';
+    }
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n');
+}
 
 export const DEFAULT_LIGHTWEIGHT_MODEL_BY_PROVIDER: Readonly<Record<string, string>> = {
   openrouter: 'google/gemini-2.5-flash',

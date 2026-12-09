@@ -170,8 +170,10 @@ import {
   composeSubagentPrompt,
   resolveSubagentRoute,
   SUBAGENT_MAX_PARALLEL,
+  SUBAGENT_NO_GENUI_GUARDRAIL,
   SubagentOrchestrator,
   SubagentOrchestratorError,
+  stripGenUiBlocksFromSubagentOutput,
   subagentModelCandidates,
 } from '../orchestrator/subagent-orchestrator';
 import { isFileWriteTool, subagentToolLabel } from '../orchestrator/tool-aliases';
@@ -6617,7 +6619,9 @@ export class DurableChatService implements ContextChatDelegate {
                   { turnId: childTurnId, prompt },
                   {
                     mode: ctx.route.sandboxPolicy === 'read-only' ? 'review' : 'build',
-                    instructions: ctx.route.staticPrefixText,
+                    instructions: [ctx.route.staticPrefixText, SUBAGENT_NO_GENUI_GUARDRAIL]
+                      .filter(Boolean)
+                      .join('\n\n'),
                     mcpServers: [],
                   },
                 )) {
@@ -6705,7 +6709,9 @@ export class DurableChatService implements ContextChatDelegate {
               }
               throw err;
             }
-            const text = chunks.join('').trim() || 'Completed without text output.';
+            const text =
+              stripGenUiBlocksFromSubagentOutput(chunks.join('')).trim() ||
+              'Completed without text output.';
             if (ctx.signal.aborted) return text;
             const baseOid = ctx.worktreePath ? worktreeBases.get(ctx.worktreePath) : undefined;
             if (settled.outcome !== 'completed') {
