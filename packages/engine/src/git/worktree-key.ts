@@ -84,9 +84,19 @@ export interface ResolvedWorktreeKey {
 }
 
 /**
- * Detailed async variant of {@link canonicalWorktreeKey}: returns the resolved key, the lexical
- * key, and `wslUnresolvedDistro` when a WSL root could not be resolved inside its distro (so
- * admission can fail closed against active/durable rewinds in that distro).
+ * @primitive resolveCanonicalWorktreeKeyDetailed (`packages/engine/src/git/worktree-key.ts`)
+ * @invariants
+ * - Returns `{ key, lexicalKey, wslUnresolvedDistro? }`: `key` resolves WSL directory symlinks
+ *   inside the bound distro (`wsl.exe -d <distro> -- realpath -- <linuxPath>` on Windows, or
+ *   injectable `resolveWslRealpath`), `lexicalKey` preserves the lexical `wsl:<distro>:<path>`
+ *   form, and `wslUnresolvedDistro` is set whenever WSL realpath resolution fails.
+ * - Consumers enforcing rewind/writer exclusion (`DurableChatService`) must reserve both `key` and
+ *   `lexicalKey`, and fail closed (`thread_busy`) against active turns, holds, or open rewind
+ *   attempts in `wsl:<wslUnresolvedDistro>:` whenever `wslUnresolvedDistro` is present.
+ * - Non-WSL paths resolve synchronously via `canonicalWorktreeKey` with zero WSL I/O.
+ * @consumers `DurableChatService` (`isRewindBlocking`, `isDurableRewindBlocking`, `isWorktreeBusy`,
+ *   `admitTurnLaunch`, `reserveRewindRoots`), `resolveCanonicalWorktreeKey`,
+ *   `packages/engine/test/pr49-review-fixes.test.ts`
  */
 export async function resolveCanonicalWorktreeKeyDetailed(
   root: string,
@@ -126,10 +136,12 @@ export async function resolveCanonicalWorktreeKeyDetailed(
 }
 
 /**
- * Async variant of {@link canonicalWorktreeKey} that resolves WSL directory symlinks inside the
- * bound distro so a thread bound via a WSL symlink and a checkpoint storing Git's resolved
- * top-level path produce the exact same checkout identity for rewind reservations and admission.
- * Non-WSL paths resolve synchronously without spawning any process.
+ * @primitive resolveCanonicalWorktreeKey (`packages/engine/src/git/worktree-key.ts`)
+ * @invariants Convenience wrapper returning `resolveCanonicalWorktreeKeyDetailed(...).key`;
+ *   callers that need fail-closed rewind/writer exclusion on WSL resolution failure must use
+ *   `resolveCanonicalWorktreeKeyDetailed`.
+ * @consumers `DurableChatService` (`thread.send` / `turn.retry` launch key verification),
+ *   `packages/engine/test/pr49-review-fixes.test.ts`
  */
 export async function resolveCanonicalWorktreeKey(
   root: string,

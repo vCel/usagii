@@ -54,8 +54,10 @@ export interface AutoVerifyExecResult {
   readonly output: string;
   readonly timedOut: boolean;
   /**
-   * Present only when termination was requested (timeout/abort) and the child had not yet emitted
-   * `close` when teardown finished. Resolves once the surviving process actually exits.
+   * Present when the verifier's child or (on POSIX) any descendant in its detached process group
+   * is still alive when the run settles — whether after timeout/abort teardown or after an
+   * ordinary shell exit that left background descendants running. Resolves once the child and its
+   * process group have exited; callers must retain their worktree hold until then.
    */
   readonly unconfirmedExit?: Promise<void>;
 }

@@ -292,14 +292,19 @@ describe('PR #49 review fixes', () => {
     expect(unresolved.wslUnresolvedDistro).toBe('ubuntu');
   });
 
-  test('extractOutlineFallback does not treat identifier "of" as a regex prefix spanning into next function', () => {
-    const src = 'function f(of) { return of / 2; } function g() { return 4 / 2; }\n';
-    const symbols = extractOutlineFallback('div.js', src);
-    const fnF = symbols.find((s) => s.name === 'f');
-    expect(fnF).toBeDefined();
-    // Either omitted (fail closed -> unsupported_span) or bounded strictly to f, never g.
-    if (fnF?.endIndex !== undefined) {
-      expect(fnF.endIndex).toBeLessThanOrEqual(src.indexOf('function g'));
+  test('extractOutlineFallback does not treat identifier "of" or postfix "++" as a regex prefix spanning into next function', () => {
+    for (const src of [
+      'function f(of) { return of / 2; } function g() { return 4 / 2; }\n',
+      'function f(x) { x++ / 2; } function g() { return 4 / 2; }\n',
+      'function f(x) { x-- / 2; } function g() { return 4 / 2; }\n',
+    ]) {
+      const symbols = extractOutlineFallback('div.js', src);
+      const fnF = symbols.find((s) => s.name === 'f');
+      expect(fnF).toBeDefined();
+      // Either omitted (fail closed -> unsupported_span) or bounded strictly to f, never g.
+      if (fnF?.endIndex !== undefined) {
+        expect(fnF.endIndex).toBeLessThanOrEqual(src.indexOf('function g'));
+      }
     }
   });
 

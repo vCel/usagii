@@ -1757,11 +1757,11 @@ export class DurableChatService implements ContextChatDelegate {
         if (reply.type !== 'error' || reply.payload.code !== 'thread_busy') {
           // Admitted (or failed for good): its cap slot is free now.
           this.turnQueue.settleQueuedTurn(threadId, queued);
-          // Only when `thread.send` returned a no-launch replay (e.g. a recovered queue item whose
-          // turn was already admitted before a restart) will no execution completion handler run to
-          // drain the next queued item: continue dispatching while the thread is still idle.
+          // When `thread.send` returned a no-launch replay (e.g. a recovered queue item whose turn
+          // was already admitted before a restart) or a non-busy error (e.g. `prompt_blocked`), no
+          // execution completion handler will run to drain the next queued item: continue while idle.
           if (
-            wasNoLaunchReplay &&
+            (wasNoLaunchReplay || reply.type === 'error') &&
             !this.isThreadOccupied(threadId) &&
             !this.switchingThreads.has(threadId) &&
             !this.rewindingThreads.has(threadId)
@@ -2300,11 +2300,23 @@ export class DurableChatService implements ContextChatDelegate {
 
   /**
    * True when an in-progress rewind, an active turn, or a launch / settle / subagent hold claims a
-   * root overlapping any of `rootKeys` (same root, or one an ancestor of the other).
+   * root overlapping any of `rootKeys` (same root, or one an ancestor of the other), or any root
+   * inside an unresolved WSL distro in `unresolvedDistros`.
    */
-  private isWorktreeBusy(rootKeys: readonly string[]): boolean {
-    const hit = (key: string | undefined): boolean =>
-      key !== undefined && rootKeys.some((k) => worktreeKeysOverlap(k, key));
+  private isWorktreeBusy(
+    rootKeys: readonly string[],
+    unresolvedDistros?: ReadonlySet<string>,
+  ): boolean {
+    const hit = (key: string | undefined): boolean => {
+      if (key === undefined) return false;
+      if (rootKeys.some((k) => worktreeKeysOverlap(k, key))) return true;
+      if (unresolvedDistros && unresolvedDistros.size > 0) {
+        for (const distro of unresolvedDistros) {
+          if (key.startsWith(`wsl:${distro}:`)) return true;
+        }
+      }
+      return false;
+    };
     for (const reserved of this.rewindingRoots) if (hit(reserved)) return true;
     for (const active of this.activeTurns.values()) if (hit(active.worktreeRootKey)) return true;
     for (const hold of this.worktreeHolds.values()) if (hit(hold.key)) return true;
@@ -2343,7 +2355,8 @@ export class DurableChatService implements ContextChatDelegate {
   /**
    * Reserves every root a rewind reads or writes (checkpoint root and bound root). Waits (bounded
    * by `REWIND_SETTLE_WAIT_MS`) for overlapping finished turns whose adapter is still tearing
-   * down, then refuses with `thread_busy` while anything else claims an overlapping root.
+   * down, then refuses with `thread_busy` while anything else claims an overlapping root (or any
+   * root in an unresolved WSL distro).
    */
   private async reserveRewindRoots(
     threadId: string,
@@ -2352,11 +2365,20 @@ export class DurableChatService implements ContextChatDelegate {
     const nonEmpty = roots.filter((r): r is string => typeof r === 'string' && r.length > 0);
     const resolved = await Promise.all(nonEmpty.map((r) => resolveCanonicalWorktreeKeyDetailed(r)));
     const keys = [...new Set(resolved.flatMap((r) => [r.key, r.lexicalKey]))];
+    const unresolvedDistros = new Set(
+      resolved
+        .map((r) => r.wslUnresolvedDistro)
+        .filter((d): d is string => typeof d === 'string' && d.length > 0),
+    );
+    const matchesTarget = (holdKey: string): boolean => {
+      if (keys.some((k) => worktreeKeysOverlap(k, holdKey))) return true;
+      for (const distro of unresolvedDistros) {
+        if (holdKey.startsWith(`wsl:${distro}:`)) return true;
+      }
+      return false;
+    };
     const settling = [...this.worktreeHolds.values()]
-      .filter(
-        (h) =>
-          h.kind === 'settle' && h.key && keys.some((k) => worktreeKeysOverlap(k, h.key as string)),
-      )
+      .filter((h) => h.kind === 'settle' && h.key && matchesTarget(h.key))
       .map((h) => h.settled ?? Promise.resolve());
     if (settling.length > 0) {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2368,7 +2390,11 @@ export class DurableChatService implements ContextChatDelegate {
       ]);
       if (timer) clearTimeout(timer);
     }
-    if (this.isTurnActive(threadId) || this.hasLaunchHold(threadId) || this.isWorktreeBusy(keys)) {
+    if (
+      this.isTurnActive(threadId) ||
+      this.hasLaunchHold(threadId) ||
+      this.isWorktreeBusy(keys, unresolvedDistros)
+    ) {
       throw new DurableChatError('thread_busy');
     }
     for (const key of keys) this.rewindingRoots.add(key);
