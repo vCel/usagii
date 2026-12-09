@@ -448,7 +448,9 @@ export function createProcessRunnerExec(
 /**
  * Builds the POSIX `sh` script that kills lingering WSL descendants tagged with `wslRunToken`,
  * then re-scans and exits non-zero while any tagged process is still running (a killed zombie has
- * an unreadable `environ` and counts as gone), so a `0` exit confirms the sweep.
+ * an unreadable `environ` and counts as gone), so a `0` exit confirms the sweep. A failed matcher
+ * never reads as "none left": the script exits `3` unless `grep -aFq` matches a self-test line,
+ * and a re-scan treats a readable `environ` that `grep` errored on (status > 1) as still tagged.
  *
  * Matching is by the token in each process's environment, so parentage, session and process
  * group do not matter (`setsid` or daemonised writers are found). Documented limit: each pass is a
@@ -458,18 +460,22 @@ export function createProcessRunnerExec(
  * Closing that race needs a cgroup or PID-namespace boundary for WSL runs, which this sweep lacks.
  */
 export function buildWslAutoVerifyKillScript(wslRunToken: string): string {
-  const forEachTagged = (action: string): string[] => [
+  const forEachTagged = (action: string, onMatcherError: string): string[] => [
     'for p in /proc/[0-9]*/environ; do',
     '  pid="${p#/proc/}"; pid="${pid%/environ}"',
     '  [ "$pid" = "$$" ] && continue',
-    `  if grep -aFq "USAGII_AUTO_VERIFY_RUN_ID=$tok" "$p" 2>/dev/null; then ${action}; fi`,
+    '  grep -aFq "USAGII_AUTO_VERIFY_RUN_ID=$tok" "$p" 2>/dev/null; st=$?',
+    `  if [ "$st" -eq 0 ]; then ${action}; elif [ "$st" -gt 1 ] && [ -r "$p" ]; then ${onMatcherError}; fi`,
     'done',
   ];
   return [
     `tok='${wslRunToken}'`,
-    ...forEachTagged('kill -KILL "$pid" 2>/dev/null || true'),
+    // The matcher must work, or "no match" would be indistinguishable from "cannot match".
+    'printf \'%s\\n\' "USAGII_AUTO_VERIFY_RUN_ID=$tok" | grep -aFq "USAGII_AUTO_VERIFY_RUN_ID=$tok" || exit 3',
+    ...forEachTagged('kill -KILL "$pid" 2>/dev/null || true', ':'),
     'left=0',
-    ...forEachTagged('left=1'),
+    // A readable environ that the matcher failed on (status > 1) cannot be confirmed untagged.
+    ...forEachTagged('left=1', 'left=1'),
     '[ "$left" -eq 0 ]',
   ].join('\n');
 }

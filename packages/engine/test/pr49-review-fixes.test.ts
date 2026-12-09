@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -140,6 +141,24 @@ describe('PR #49 review fixes', () => {
       expect(check.exitCode).toBe(0);
     }
   });
+
+  test.if(process.platform === 'linux')(
+    'buildWslAutoVerifyKillScript never confirms a sweep when the matcher itself fails',
+    () => {
+      const script = buildWslAutoVerifyKillScript(`tok-${process.pid}-${Date.now()}`);
+      // A working grep with no tagged process left confirms the sweep.
+      expect(Bun.spawnSync(['sh', '-c', script]).exitCode).toBe(0);
+      // A grep that cannot run (status 2) must not read as "no tagged process".
+      const bin = mkdtempSync(join(tmpdir(), 'usagii-fake-grep-'));
+      const fake = join(bin, 'grep');
+      writeFileSync(fake, '#!/bin/sh\nexit 2\n');
+      chmodSync(fake, 0o755);
+      const broken = Bun.spawnSync(['sh', '-c', script], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` },
+      });
+      expect(broken.exitCode).not.toBe(0);
+    },
+  );
 
   test('extractOutlineFallback ignores closing brace inside regex literal', () => {
     const src = 'function f(value: string) { return /[}]/.test(value); }\n';
