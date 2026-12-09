@@ -26,24 +26,43 @@ const REDACTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 /**
  * Scrubs credentials, cookies, basic-auth URLs and canary tokens from text.
  *
- * Canaries are replaced longest first, so a short canary that is a substring of a longer one
- * never splits it and leaves fragments of the longer value in the output.
+ * Canaries are matched on the original text: every occurrence of every canary (overlapping ones
+ * included) becomes an interval, overlapping or adjacent intervals are merged, and each merged
+ * span is replaced by one `[REDACTED]`. So no canary (contained in, or partially overlapping,
+ * another) can split another and leave a fragment of it in the output.
  */
 export function redactSensitiveText(text: string, extraCanaries: readonly string[] = []): string {
-  let out = text;
-  const ordered =
-    extraCanaries.length > 1
-      ? [...extraCanaries].sort((a, b) => b.length - a.length)
-      : extraCanaries;
-  for (const canary of ordered) {
-    if (canary.length > 0) {
-      out = out.split(canary).join('[REDACTED]');
-    }
-  }
+  let out = redactCanaries(text, extraCanaries);
   for (const [pattern, replacement] of REDACTION_RULES) {
     out = out.replace(pattern, replacement);
   }
   return out;
+}
+
+function redactCanaries(text: string, canaries: readonly string[]): string {
+  const spans: Array<[number, number]> = [];
+  for (const canary of canaries) {
+    if (canary.length === 0) continue;
+    for (let at = text.indexOf(canary); at !== -1; at = text.indexOf(canary, at + 1)) {
+      spans.push([at, at + canary.length]);
+    }
+  }
+  if (spans.length === 0) return text;
+  spans.sort((a, b) => a[0] - b[0]);
+  let out = '';
+  let cursor = 0;
+  let [start, end] = spans[0] as [number, number];
+  for (let i = 1; i <= spans.length; i += 1) {
+    const next = spans[i];
+    if (next && next[0] <= end) {
+      end = Math.max(end, next[1]);
+      continue;
+    }
+    out += `${text.slice(cursor, start)}[REDACTED]`;
+    cursor = end;
+    if (next) [start, end] = next;
+  }
+  return out + text.slice(cursor);
 }
 
 /** Recursively redacts strings inside arrays and objects without mutating inputs. */
