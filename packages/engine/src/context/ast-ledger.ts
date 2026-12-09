@@ -325,7 +325,11 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
    * line followed by another statement, only when `mayBeBraceless`: a `const` arrow binding or a
    * `type` alias): it then encloses nothing after it, whereas after `null` its extent is unknown.
    * A header left on `function` or `class` is never `'ended'`: an unfinished expression header has
-   * an unknown extent.
+   * an unknown extent, and so has a line that opens with a continuing operator (`%`, `^`, `!=`, a
+   * call / index / tagged template, `in`, `instanceof`). For a brace-less-capable declaration, a
+   * `{` on a later line opens the body only while the scanner still waits for one (right after
+   * `=>`); after an arrow's expression body it returns `null`, so a standalone block is never
+   * spliced into the arrow's span.
    */
   const findBraceSpan = (
     startIdx: number,
@@ -375,6 +379,13 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
     let prevWordAfterDot = false;
     let currentWord = '';
     let currentWordAfterDot = false;
+    // Just after a top-level `=>`: the next token is either the arrow's block body (`{`) or the
+    // start of its expression body.
+    let awaitingArrowBody = false;
+    // The latest top-level arrow already has an expression body, so a later `{` on a new line is
+    // not that arrow's body (a standalone block, or a class / function expression body whose
+    // owner this scanner cannot tell apart).
+    let arrowExprBody = false;
     const firstLineEnd = lineEnds[startIdx] ?? content.length;
 
     for (let j = startOffset; j < content.length; j += 1) {
@@ -416,6 +427,20 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         j += 1;
         continue;
       }
+      if (mayBeBraceless && !sawOpen && parenDepth === 0 && angleDepth === 0 && !/\s/.test(ch)) {
+        // A next-line `{` opens the body only while the scanner still waits for one (right after
+        // `=>`, or a function / class header); after an arrow's expression body the boundary is
+        // unknown, so no offsets.
+        if (ch === '{' && sawNewlineSinceToken && arrowExprBody && !awaitingArrowBody) return null;
+        if (awaitingArrowBody) {
+          awaitingArrowBody = false;
+          arrowExprBody = ch !== '{';
+        }
+        if (ch === '>' && prevSignificant === '=') {
+          awaitingArrowBody = true;
+          arrowExprBody = false;
+        }
+      }
       // Before the body opens, a new line that neither continues an expression (the previous
       // token or this one is an operator / separator) nor opens the body (`{`, Allman style) means
       // the declaration ended without a brace (`const f = () => 1` then `function g() {…}`): the
@@ -439,12 +464,16 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         // dot it is a property name (`handlers.function`), so the declaration did end.
         const unfinishedHeader =
           (prevWord === 'function' || prevWord === 'class') && !prevWordAfterDot;
-        // A line that opens with a tagged template, a call/index or a keyword operator continues
-        // the expression (no ASI here): the extent is unknown, never "ended".
+        // A line that opens with a tagged template, a call/index, a binary operator this branch
+        // still sees (`%`, `^`, `!=` / `!==`) or a keyword operator continues the expression (no
+        // ASI here): the extent is unknown, never "ended".
         const continuesExpression =
           ch === '`' ||
           ch === '(' ||
           ch === '[' ||
+          ch === '%' ||
+          ch === '^' ||
+          (ch === '!' && next === '=') ||
           /^(?:in|instanceof)(?![\w$])/.test(content.slice(j, j + 11));
         if (mayBeBraceless && !unfinishedHeader && !continuesExpression) return 'ended';
         return null;

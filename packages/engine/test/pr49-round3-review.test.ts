@@ -12,6 +12,7 @@ import { ApprovalPolicyEngine } from '../src/acp/approvals';
 import { OPENCODE_ACP_DIALECT } from '../src/acp/dialects';
 import { HarnessRegistry, type LaunchResolution } from '../src/acp/registry';
 import { isAmbiguousTerminalArgv, WorktreeBroker } from '../src/acp/worktree-broker';
+import { extractOutlineFallback } from '../src/context/ast-ledger';
 
 const tempDirs: string[] = [];
 
@@ -111,6 +112,38 @@ describe('isAmbiguousTerminalArgv fails closed for shells (blocking finding / R2
     expect(isAmbiguousTerminalArgv('wsl', ['-d', 'Ubuntu', '--', 'npm', 'test'])).toBe(false);
     expect(isAmbiguousTerminalArgv('wsl', ['-e', 'sh', '-c', 'ls'])).toBe(false);
     expect(isAmbiguousTerminalArgv('wsl', ['--unknown', 'x'])).toBe(true);
+  });
+});
+
+describe('extractOutlineFallback arrow spans (R6, R7)', () => {
+  test('a standalone next-line block never becomes the body of an expression-bodied arrow', () => {
+    const src = 'const f = () => 1\n{\n  sideEffect();\n}\n';
+    const f = extractOutlineFallback('x.ts', src).find((s) => s.name === 'f');
+    expect(f).toBeDefined();
+    expect(f?.endIndex).toBeUndefined();
+  });
+
+  test('a next-line `{` right after `=>` is still the arrow body', () => {
+    const src = 'const f = () =>\n{\n  return 1;\n}\n';
+    expect(extractOutlineFallback('x.ts', src)[0]).toMatchObject({
+      name: 'f',
+      startIndex: 0,
+      endIndex: src.trimEnd().length,
+    });
+    const sameLine = 'const g = () => {\n  return 1;\n};\n';
+    expect(extractOutlineFallback('x.ts', sameLine)[0]?.endIndex).toBeDefined();
+  });
+
+  test('a next line starting with a binary operator keeps the extent unknown', () => {
+    for (const next of ['% function g() { return 1; }.length', '^ 1', '!== 2']) {
+      const src = `const f = () => 10\n${next}\nfunction h() { return 1; }\n`;
+      const f = extractOutlineFallback('x.ts', src).find((s) => s.name === 'f');
+      expect(f?.extentUnknown).toBe(true);
+      expect(f?.endIndex).toBeUndefined();
+    }
+    // A separate statement still ends it.
+    const ended = 'const f = () => 10\n!flag && run()\n';
+    expect(extractOutlineFallback('x.ts', ended)[0]?.extentUnknown).toBeUndefined();
   });
 });
 
