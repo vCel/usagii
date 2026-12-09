@@ -4,11 +4,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  ProcessLedgerStore,
-  ProcessRunner,
-  queryProcessStartTime,
-} from '../src/process/process-runner';
+import { ProcessLedgerStore, ProcessRunner } from '../src/process/process-runner';
 
 const tempDirs: string[] = [];
 
@@ -26,40 +22,55 @@ afterEach(() => {
 });
 
 describe('ProcessRunner & Windows Job Object supervision', () => {
-  test('requestStop terminates child tree within <250ms p95 and clears ledger', async () => {
-    const dir = makeTempDir('usagii-proc-');
-    const ledger = new ProcessLedgerStore(join(dir, 'proc-ledger.json'));
-    const runner = new ProcessRunner({ ledger });
-
-    const cmd = process.platform === 'win32' ? 'cmd.exe' : 'sh';
-    const args =
-      process.platform === 'win32'
-        ? ['/d', '/c', 'ping -n 30 127.0.0.1 > nul']
-        : ['-c', 'sleep 30'];
+  // Process-free counterpart of process-runner.integration.test.ts, which spawns a real tree and
+  // checks the stop latency; that file only runs on dev -> main, so the stop/ledger contract is
+  // also kept here, in the suite every dev PR runs.
+  test('requestStop terminates through the job, clears the ledger and is idempotent', async () => {
+    const dir = makeTempDir('usagii-stop-');
+    const ledger = new ProcessLedgerStore(join(dir, 'stop-ledger.json'));
+    const fakeProc = Object.assign(new EventEmitter(), {
+      pid: 4242,
+      exitCode: null as number | null,
+      kill: () => true,
+    }) as unknown as ChildProcess & { exitCode: number | null };
+    let terminations = 0;
+    let closed = 0;
+    const runner = new ProcessRunner({
+      platform: 'win32',
+      ledger,
+      spawnImpl: (() => fakeProc) as unknown as typeof spawn,
+      queryStartTime: () => '133700000000000000',
+      attachJob: () => ({
+        terminate: () => {
+          terminations += 1;
+          // The job ends the tree; the root reports its exit like a real child would.
+          fakeProc.exitCode = 1;
+          fakeProc.emit('exit', 1, null);
+          return true;
+        },
+        close: () => {
+          closed += 1;
+        },
+      }),
+    });
 
     const handle = runner.spawnManaged({
       worktreeRoot: dir,
-      command: cmd,
-      args,
-      env: process.env as Record<string, string>,
-      label: 'test-sleep',
+      command: 'tool.exe',
+      args: [],
+      env: {},
+      label: 'fake-tree',
     });
+    expect(handle.identity).toEqual(
+      expect.objectContaining({ pid: 4242, processStartTime: '133700000000000000' }),
+    );
+    expect(ledger.load().map((e) => e.pid)).toEqual([4242]);
 
-    // Only Windows exposes a verifiable kernel start time, so only Windows children are ledgered.
-    if (process.platform === 'win32') {
-      expect(handle.identity?.pid).toBeGreaterThan(0);
-      expect(ledger.load().length).toBe(1);
-    }
+    // A second, concurrent stop joins the first instead of terminating again.
+    await Promise.all([handle.requestStop(), handle.requestStop()]);
 
-    if (process.platform === 'win32' && handle.identity) {
-      expect(queryProcessStartTime(handle.identity.pid)).toBe(handle.identity.processStartTime);
-    }
-
-    const start = performance.now();
-    await handle.requestStop();
-    const elapsedMs = performance.now() - start;
-
-    expect(elapsedMs).toBeLessThan(250);
+    expect(terminations).toBe(1);
+    expect(closed).toBe(1);
     expect(ledger.load()).toEqual([]);
   });
 
