@@ -260,6 +260,11 @@ describe('createProcessRunnerExec', () => {
     expect(result.exitCode).toBeNull();
     expect(fake.stops()).toBe(1);
     expect(fake.jobClosed()).toBe(1);
+    // The process tree is already empty, so the exit is confirmed without a `close` event: the
+    // worktree hold is not kept forever.
+    if (result.unconfirmedExit) {
+      expect(await settledWithin(result.unconfirmedExit, 200)).toBe(true);
+    }
   });
 
   test('an abort settles even if the child never closes', async () => {
@@ -292,6 +297,21 @@ describe('createProcessRunnerExec', () => {
     expect(result.output).not.toContain('ghp_supersecretvalue');
     expect(result.output).not.toContain('abc.def');
     expect(result.output).toContain('[REDACTED]');
+  });
+
+  test('a short withheld secret printed as a bare value is scrubbed; flag words are not', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    const exec = createProcessRunnerExec(fake.runner, {
+      PATH: '/usr/bin',
+      DEPLOY_TOKEN: 'k7Qz9xA',
+      API_KEY_ENABLED: 'true',
+    });
+    const pending = exec({ command: 'bun test', worktreeRoot: '/repo', timeoutMs: 60_000 });
+    fake.proc.stdout.emit('data', Buffer.from('got k7Qz9xA from config; expected true\n'));
+    fake.proc.emit('close', 1);
+    const result = await pending;
+    expect(result.output).not.toContain('k7Qz9xA');
+    expect(result.output).toContain('expected true');
   });
 
   test('credential-bearing URL values are withheld whatever the variable is named', async () => {
