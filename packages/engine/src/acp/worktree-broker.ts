@@ -240,16 +240,22 @@ const SHELL_EXECUTABLES = new Set(['bash', 'sh', 'zsh', 'dash', 'cmd', 'pwsh', '
 /** A token whose boundary a space-joined command line cannot preserve. */
 const BOUNDARY_UNSAFE_TOKEN_RE = /[\s"'`]/;
 
+/** A line break: a shell command separator that rule matching normalises into a space. */
+const LINE_BREAK_RE = /[\r\n]/;
+
 /**
  * True when the space-joined `command args…` line used for permission-rule matching cannot stand
  * for the argv the broker actually spawns (no shell; executable and arguments are separate): the
- * executable is empty or contains whitespace / quotes (`"npm test"` vs `npm` + `test`), or an
- * argument is empty or contains whitespace / quotes and the executable is not a shell interpreter
- * that re-parses its argv as a command line anyway. Such a call is evaluated as opaque, so a
- * scoped `allow` rule never authorises it (deny / ask still match the joined line).
+ * executable is empty or contains whitespace / quotes (`"npm test"` vs `npm` + `test`), any
+ * argument contains a CR / LF (rule matching collapses it to a space, so `sh -c 'echo OK\nrm x'`
+ * would read as one `echo` command), or an argument is empty or contains whitespace / quotes and
+ * the executable is not a shell interpreter that re-parses its argv as a command line anyway.
+ * Such a call is evaluated as opaque, so a scoped `allow` rule never authorises it (deny / ask
+ * still match the joined line).
  */
 export function isAmbiguousTerminalArgv(command: string, args: readonly string[]): boolean {
   if (command.length === 0 || BOUNDARY_UNSAFE_TOKEN_RE.test(command)) return true;
+  if (args.some((arg) => LINE_BREAK_RE.test(arg))) return true;
   if (!args.some((arg) => arg.length === 0 || BOUNDARY_UNSAFE_TOKEN_RE.test(arg))) return false;
   const base = (command.split(/[\\/]/).pop() ?? command).toLowerCase().replace(/\.exe$/, '');
   return !SHELL_EXECUTABLES.has(base);

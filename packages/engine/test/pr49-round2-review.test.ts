@@ -144,6 +144,13 @@ describe('isAmbiguousTerminalArgv', () => {
       false,
     );
   });
+
+  test('a shell payload carrying CR / LF stays opaque: joining would erase its command separators', () => {
+    expect(isAmbiguousTerminalArgv('sh', ['-c', 'echo OK\nrm -f victim'])).toBe(true);
+    expect(isAmbiguousTerminalArgv('bash', ['-lc', 'echo OK\rrm -f victim'])).toBe(true);
+    expect(isAmbiguousTerminalArgv('cmd.exe', ['/c', 'echo OK\r\ndel victim'])).toBe(true);
+    expect(isAmbiguousTerminalArgv('sh', ['-c', 'echo OK'])).toBe(false);
+  });
 });
 
 describe('AcpAdapter terminal/create approvals (PR #49 round 2)', () => {
@@ -162,6 +169,27 @@ describe('AcpAdapter terminal/create approvals (PR #49 round 2)', () => {
     ).catch((err: unknown) => err);
     await settle();
     // Without argv boundaries the rule would match "npm test" and skip the card.
+    expect(approvals.listPending()).toHaveLength(1);
+    ac.abort();
+    expect(String(await pending)).toContain('approval_denied');
+    await adapter.dispose();
+  });
+
+  test('a scoped Bash allow never authorises a newline-separated second command in sh -c', async () => {
+    const root = tempDir('usagii-r2-term-newline-');
+    const approvals = new ApprovalPolicyEngine({
+      defaultMode: 'ask',
+      rules: [rule('allow', 'Bash(echo*)'), rule('deny', 'Bash(rm*)')],
+    });
+    const adapter = adapterWith(approvals, root);
+    const ac = new AbortController();
+    const pending = callbackOf(adapter)(
+      'terminal/create',
+      { sessionId: 'sess-1', command: 'sh', args: ['-c', 'echo OK\nrm -f victim'] },
+      ac.signal,
+    ).catch((err: unknown) => err);
+    await settle();
+    // Joined, the payload reads `echo OK rm -f victim`: the allow would match and skip the card.
     expect(approvals.listPending()).toHaveLength(1);
     ac.abort();
     expect(String(await pending)).toContain('approval_denied');
