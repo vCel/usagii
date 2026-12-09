@@ -568,7 +568,7 @@ function isMutatingStage(tokens: readonly string[], depth = 0): boolean {
  * @consumers `DurableChatService` (pre-mutation hooks, `turn.rewind`, `checkpoint.list`),
  *   Subagent `isolated-worktree` runs, Multi-Run + Fusion, Chat-Linked Git Blame,
  *   `packages/engine/test/checkpoints-worktrees.test.ts`,
- *   `packages/engine/test/checkpoints-worktrees-capture-evidence.test.ts`
+ *   `packages/engine/test/checkpoints-worktrees-capture-evidence.integration.test.ts`
  */
 export class CheckpointManager {
   private readonly store: AsyncCheckpointStore;

@@ -762,6 +762,17 @@ interface WorktreeHold {
   readonly settled?: Promise<void>;
 }
 
+/**
+ * A self-heal retry of turn `origin` waiting for its verifier to exit. It carries its own origin
+ * so a cancellation suppresses exactly that turn's retry, never a later turn's work.
+ */
+interface PendingSelfHeal {
+  readonly threadId: string;
+  readonly origin: { readonly turnId: string; readonly presetId: PresetId };
+  readonly attempt: number;
+  cancelled: boolean;
+}
+
 /** Longest a rewind waits for an overlapping finished turn's adapter teardown before refusing. */
 const REWIND_SETTLE_WAIT_MS = 10_000;
 
@@ -1116,11 +1127,11 @@ export class DurableChatService implements ContextChatDelegate {
   private readonly rewindingThreads = new Set<string>();
   /** Worktree roots with an in-process legacy-only rewind attempt (pruned once settled). */
   private readonly legacyRewindRoots = new Set<string>();
-  /** Pending delayed self-heal callbacks waiting on verifier teardown; cancelled by `abortAll()`. */
-  private readonly pendingSelfHealDispatches = new Set<{
-    readonly threadId: string;
-    cancelled: boolean;
-  }>();
+  /**
+   * Pending delayed self-heal callbacks waiting on verifier teardown; cancelled (and suppressed at
+   * once, see {@link cancelPendingSelfHeal}) by `abortAll()` or a thread abort.
+   */
+  private readonly pendingSelfHealDispatches = new Set<PendingSelfHeal>();
   /** Non-zero while `abortAll()` is running; blocks new delayed self-heal registration/dispatch. */
   private abortingAllCount = 0;
   /** Launch / settle / subagent worktree holds (see {@link WorktreeHold}), by hold id. */
@@ -1750,33 +1761,70 @@ export class DurableChatService implements ContextChatDelegate {
    * A self-heal retry that an abort (`abortAll()`, or a thread abort while it waited for the
    * verifier to exit) suppressed: the turn was recorded completed on the promise of that retry, so
    * record that it will not run (`willRetry: false` receipt under its own key) and settle the turn
-   * `needs_review`; follow-ups queued behind it are cancelled like after an explicit stop.
+   * `needs_review`; follow-ups queued behind it are cancelled like after an explicit stop. The
+   * queue is cleared synchronously, at suppression time, before any await: work a later turn
+   * queues afterwards is never touched.
    */
   private async suppressSelfHeal(
     threadId: string,
     origin: { readonly turnId: string; readonly presetId: PresetId },
     attempt: number,
   ): Promise<void> {
-    try {
-      await this.settleUnavailableAutoVerify(
-        { threadId, turnId: origin.turnId, presetId: origin.presetId, attempt },
-        'heal_launch_failed',
-      );
-      await this.worker
-        .turn('finishTurn', {
-          principalId: this.principalId,
-          threadId,
-          turnId: origin.turnId,
-          commandId: `heal-suppressed:${origin.turnId}`.slice(0, 64),
-          status: 'completed',
-          needsReview: true,
-          reason: 'completed',
-          usage: null,
-        })
-        .catch(() => undefined);
-    } finally {
-      this.turnQueue.clear(threadId);
-    }
+    this.turnQueue.clear(threadId);
+    await this.settleUnavailableAutoVerify(
+      { threadId, turnId: origin.turnId, presetId: origin.presetId, attempt },
+      'heal_launch_failed',
+    );
+    await this.worker
+      .turn('finishTurn', {
+        principalId: this.principalId,
+        threadId,
+        turnId: origin.turnId,
+        commandId: `heal-suppressed:${origin.turnId}`.slice(0, 64),
+        status: 'completed',
+        needsReview: true,
+        reason: 'completed',
+        usage: null,
+      })
+      .catch(() => undefined);
+  }
+
+  /**
+   * Cancels a delayed self-heal and suppresses it at once ({@link suppressSelfHeal}): its turn's
+   * queued follow-ups are cleared now, before a newer turn can be admitted and queue its own work,
+   * and the later verifier-exit callback does nothing. Idempotent.
+   */
+  private cancelPendingSelfHeal(pending: PendingSelfHeal): void {
+    if (pending.cancelled) return;
+    pending.cancelled = true;
+    this.pendingSelfHealDispatches.delete(pending);
+    void this.suppressSelfHeal(pending.threadId, pending.origin, pending.attempt).catch(
+      () => undefined,
+    );
+  }
+
+  /**
+   * Dispatches turn `origin`'s self-heal once its verifier `teardown` settles, unless cancelled
+   * first (`abortAll()`, a thread abort): a cancelled retry was already suppressed at cancel time.
+   */
+  private scheduleSelfHealAfterTeardown(
+    threadId: string,
+    origin: { readonly turnId: string; readonly presetId: PresetId },
+    attempt: number,
+    teardown: Promise<void>,
+    dispatch: () => void,
+  ): void {
+    const pending: PendingSelfHeal = { threadId, origin, attempt, cancelled: false };
+    this.pendingSelfHealDispatches.add(pending);
+    void teardown.finally(() => {
+      if (pending.cancelled) return;
+      if (this.abortingAllCount > 0) {
+        this.cancelPendingSelfHeal(pending);
+        return;
+      }
+      this.pendingSelfHealDispatches.delete(pending);
+      dispatch();
+    });
   }
 
   /**
@@ -3788,10 +3836,9 @@ export class DurableChatService implements ContextChatDelegate {
   async abortAll(): Promise<void> {
     this.abortingAllCount += 1;
     const cancelPendingSelfHeals = (): void => {
-      for (const pending of this.pendingSelfHealDispatches) {
-        pending.cancelled = true;
+      for (const pending of [...this.pendingSelfHealDispatches]) {
+        this.cancelPendingSelfHeal(pending);
       }
-      this.pendingSelfHealDispatches.clear();
     };
     cancelPendingSelfHeals();
     this.subagentBridgeSessions.clear();
@@ -3825,11 +3872,8 @@ export class DurableChatService implements ContextChatDelegate {
    * when no turn is running on the thread.
    */
   requestAbortThread(threadId: string): boolean {
-    for (const pending of this.pendingSelfHealDispatches) {
-      if (pending.threadId === threadId) {
-        pending.cancelled = true;
-        this.pendingSelfHealDispatches.delete(pending);
-      }
+    for (const pending of [...this.pendingSelfHealDispatches]) {
+      if (pending.threadId === threadId) this.cancelPendingSelfHeal(pending);
     }
     const active = this.activeTurns.get(threadId);
     if (!active || active.finished) return false;
@@ -8544,16 +8588,13 @@ export class DurableChatService implements ContextChatDelegate {
               // turn was recorded completed on the promise of that retry, so settle it instead.
               void this.suppressSelfHeal(input.threadId, healOrigin, autoVerifyCtx.attempt);
             } else if (verifierTeardown) {
-              const token = { threadId: input.threadId, cancelled: false };
-              this.pendingSelfHealDispatches.add(token);
-              void verifierTeardown.finally(() => {
-                this.pendingSelfHealDispatches.delete(token);
-                if (token.cancelled || this.abortingAllCount > 0) {
-                  void this.suppressSelfHeal(input.threadId, healOrigin, autoVerifyCtx.attempt);
-                  return;
-                }
-                dispatchHeal();
-              });
+              this.scheduleSelfHealAfterTeardown(
+                input.threadId,
+                healOrigin,
+                autoVerifyCtx.attempt,
+                verifierTeardown,
+                dispatchHeal,
+              );
             } else {
               dispatchHeal();
             }

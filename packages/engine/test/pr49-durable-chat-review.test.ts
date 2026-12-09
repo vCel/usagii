@@ -3,7 +3,8 @@
  * - F5: a symbol rewind is refused while an unfinished durable (full) rewind overlaps it;
  * - F8: mixed-rewind planning refuses when Git coverage of a path cannot be determined;
  * - F11: a write subagent's applied merge-back marks the parent turn mutated (Auto-Verify runs);
- * - F16: `abortAll()` fences new launches and settles a suppressed self-heal as needs_review.
+ * - F16: `abortAll()` fences new launches and settles a suppressed self-heal as needs_review;
+ * - G3: a cancelled delayed self-heal never clears a newer turn's queued work.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -50,6 +51,13 @@ interface Priv {
     attempt: number,
   ): Promise<void>;
   planLegacyFallback(input: Record<string, unknown>): Promise<unknown>;
+  scheduleSelfHealAfterTeardown(
+    threadId: string,
+    origin: { turnId: string; presetId: string },
+    attempt: number,
+    teardown: Promise<void>,
+    dispatch: () => void,
+  ): void;
 }
 
 function makeChat(
@@ -243,5 +251,62 @@ describe('F16: abortAll() fences launches and settles a suppressed self-heal', (
     expect(turnOps[0]?.[0]).toBe('finishTurn');
     expect(turnOps[0]?.[1]).toMatchObject({ turnId: T1, needsReview: true });
     expect(priv.turnQueue.list(THREAD).queue).toEqual([]);
+  });
+
+  test("a cancelled delayed self-heal clears only its own turn's queue, not a newer turn's", async () => {
+    const root = tempDir('usagii-g3-');
+    const appended: Array<{ idempotencyKey: string; payload: Record<string, unknown> }> = [];
+    const turnOps: Array<[string, Record<string, unknown>]> = [];
+    const { chat, priv } = makeChat(root, { appended, turnOps });
+    const queued = (id: string) =>
+      ({ id, threadId: THREAD, prompt: id, mode: 'queue', createdAt: 1 }) as never;
+    let exitVerifier!: () => void;
+    const teardown = new Promise<void>((r) => {
+      exitVerifier = r;
+    });
+    let dispatched = 0;
+    // T1 waits for its verifier to exit before its self-heal; a follow-up is queued behind it.
+    priv.scheduleSelfHealAfterTeardown(
+      THREAD,
+      { turnId: T1, presetId: 'builder' },
+      1,
+      teardown,
+      () => {
+        dispatched += 1;
+      },
+    );
+    priv.turnQueue.enqueue(queued('t1-follow-up'));
+    await chat.abortAll();
+    // Cancellation suppresses T1's retry at once: its queue is cleared before newer work exists.
+    expect(priv.turnQueue.list(THREAD).queue).toEqual([]);
+
+    // A newer turn T2 queues a prompt; then T1's verifier finally exits.
+    priv.turnQueue.enqueue(queued('t2-follow-up'));
+    exitVerifier();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(dispatched).toBe(0);
+    expect(priv.turnQueue.list(THREAD).queue.map((q) => (q as { id: string }).id)).toEqual([
+      't2-follow-up',
+    ]);
+    // The review receipt and needs_review settle stay scoped to T1, recorded once.
+    expect(appended.map((a) => a.idempotencyKey)).toEqual([`av:${T1}:1:failed:heal-launch-failed`]);
+    expect(turnOps.filter(([m]) => m === 'finishTurn').map(([, i]) => i.turnId)).toEqual([T1]);
+  });
+
+  test('an uncancelled delayed self-heal dispatches once the verifier exits', async () => {
+    const root = tempDir('usagii-g3-dispatch-');
+    const { priv } = makeChat(root);
+    let dispatched = 0;
+    priv.scheduleSelfHealAfterTeardown(
+      THREAD,
+      { turnId: T1, presetId: 'builder' },
+      1,
+      Promise.resolve(),
+      () => {
+        dispatched += 1;
+      },
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(dispatched).toBe(1);
   });
 });

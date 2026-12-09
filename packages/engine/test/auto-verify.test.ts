@@ -322,7 +322,12 @@ describe('createProcessRunnerExec', () => {
     };
     proc.stdout = new EventEmitter();
     proc.stderr = new EventEmitter();
-    const state = { active: 1, closed: false, pins: 0, terminations: 0 };
+    const state: { active: number | null; closed: boolean; pins: number; terminations: number } = {
+      active: 1,
+      closed: false,
+      pins: 0,
+      terminations: 0,
+    };
     const job = {
       terminate: () => {
         state.closed = true;
@@ -418,6 +423,86 @@ describe('createProcessRunnerExec', () => {
     fake.state.active = 0;
     expect(await settledWithin(result.unconfirmedExit, 200)).toBe(true);
     expect(fake.state.pins).toBe(0);
+  });
+
+  test('an unreadable job count keeps the hold and the pin, and retries until it reads zero', async () => {
+    const fake = jobCountingRunner();
+    const exec = createProcessRunnerExec(fake.runner, {});
+    const pending = exec({ command: 'bun test', worktreeRoot: 'C:\\repo', timeoutMs: 60_000 });
+    fake.state.active = null;
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 150)).toBe(false);
+    expect(fake.state.pins).toBe(1);
+
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 600)).toBe(true);
+    expect(fake.state.pins).toBe(0);
+  });
+
+  test('a job count that stays unreadable stops polling but never confirms the exit', async () => {
+    const fake = jobCountingRunner();
+    const exec = createProcessRunnerExec(fake.runner, {}, { maxUnknownJobCountPolls: 2 });
+    const pending = exec({ command: 'bun test', worktreeRoot: 'C:\\repo', timeoutMs: 60_000 });
+    fake.state.active = null;
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    // Retries at ~100ms and ~200ms, then the watcher gives up and drops its pin.
+    expect(await settledWithin(result.unconfirmedExit, 450)).toBe(false);
+    expect(fake.state.pins).toBe(0);
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 150)).toBe(false);
+  });
+
+  const WSL_ROOT = '\\\\wsl.localhost\\Ubuntu\\home\\dev\\repo';
+
+  test('a failed WSL sweep keeps the hold and is retried until a sweep confirms', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    const sweeps: Array<readonly string[]> = [];
+    const outcomes = [false, false, true];
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        runWsl: async (args) => {
+          sweeps.push(args);
+          return outcomes[sweeps.length - 1] ?? false;
+        },
+        wslSweepRetryDelaysMs: [10, 10, 10],
+      },
+    );
+    const pending = exec({ command: 'bun test', worktreeRoot: WSL_ROOT, timeoutMs: 60_000 });
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 150)).toBe(true);
+    expect(sweeps).toHaveLength(3);
+    // `--exec` keeps the distro's login shell from expanding the script's variables.
+    expect(sweeps[0]?.slice(0, 5)).toEqual(['-d', 'Ubuntu', '--exec', 'sh', '-c']);
+  });
+
+  test('a WSL sweep that never succeeds leaves the exit unconfirmed', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    let sweeps = 0;
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        runWsl: async () => {
+          sweeps += 1;
+          return false;
+        },
+        wslSweepRetryDelaysMs: [10, 10],
+      },
+    );
+    const pending = exec({ command: 'bun test', worktreeRoot: WSL_ROOT, timeoutMs: 60_000 });
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 200)).toBe(false);
+    expect(sweeps).toBe(3);
   });
 
   test('the heal prompt fences output so embedded backtick fences cannot escape it', () => {

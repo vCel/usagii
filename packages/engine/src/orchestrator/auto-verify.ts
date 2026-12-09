@@ -27,7 +27,10 @@ import { classifyPath } from '../wsl/paths';
  *   just the outer shell: POSIX runs are process-group leaders (`detached`) and are watched with
  *   `kill(-pid, 0)`; Windows runs pin the Job Object and are watched through its active-process
  *   count (closing the job on settle kills survivors); WSL runs sweep their run-token-tagged Linux
- *   descendants on exit or stop and hold until the sweep finishes.
+ *   descendants on exit or stop and hold until a sweep confirms none is left.
+ * - Exit is only confirmed, never assumed: an unreadable job count (`null`) is retried with
+ *   bounded backoff, and a failed WSL sweep is retried; once those retries are spent the watcher
+ *   stops (no timer outlives them) and `unconfirmedExit` stays pending, so the worktree stays held.
  * - The child never receives secret-named environment variables (`isSecretEnvName`), and captured
  *   output is scrubbed (`redactSensitiveText`, plus the withheld secret values) before it is stored
  *   or fed back to the harness.
@@ -62,8 +65,9 @@ export interface AutoVerifyExecResult {
    * Present when the verifier's child or any descendant (its POSIX process group, its Windows Job
    * Object, or its run-token-tagged WSL processes) may still be alive when the run settles —
    * whether after timeout/abort teardown or after an ordinary shell exit that left background
-   * descendants running. Resolves once all of them have exited; callers must retain their
-   * worktree hold until then.
+   * descendants running. Resolves once all of them are confirmed gone, and never resolves when
+   * that cannot be confirmed (unreadable job count or failed WSL sweep after bounded retries);
+   * callers must retain their worktree hold until it resolves.
    */
   readonly unconfirmedExit?: Promise<void>;
 }
@@ -150,11 +154,41 @@ export function buildSelfHealPrompt(input: {
   ].join('\n');
 }
 
+/** Poll interval of the exit watcher while a descendant is known to be alive. */
+const EXIT_WATCH_INTERVAL_MS = 50;
+/** Cap of the backoff between unreadable Job Object count retries. */
+const UNKNOWN_COUNT_MAX_DELAY_MS = 2_000;
+
+/** Test seams and retry bounds for {@link createProcessRunnerExec}. */
+export interface ProcessRunnerExecOptions {
+  /** Runs `wsl.exe <args>`; resolves `true` only when it exited 0 in time. */
+  readonly runWsl?: (args: readonly string[]) => Promise<boolean>;
+  /**
+   * Delays before each retry of a failed WSL sweep. Once spent without a sweep that confirmed
+   * every tagged process gone, `unconfirmedExit` never resolves (the worktree stays held).
+   */
+  readonly wslSweepRetryDelaysMs?: readonly number[];
+  /**
+   * Consecutive unreadable Job Object counts (backoff from 100ms to 2s) tolerated before the
+   * watcher stops polling and releases its pin; `unconfirmedExit` then never resolves.
+   */
+  readonly maxUnknownJobCountPolls?: number;
+}
+
+const defaultRunWsl = (args: readonly string[]): Promise<boolean> =>
+  new Promise<boolean>((done) => {
+    execFile('wsl.exe', [...args], { timeout: 4_000, windowsHide: true }, (err) => done(!err));
+  });
+
 /** Default exec: `ProcessRunner` in the workspace's owning environment. */
 export function createProcessRunnerExec(
   runner: ProcessRunner = new ProcessRunner(),
   baseEnv: Readonly<Record<string, string | undefined>> = process.env,
+  options: ProcessRunnerExecOptions = {},
 ): AutoVerifyExec {
+  const runWsl = options.runWsl ?? defaultRunWsl;
+  const wslSweepRetryDelaysMs = options.wslSweepRetryDelaysMs ?? [250, 500, 1_000, 2_000, 4_000];
+  const maxUnknownJobCountPolls = options.maxUnknownJobCountPolls ?? 20;
   return ({ command, worktreeRoot, distro, timeoutMs, signal }) =>
     new Promise<AutoVerifyExecResult>((resolve) => {
       // The command may run code the turn just edited: never hand it the engine's secrets.
@@ -225,37 +259,76 @@ export function createProcessRunnerExec(
           return (err as NodeJS.ErrnoException).code !== 'ESRCH';
         }
       };
-      // A count that cannot be read is treated as empty (best effort, as before the pin).
-      const isJobAlive = (): boolean =>
-        releaseJobPin !== null && (job?.activeProcessCount?.() ?? 0) > 0;
-      const isTreeAlive = (): boolean =>
-        (proc.pid !== undefined && isPosixGroupAlive(proc.pid)) || isJobAlive();
+      // A count that cannot be read (`null`) is unknown, never empty: it keeps the hold.
+      const jobState = (): 'alive' | 'gone' | 'unknown' => {
+        if (releaseJobPin === null) return 'gone';
+        const count = job?.activeProcessCount?.();
+        if (count === null || count === undefined) return 'unknown';
+        return count > 0 ? 'alive' : 'gone';
+      };
+      const treeState = (): 'alive' | 'gone' | 'unknown' =>
+        proc.pid !== undefined && isPosixGroupAlive(proc.pid) ? 'alive' : jobState();
       // WSL: Linux descendants live outside the Windows Job Object; the token sweep kills them.
       let wslSweep: Promise<boolean> | null = null;
-      const onTreeGone = (): void => {
-        releaseJobPin?.();
-        if (wslSweep) void wslSweep.then(markExited, markExited);
-        else markExited();
+      const sleep = (ms: number): Promise<void> =>
+        new Promise((r) => {
+          setTimeout(r, ms).unref?.();
+        });
+      // A sweep that failed (or found tagged survivors) is retried with backoff; when every retry
+      // fails the exit stays unconfirmed, so the caller keeps its worktree hold.
+      const confirmWslGone = async (sweep: Promise<boolean>): Promise<boolean> => {
+        if (await sweep) return true;
+        for (const delay of wslSweepRetryDelaysMs) {
+          await sleep(delay);
+          if (await stopWslDistroTree().catch(() => false)) return true;
+        }
+        return false;
       };
-      let groupWatcher: ReturnType<typeof setInterval> | null = null;
-      const confirmExitOrWatchGroup = (): void => {
-        if (!isTreeAlive()) {
+      let treeGone = false;
+      const onTreeGone = (): void => {
+        if (treeGone) return;
+        treeGone = true;
+        releaseJobPin?.();
+        if (!wslSweep) {
+          markExited();
+          return;
+        }
+        void confirmWslGone(wslSweep).then(
+          (gone) => {
+            if (gone) markExited();
+          },
+          () => undefined,
+        );
+      };
+      let watching = false;
+      let unknownPolls = 0;
+      const pollTree = (): void => {
+        const state = treeState();
+        if (state === 'gone') {
           onTreeGone();
           return;
         }
-        if (groupWatcher) return;
-        // A descendant in the verifier's POSIX process group or Windows Job Object outlived the
-        // shell: keep `exited = false` (holding the worktree) until every one of them is gone.
-        groupWatcher = setInterval(() => {
-          if (!isTreeAlive()) {
-            if (groupWatcher) {
-              clearInterval(groupWatcher);
-              groupWatcher = null;
-            }
-            onTreeGone();
+        let delay = EXIT_WATCH_INTERVAL_MS;
+        if (state === 'unknown') {
+          unknownPolls += 1;
+          if (unknownPolls > maxUnknownJobCountPolls) {
+            // Give up polling (no timer lives forever) but never confirm: the hold persists.
+            releaseJobPin?.();
+            return;
           }
-        }, 50);
-        groupWatcher.unref?.();
+          delay = Math.min(EXIT_WATCH_INTERVAL_MS * 2 ** unknownPolls, UNKNOWN_COUNT_MAX_DELAY_MS);
+        } else {
+          unknownPolls = 0;
+        }
+        setTimeout(pollTree, delay).unref?.();
+      };
+      const confirmExitOrWatchGroup = (): void => {
+        // A descendant in the verifier's POSIX process group or Windows Job Object outlived the
+        // shell (or its count is unreadable): keep `exited = false` (holding the worktree) until
+        // every one of them is confirmed gone.
+        if (watching || treeGone) return;
+        watching = true;
+        pollTree();
       };
       let stopPromise: Promise<void> | null = null;
       const onData = (chunk: Buffer): void => {
@@ -295,12 +368,12 @@ export function createProcessRunnerExec(
         if (!wslRunToken) return Promise.resolve(true);
         const wslDistro = distro ?? (pathInfo.kind === 'wsl' ? pathInfo.distro : undefined);
         const killScript = buildWslAutoVerifyKillScript(wslRunToken);
+        // `--exec`, not `--`: `--` runs the line through the distro's login shell, which would
+        // expand the script's `$tok`/`$p`/`$$` before the inner `sh -c` ever sees them.
         const args = wslDistro
-          ? ['-d', wslDistro, '--', 'sh', '-c', killScript]
-          : ['--', 'sh', '-c', killScript];
-        return new Promise<boolean>((done) => {
-          execFile('wsl.exe', args, { timeout: 4_000, windowsHide: true }, (err) => done(!err));
-        });
+          ? ['-d', wslDistro, '--exec', 'sh', '-c', killScript]
+          : ['--exec', 'sh', '-c', killScript];
+        return runWsl(args);
       };
       const stop = (): void => {
         if (stopPromise) return;
@@ -315,7 +388,7 @@ export function createProcessRunnerExec(
               }
             }
             // The stop terminated the job; a still-dying job member keeps the hold until it exits.
-            if (isTreeAlive()) confirmExitOrWatchGroup();
+            if (treeState() !== 'gone') confirmExitOrWatchGroup();
             finish(
               null,
               wslStopped
@@ -347,15 +420,25 @@ export function createProcessRunnerExec(
     });
 }
 
-/** Builds the POSIX `sh` script that kills lingering WSL descendants tagged with `wslRunToken`. */
+/**
+ * Builds the POSIX `sh` script that kills lingering WSL descendants tagged with `wslRunToken`,
+ * then re-scans and exits non-zero while any tagged process is still running (a killed zombie has
+ * an unreadable `environ` and counts as gone), so a `0` exit confirms the sweep.
+ */
 export function buildWslAutoVerifyKillScript(wslRunToken: string): string {
-  return [
-    `tok='${wslRunToken}'`,
+  const forEachTagged = (action: string): string[] => [
     'for p in /proc/[0-9]*/environ; do',
     '  pid="${p#/proc/}"; pid="${pid%/environ}"',
     '  [ "$pid" = "$$" ] && continue',
-    '  if grep -aFq "USAGII_AUTO_VERIFY_RUN_ID=$tok" "$p" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi',
+    `  if grep -aFq "USAGII_AUTO_VERIFY_RUN_ID=$tok" "$p" 2>/dev/null; then ${action}; fi`,
     'done',
+  ];
+  return [
+    `tok='${wslRunToken}'`,
+    ...forEachTagged('kill -KILL "$pid" 2>/dev/null || true'),
+    'left=0',
+    ...forEachTagged('left=1'),
+    '[ "$left" -eq 0 ]',
   ].join('\n');
 }
 
