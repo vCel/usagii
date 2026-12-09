@@ -12,57 +12,92 @@ export class RedactionError extends Error {
   }
 }
 
-const REDACTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]'],
-  [/\bsk-[A-Za-z0-9_-]{8,}\b/gi, '[REDACTED]'],
-  [
-    /((?:password|passwd|secret|api[_-]?key|token|session|cookie)\s*[=:]\s*)([^\s&;,"']+)/gi,
-    '$1[REDACTED]',
-  ],
-  [/(https?:\/\/[^:/\s]+:)([^@/\s]+)(@)/gi, '$1[REDACTED]$3'],
-  [/([?&](?:token|key|secret|auth|session|cookie)=)([^&\s"',}\\]+)/gi, '$1[REDACTED]'],
+/** Half-open `[start, end)` range of text that one `[REDACTED]` replaces. */
+type Span = readonly [start: number, end: number];
+
+/**
+ * Credential patterns, each with the capture group holding the secret to remove (the surrounding
+ * label, such as `password=` or `Bearer `, stays). The `d` flag exposes every group's indices so the
+ * spans are read from the ORIGINAL text.
+ */
+const CREDENTIAL_PATTERNS: ReadonlyArray<{
+  readonly pattern: RegExp;
+  readonly secretGroup: number;
+}> = [
+  { pattern: /(Bearer\s+)([A-Za-z0-9._~+/-]+=*)/dgi, secretGroup: 2 },
+  { pattern: /\bsk-[A-Za-z0-9_-]{8,}\b/dgi, secretGroup: 0 },
+  {
+    pattern:
+      /((?:password|passwd|secret|api[_-]?key|token|session|cookie)\s*[=:]\s*)([^\s&;,"']+)/dgi,
+    secretGroup: 2,
+  },
+  { pattern: /(https?:\/\/[^:/\s]+:)([^@/\s]+)(@)/dgi, secretGroup: 2 },
+  { pattern: /([?&](?:token|key|secret|auth|session|cookie)=)([^&\s"',}\\]+)/dgi, secretGroup: 2 },
 ];
 
 /**
  * Scrubs credentials, cookies, basic-auth URLs and canary tokens from text.
  *
- * Canaries are matched on the original text: every occurrence of every canary (overlapping ones
- * included) becomes an interval, overlapping or adjacent intervals are merged, and each merged
- * span is replaced by one `[REDACTED]`. So no canary (contained in, or partially overlapping,
- * another) can split another and leave a fragment of it in the output.
+ * Canaries and credential secrets are matched on the ORIGINAL text (every occurrence of every
+ * canary, overlapping ones included), all their spans are merged, and each merged span is replaced
+ * by one `[REDACTED]`. So no canary (contained in, or partially overlapping, another) can split
+ * another and leave a fragment, and a canary that overlaps a credential can never remove its label
+ * before the secret has been identified: when a canary reaches into a credential match, the whole
+ * match is redacted.
  */
 export function redactSensitiveText(text: string, extraCanaries: readonly string[] = []): string {
-  let out = redactCanaries(text, extraCanaries);
-  for (const [pattern, replacement] of REDACTION_RULES) {
-    out = out.replace(pattern, replacement);
+  const spans = sensitiveSpans(text, extraCanaries);
+  let out = '';
+  let cursor = 0;
+  for (const [start, end] of spans) {
+    out += `${text.slice(cursor, start)}[REDACTED]`;
+    cursor = end;
   }
-  return out;
+  return out + text.slice(cursor);
 }
 
-function redactCanaries(text: string, canaries: readonly string[]): string {
-  const spans: Array<[number, number]> = [];
+function canarySpans(text: string, canaries: readonly string[]): Span[] {
+  const spans: Span[] = [];
   for (const canary of canaries) {
     if (canary.length === 0) continue;
     for (let at = text.indexOf(canary); at !== -1; at = text.indexOf(canary, at + 1)) {
       spans.push([at, at + canary.length]);
     }
   }
-  if (spans.length === 0) return text;
-  spans.sort((a, b) => a[0] - b[0]);
-  let out = '';
-  let cursor = 0;
-  let [start, end] = spans[0] as [number, number];
-  for (let i = 1; i <= spans.length; i += 1) {
-    const next = spans[i];
-    if (next && next[0] <= end) {
-      end = Math.max(end, next[1]);
+  return spans;
+}
+
+function sensitiveSpans(text: string, canaries: readonly string[]): Span[] {
+  const canariesFound = canarySpans(text, canaries);
+  const spans: Span[] = [...canariesFound];
+  for (const { pattern, secretGroup } of CREDENTIAL_PATTERNS) {
+    for (const match of text.matchAll(pattern)) {
+      const secret = match.indices?.[secretGroup];
+      if (!secret) continue;
+      const full: Span = [match.index, match.index + match[0].length];
+      const overlaps = canariesFound.some(([s, e]) => s < full[1] && e > full[0]);
+      spans.push(overlaps ? full : secret);
+    }
+  }
+  return mergeSpans(spans);
+}
+
+function mergeSpans(spans: readonly Span[]): Span[] {
+  if (spans.length === 0) return [];
+  const sorted = [...spans].sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  let [start, end] = sorted[0] as Span;
+  for (const [nextStart, nextEnd] of sorted.slice(1)) {
+    if (nextStart <= end) {
+      end = Math.max(end, nextEnd);
       continue;
     }
-    out += `${text.slice(cursor, start)}[REDACTED]`;
-    cursor = end;
-    if (next) [start, end] = next;
+    merged.push([start, end]);
+    start = nextStart;
+    end = nextEnd;
   }
-  return out + text.slice(cursor);
+  merged.push([start, end]);
+  return merged;
 }
 
 /** Recursively redacts strings inside arrays and objects without mutating inputs. */

@@ -14,6 +14,7 @@ import { HarnessRegistry, type LaunchResolution } from '../src/acp/registry';
 import { isAmbiguousTerminalArgv } from '../src/acp/worktree-broker';
 import { extractOutlineFallback } from '../src/context/ast-ledger';
 import { AgentHookRunner } from '../src/orchestrator/agent-hook-runner';
+import { redactSensitiveText } from '../src/preview/trace-redaction';
 
 const tempDirs: string[] = [];
 
@@ -152,6 +153,36 @@ describe('extractOutlineFallback span safety', () => {
       startIndex: 0,
       endIndex: params.trimEnd().length,
     });
+    // An unfinished function or class expression header stays unknown (never "ended").
+    for (const src of [
+      'const f = () =>\n  function\n  (x) { return x; }\n',
+      'const f = () =>\n  async function\n  (x) { return x; }\n',
+      'const A = () =>\n  class\n  B {}\n',
+    ]) {
+      const first = extractOutlineFallback('x.ts', src)[0];
+      expect(first?.extentUnknown).toBe(true);
+      expect(first?.endIndex).toBeUndefined();
+    }
+  });
+});
+
+describe('redactSensitiveText spans', () => {
+  test('a canary overlapping a credential label cannot leave its value behind', () => {
+    // Merging the canary first would redact `api_key=abc` and leave `def123456` unrecognizable.
+    expect(redactSensitiveText('api_key=abcdef123456', ['api_key=abc'])).toBe('[REDACTED]');
+  });
+
+  test('credential patterns still redact the value and keep the label', () => {
+    expect(redactSensitiveText('password=hunter2')).toBe('password=[REDACTED]');
+    expect(redactSensitiveText('Authorization: Bearer abc.def-123')).toBe(
+      'Authorization: Bearer [REDACTED]',
+    );
+  });
+
+  test('overlapping canaries merge into one span', () => {
+    expect(redactSensitiveText('xxabcdefXYZ1ghijkl', ['abcdefXYZ1', 'XYZ1ghijkl'])).toBe(
+      'xx[REDACTED]',
+    );
   });
 });
 
