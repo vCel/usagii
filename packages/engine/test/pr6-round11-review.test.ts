@@ -301,6 +301,44 @@ describe('PR #53: a retransmitted send is matched on its pre-hook input', () => 
       ['hi @2', 'hi'],
     ]);
   });
+
+  test('a retry after a failed setup launches the prompt its turn.started journaled', async () => {
+    const root = tempDir('usagii-pr53-setup-retry-');
+    const startPrompts: string[] = [];
+    let failPersist = true;
+    const w = worker({
+      turn: async (m, input) => {
+        if (m !== 'startTurn') return null;
+        startPrompts.push((input as { prompt: string }).prompt);
+        return startPrompts.length === 1
+          ? { turnId: T1, receipt: RECEIPT }
+          : { turnId: T1, receipt: RECEIPT, replayed: true, open: true };
+      },
+    });
+    const threadOp = w.threadOp.bind(w);
+    w.threadOp = async (method: string, input: unknown) => {
+      if (method === 'upsertSearchDoc' && failPersist) {
+        failPersist = false;
+        throw new Error('disk full');
+      }
+      return threadOp(method, input);
+    };
+    const { chat, launched } = makeChat(root, w);
+    // A prompt hook whose rewrite differs on every run (e.g. it stamps the time).
+    let hookRuns = 0;
+    (chat as unknown as { applyPromptHooks: (p: string) => Promise<unknown> }).applyPromptHooks =
+      async (prompt: string) => {
+        hookRuns += 1;
+        return { persisted: `${prompt} #${hookRuns}`, effective: `${prompt} #${hookRuns}` };
+      };
+    // The setup after admission fails: the open turn is kept for a same-command retry.
+    expect(await send(chat, 'cmd-1')).toMatchObject({ type: 'error' });
+    const reply = await send(chat, 'cmd-1');
+    expect(reply).toMatchObject({ type: 'thread.accepted', payload: { turnId: T1 } });
+    // The retry reuses the admitted hook result: the journaled prompt is launched, not `hi #2`.
+    expect(startPrompts).toEqual(['hi #1', 'hi #1']);
+    expect(launched).toEqual([T1]);
+  });
 });
 
 describe('PR #53: a queued send retried after a busy launch resumes its admitted turn', () => {

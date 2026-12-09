@@ -1348,10 +1348,11 @@ export class DurableChatService implements ContextChatDelegate {
   /** Queued send command IDs that returned a no-launch replay and need immediate queue continuation. */
   private readonly replayedNoLaunchCommandIds = new Set<string>();
   /**
-   * Unlaunched open turns retained for same-command queue replay, keyed by queued send command ID,
-   * with the prompt-hook result they were admitted with: the replay reuses it instead of re-running
-   * the hooks, so a hook whose rewrite changes between runs cannot make the journal refuse the
-   * replay of the admitted turn.
+   * Unlaunched open turns retained for a same-command replay, keyed by send command ID, with the
+   * prompt-hook result they were admitted with: the replay reuses it instead of re-running the
+   * hooks, so a hook whose rewrite changes between runs cannot make the journal refuse the replay
+   * of the admitted turn, nor launch a prompt other than the one `turn.started` recorded. Filled
+   * when a queued launch finds the thread busy and when a launch fails after admission (setup).
    */
   private readonly retainedQueuedTurns = new Map<
     string,
@@ -4433,11 +4434,10 @@ export class DurableChatService implements ContextChatDelegate {
           renderMode: msg.payload.renderMode ?? null,
         };
         // `input.receive` hooks: persist the rewritten text, send it plus extension context.
-        // (Already run when a steer note fell through because its turn just ended.) A queued send
-        // replaying its admitted-but-unlaunched turn reuses that turn's hook result.
-        const retainedForReplay = this.queuedSendCommandIds.has(msg.id)
-          ? this.retainedQueuedTurns.get(msg.id)
-          : undefined;
+        // (Already run when a steer note fell through because its turn just ended.) A send
+        // replaying its admitted-but-unlaunched turn reuses that turn's hook result, so a hook
+        // whose rewrite drifts between runs can never launch a prompt the journal didn't record.
+        const retainedForReplay = this.retainedQueuedTurns.get(msg.id);
         const hooked =
           preHooked ??
           (retainedForReplay?.threadId === threadId ? retainedForReplay.hooked : undefined) ??
@@ -4534,12 +4534,19 @@ export class DurableChatService implements ContextChatDelegate {
               },
             };
           }
-          await this.persistInitialTurnState({
-            threadId,
-            turnId: started.turnId,
-            prompt,
-            parts,
-          });
+          try {
+            await this.persistInitialTurnState({
+              threadId,
+              turnId: started.turnId,
+              prompt,
+              parts,
+            });
+          } catch (setupErr) {
+            // The turn is admitted and open but never launched: keep its admitted hook result so a
+            // same-command retry finishes setup with the journaled prompt, not a new rewrite.
+            this.retainedQueuedTurns.set(msg.id, { threadId, turnId: started.turnId, hooked });
+            throw setupErr;
+          }
           const autoVerifyAttempt = this.selfHealAttempts.get(msg.id)?.attempt ?? 1;
           this.selfHealAttempts.delete(msg.id);
           const launchResolved = admittedRoot
