@@ -63,6 +63,12 @@ export interface RewindTurnResult {
    * over the wire; `turn.rewind` replies carry only `skippedFiles`.
    */
   readonly skippedReasons?: Readonly<Record<string, string>>;
+  /**
+   * The attempt-level reason (also written to `skippedReasons._` for engine diagnostics): a
+   * whole-rewind refusal or reset (`rewind_attempt_reset`, `no_checkpoint`, `completion_failed`,
+   * …). Read this, never the `_` key, which may name a skipped file called `_`.
+   */
+  readonly attemptReason?: string;
 }
 
 /** Durable progress of a thread's unfinished `rewindFromTurn` (`<base>/rewinds/<thread>.json` + `.jsonl`). */
@@ -481,7 +487,9 @@ export class TurnCheckpointStore {
   /**
    * Rewinds all checkpoints from `turnId` through the latest recorded turn in `threadId`
    * by merging the earliest pre-edit snapshot per file across `turnId..latest`.
-   * Respects `scope` (`'code' | 'conversation' | 'both'`).
+   * Respects `scope` (`'code' | 'conversation' | 'both'`). A reset of an unfinished attempt
+   * (another target, a changed range, an unverifiable pending path, or a code rewind whose target
+   * has no readable manifest) writes no file and reports its completed and pending paths.
    */
   rewindFromTurn(input: {
     readonly threadId: string;
@@ -493,6 +501,14 @@ export class TurnCheckpointStore {
     const manifests = this.listTurnCheckpoints(input.threadId, input.worktreeRoot);
     const startIdx = manifests.findIndex((m) => m.turnId === input.turnId);
     if (startIdx < 0) {
+      // No readable target (e.g. its manifest became unreadable after a partial rewind): an open
+      // attempt would otherwise block the thread forever, since no rewind can reach the reset
+      // below. Retire it without restoring anything.
+      const stranded =
+        scope === 'conversation'
+          ? null
+          : this.loadRewindAttempt(input.worktreeRoot, input.threadId);
+      if (stranded) return this.resetRewindAttempt(input, stranded, scope);
       return { rewound: false, restoredFiles: [], removedFiles: [], scope, turnsIncluded: 0 };
     }
 
@@ -522,24 +538,7 @@ export class TurnCheckpointStore {
           prior.turnIds.length !== turnIds.length ||
           prior.turnIds.some((id, i) => id !== turnIds[i])))
     ) {
-      let reason = 'rewind_attempt_reset';
-      try {
-        this.clearRewindAttempt(input.worktreeRoot, input.threadId);
-      } catch {
-        reason = 'rewind_attempt_reset_failed';
-      }
-      return {
-        rewound: false,
-        restoredFiles: [],
-        removedFiles: [],
-        skippedFiles:
-          reason === 'rewind_attempt_reset' && prior !== 'unreadable'
-            ? [...new Set(prior.completedPaths)].sort().slice(0, REWIND_RESET_MAX_FILES)
-            : [],
-        skippedReasons: { _: reason },
-        scope,
-        turnsIncluded: 0,
-      };
+      return this.resetRewindAttempt(input, prior, scope);
     }
 
     // Earliest pre-edit snapshot wins per path so rewinding an earlier turn undoes later turns too.
@@ -584,6 +583,7 @@ export class TurnCheckpointStore {
                 .slice(0, REWIND_RESET_MAX_FILES)
             : [],
         skippedReasons: { _: reason },
+        attemptReason: reason,
         scope,
         turnsIncluded: 0,
       };
@@ -694,6 +694,40 @@ export class TurnCheckpointStore {
     } catch {
       return true;
     }
+  }
+
+  /**
+   * Clears an unfinished attempt without writing any file and reports the reset:
+   * `skippedReasons._ = 'rewind_attempt_reset'` with the capped, deduplicated union of its
+   * completed and pending paths (every one loses its retry protection), or
+   * `'rewind_attempt_reset_failed'` with no paths when clearing fails.
+   */
+  private resetRewindAttempt(
+    input: { readonly threadId: string; readonly worktreeRoot: string },
+    prior: RewindAttemptFile | 'unreadable',
+    scope: RewindScope,
+  ): RewindTurnResult & { readonly scope: RewindScope; readonly turnsIncluded: number } {
+    let reason = 'rewind_attempt_reset';
+    try {
+      this.clearRewindAttempt(input.worktreeRoot, input.threadId);
+    } catch {
+      reason = 'rewind_attempt_reset_failed';
+    }
+    return {
+      rewound: false,
+      restoredFiles: [],
+      removedFiles: [],
+      skippedFiles:
+        reason === 'rewind_attempt_reset' && prior !== 'unreadable'
+          ? [...new Set([...prior.completedPaths, ...(prior.pendingPaths ?? [])])]
+              .sort()
+              .slice(0, REWIND_RESET_MAX_FILES)
+          : [],
+      skippedReasons: { _: reason },
+      attemptReason: reason,
+      scope,
+      turnsIncluded: 0,
+    };
   }
 
   /** The thread's unfinished `rewindFromTurn` attempt, `null`, or `'unreadable'` (fail closed). */

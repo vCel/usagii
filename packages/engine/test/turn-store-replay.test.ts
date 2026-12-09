@@ -186,6 +186,18 @@ describe('startTurn replay classification', () => {
           commandId: 'c-thread',
         });
         const t = await start(store, threadId, 'c-turn');
+        const append = (commandId: string, startByte: number) =>
+          store.appendText({
+            principalId: principal,
+            threadId,
+            turnId: t.turnId,
+            commandId,
+            startByte,
+            text: 'd',
+          });
+        // Prime the store's cached path: after this, appendText reads only the projection (no
+        // journal scan repairs it), so the assertions below depend on the batch projecting.
+        await append('c-first', 0);
         await new SqliteEventJournal(db, () => (time += 1)).appendBatch(
           {
             commandId: 'c-batch',
@@ -197,24 +209,64 @@ describe('startTurn replay classification', () => {
                 eventId: 'batch-text',
                 turnId: t.turnId,
                 idempotencyKey: 'batch-text-key',
-                payload: { startByte: 0, text: 'abc' },
+                payload: { startByte: 1, text: 'abc' },
               },
             ],
           },
           principal,
         );
-        const append = (commandId: string, startByte: number) =>
-          store.appendText({
-            principalId: principal,
+        // An overlapping offset is refused; the true end (4) is accepted.
+        await expect(append('c-overlap', 1)).rejects.toBeDefined();
+        await append('c-next', 4);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a text.range with a fractional offset is a projection no-op, also for reconciliation (R8)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'usagii-turn-byte-frac-'));
+    try {
+      const { db } = openProfileDb(join(dir, 'profile.db'));
+      try {
+        let time = 1_700_000_000_000;
+        const store = createTurnStore(db, () => (time += 1));
+        const { threadId } = await store.createThread({
+          principalId: principal,
+          title: 'frac',
+          commandId: 'c-thread',
+        });
+        const t = await start(store, threadId, 'c-turn');
+        const journal = new SqliteEventJournal(db, () => (time += 1));
+        // Accepted without the batch parser; must not roll back on the STRICT INTEGER column.
+        expect(() =>
+          journal.appendEvent({
+            eventId: 'frac-text',
             threadId,
             turnId: t.turnId,
-            commandId,
-            startByte,
-            text: 'd',
-          });
-        // An overlapping offset is refused; the true end (3) is accepted.
-        await expect(append('c-overlap', 0)).rejects.toBeDefined();
-        await append('c-next', 3);
+            kind: 'text.range',
+            actorId: principal,
+            idempotencyKey: 'frac-text-key',
+            payload: { startByte: 0.5, text: 'x' },
+          }),
+        ).not.toThrow();
+        const end = db
+          .query<{ end: number }, [string]>(
+            'SELECT committed_byte_end AS end FROM turn WHERE turn_id = ?1',
+          )
+          .get(t.turnId);
+        expect(end?.end).toBe(0);
+        // The reconciliation scan skips the malformed row: the next append starts at 0.
+        await store.appendText({
+          principalId: principal,
+          threadId,
+          turnId: t.turnId,
+          commandId: 'c-text',
+          startByte: 0,
+          text: 'a',
+        });
       } finally {
         db.close();
       }
@@ -319,6 +371,137 @@ describe('startTurn replay classification', () => {
         turnId: plain.turnId,
         replayed: true,
       });
+    });
+  });
+
+  test('renderMode is part of the replay identity; a legacy row without it still replays (R9)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'usagii-turn-render-'));
+    try {
+      const { db } = openProfileDb(join(dir, 'profile.db'));
+      try {
+        let time = 1_700_000_000_000;
+        const store = createTurnStore(db, () => (time += 1));
+        const { threadId } = await store.createThread({
+          principalId: principal,
+          title: 'render',
+          commandId: 'c-thread',
+        });
+        const send = (commandId: string, renderMode?: 'auto' | 'cards' | 'text-only' | null) =>
+          store.startTurn({
+            principalId: principal,
+            threadId,
+            commandId,
+            prompt: 'hi',
+            presetId: 'builder',
+            route: 'fake',
+            ...(renderMode !== undefined ? { renderMode } : {}),
+          });
+        const cards = await send('c-cards', 'cards');
+        expect(await send('c-cards', 'cards')).toMatchObject({
+          turnId: cards.turnId,
+          replayed: true,
+        });
+        await expect(send('c-cards', 'text-only')).rejects.toMatchObject({
+          code: 'journal_conflict',
+        });
+        await expect(send('c-cards')).rejects.toMatchObject({ code: 'journal_conflict' });
+        // Absent / null normalise to `auto`.
+        const auto = await send('c-auto');
+        expect(await send('c-auto', null)).toMatchObject({ turnId: auto.turnId, replayed: true });
+        expect(await send('c-auto', 'auto')).toMatchObject({ turnId: auto.turnId, replayed: true });
+        // A row journaled before the render mode was recorded matches any retransmitted mode.
+        const legacy = await send('c-legacy', 'cards');
+        const row = db
+          .query<{ seq: number; payload_json: string }, [string]>(
+            `SELECT seq, payload_json FROM event_log WHERE turn_id = ?1 AND kind = 'turn.started'`,
+          )
+          .get(legacy.turnId);
+        const payload = JSON.parse(row?.payload_json ?? '{}') as {
+          agent: Record<string, unknown>;
+        };
+        delete payload.agent.renderMode;
+        // Simulate an older engine's row (the append-only triggers are lifted for the edit).
+        const triggers = db
+          .query<{ name: string; sql: string }, []>(
+            `SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'event_log'`,
+          )
+          .all();
+        for (const t of triggers) db.run(`DROP TRIGGER ${t.name}`);
+        db.run('UPDATE event_log SET payload_json = ?1 WHERE seq = ?2', [
+          JSON.stringify(payload),
+          row?.seq ?? 0,
+        ]);
+        for (const t of triggers) db.run(t.sql);
+        expect(await send('c-legacy', 'cards')).toMatchObject({
+          turnId: legacy.turnId,
+          replayed: true,
+        });
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a replay is matched before the persistence limit applies to the rewrite (R10)', async () => {
+    await withStore(async (store) => {
+      const { threadId } = await store.createThread({
+        principalId: principal,
+        title: 'limit',
+        commandId: 'c-thread',
+      });
+      const send = (commandId: string, prompt: string) =>
+        store.startTurn({
+          principalId: principal,
+          threadId,
+          commandId,
+          prompt,
+          rawPrompt: 'hi',
+          presetId: 'builder',
+          route: 'fake',
+        });
+      const first = await send('c-send', 'hi (short rewrite)');
+      const long = 'x'.repeat(20_000);
+      expect(await send('c-send', long)).toMatchObject({ turnId: first.turnId, replayed: true });
+      // A new turn still has to fit.
+      await expect(send('c-new', long)).rejects.toMatchObject({ code: 'invalid_event' });
+    });
+  });
+
+  test('concurrent starts with the same raw input but different rewrites both succeed (R11)', async () => {
+    await withStore(async (store) => {
+      const { threadId } = await store.createThread({
+        principalId: principal,
+        title: 'race-rewrite',
+        commandId: 'c-thread',
+      });
+      const send = (prompt: string) =>
+        store.startTurn({
+          principalId: principal,
+          threadId,
+          commandId: 'c-same',
+          prompt,
+          rawPrompt: 'hi',
+          presetId: 'builder',
+          route: 'fake',
+        });
+      const [a, b] = await Promise.all([send('hi (at 1)'), send('hi (at 2)')]);
+      expect(a.turnId).toBe(b.turnId);
+      expect([a.replayed === true, b.replayed === true].filter(Boolean)).toHaveLength(1);
+      // A genuinely different concurrent request is still a conflict.
+      const other = (rawPrompt: string, commandId: string) =>
+        store.startTurn({
+          principalId: principal,
+          threadId,
+          commandId,
+          prompt: rawPrompt,
+          rawPrompt,
+          presetId: 'builder',
+          route: 'fake',
+        });
+      const results = await Promise.allSettled([other('one', 'c-diff'), other('two', 'c-diff')]);
+      expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
     });
   });
 

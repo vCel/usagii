@@ -1334,6 +1334,12 @@ export class DurableChatService implements ContextChatDelegate {
    * stays held, so a queued follow-up never takes the thread first. Released when the send settles.
    */
   private readonly selfHealSendsInFlight = new Map<string, string>();
+  /**
+   * In-flight self-heal sends `abortAll()` cancelled (command ids). Such a send is refused at
+   * admission, also when its prompt hooks return after `abortAll()` finished, and is suppressed
+   * ({@link suppressSelfHeal}) instead of reported as a failed handoff.
+   */
+  private readonly cancelledSelfHealSends = new Set<string>();
   /** Non-zero while `abortAll()` is running; blocks new delayed self-heal registration/dispatch. */
   private abortingAllCount = 0;
   /** Launch / settle / subagent worktree holds (see {@link WorktreeHold}), by hold id. */
@@ -1353,6 +1359,8 @@ export class DurableChatService implements ContextChatDelegate {
    * hooks, so a hook whose rewrite changes between runs cannot make the journal refuse the replay
    * of the admitted turn, nor launch a prompt other than the one `turn.started` recorded. Filled
    * when a queued launch finds the thread busy and when a launch fails after admission (setup).
+   * Kept only while the admitted turn can still retry setup: evicted on launch, on retirement, when
+   * a new start on the thread closes it (superseded), or when a replay finds it closed.
    */
   private readonly retainedQueuedTurns = new Map<
     string,
@@ -1362,6 +1370,17 @@ export class DurableChatService implements ContextChatDelegate {
       readonly hooked: { readonly persisted: string; readonly effective: string };
     }
   >();
+  /**
+   * Abandoned queued sends whose turn is being closed ({@link retireRetainedQueuedTurn}) and whose
+   * `finishTurn` has not been confirmed yet, by send command ID. A send with such an id is refused
+   * at admission, so the abandoned send can never launch while the close is retried.
+   */
+  private readonly retiringQueuedTurns = new Map<
+    string,
+    { readonly threadId: string; readonly turnId: string }
+  >();
+  /** Delays before each retry of a failed retirement `finishTurn`. */
+  private readonly retireRetryDelaysMs: readonly number[] = [250, 1_000, 4_000, 15_000];
   /** Threads whose next queued follow-up waits for a rewind to release its reservation. */
   private readonly deferredQueueThreads = new Set<string>();
   /**
@@ -2119,8 +2138,12 @@ export class DurableChatService implements ContextChatDelegate {
       .then((reply) => {
         this.selfHealAttempts.delete(id);
         this.selfHealSendsInFlight.delete(id);
-        // A refused self-heal send must mark the original turn needs_review and not strand queued follow-ups.
-        if (reply.type === 'error') {
+        const cancelled = this.cancelledSelfHealSends.delete(id);
+        if (reply.type === 'error' && cancelled) {
+          // Cancelled by `abortAll()` before admission: suppressed like a delayed self-heal.
+          void this.suppressSelfHeal(threadId, origin, context.attempt).catch(() => undefined);
+        } else if (reply.type === 'error') {
+          // A refused self-heal send must mark the original turn needs_review and not strand queued follow-ups.
           void onHandoffFailed();
         } else if (
           // Launched: the healed turn's end drains the queue. If it already ended while this hold
@@ -2135,7 +2158,11 @@ export class DurableChatService implements ContextChatDelegate {
       .catch(() => {
         this.selfHealAttempts.delete(id);
         this.selfHealSendsInFlight.delete(id);
-        void onHandoffFailed();
+        if (this.cancelledSelfHealSends.delete(id)) {
+          void this.suppressSelfHeal(threadId, origin, context.attempt).catch(() => undefined);
+        } else {
+          void onHandoffFailed();
+        }
       });
   }
 
@@ -3264,6 +3291,7 @@ export class DurableChatService implements ContextChatDelegate {
         removedFiles: [],
         skippedFiles: [],
         skippedReasons: { _: 'rewind_registration_failed' },
+        attemptReason: 'rewind_registration_failed',
       };
     }
     try {
@@ -3300,6 +3328,7 @@ export class DurableChatService implements ContextChatDelegate {
         removedFiles: [],
         skippedFiles: [],
         skippedReasons: { _: 'rewind_registration_failed' },
+        attemptReason: 'rewind_registration_failed',
         scope,
         turnsIncluded: 0,
       };
@@ -3390,6 +3419,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkpoint_read_failed' },
+          attemptReason: 'checkpoint_read_failed',
           scope,
           turnsIncluded: 0,
         };
@@ -3401,6 +3431,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkout_unknown' },
+          attemptReason: 'checkout_unknown',
           scope,
           turnsIncluded: 0,
         };
@@ -3472,6 +3503,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkout_unknown' },
+          attemptReason: 'checkout_unknown',
           scope,
           turnsIncluded: 0,
         };
@@ -3486,6 +3518,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'worktree_mismatch' },
+          attemptReason: 'worktree_mismatch',
           scope,
           turnsIncluded: 0,
         };
@@ -3509,6 +3542,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkout_unknown' },
+          attemptReason: 'checkout_unknown',
           scope,
           turnsIncluded: 0,
         };
@@ -3524,6 +3558,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'worktree_mismatch' },
+          attemptReason: 'worktree_mismatch',
           scope,
           turnsIncluded: 0,
         };
@@ -3550,6 +3585,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'no_checkpoint' },
+          attemptReason: 'no_checkpoint',
           scope,
           turnsIncluded: 0,
         };
@@ -3570,14 +3606,14 @@ export class DurableChatService implements ContextChatDelegate {
       } catch {
         // A checkpoint read failed while planning (or the bound root's filesystem identity changed
         // under it): refuse before either store writes.
+        const reason = legacyRootStillPinned() ? 'checkpoint_read_failed' : 'worktree_mismatch';
         return {
           rewound: false,
           restoredFiles: [],
           removedFiles: [],
           skippedFiles: [],
-          skippedReasons: {
-            _: legacyRootStillPinned() ? 'checkpoint_read_failed' : 'worktree_mismatch',
-          },
+          skippedReasons: { _: reason },
+          attemptReason: reason,
           scope,
           turnsIncluded: 0,
         };
@@ -3595,6 +3631,7 @@ export class DurableChatService implements ContextChatDelegate {
           // Every path the cleared attempt restored (or may have) loses its retry protection.
           skippedFiles: reset ? rewindResetPaths(plan.priorShadowPaths, plan.priorLegacyPaths) : [],
           skippedReasons: { _: reset ? 'rewind_attempt_reset' : 'rewind_attempt_reset_failed' },
+          attemptReason: reset ? 'rewind_attempt_reset' : 'rewind_attempt_reset_failed',
           scope,
           turnsIncluded: 0,
         };
@@ -3624,6 +3661,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: shadowResult.removedFiles,
           skippedFiles,
           skippedReasons: shadowResult.skippedReasons,
+          attemptReason: shadowResult.refusal,
           scope,
           turnsIncluded: shadowResult.rewoundTurnIds.length,
         };
@@ -3716,6 +3754,7 @@ export class DurableChatService implements ContextChatDelegate {
         skippedReasons[toShadowCoords(rel)] = reason;
       }
       let rewound = shadowResult.rewound && legacyResult.rewound;
+      let attemptReason: string | undefined;
       // Durable completion marks the checkpoints rewound and drops all progress at once. If it
       // fails, the rewind is reported incomplete with its progress kept: a retry restores nothing
       // again and only finishes the transition.
@@ -3728,9 +3767,11 @@ export class DurableChatService implements ContextChatDelegate {
       ) {
         rewound = false;
         skippedReasons._ = 'completion_failed';
+        attemptReason = 'completion_failed';
       }
       return {
         rewound,
+        ...(attemptReason ? { attemptReason } : {}),
         restoredFiles,
         removedFiles,
         // Built from the per-store file lists, not `skippedReasons` keys: `_` there may be the
@@ -4031,27 +4072,52 @@ export class DurableChatService implements ContextChatDelegate {
     return cancelled;
   }
 
+  /** Drops the retained prompts of `threadId`'s other sends: a new start closed their turns. */
+  private evictRetainedTurnsOfThread(threadId: string, exceptCmdId: string): void {
+    for (const [cmdId, retained] of this.retainedQueuedTurns) {
+      if (cmdId !== exceptCmdId && retained.threadId === threadId) {
+        this.retainedQueuedTurns.delete(cmdId);
+      }
+    }
+  }
+
   /**
    * Closes (`stopped`, `interrupted`) the admitted-but-unlaunched turn retained for queued send
    * `cmdId`, if any: once its delivery is cancelled or settled without a launch, no replay will
-   * ever launch it, so it must not stay open. Idempotent.
+   * ever launch it, so it must not stay open. The retirement stays pending (`retiringQueuedTurns`:
+   * a send with that command id is refused, never launched) until the worker confirms
+   * `finishTurn`; a failed write is retried with the same command id (`retireRetryDelaysMs`). When
+   * every retry fails the send stays refused; engine-start recovery closes the open turn. Idempotent.
    */
   private retireRetainedQueuedTurn(cmdId: string, threadId: string): void {
     const retained = this.retainedQueuedTurns.get(cmdId);
     if (!retained || retained.threadId !== threadId) return;
     this.retainedQueuedTurns.delete(cmdId);
-    void this.worker
-      .turn('finishTurn', {
-        principalId: this.principalId,
-        threadId,
-        turnId: retained.turnId,
-        commandId: `${cmdId}:cancel`.slice(0, 64),
-        status: 'stopped',
-        needsReview: false,
-        reason: 'interrupted',
-        usage: null,
-      })
-      .catch(() => undefined);
+    this.retiringQueuedTurns.set(cmdId, { threadId, turnId: retained.turnId });
+    const attempt = (retry: number): void => {
+      void this.worker
+        .turn('finishTurn', {
+          principalId: this.principalId,
+          threadId,
+          turnId: retained.turnId,
+          commandId: `${cmdId}:cancel`.slice(0, 64),
+          status: 'stopped',
+          needsReview: false,
+          reason: 'interrupted',
+          usage: null,
+        })
+        .then(
+          () => {
+            this.retiringQueuedTurns.delete(cmdId);
+          },
+          () => {
+            const delay = this.retireRetryDelaysMs[retry];
+            if (delay === undefined) return;
+            setTimeout(() => attempt(retry + 1), delay).unref?.();
+          },
+        );
+    };
+    attempt(0);
   }
 
   /** Lists pending buffered `'steer'` and `'queue'` follow-ups for `threadId`. */
@@ -4188,12 +4254,20 @@ export class DurableChatService implements ContextChatDelegate {
     }
   }
 
+  /**
+   * Engine shutdown: stops every active turn, cancels (and suppresses) delayed self-heals, and marks
+   * every dispatched self-heal send still in flight (e.g. awaiting its prompt hooks) cancelled, so
+   * it never admits a turn, also when its hooks return after this resolves.
+   */
   async abortAll(): Promise<void> {
     this.abortingAllCount += 1;
     const cancelPendingSelfHeals = (): void => {
       for (const pending of [...this.pendingSelfHealDispatches]) {
         this.cancelPendingSelfHeal(pending);
       }
+      // A dispatched self-heal still awaiting its prompt hooks could admit a turn once this
+      // returns: mark it cancelled so admission refuses it.
+      for (const id of this.selfHealSendsInFlight.keys()) this.cancelledSelfHealSends.add(id);
     };
     cancelPendingSelfHeals();
     this.subagentBridgeSessions.clear();
@@ -4493,6 +4567,10 @@ export class DurableChatService implements ContextChatDelegate {
         ) {
           throw new DurableChatError('thread_busy');
         }
+        // A self-heal send `abortAll()` cancelled while it awaited its hooks never admits a turn.
+        if (this.cancelledSelfHealSends.has(msg.id)) throw new DurableChatError('thread_busy');
+        // An abandoned queued send whose turn is still being closed never launches.
+        if (this.retiringQueuedTurns.has(msg.id)) throw new DurableChatError('invalid_request');
         const releaseAdmission = this.admitTurnLaunch(
           threadId,
           admittedRoot,
@@ -4521,6 +4599,14 @@ export class DurableChatService implements ContextChatDelegate {
             activeSkillPaths: msg.payload.activeSkillPaths,
             ...controls,
           });
+          if (started.replayed && started.open !== true) {
+            // Its turn is closed: no retry can launch it any more, so drop its retained prompt.
+            this.retainedQueuedTurns.delete(msg.id);
+          } else if (!started.replayed) {
+            // A new start closed every earlier open turn of this thread (synthetic `turn.ended`):
+            // their retained prompts can never launch.
+            this.evictRetainedTurnsOfThread(threadId, msg.id);
+          }
           // The same command already started this turn (a retried frame, or a queued follow-up
           // re-dispatched after a restart that hit between admission and its row's removal). A turn
           // that ended, or that this process already launched, is never started again: the reply
@@ -5669,7 +5755,9 @@ export class DurableChatService implements ContextChatDelegate {
           Math.min(restored.length, REWIND_FILE_LIST_CAP) < result.restoredFiles.length ||
           Math.min(removed.length, REWIND_FILE_LIST_CAP) < result.removedFiles.length ||
           Math.min(skipped.length, REWIND_FILE_LIST_CAP) < skippedTotal;
-        const refusal = result.skippedReasons?._;
+        // The attempt-level reason, never the `_` key of `skippedReasons`: a file named `_` (e.g.
+        // skipped as `now_a_directory` by a partial attempt) is a per-file skip, not a refusal.
+        const refusal = result.attemptReason;
         const refusedBeforeWrite =
           !result.rewound &&
           refusal !== undefined &&

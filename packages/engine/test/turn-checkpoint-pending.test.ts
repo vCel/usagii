@@ -109,6 +109,56 @@ describe('legacy rewind write-ahead pending paths', () => {
     expect(res.skippedFiles).toEqual(['a.txt', 'b.txt']);
   });
 
+  test('a range-change reset reports pending paths too (PR #49 round 3, R5)', () => {
+    const root = makeRoot();
+    const store = new TurnCheckpointStore();
+    writeFileSync(join(root, 'a.txt'), 'v1\n', 'utf8');
+    writeFileSync(join(root, 'b.txt'), 'b1\n', 'utf8');
+    editInTurn(store, root, 't1', 'a.txt', 'v2\n');
+    editInTurn(store, root, 't1', 'b.txt', 'b2\n');
+    interruptedAttempt(store, root, ['b.txt'], ['a.txt']);
+    // The checkpoint range gained a turn since the attempt started.
+    editInTurn(store, root, 't2', 'c.txt', 'c\n');
+    const res = store.rewindFromTurn({
+      threadId: THREAD,
+      turnId: 't1',
+      worktreeRoot: root,
+      scope: 'code',
+    });
+    expect(res.skippedReasons?._).toBe('rewind_attempt_reset');
+    expect(res.skippedFiles).toEqual(['a.txt', 'b.txt']);
+  });
+
+  test('an open attempt whose only target manifest became unreadable is retired (outside-diff)', () => {
+    const root = makeRoot();
+    const store = new TurnCheckpointStore();
+    writeFileSync(join(root, 'a.txt'), 'v1\n', 'utf8');
+    editInTurn(store, root, 't1', 'a.txt', 'v2\n');
+    interruptedAttempt(store, root, ['a.txt']);
+    const manifestFile = store['findManifestFile'](root, THREAD, 't1') as string;
+    writeFileSync(manifestFile, '{not json', 'utf8');
+    const res = store.rewindFromTurn({
+      threadId: THREAD,
+      turnId: 't1',
+      worktreeRoot: root,
+      scope: 'code',
+    });
+    expect(res.rewound).toBe(false);
+    expect(res.skippedReasons?._).toBe('rewind_attempt_reset');
+    expect(res.skippedFiles).toEqual(['a.txt']);
+    expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('v2\n');
+    expect(store['loadRewindAttempt'](root, THREAD)).toBeNull();
+    // Without an attempt the missing target is the plain no-checkpoint result.
+    const again = store.rewindFromTurn({
+      threadId: THREAD,
+      turnId: 't1',
+      worktreeRoot: root,
+      scope: 'code',
+    });
+    expect(again).toMatchObject({ rewound: false, turnsIncluded: 0 });
+    expect(again.skippedReasons).toBeUndefined();
+  });
+
   test('a reset whose journal cleanup fails still reports the reset and its paths (header gone)', () => {
     const root = makeRoot();
     const store = new TurnCheckpointStore();
