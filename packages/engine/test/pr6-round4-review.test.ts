@@ -664,6 +664,44 @@ describe('round 4: DurableChatService rewind durability', () => {
     expect(readFileSync(c, 'utf8')).toBe('c-user');
   });
 
+  test('an unfinished legacy rewind in a descendant root still blocks parent admission after a restart', async () => {
+    const outer = tempDir('usagii-r4-legacy-desc-');
+    const repo = join(outer, 'repo');
+    const sub = join(repo, 'sub');
+    const other = join(outer, 'other');
+    const fallback = join(outer, 'default');
+    for (const dir of [sub, other, fallback]) mkdirSync(dir, { recursive: true });
+    const legacyRewindRootsPath = join(outer, 'profile', 'legacy-rewind-roots.json');
+    const d = join(sub, 'd.txt');
+    const first = makeChat(fallback, { legacyRewindRootsPath });
+    first.priv.checkpointStore.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: sub,
+      filePath: d,
+    });
+    // A directory where the snapshot expects no file makes the legacy restore skip: partial.
+    mkdirSync(d);
+    const partial = first.chat.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: sub });
+    expect(partial.rewound).toBe(false);
+    expect(first.priv.checkpointStore.hasOpenRewindAttempt(sub)).toBe(true);
+
+    // "Restart": a fresh service has no in-memory legacy roots, only the persisted index.
+    const second = makeChat(fallback, { legacyRewindRootsPath });
+    const blocking = (
+      second.chat as unknown as {
+        isDurableRewindBlocking(
+          threadId: string | undefined,
+          rootKey: string | undefined,
+          worktreeRoot?: string,
+        ): Promise<boolean>;
+      }
+    ).isDurableRewindBlocking.bind(second.chat);
+    const OTHER_THREAD = '33333333-3333-4333-8333-333333333333';
+    expect(await blocking(OTHER_THREAD, canonicalWorktreeKey(repo), repo)).toBe(true);
+    expect(await blocking(OTHER_THREAD, canonicalWorktreeKey(other), other)).toBe(false);
+  });
+
   test('a failed durable completion reports rewound:false, keeps progress, and a retry only completes', async () => {
     const root = tempDir('usagii-r4-complete-');
     const a = join(root, 'a.txt');

@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path';
@@ -360,6 +360,12 @@ export interface DurableChatOptions {
   readonly approvalMode?: ApprovalMode;
   readonly approvalTimeoutMs?: number;
   readonly defaultWorktreeRoot?: string;
+  /**
+   * Profile-local JSON file listing worktree roots with an unfinished legacy-only rewind, so turn
+   * admission still sees a rewind in a descendant root after a restart (its progress lives under
+   * that root's own `.usagii/checkpoints/rewinds`). Omitted: the list is kept in memory only.
+   */
+  readonly legacyRewindRootsPath?: string;
   readonly resolveContextRules?: (input: {
     readonly worktreeRoot?: string;
     readonly harnessId: string | null;
@@ -1125,8 +1131,12 @@ export class DurableChatService implements ContextChatDelegate {
   private readonly rewindingUnresolvedDistros = new Map<string, ReadonlySet<string>>();
   /** Threads currently executing a rewind (blocks concurrent rewinds or turns on that thread). */
   private readonly rewindingThreads = new Set<string>();
-  /** Worktree roots with an in-process legacy-only rewind attempt (pruned once settled). */
+  /**
+   * Worktree roots with an unfinished legacy-only rewind attempt (pruned once settled), mirrored to
+   * `legacyRewindRootsPath` when set so admission survives a restart.
+   */
   private readonly legacyRewindRoots = new Set<string>();
+  private readonly legacyRewindRootsPath: string | undefined;
   /**
    * Pending delayed self-heal callbacks waiting on verifier teardown; cancelled (and suppressed at
    * once, see {@link cancelPendingSelfHeal}) by `abortAll()` or a thread abort.
@@ -1276,6 +1286,8 @@ export class DurableChatService implements ContextChatDelegate {
     this.approvalMode = options.approvalMode ?? 'ask';
     this.approvalTimeoutMs = options.approvalTimeoutMs;
     this.defaultWorktreeRoot = options.defaultWorktreeRoot;
+    this.legacyRewindRootsPath = options.legacyRewindRootsPath;
+    this.loadLegacyRewindRoots();
     this.resolveContextRules = options.resolveContextRules;
     this.acpBaseEnv = options.acpBaseEnv;
     this.processRunner = options.processRunner;
@@ -2384,6 +2396,44 @@ export class DurableChatService implements ContextChatDelegate {
     return canonicalWorktreeKey(root);
   }
 
+  /** Seeds {@link legacyRewindRoots} from `legacyRewindRootsPath`; a missing or bad file adds none. */
+  private loadLegacyRewindRoots(): void {
+    if (!this.legacyRewindRootsPath) return;
+    try {
+      const raw: unknown = JSON.parse(readFileSync(this.legacyRewindRootsPath, 'utf8'));
+      if (!Array.isArray(raw)) return;
+      for (const root of raw) {
+        if (typeof root === 'string' && root.length > 0) this.legacyRewindRoots.add(root);
+      }
+    } catch {
+      // No index yet (or unreadable): nothing to restore.
+    }
+  }
+
+  /** Writes {@link legacyRewindRoots} to `legacyRewindRootsPath` atomically (best effort). */
+  private persistLegacyRewindRoots(): void {
+    if (!this.legacyRewindRootsPath) return;
+    try {
+      mkdirSync(dirname(this.legacyRewindRootsPath), { recursive: true });
+      const tmp = `${this.legacyRewindRootsPath}.tmp-${process.pid}`;
+      writeFileSync(tmp, JSON.stringify([...this.legacyRewindRoots]));
+      renameSync(tmp, this.legacyRewindRootsPath);
+    } catch {
+      // The in-memory set still guards this process.
+    }
+  }
+
+  private trackLegacyRewindRoot(root: string): void {
+    if (this.legacyRewindRoots.has(root)) return;
+    this.legacyRewindRoots.add(root);
+    this.persistLegacyRewindRoots();
+  }
+
+  private untrackLegacyRewindRoot(root: string): void {
+    if (!this.legacyRewindRoots.delete(root)) return;
+    this.persistLegacyRewindRoots();
+  }
+
   /** Registers a {@link WorktreeHold}; returns its idempotent release. */
   private acquireWorktreeHold(hold: WorktreeHold): () => void {
     this.nextWorktreeHoldId += 1;
@@ -2447,6 +2497,8 @@ export class DurableChatService implements ContextChatDelegate {
   ): Promise<boolean> {
     // Check legacy-only unfinished rewind attempts on the target worktree, its ancestors, any
     // overlapping default root, and any tracked legacy rewind roots (keeping unrelated roots free).
+    // Tracked roots are persisted (`legacyRewindRootsPath`), so a descendant root's unfinished
+    // rewind still overlaps after a restart.
     const legacyOverlapRoots = new Set<string>();
     const addAncestors = (start: string): void => {
       let cur = start;
@@ -2503,7 +2555,7 @@ export class DurableChatService implements ContextChatDelegate {
       for (const legacyRoot of seenLegacyRoots) {
         if (legacyOverlapRoots.has(legacyRoot)) continue;
         if (!this.checkpointStore.hasOpenRewindAttempt(legacyRoot)) {
-          this.legacyRewindRoots.delete(legacyRoot);
+          this.untrackLegacyRewindRoot(legacyRoot);
           continue;
         }
         if (
@@ -2928,7 +2980,7 @@ export class DurableChatService implements ContextChatDelegate {
       // No known worktree root: never guess `process.cwd()` and touch unrelated files.
       return { rewound: false, restoredFiles: [], removedFiles: [] };
     }
-    this.legacyRewindRoots.add(root);
+    this.trackLegacyRewindRoot(root);
     try {
       return this.checkpointStore.rewindTurn({
         threadId: input.threadId,
@@ -2937,7 +2989,7 @@ export class DurableChatService implements ContextChatDelegate {
       });
     } finally {
       if (!this.checkpointStore.hasOpenRewindAttempt(root)) {
-        this.legacyRewindRoots.delete(root);
+        this.untrackLegacyRewindRoot(root);
       }
     }
   }
@@ -2955,7 +3007,7 @@ export class DurableChatService implements ContextChatDelegate {
       // No known worktree root: never guess `process.cwd()` and touch unrelated files.
       return { rewound: false, restoredFiles: [], removedFiles: [], scope, turnsIncluded: 0 };
     }
-    this.legacyRewindRoots.add(root);
+    this.trackLegacyRewindRoot(root);
     try {
       return this.checkpointStore.rewindFromTurn({
         threadId: input.threadId,
@@ -2965,7 +3017,7 @@ export class DurableChatService implements ContextChatDelegate {
       });
     } finally {
       if (!this.checkpointStore.hasOpenRewindAttempt(root)) {
-        this.legacyRewindRoots.delete(root);
+        this.untrackLegacyRewindRoot(root);
       }
     }
   }

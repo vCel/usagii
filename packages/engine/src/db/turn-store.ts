@@ -140,6 +140,18 @@ function utf8Length(s: string): number {
   return new TextEncoder().encode(s).length;
 }
 
+/**
+ * @primitive createTurnStore (`TurnStorePort`)
+ * @invariants Every state change is a canonical lifecycle event appended to the append-only
+ * `event_log` with one `command_receipt` per command, mirrored into the projections in the same
+ * transaction; a replayed `commandId` with the same request returns its stored receipt and a
+ * different request is a `journal_conflict`. Per-thread scans (`allEvents`: byte ends, checklist
+ * revisions, rebuild) page through the whole journal in 128-event pages, never just the first
+ * page. Open turns (`turn.started` without `turn.ended`) are read straight from `event_log` in
+ * one grouped query, so a long thread never hides a `turn.ended`.
+ * @consumers `packages/engine/src/db/sqlite-worker.ts` (worker `turn` ops),
+ * `packages/engine/src/import/project-importer.ts`
+ */
 export function createTurnStore(
   db: Database,
   now: () => number,

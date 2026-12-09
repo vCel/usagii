@@ -734,10 +734,12 @@ export function AppShell(props: AppShellProps): JSX.Element {
     if (confirmed) return confirmed;
     // Without an engine-confirmed `thread.worktree.result` for this thread, only a single-project,
     // single-checkout workspace proves the active root is the rewind target; otherwise keep the
-    // confirmation modal so a mismatch can never skip confirmation.
+    // confirmation modal so a mismatch can never skip confirmation. A missing (unloaded or failed)
+    // git status cannot prove the checkout is the only one, so it also keeps the modal.
     const projects = workspaceSession.projects();
     if (projects.length !== 1) return null;
-    if ((workspaceSession.gitStatus()?.worktrees.length ?? 0) > 1) return null;
+    const status = workspaceSession.gitStatus();
+    if (!status || status.worktrees.length > 1) return null;
     const activeRoot = workspaceSession.activeWorktreePath();
     if (!activeRoot || activeRoot !== projects[0]?.rootPath) return null;
     return { rootPath: activeRoot, distro: projects[0]?.distro ?? undefined };

@@ -155,6 +155,8 @@ async function main(): Promise<void> {
       acpBaseEnv: process.env,
       worker,
       blobStore,
+      // Unfinished legacy rewind roots outlive a restart, so admission still sees them.
+      legacyRewindRootsPath: join(dirname(path), 'legacy-rewind-roots.json'),
       principalId,
       profileId,
       registry,
