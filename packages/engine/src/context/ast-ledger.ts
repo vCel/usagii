@@ -390,10 +390,12 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
       // Before the body opens, a new line that neither continues an expression (the previous
       // token or this one is an operator / separator) nor opens the body (`{`, Allman style) means
       // the declaration ended without a brace (`const f = () => 1` then `function g() {…}`): the
-      // next `{` belongs to another declaration, so no offsets.
+      // next `{` belongs to another declaration, so no offsets. Only the first non-whitespace
+      // character after the line break decides (indentation and blank lines are skipped).
       if (
         !sawOpen &&
         sawNewlineSinceToken &&
+        !/\s/.test(ch) &&
         parenDepth === 0 &&
         angleDepth === 0 &&
         ch !== '{' &&

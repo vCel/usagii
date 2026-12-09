@@ -122,6 +122,19 @@ describe('extractOutlineFallback span safety', () => {
       startIndex: 0,
       endIndex: 28,
     });
+    // Indentation or a blank line before the next-line brace is not the end of the declaration.
+    for (const src of [
+      'function f()\n  {\n  return 1;\n}\n',
+      'function f()\n\n{\n  return 1;\n}\n',
+    ]) {
+      expect(extractOutlineFallback('x.ts', src)[0]).toMatchObject({
+        startIndex: 0,
+        endIndex: src.trimEnd().length,
+      });
+    }
+    // An indented next declaration still ends a brace-less one.
+    const braceless = 'const f = () => 1\n  function g() { return 2; }\n';
+    expect(extractOutlineFallback('x.ts', braceless)[0]?.endIndex).toBeUndefined();
     const params = 'export function f(\n  a: string,\n): void {\n  return;\n}\n';
     expect(extractOutlineFallback('x.ts', params)[0]).toMatchObject({
       startIndex: 0,
