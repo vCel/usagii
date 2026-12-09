@@ -315,6 +315,111 @@ describe('createProcessRunnerExec', () => {
     expect(result.output).not.toContain('hunter2secret');
   });
 
+  function jobCountingRunner() {
+    const proc = new EventEmitter() as EventEmitter & {
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+    };
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    const state = { active: 1, closed: false, pins: 0, terminations: 0 };
+    const job = {
+      terminate: () => {
+        state.closed = true;
+        state.terminations += 1;
+        return true;
+      },
+      close: () => {
+        state.closed = true;
+        // Mirrors the real guard: closing a pinned job kills its survivors.
+        if (state.pins > 0) state.terminations += 1;
+      },
+      activeProcessCount: () => state.active,
+      retain: () => {
+        state.pins += 1;
+        let done = false;
+        return () => {
+          if (done) return;
+          done = true;
+          state.pins -= 1;
+        };
+      },
+    };
+    const runner = {
+      spawnManaged: () => ({
+        process: proc,
+        identity: null,
+        job,
+        requestStop: async () => {
+          job.terminate();
+        },
+      }),
+    } as unknown as ProcessRunner;
+    return { runner, proc, state };
+  }
+
+  async function settledWithin(promise: Promise<void>, ms: number): Promise<boolean> {
+    let settled = false;
+    void promise.then(() => {
+      settled = true;
+    });
+    await new Promise((r) => setTimeout(r, ms));
+    return settled;
+  }
+
+  test('a job descendant that outlives the shell keeps unconfirmedExit pending until the job is empty', async () => {
+    const fake = jobCountingRunner();
+    const exec = createProcessRunnerExec(fake.runner, {});
+    const pending = exec({
+      command: 'start /b writer',
+      worktreeRoot: 'C:\\repo',
+      timeoutMs: 60_000,
+    });
+    // The shell exited, but a background descendant is still in the job.
+    fake.state.active = 1;
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    expect(result.exitCode).toBe(0);
+    expect(result.unconfirmedExit).toBeDefined();
+    // Settling closed the pinned job, which kills the survivor without releasing the handle.
+    expect(fake.state.closed).toBe(true);
+    expect(fake.state.terminations).toBe(1);
+    expect(fake.state.pins).toBe(1);
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 120)).toBe(false);
+
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 200)).toBe(true);
+    expect(fake.state.pins).toBe(0);
+  });
+
+  test('an empty job at shell exit confirms the exit immediately and releases the pin', async () => {
+    const fake = jobCountingRunner();
+    const exec = createProcessRunnerExec(fake.runner, {});
+    const pending = exec({ command: 'bun test', worktreeRoot: 'C:\\repo', timeoutMs: 60_000 });
+    fake.state.active = 0;
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    expect(result.unconfirmedExit).toBeUndefined();
+    expect(fake.state.pins).toBe(0);
+  });
+
+  test('a stopped run holds until every terminated job member has exited', async () => {
+    const fake = jobCountingRunner();
+    const exec = createProcessRunnerExec(fake.runner, {});
+    // The shell and a descendant never close on their own; the stop terminates the job.
+    fake.state.active = 2;
+    const result = await exec({ command: 'sleep 999', worktreeRoot: 'C:\\repo', timeoutMs: 10 });
+    expect(result.timedOut).toBe(true);
+    expect(fake.state.terminations).toBeGreaterThanOrEqual(1);
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 120)).toBe(false);
+
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 200)).toBe(true);
+    expect(fake.state.pins).toBe(0);
+  });
+
   test('the heal prompt fences output so embedded backtick fences cannot escape it', () => {
     const prompt = buildSelfHealPrompt({
       command: 'bun test',

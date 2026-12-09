@@ -23,6 +23,11 @@ import { classifyPath } from '../wsl/paths';
  *   `config.timeoutMs` and the turn's abort signal; the child tree is killed on timeout/abort and
  *   the run settles once termination completes, even if the child never closes. The Job Object is
  *   released on every exit path. Output is capped at `MAX_CAPTURE_BYTES` (head kept).
+ * - `unconfirmedExit` holds the worktree until every process the verifier started is gone, not
+ *   just the outer shell: POSIX runs are process-group leaders (`detached`) and are watched with
+ *   `kill(-pid, 0)`; Windows runs pin the Job Object and are watched through its active-process
+ *   count (closing the job on settle kills survivors); WSL runs sweep their run-token-tagged Linux
+ *   descendants on exit or stop and hold until the sweep finishes.
  * - The child never receives secret-named environment variables (`isSecretEnvName`), and captured
  *   output is scrubbed (`redactSensitiveText`, plus the withheld secret values) before it is stored
  *   or fed back to the harness.
@@ -54,10 +59,11 @@ export interface AutoVerifyExecResult {
   readonly output: string;
   readonly timedOut: boolean;
   /**
-   * Present when the verifier's child or (on POSIX) any descendant in its detached process group
-   * is still alive when the run settles — whether after timeout/abort teardown or after an
-   * ordinary shell exit that left background descendants running. Resolves once the child and its
-   * process group have exited; callers must retain their worktree hold until then.
+   * Present when the verifier's child or any descendant (its POSIX process group, its Windows Job
+   * Object, or its run-token-tagged WSL processes) may still be alive when the run settles —
+   * whether after timeout/abort teardown or after an ordinary shell exit that left background
+   * descendants running. Resolves once all of them have exited; callers must retain their
+   * worktree hold until then.
    */
   readonly unconfirmedExit?: Promise<void>;
 }
@@ -192,6 +198,10 @@ export function createProcessRunnerExec(
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       const proc = handle.process;
+      // Windows: the Job Object owns the shell and every descendant. Pin its handle so the job's
+      // live-process count stays readable after the shell exits or the run is stopped.
+      const job = handle.job;
+      const releaseJobPin = job?.activeProcessCount && job.retain ? job.retain() : null;
       const chunks: Buffer[] = [];
       let bytes = 0;
       let timedOut = false;
@@ -215,23 +225,34 @@ export function createProcessRunnerExec(
           return (err as NodeJS.ErrnoException).code !== 'ESRCH';
         }
       };
+      // A count that cannot be read is treated as empty (best effort, as before the pin).
+      const isJobAlive = (): boolean =>
+        releaseJobPin !== null && (job?.activeProcessCount?.() ?? 0) > 0;
+      const isTreeAlive = (): boolean =>
+        (proc.pid !== undefined && isPosixGroupAlive(proc.pid)) || isJobAlive();
+      // WSL: Linux descendants live outside the Windows Job Object; the token sweep kills them.
+      let wslSweep: Promise<boolean> | null = null;
+      const onTreeGone = (): void => {
+        releaseJobPin?.();
+        if (wslSweep) void wslSweep.then(markExited, markExited);
+        else markExited();
+      };
       let groupWatcher: ReturnType<typeof setInterval> | null = null;
       const confirmExitOrWatchGroup = (): void => {
-        const pid = proc.pid;
-        if (pid === undefined || !isPosixGroupAlive(pid)) {
-          markExited();
+        if (!isTreeAlive()) {
+          onTreeGone();
           return;
         }
         if (groupWatcher) return;
-        // A background descendant in the verifier's POSIX process group outlived the shell:
-        // keep `exited = false` (holding the worktree) until the entire group is gone.
+        // A descendant in the verifier's POSIX process group or Windows Job Object outlived the
+        // shell: keep `exited = false` (holding the worktree) until every one of them is gone.
         groupWatcher = setInterval(() => {
-          if (!isPosixGroupAlive(pid)) {
+          if (!isTreeAlive()) {
             if (groupWatcher) {
               clearInterval(groupWatcher);
               groupWatcher = null;
             }
-            markExited();
+            onTreeGone();
           }
         }, 50);
         groupWatcher.unref?.();
@@ -283,25 +304,26 @@ export function createProcessRunnerExec(
       };
       const stop = (): void => {
         if (stopPromise) return;
-        stopPromise = Promise.all([
-          handle.requestStop().catch(() => undefined),
-          stopWslDistroTree().catch(() => false),
-        ]).then(([, wslStopped]) => {
-          if (posixDetached && proc.pid !== undefined && isPosixGroupAlive(proc.pid)) {
-            try {
-              process.kill(-proc.pid, 'SIGKILL');
-            } catch {
-              // Ignore ESRCH/EPERM; confirmExitOrWatchGroup tracks remaining liveness.
+        wslSweep ??= stopWslDistroTree().catch(() => false);
+        stopPromise = Promise.all([handle.requestStop().catch(() => undefined), wslSweep]).then(
+          ([, wslStopped]) => {
+            if (posixDetached && proc.pid !== undefined && isPosixGroupAlive(proc.pid)) {
+              try {
+                process.kill(-proc.pid, 'SIGKILL');
+              } catch {
+                // Ignore ESRCH/EPERM; confirmExitOrWatchGroup tracks remaining liveness.
+              }
             }
-            confirmExitOrWatchGroup();
-          }
-          finish(
-            null,
-            wslStopped
-              ? '\n[auto-verify] the command was stopped'
-              : '\n[auto-verify] the command was stopped (WSL child termination could not be confirmed)',
-          );
-        });
+            // The stop terminated the job; a still-dying job member keeps the hold until it exits.
+            if (isTreeAlive()) confirmExitOrWatchGroup();
+            finish(
+              null,
+              wslStopped
+                ? '\n[auto-verify] the command was stopped'
+                : '\n[auto-verify] the command was stopped (WSL child termination could not be confirmed)',
+            );
+          },
+        );
       };
       const timer = setTimeout(() => {
         timedOut = true;
@@ -316,6 +338,9 @@ export function createProcessRunnerExec(
         if (!stopPromise) finish(null, '\n[auto-verify] failed to start the command');
       });
       proc.once('close', (code) => {
+        // wsl.exe exiting does not end Linux background descendants of the verifier: sweep them
+        // (as closing the Job Object does on Windows) and hold the worktree until the sweep ends.
+        if (wslRunToken) wslSweep ??= stopWslDistroTree().catch(() => false);
         confirmExitOrWatchGroup();
         if (!stopPromise) finish(timedOut ? null : code);
       });

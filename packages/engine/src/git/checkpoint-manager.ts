@@ -85,6 +85,11 @@ export interface CheckpointRewindResult {
   readonly skippedFiles: readonly string[];
   /** Engine-local reasons keyed by path, plus `_` for a whole-rewind refusal. Never on the wire. */
   readonly skippedReasons: Readonly<Record<string, string>>;
+  /**
+   * Set only on a whole-rewind refusal before any write (same value as `skippedReasons._`). Check
+   * this, never the `_` key: a checkpointed file literally named `_` is reported under that key too.
+   */
+  readonly refusal?: string;
   /** The target turn and every later, not-yet-rewound checkpointed turn, oldest first. */
   readonly rewoundTurnIds: readonly string[];
   /** On success: the checkpoint ids (oldest first) covered by the rewind; pass to `completeRewind`. */
@@ -727,8 +732,16 @@ export class CheckpointManager {
    * commit, or (complete untracked capture) a path that was not ignored-and-present at capture (per
    * the recorded listing) and is not ignored now. Always `false` for `blobs`
    * checkpoints and when git fails (callers then fall back to per-file snapshots).
+   * With `strict`, a failed probe (no Git context, a failed `ls-tree` / `check-ignore`, a store
+   * read error) throws instead, so a caller choosing between this snapshot and another store can
+   * refuse rather than mistake "unknown" for "not covered".
    */
-  async coversPath(record: CheckpointRecord, relPath: string): Promise<boolean> {
+  async coversPath(
+    record: CheckpointRecord,
+    relPath: string,
+    options: { readonly strict?: boolean } = {},
+  ): Promise<boolean> {
+    if (options.strict) return this.coveredBySnapshot(record, relPath, true);
     try {
       return await this.coveredBySnapshot(record, relPath);
     } catch {
@@ -2273,12 +2286,21 @@ export class CheckpointManager {
    * untracked blob. Capture-time state comes from the recorded listing, never from current ignore
    * rules alone (a turn may have dropped the rule of a pre-existing ignored file).
    */
-  private async coveredBySnapshot(record: CheckpointRecord, rel: string): Promise<boolean> {
+  private async coveredBySnapshot(
+    record: CheckpointRecord,
+    rel: string,
+    strict = false,
+  ): Promise<boolean> {
     if (record.kind !== 'git' || !record.treeOid) return false;
+    // `strict`: a probe that could not run is not a "not covered" answer.
+    const unknown = (): boolean => {
+      if (strict) throw new Error('checkpoint coverage probe failed');
+      return false;
+    };
     const ctx = await this.gitContext(record.worktreeRoot);
-    if (!ctx) return false;
+    if (!ctx) return unknown();
     const inTree = await this.pathsInTree(ctx, record.treeOid, [rel]);
-    if (inTree === null) return false;
+    if (inTree === null) return unknown();
     if (inTree.has(rel)) return true;
     if (!record.untrackedComplete) return false;
     const listing = await this.store.getCheckpointIgnoredPaths({
@@ -2288,7 +2310,8 @@ export class CheckpointManager {
     const caseInsensitive = await this.isCaseInsensitiveWorktree(ctx);
     if (ignoredAtCaptureMatcher(listing, caseInsensitive)(rel)) return false;
     const ignored = await this.ignoredPaths(ctx, [rel]);
-    return ignored !== null && !ignored.has(rel);
+    if (ignored === null) return unknown();
+    return !ignored.has(rel);
   }
 
   /**
@@ -2651,6 +2674,7 @@ function refused(reason: string): CheckpointRewindResult {
     removedFiles: [],
     skippedFiles: [],
     skippedReasons: { _: reason },
+    refusal: reason,
     rewoundTurnIds: [],
   };
 }

@@ -425,6 +425,79 @@ describe('PR #6 round 4: rewind reservations (#2, #9, #10, #14)', () => {
     priv.rewindingRoots.clear();
   });
 
+  test('#10b a read-only subagent with hook commands is held like a writer; a hook-free one is not', async () => {
+    const root = tempDir('usagii-subagent-ro-hooks-');
+    const registry = new HarnessRegistry();
+    registry.setCertification(
+      'gemini-cli',
+      {
+        state: 'available',
+        blocker: null,
+        verifiedVersion: '9.0.0',
+        capabilityTestDate: '2026-11-24',
+      },
+      'gemini',
+    );
+    const explore = DEFAULT_SUBAGENT_PROFILES.find((p) => p.id === 'explore');
+    if (!explore) throw new Error('explore profile missing');
+    let profile: SubagentProfile = {
+      ...explore,
+      harnessId: 'gemini-cli',
+      hooks: [
+        { event: 'onTurnCompleted', action: 'command', command: 'echo gen', timeoutMs: 1000 },
+      ],
+    };
+    let runs = 0;
+    let holdsDuringRun = -1;
+    let privRef: Priv | undefined;
+    const orchestrator = {
+      subscribeUpdates: () => () => undefined,
+      getStoredProfile: async () => profile,
+      getSettings: async () => ({ isDefault: false, settings: { enableSubagents: true } }),
+      getEffectiveMaxParallel: () => 2,
+      abortRunsForTurn: async () => undefined,
+      executeRun: async () => {
+        runs += 1;
+        holdsDuringRun = privRef?.worktreeHolds.size ?? -1;
+        return {
+          state: { status: 'completed', runId: `run-${runs}`, returnEnvelope: 'ok' },
+          returnTokens: 1,
+        };
+      },
+    };
+    const { priv } = makeChat(root, { registry, subagentOrchestrator: orchestrator as never });
+    privRef = priv;
+    const parent = {
+      threadId: THREAD,
+      turnId: T2,
+      parentHarnessId: 'gemini-cli',
+      permission: null,
+      presetId: 'builder',
+      worktreeRoot: root,
+      approvals: new ApprovalPolicyEngine({ defaultMode: 'allow' }),
+      isActive: () => true,
+    };
+    const held = await priv.runSubagentForParent(parent, { profileId: 'explore', task: 't' });
+    expect(held.status).toBe('completed');
+    expect(holdsDuringRun).toBe(1);
+    expect(priv.worktreeHolds.size).toBe(0);
+
+    priv.rewindingRoots.add(canonicalWorktreeKey(root));
+    const refused = await priv.runSubagentForParent(parent, { profileId: 'explore', task: 't' });
+    expect(refused).toMatchObject({ status: 'refused', errorCode: 'thread_busy' });
+    expect(runs).toBe(1);
+
+    // Hook-free read-only runs stay outside the write hold, even during a rewind.
+    profile = {
+      ...profile,
+      hooks: [{ event: 'onBeforeToolCall', action: 'block', timeoutMs: 1000 }],
+    };
+    const free = await priv.runSubagentForParent(parent, { profileId: 'explore', task: 't' });
+    expect(free.status).toBe('completed');
+    expect(holdsDuringRun).toBe(0);
+    priv.rewindingRoots.clear();
+  });
+
   test('#14 a rewind waits for an overlapping finished turn whose adapter is still tearing down', async () => {
     const root = tempDir('usagii-settle-');
     writeFileSync(join(root, 'a.txt'), 'a0');
@@ -623,6 +696,7 @@ describe('PR #6 round 4: mixed shadow + legacy rewinds (#3, #4, #5, #6, #11, #12
       removedFiles: [],
       skippedFiles: [],
       skippedReasons: { _: 'untracked_conflict' },
+      refusal: 'untracked_conflict',
       rewoundTurnIds: [],
     });
     const rew = await chat.rewindThreadFromTurn({ threadId: THREAD, turnId: T1 });
@@ -630,6 +704,98 @@ describe('PR #6 round 4: mixed shadow + legacy rewinds (#3, #4, #5, #6, #11, #12
     expect(rew.skippedReasons?._).toBe('untracked_conflict');
     expect(readFileSync(a, 'utf8')).toBe('a1');
     expect(readFileSync(b, 'utf8')).toBe('b1');
+  });
+
+  test('#5c a bound root retargeted (junction) during the shadow restore stops the legacy restore', async () => {
+    const base = tempDir('usagii-pin-');
+    const checkoutA = join(base, 'A');
+    const checkoutB = join(base, 'B');
+    mkdirSync(checkoutA);
+    mkdirSync(checkoutB);
+    const ws = join(base, 'ws');
+    symlinkSync(checkoutA, ws, 'junction');
+    writeFileSync(join(ws, 'a.txt'), 'a0');
+    writeFileSync(join(ws, 'b.txt'), 'b0');
+    writeFileSync(join(checkoutB, 'b.txt'), 'B-own');
+    const { chat, priv } = makeChat(ws);
+    await priv.checkpointManager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: ws,
+      filePath: join(ws, 'a.txt'),
+    });
+    priv.checkpointStore.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: ws,
+      filePath: join(ws, 'b.txt'),
+    });
+    writeFileSync(join(ws, 'b.txt'), 'b1');
+    (
+      priv.checkpointManager as unknown as {
+        rewindToTurn: () => Promise<CheckpointRewindResult>;
+      }
+    ).rewindToTurn = async () => {
+      // The workspace junction now points at another checkout.
+      rmSync(ws, { recursive: false, force: true });
+      symlinkSync(checkoutB, ws, 'junction');
+      return {
+        rewound: true,
+        restoredFiles: ['a.txt'],
+        removedFiles: [],
+        skippedFiles: [],
+        skippedReasons: {},
+        rewoundTurnIds: [T1],
+      };
+    };
+    const rew = await chat.rewindThreadFromTurn({ threadId: THREAD, turnId: T1 });
+    expect(rew.rewound).toBe(false);
+    expect(readFileSync(join(checkoutB, 'b.txt'), 'utf8')).toBe('B-own');
+    expect(readFileSync(join(checkoutA, 'b.txt'), 'utf8')).toBe('b1');
+    // The shadow changes already made are still reported.
+    expect(rew.restoredFiles).toEqual(['a.txt']);
+    expect(rew.skippedReasons?.['b.txt']).toBe('worktree_changed');
+  });
+
+  test('#5b a shadow skip of a file named `_` is file-specific: legacy snapshots still restore', async () => {
+    const root = tempDir('usagii-underscore-');
+    const a = join(root, 'a.txt');
+    const b = join(root, 'b.txt');
+    writeFileSync(a, 'a0');
+    writeFileSync(b, 'b0');
+    const { chat, priv } = makeChat(root);
+    await priv.checkpointManager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      filePath: a,
+    });
+    priv.checkpointStore.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      filePath: b,
+    });
+    writeFileSync(b, 'b1');
+    (
+      priv.checkpointManager as unknown as {
+        rewindToTurn: () => Promise<CheckpointRewindResult>;
+      }
+    ).rewindToTurn = async () => ({
+      rewound: false,
+      restoredFiles: [],
+      removedFiles: [],
+      // A checkpointed file literally named `_` that is now a directory: not a refusal.
+      skippedFiles: ['_'],
+      skippedReasons: { _: 'now_a_directory' },
+      rewoundTurnIds: [T1],
+    });
+    const rew = await chat.rewindThreadFromTurn({ threadId: THREAD, turnId: T1 });
+    expect(rew.rewound).toBe(false);
+    expect(readFileSync(b, 'utf8')).toBe('b0');
+    expect(rew.restoredFiles).toContain('b.txt');
+    expect(rew.skippedFiles).toEqual(['_']);
+    expect(rew.skippedReasons?._).toBe('now_a_directory');
   });
 
   test('#11 listCheckpointTurnIds merges both stores chronologically', async () => {

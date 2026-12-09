@@ -485,11 +485,30 @@ export function withTurnArgs(
 }
 
 /**
+ * @primitive subagentProfileRunsHookCommands
+ * @invariants True when a subagent profile has hook rules that execute a shell command
+ * (`command` / `auto-fix` with a non-blank command; `block` runs nothing). Such commands run in the
+ * parent workspace outside the child's read-only sandbox, so `DurableChatService` holds the
+ * workspace against rewinds for those runs even when the role itself is read-only. Pure.
+ * @consumers `DurableChatService.runSubagentForParent`, `packages/engine/test/pr49-durable-chat-review.test.ts`
+ */
+export function subagentProfileRunsHookCommands(profile: {
+  readonly hooks?: readonly { readonly action: string; readonly command?: string }[];
+}): boolean {
+  return (profile.hooks ?? []).some(
+    (rule) => rule.action !== 'block' && (rule.command ?? '').trim() !== '',
+  );
+}
+
+/**
  * @primitive SubagentApprovalScope
  * @invariants A write subagent's approvals go through its PARENT turn's `ApprovalPolicyEngine`:
  * `ask` parents surface each child write/command as a normal pending approval on the parent
  * `(threadId, turnId)` (via `approval.list` / `approval.respond`), `full` parents auto-allow, and
- * thread grants are shared. Child ids never collide with the parent's: `sessionId` becomes
+ * thread grants are shared. Exception: when the run's `gate` answers `requireApproval` (the role's
+ * `toolPolicies` mark the tool `ask`), the request is forwarded with `forceAsk`, so it raises an
+ * interactive card even under a `full` (Full Auto) parent or a thread grant; forced approval never
+ * overrides a deny (a `deny` rule, a `read_only` ceiling or a refusing gate still rejects). Child ids never collide with the parent's: `sessionId` becomes
  * `subagent:<runId>`, `toolCallId` `subagent:<runId>:<id>`, `requestId` `apr-sub-<runId>-<uuid>`.
  * `cancelAllPending` (child stop/dispose) rejects only this child's own open requests, never the
  * parent's. Read-only subagents do not use it (they keep a `deny` engine).
@@ -745,6 +764,32 @@ interface WorktreeHold {
 
 /** Longest a rewind waits for an overlapping finished turn's adapter teardown before refusing. */
 const REWIND_SETTLE_WAIT_MS = 10_000;
+
+/**
+ * Longest the Auto-Verify gate waits for the finished turn's workspace writers (adapter teardown,
+ * incl. brokered terminals that survived it) to exit before verification is reported unavailable.
+ */
+const AUTO_VERIFY_WRITER_WAIT_MS = 10_000;
+
+/** `true` once `p` settles within `ms`; `false` on timeout or when `signal` aborts first. */
+function settledWithin(p: Promise<unknown>, ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const done = (value: boolean): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const onAbort = (): void => done(false);
+    const timer = setTimeout(() => done(false), ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    // A rejected teardown does not confirm the writers exited.
+    p.then(
+      () => done(true),
+      () => done(false),
+    );
+  });
+}
 
 /** GenUI scope of a `usagii-subagents` bridge token (absent = the token carries no GenUI tools). */
 interface GenUiBridgeScope {
@@ -1515,6 +1560,13 @@ export class DurableChatService implements ContextChatDelegate {
     readonly canSelfHeal: boolean;
     readonly didMutateFiles: boolean;
     readonly signal: AbortSignal;
+    /**
+     * Bounded wait for the turn's workspace writers (adapter teardown, surviving brokered
+     * terminals) to exit; `false` = exit not confirmed. Called only when the check will run, before
+     * the `running` receipt: an unconfirmed exit reports verification unavailable (`needs_review`)
+     * instead of verifying files a writer may still change.
+     */
+    readonly waitForWriters?: () => Promise<boolean>;
   }): Promise<{
     readonly needsReview: boolean;
     readonly healPrompt: string | null;
@@ -1527,6 +1579,12 @@ export class DurableChatService implements ContextChatDelegate {
     if (!input.worktreeRoot || !shouldVerify) return none;
     const { autoVerify } = await this.projectSettingsStore.getSettings(input.worktreeRoot);
     if (!AutoVerifyRunner.shouldRun(autoVerify, shouldVerify)) return none;
+    if (input.waitForWriters && !(await input.waitForWriters())) {
+      // A stop during the wait settles as a stop (the caller checks); nothing was verified.
+      if (input.signal.aborted) return none;
+      // The caller's `settle` hold keeps the worktree held until the writers really exit.
+      return this.settleUnavailableAutoVerify(input, 'writers_running');
+    }
     const append = (payload: AutoVerifyResultPayload): Promise<unknown> =>
       this.appendAutoVerifyReceipt(input, payload);
     const command = autoVerify.command.trim().slice(0, 1024);
@@ -1576,7 +1634,11 @@ export class DurableChatService implements ContextChatDelegate {
    * - a self-heal turn (`attempt > 1`) is re-verified even when it made no further edits, so an
    *   outstanding failure is never left unresolved;
    * - a gate error (settings unreadable, runner threw) → a "verification unavailable" receipt and
-   *   `needs_review`, never a silent pass.
+   *   `needs_review`, never a silent pass;
+   * - the turn's workspace writers (adapter teardown, surviving brokered terminals) must exit first
+   *   (`waitForWriters`, bounded by `AUTO_VERIFY_WRITER_WAIT_MS`); an unconfirmed exit is
+   *   "verification unavailable" + `needs_review`, and the caller's `settle` hold keeps the
+   *   worktree held until the writers exit.
    */
   private async settleAutoVerifyGate(input: {
     readonly threadId: string;
@@ -1589,6 +1651,7 @@ export class DurableChatService implements ContextChatDelegate {
     readonly didMutateFiles: boolean;
     readonly signal: AbortSignal;
     readonly isStopRequested: () => boolean;
+    readonly waitForWriters?: () => Promise<boolean>;
   }): Promise<{
     readonly stopped: boolean;
     readonly needsReview: boolean;
@@ -1621,12 +1684,18 @@ export class DurableChatService implements ContextChatDelegate {
     return { stopped: false, ...gate };
   }
 
-  /** Appends one `auto_verify.result` receipt to a turn (best effort, idempotent per status). */
+  /**
+   * Appends one `auto_verify.result` receipt to a turn (best effort, idempotent per status). A
+   * `variant` gives a later receipt of the same attempt and status its own stable key (e.g. a
+   * refused self-heal launch after a `failed` run), so it is appended after — and displayed over —
+   * the original receipt instead of being deduplicated into it; the original row is kept.
+   */
   private appendAutoVerifyReceipt(
     turn: { readonly threadId: string; readonly turnId: string; readonly presetId: PresetId },
     payload: AutoVerifyResultPayload,
+    variant?: string,
   ): Promise<unknown> {
-    const idKey = `av:${turn.turnId.slice(0, 36)}:${payload.attempt}:${payload.status}`;
+    const idKey = `av:${turn.turnId.slice(0, 36)}:${payload.attempt}:${payload.status}${variant ? `:${variant}` : ''}`;
     return this.worker
       .acpOp('appendAcpEvent', {
         principalId: this.principalId,
@@ -1645,22 +1714,85 @@ export class DurableChatService implements ContextChatDelegate {
    * The gate itself failed (settings unreadable, runner threw): the changed files were never
    * verified, so record that and send the turn to review instead of settling it as completed.
    */
-  private async settleUnavailableAutoVerify(turn: {
-    readonly threadId: string;
-    readonly turnId: string;
-    readonly presetId: PresetId;
-    readonly attempt: number;
-  }): Promise<{ readonly needsReview: true; readonly healPrompt: null }> {
-    await this.appendAutoVerifyReceipt(turn, {
-      status: 'failed',
-      passed: false,
-      attempt: Math.min(Math.max(turn.attempt, 0), 6),
-      maxRetries: 0,
-      command: '',
-      summary: 'Auto-Verify could not run (verification unavailable) — needs review',
-      willRetry: false,
-    });
+  private async settleUnavailableAutoVerify(
+    turn: {
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly presetId: PresetId;
+      readonly attempt: number;
+    },
+    cause: 'gate_failed' | 'heal_launch_failed' | 'writers_running' = 'gate_failed',
+  ): Promise<{ readonly needsReview: true; readonly healPrompt: null }> {
+    await this.appendAutoVerifyReceipt(
+      turn,
+      {
+        status: 'failed',
+        passed: false,
+        attempt: Math.min(Math.max(turn.attempt, 0), 6),
+        maxRetries: 0,
+        command: '',
+        summary:
+          cause === 'heal_launch_failed'
+            ? 'Auto-Verify self-heal could not start — needs review'
+            : cause === 'writers_running'
+              ? 'Auto-Verify could not run: a workspace writer was still running (verification unavailable) — needs review'
+              : 'Auto-Verify could not run (verification unavailable) — needs review',
+        willRetry: false,
+      },
+      // The failed run already wrote `av:<turn>:<attempt>:failed` (willRetry: true); a refused
+      // self-heal launch needs its own key or the store would keep only that original receipt.
+      cause === 'heal_launch_failed' ? 'heal-launch-failed' : undefined,
+    );
     return { needsReview: true, healPrompt: null };
+  }
+
+  /**
+   * A self-heal retry that an abort (`abortAll()`, or a thread abort while it waited for the
+   * verifier to exit) suppressed: the turn was recorded completed on the promise of that retry, so
+   * record that it will not run (`willRetry: false` receipt under its own key) and settle the turn
+   * `needs_review`; follow-ups queued behind it are cancelled like after an explicit stop.
+   */
+  private async suppressSelfHeal(
+    threadId: string,
+    origin: { readonly turnId: string; readonly presetId: PresetId },
+    attempt: number,
+  ): Promise<void> {
+    try {
+      await this.settleUnavailableAutoVerify(
+        { threadId, turnId: origin.turnId, presetId: origin.presetId, attempt },
+        'heal_launch_failed',
+      );
+      await this.worker
+        .turn('finishTurn', {
+          principalId: this.principalId,
+          threadId,
+          turnId: origin.turnId,
+          commandId: `heal-suppressed:${origin.turnId}`.slice(0, 64),
+          status: 'completed',
+          needsReview: true,
+          reason: 'completed',
+          usage: null,
+        })
+        .catch(() => undefined);
+    } finally {
+      this.turnQueue.clear(threadId);
+    }
+  }
+
+  /**
+   * A write subagent's merge-back that applied files to the parent workspace counts as a mutation
+   * of the originating parent turn (which made no brokered edit of its own for them), so its
+   * Auto-Verify gate runs. Only while that same turn is still the thread's active turn; no-op
+   * merges and edits kept on the child branch never reach the parent tree and are not counted.
+   */
+  private markParentMutatedByMerge(
+    threadId: string,
+    parentTurnId: string | undefined,
+    merged: { readonly status: string; readonly changedFiles: readonly string[] },
+  ): void {
+    if (merged.status !== 'applied' || merged.changedFiles.length === 0 || !parentTurnId) return;
+    const parentTurn = this.activeTurns.get(threadId);
+    if (parentTurn?.turnId === parentTurnId) parentTurn.didMutateFiles = true;
   }
 
   /** Sends an Auto-Verify self-heal follow-up as a fresh `thread.send` with the original controls. */
@@ -1681,12 +1813,15 @@ export class DurableChatService implements ContextChatDelegate {
     });
     const onHandoffFailed = async (): Promise<void> => {
       try {
-        await this.settleUnavailableAutoVerify({
-          threadId,
-          turnId: origin.turnId,
-          presetId: origin.presetId,
-          attempt: context.attempt,
-        });
+        await this.settleUnavailableAutoVerify(
+          {
+            threadId,
+            turnId: origin.turnId,
+            presetId: origin.presetId,
+            attempt: context.attempt,
+          },
+          'heal_launch_failed',
+        );
         await this.worker
           .turn('finishTurn', {
             principalId: this.principalId,
@@ -2457,6 +2592,8 @@ export class DurableChatService implements ContextChatDelegate {
   ): () => void {
     const key = precomputedKey ?? (root ? canonicalWorktreeKey(root) : undefined);
     if (
+      // `abortAll()` in progress: no new turn may start until it settles.
+      this.abortingAllCount > 0 ||
       this.isThreadOccupied(threadId) ||
       this.isRewindBlocking(threadId, key, unresolvedWslDistro)
     ) {
@@ -2558,7 +2695,10 @@ export class DurableChatService implements ContextChatDelegate {
    * symlinks). The folder is read and checked again once the rewind reservation is held (a rebind
    * meanwhile refuses) and enforced once more on the target resolved at the write. Otherwise, with
    * no known bound folder, or when the binding read fails, `worktree_mismatch` is returned before
-   * any write.
+   * any write. Under the reservation, an unfinished durable rewind attempt of this thread or of an
+   * overlapping root (`isDurableRewindBlocking`) refuses with `thread_busy` before any write: the
+   * full rewind's retry skips files it already restored, so a symbol restore in between would
+   * survive it.
    */
   async rewindThreadSymbol(input: {
     readonly threadId: string;
@@ -2613,6 +2753,20 @@ export class DurableChatService implements ContextChatDelegate {
       const heldRoot = await readBoundRoot();
       if (heldRoot !== boundRoot || !inFolder(heldRoot, input.filePath)) {
         return { reverted: false, reason: 'worktree_mismatch' };
+      }
+      // An unfinished full rewind (durable attempt) on this thread or an overlapping root may have
+      // marked this file restored already; a symbol rewind now would put other bytes back that its
+      // retry then skips. Checked under the live reservation (no new full rewind can start).
+      const resolvedShadowRoot = await resolveCanonicalWorktreeKeyDetailed(shadow.worktreeRoot);
+      if (
+        await this.isDurableRewindBlocking(
+          input.threadId,
+          resolvedShadowRoot.key,
+          shadow.worktreeRoot,
+          resolvedShadowRoot.wslUnresolvedDistro,
+        )
+      ) {
+        throw new DurableChatError('thread_busy');
       }
       return await this.checkpointManager.rewindSymbol(
         input.threadId,
@@ -2791,7 +2945,15 @@ export class DurableChatService implements ContextChatDelegate {
    *   target. A refusal before any write (`_` reason, including `conflicting_rewind_attempt` when
    *   an unfinished attempt of the same shadow checkpoint targets another turn) returns without
    *   touching legacy snapshots; checkpoints are marked rewound (`completeRewind`) only once both
-   *   stores succeeded, so a partial rewind stays retryable.
+   *   stores succeeded, so a partial rewind stays retryable. A refusal is read from the shadow
+   *   result's `refusal` field, never its `_` key, which may name a skipped file called `_`.
+   * - Git coverage of a legacy path is probed strictly: a failed probe refuses the rewind
+   *   (`checkpoint_read_failed`) before either store writes, never reads as "not covered".
+   * - The bound root's filesystem identity (realpath) is pinned with the legacy inventory read and
+   *   re-checked under the reservation (`worktree_mismatch`), before planning reads legacy files,
+   *   and synchronously before each legacy snapshot is restored; a change mid-restore stops the
+   *   legacy restore (`worktree_changed` for that path, `rewound: false`) and reports the shadow
+   *   changes already made.
    *
    * Retries:
    * - Shadow + legacy: everything is durable with the shadow attempt (CheckpointStore v31/v32):
@@ -2852,6 +3014,20 @@ export class DurableChatService implements ContextChatDelegate {
       // Snapshot the canonical key from this binding read so a symlink retarget during
       // `reserveRewindRoots` is detected even when the raw binding string stays the same.
       const legacyRootKey = legacyRoot ? canonicalWorktreeKey(legacyRoot) : undefined;
+      // Filesystem identity of the bound root (junctions / symlinks resolved), pinned in the same
+      // synchronous step as the legacy inventory read below. Every later legacy read or write
+      // re-checks it with no `await` in between, so a junction retargeted to another checkout
+      // during the awaits never lets a snapshot of this checkout delete or overwrite files there.
+      const legacyIdentity = (): string | null => {
+        if (!legacyRoot) return null;
+        try {
+          return canonicalWorktreeKey(realpathSync.native(legacyRoot));
+        } catch {
+          return null;
+        }
+      };
+      const pinnedLegacyIdentity = legacyIdentity();
+      const legacyRootStillPinned = (): boolean => legacyIdentity() === pinnedLegacyIdentity;
       const legacyManifests = legacyRoot
         ? this.checkpointStore.listTurnCheckpoints(input.threadId, legacyRoot)
         : [];
@@ -2942,7 +3118,9 @@ export class DurableChatService implements ContextChatDelegate {
         };
       }
       const heldRoot = heldLookup.binding?.rootPath ?? this.defaultWorktreeRoot;
-      const rootChanged = (heldRoot ? canonicalWorktreeKey(heldRoot) : undefined) !== legacyRootKey;
+      const rootChanged =
+        (heldRoot ? canonicalWorktreeKey(heldRoot) : undefined) !== legacyRootKey ||
+        !legacyRootStillPinned();
       if (rootChanged) {
         return {
           rewound: false,
@@ -2991,15 +3169,19 @@ export class DurableChatService implements ContextChatDelegate {
           legacyRoot: legacyInCheckout ? legacyRoot : undefined,
           legacyManifests: legacyInCheckout ? legacyManifests : [],
           targetLegacy: legacyInCheckout ? targetLegacy : null,
+          legacyRootPinned: legacyRootStillPinned,
         });
       } catch {
-        // A checkpoint read failed while planning: refuse before either store writes.
+        // A checkpoint read failed while planning (or the bound root's filesystem identity changed
+        // under it): refuse before either store writes.
         return {
           rewound: false,
           restoredFiles: [],
           removedFiles: [],
           skippedFiles: [],
-          skippedReasons: { _: 'checkpoint_read_failed' },
+          skippedReasons: {
+            _: legacyRootStillPinned() ? 'checkpoint_read_failed' : 'worktree_mismatch',
+          },
           scope,
           turnsIncluded: 0,
         };
@@ -3030,12 +3212,14 @@ export class DurableChatService implements ContextChatDelegate {
         shadowStart.turnId,
         { deferCompletion: true, targetTurnId: input.turnId },
       );
-      if (shadowResult.skippedReasons._ !== undefined) {
+      // `refusal`, never the `_` key: a file named `_` skipped by the shadow restore (e.g.
+      // `now_a_directory`) is a file-specific skip and the legacy snapshots must still be restored.
+      if (shadowResult.refusal !== undefined) {
         // Refused before writing (`already_rewound`, `untracked_conflict`, `git_failed`,
         // `rewind_attempt_reset`, ...): legacy snapshots must not be applied on their own. A reset
         // also lists the cleared attempt's legacy paths (in shadow coordinates).
         const skippedFiles =
-          shadowResult.skippedReasons._ === 'rewind_attempt_reset'
+          shadowResult.refusal === 'rewind_attempt_reset'
             ? rewindResetPaths(shadowResult.skippedFiles, plan.priorLegacyPaths)
             : shadowResult.skippedFiles;
         return {
@@ -3070,6 +3254,16 @@ export class DurableChatService implements ContextChatDelegate {
         } catch (err) {
           legacySkipped[snap.relativePath] =
             `progress_record_failed: ${err instanceof Error ? err.message : String(err)}`;
+          break;
+        }
+        // Synchronously before the (synchronous) restore: the bound root must still be the
+        // checkout the inventory was read from. Otherwise stop; shadow changes already made are
+        // reported below and the rewind stays incomplete (retryable).
+        if (!legacyRootStillPinned()) {
+          legacySkipped[snap.relativePath] = 'worktree_changed';
+          await this.checkpointManager
+            .clearLegacyRewindPending(shadowStart.checkpointId, [key])
+            .catch(() => undefined);
           break;
         }
         const one = this.checkpointStore.restoreSelectedSnapshots(legacyRoot as string, [snap]);
@@ -3143,10 +3337,14 @@ export class DurableChatService implements ContextChatDelegate {
         rewound,
         restoredFiles,
         removedFiles,
-        // `_` is a whole-rewind reason, not a file.
-        skippedFiles: Object.keys(skippedReasons)
-          .filter((k) => k !== '_')
-          .sort(),
+        // Built from the per-store file lists, not `skippedReasons` keys: `_` there may be the
+        // whole-rewind `completion_failed` reason, yet a file named `_` must stay listed.
+        skippedFiles: [
+          ...new Set([
+            ...shadowResult.skippedFiles,
+            ...(legacyResult.skippedFiles ?? []).map(toShadowCoords),
+          ]),
+        ].sort(),
         skippedReasons,
         scope,
         turnsIncluded: new Set([...plan.legacyTurnIds, ...shadowResult.rewoundTurnIds]).size,
@@ -3192,6 +3390,8 @@ export class DurableChatService implements ContextChatDelegate {
     readonly legacyRoot: string | undefined;
     readonly legacyManifests: readonly TurnCheckpointManifest[];
     readonly targetLegacy: TurnCheckpointManifest | null;
+    /** False once the bound root's filesystem identity changed since the inventory read: throws. */
+    readonly legacyRootPinned?: () => boolean;
   }): Promise<{
     readonly toApply: PreEditFileSnapshot[];
     readonly legacyTurnIds: readonly string[];
@@ -3271,6 +3471,10 @@ export class DurableChatService implements ContextChatDelegate {
     // unknown (the user may have edited the file since) and the attempt must be reset unwritten.
     const verifiedPending: string[] = [];
     const unverifiedPending: string[] = [];
+    // Legacy files are read below (no `await` until the loop ends): the root must still be pinned.
+    if (input.legacyRootPinned && !input.legacyRootPinned()) {
+      throw new Error('legacy root identity changed');
+    }
     if (sameTarget) {
       for (const rel of progress.legacyPendingPaths) {
         const pick = earliest.get(ident(rel));
@@ -3306,7 +3510,10 @@ export class DurableChatService implements ContextChatDelegate {
       if (pick.shadowRel !== null) {
         shadowTurn =
           shadowStart.kind === 'git' &&
-          (await this.checkpointManager.coversPath(shadowStart, pick.shadowRel))
+          // `strict`: a failed Git probe throws (refused as `checkpoint_read_failed` before either
+          // store writes) instead of reading as "not covered" and letting a later legacy snapshot
+          // overwrite the Git restore.
+          (await this.checkpointManager.coversPath(shadowStart, pick.shadowRel, { strict: true }))
             ? shadowStart.turnId
             : shadowFirst.get(id);
       }
@@ -5361,7 +5568,10 @@ export class DurableChatService implements ContextChatDelegate {
    * parent tree (tracked edits + untracked non-ignored files, tracked-only past the size guard), live at `<git-common-dir>/usagii-worktrees/<runId>`, and on success their claimed edits are
    * applied to the parent (`mergeSubagentWorktree`); edits outside claims or a failed apply keep the
    * worktree + branch and name them in the summary. Failed/aborted workers are cleaned up (branch
-   * deleted) as before.
+   * deleted) as before. A merge-back that applied files marks the originating parent turn mutated
+   * (`markParentMutatedByMerge`), so its Auto-Verify gate runs. Write roles, and read-only roles
+   * whose profile runs hook commands (`subagentProfileRunsHookCommands`), hold the parent root
+   * against rewinds for the whole run; hook-free read-only runs do not.
    */
   private async handleSubagentSpawn(input: {
     readonly token: string;
@@ -6034,11 +6244,14 @@ export class DurableChatService implements ContextChatDelegate {
 
     // A write child edits (or merges back into) the parent root without an active turn of its
     // own: refuse while a rewind holds the thread/root, and hold the root for the whole run so a
-    // rewind cannot start underneath it (released on every outcome below).
+    // rewind cannot start underneath it (released on every outcome below). A read-only child's
+    // sandbox does not cover its profile's hook commands (`command` / `auto-fix` rules run in the
+    // parent workspace), so a run that can execute one is held the same way; hook-free read-only
+    // runs stay outside the hold.
     let releaseWriteHold: (() => void) | undefined;
     // Terminals of a write child that survived disposal: the hold stays until they exit.
     const survivingWriters: Promise<void>[] = [];
-    if (isWriteRole) {
+    if (isWriteRole || subagentProfileRunsHookCommands(profile)) {
       const resolvedBridgeRoot = await resolveCanonicalWorktreeKeyDetailed(bridge.worktreeRoot);
       const rootKey = resolvedBridgeRoot.key;
       // Durable lookup runs first; the live reservation check and `acquireWorktreeHold` then run
@@ -6346,6 +6559,7 @@ export class DurableChatService implements ContextChatDelegate {
               distro: bridge.distro,
               runner: gitRunner,
             });
+            this.markParentMutatedByMerge(bridge.threadId, bridge.turnId, merged);
             if (merged.status !== 'kept') {
               const applied =
                 merged.status === 'applied'
@@ -7418,6 +7632,13 @@ export class DurableChatService implements ContextChatDelegate {
       didMutateFiles: mutation.didMutate,
     };
     this.activeTurns.set(input.threadId, active);
+    if (this.abortingAllCount > 0) {
+      // Admitted before `abortAll()` began and still in setup, so its snapshot missed this turn:
+      // it registers already stopped (ends as a requested stop, queued follow-ups cleared).
+      active.stopRequested = true;
+      turnAbort.abort();
+      active.verifyAbort.abort();
+    }
     this.notifyLifecycle((l) => l.onTurnStarted?.(input.threadId, input.turnId));
 
     let flushSeq = 0;
@@ -8173,6 +8394,19 @@ export class DurableChatService implements ContextChatDelegate {
             didMutateFiles: active.didMutateFiles,
             signal: active.verifyAbort.signal,
             isStopRequested: () => active.stopRequested,
+            // Writers the adapter started (brokered terminals) must exit before the check runs;
+            // if they do not within the bound, the `settle` hold below (which includes
+            // `adapterTeardown`) keeps the worktree held until they do.
+            ...(adapterTeardown
+              ? {
+                  waitForWriters: () =>
+                    settledWithin(
+                      adapterTeardown as Promise<void>,
+                      AUTO_VERIFY_WRITER_WAIT_MS,
+                      active.verifyAbort.signal,
+                    ),
+                }
+              : {}),
           });
           verifierTeardown = gate.unconfirmedExit;
           if (gate.stopped) {
@@ -8304,14 +8538,20 @@ export class DurableChatService implements ContextChatDelegate {
                 healPrompt,
               );
             };
+            const healOrigin = { turnId: input.turnId, presetId: input.presetId };
             if (this.abortingAllCount > 0) {
-              // `abortAll()` is in progress: never register or launch a new self-heal turn.
+              // `abortAll()` is in progress: never register or launch a new self-heal turn. The
+              // turn was recorded completed on the promise of that retry, so settle it instead.
+              void this.suppressSelfHeal(input.threadId, healOrigin, autoVerifyCtx.attempt);
             } else if (verifierTeardown) {
               const token = { threadId: input.threadId, cancelled: false };
               this.pendingSelfHealDispatches.add(token);
               void verifierTeardown.finally(() => {
                 this.pendingSelfHealDispatches.delete(token);
-                if (token.cancelled || this.abortingAllCount > 0) return;
+                if (token.cancelled || this.abortingAllCount > 0) {
+                  void this.suppressSelfHeal(input.threadId, healOrigin, autoVerifyCtx.attempt);
+                  return;
+                }
                 dispatchHeal();
               });
             } else {

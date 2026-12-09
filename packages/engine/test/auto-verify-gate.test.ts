@@ -39,10 +39,15 @@ interface AppendCall {
 
 function boot(exitCodes: readonly number[], config: AutoVerifyConfig | null = CONFIG) {
   const appended: AppendCall[] = [];
+  const turnOps: { readonly method: string; readonly input: Record<string, unknown> }[] = [];
   const worker = {
     acpOp: async (method: string, input: AppendCall) => {
       if (method === 'appendAcpEvent') appended.push(input);
       return { seq: String(appended.length), deduplicated: false };
+    },
+    turn: async (method: string, input: Record<string, unknown>) => {
+      turnOps.push({ method, input });
+      return {};
     },
   } as unknown as SqliteWorkerClient;
   let i = 0;
@@ -103,7 +108,7 @@ function boot(exitCodes: readonly number[], config: AutoVerifyConfig | null = CO
       ...input,
     });
   };
-  return { chat, gate, settle, appended, execCalls, projectSettingsStore };
+  return { chat, gate, settle, appended, execCalls, projectSettingsStore, turnOps };
 }
 
 describe('DurableChatService `Stop` Auto-Verify gate', () => {
@@ -200,6 +205,72 @@ describe('DurableChatService `Stop` Auto-Verify gate', () => {
     });
     expect(msg.payload.parts).toBeUndefined();
     expect(seenAttempt).toBe(2);
+  });
+
+  test('a refused self-heal launch appends its own receipt for the attempt and needs review', async () => {
+    const { chat, gate, appended, turnOps } = boot([1]);
+    const turnId = '00000000-0000-4000-8000-000000000002';
+    expect((await gate({ attempt: 1, turnId })).healPrompt).not.toBeNull();
+    const original = appended.find((a) => a.payload.status === 'failed');
+    expect(original?.payload.willRetry).toBe(true);
+    (
+      chat as unknown as { handleCommand: (m: DurableInboundMessage) => Promise<Message> }
+    ).handleCommand = async (m) =>
+      ({
+        v: 1,
+        id: m.id,
+        type: 'error',
+        payload: { code: 'thread_busy' },
+      }) as unknown as Message;
+    (
+      chat as unknown as {
+        dispatchSelfHealTurn: (t: string, origin: unknown, c: unknown, p: string) => void;
+      }
+    ).dispatchSelfHealTurn(
+      '00000000-0000-4000-8000-000000000001',
+      { turnId, presetId: 'builder', worktreeRootKey: null },
+      { attempt: 1, sendPayload: { threadId: '00000000-0000-4000-8000-000000000001' } },
+      'fix it',
+    );
+    for (let i = 0; i < 20 && turnOps.length === 0; i += 1) await Promise.resolve();
+    expect(turnOps.map((op) => [op.method, op.input.needsReview])).toEqual([['finishTurn', true]]);
+    const failed = appended.filter((a) => a.payload.status === 'failed');
+    expect(failed).toHaveLength(2);
+    // Distinct, stable key: the store keeps the original row and appends this one after it.
+    expect(failed[1]?.idempotencyKey).not.toBe(failed[0]?.idempotencyKey);
+    expect(failed[1]?.idempotencyKey).toBe(`av:${turnId}:1:failed:heal-launch-failed`);
+    expect(failed[1]?.payload).toMatchObject({ attempt: 1, willRetry: false });
+    expect(autoVerifyResultPayloadSchema.safeParse(failed[1]?.payload).success).toBe(true);
+  });
+
+  test('verification waits for workspace writers; an unconfirmed exit is unavailable, never a pass', async () => {
+    const { settle, appended, execCalls } = boot([0]);
+    let waited = 0;
+    expect(
+      await settle({
+        waitForWriters: async () => {
+          waited += 1;
+          return false;
+        },
+      }),
+    ).toEqual({ stopped: false, needsReview: true, healPrompt: null });
+    expect(waited).toBe(1);
+    expect(execCalls).toHaveLength(0);
+    expect(appended).toHaveLength(1);
+    expect(appended[0]?.payload).toMatchObject({ status: 'failed', willRetry: false });
+    expect(String(appended[0]?.payload.summary)).toContain('writer was still running');
+
+    // Confirmed exit: the check runs as usual. No wait at all when nothing will be verified.
+    expect((await settle({ waitForWriters: async () => true })).needsReview).toBe(false);
+    expect(execCalls).toEqual(['bun test']);
+    await settle({
+      didMutateFiles: false,
+      waitForWriters: async () => {
+        waited += 1;
+        return false;
+      },
+    });
+    expect(waited).toBe(1);
   });
 
   test('a self-heal turn is re-verified even when it made no further edits', async () => {

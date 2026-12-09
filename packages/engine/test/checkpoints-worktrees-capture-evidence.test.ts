@@ -328,6 +328,27 @@ describe('capture-time evidence (round 9)', () => {
     expect(existsSync(join(repo, 'big.bin'))).toBe(true);
     expect(existsSync(join(repo, 'huge-new.bin'))).toBe(false);
   });
+
+  test('strict coversPath throws on a failed Git probe instead of reporting "not covered"', async () => {
+    const repo = makeRepo({ 'a.txt': 'a\n' });
+    const store = freshStore();
+    const cp = await managerOver(store).ensureCheckpoint({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+      release: true,
+    });
+    if (!cp) throw new Error('no checkpoint');
+    expect(await managerOver(store).coversPath(cp, 'a.txt', { strict: true })).toBe(true);
+    const failing: GitExecFn = async (argv, options) =>
+      argv.includes('ls-tree')
+        ? { exitCode: 128, stdout: '', stderr: 'fatal: transient' }
+        : nativeExec(argv, options);
+    const flaky = managerOver(store, failing);
+    // Non-strict keeps the per-file fallback; strict callers must refuse rather than guess.
+    expect(await flaky.coversPath(cp, 'a.txt')).toBe(false);
+    await expect(flaky.coversPath(cp, 'a.txt', { strict: true })).rejects.toThrow();
+  });
 });
 
 describe('v33 ignored listing storage', () => {
