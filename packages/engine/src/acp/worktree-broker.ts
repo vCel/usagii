@@ -234,31 +234,120 @@ function clipDetail(detail: string): string {
     : detail;
 }
 
-/** Shell interpreters whose argv is re-parsed as a command line, so joining it loses nothing. */
-const SHELL_EXECUTABLES = new Set(['bash', 'sh', 'zsh', 'dash', 'cmd', 'pwsh', 'powershell']);
-
 /** A token whose boundary a space-joined command line cannot preserve. */
 const BOUNDARY_UNSAFE_TOKEN_RE = /[\s"'`]/;
 
 /** A line break: a shell command separator that rule matching normalises into a space. */
 const LINE_BREAK_RE = /[\r\n]/;
 
+/** POSIX shells, matching the wrapper set `permission-rules` unwraps (`(ba|z|da|k|fi|a)?sh`). */
+const POSIX_SHELL_BASE_RE = /^(?:ba|z|da|k|fi|a)?sh$/;
+/** Option flags allowed before the `-c` flag of a provable POSIX shell call (no option values). */
+const POSIX_PRE_FLAG_RE = /^-[eilx]+$/;
+/** The command-source flag of a provable POSIX shell call (`-c`, `-lc`, `-ec`, …). */
+const POSIX_C_FLAG_RE = /^-[eilx]*c[eilx]*$/;
 /**
- * True when the space-joined `command args…` line used for permission-rule matching cannot stand
- * for the argv the broker actually spawns (no shell; executable and arguments are separate): the
- * executable is empty or contains whitespace / quotes (`"npm test"` vs `npm` + `test`), any
- * argument contains a CR / LF (rule matching collapses it to a space, so `sh -c 'echo OK\nrm x'`
- * would read as one `echo` command), or an argument is empty or contains whitespace / quotes and
- * the executable is not a shell interpreter that re-parses its argv as a command line anyway.
- * Such a call is evaluated as opaque, so a scoped `allow` rule never authorises it (deny / ask
- * still match the joined line).
+ * Characters a native Windows launch cannot carry into an MSYS / Cygwin shell unchanged: the
+ * child re-parses its command line with its own quoting, escaping and glob rules.
  */
-export function isAmbiguousTerminalArgv(command: string, args: readonly string[]): boolean {
+const NATIVE_WINDOWS_SCRIPT_UNSAFE_RE = /["'\\*?[{~]/;
+/** Options `wsl.exe` takes with a value, mirroring `permission-rules`' `unwrapWsl`. */
+const WSL_VALUE_OPTIONS = new Set(['-d', '--distribution', '-u', '--user', '--cd']);
+
+function boundaryUnsafe(token: string): boolean {
+  return token.length === 0 || BOUNDARY_UNSAFE_TOKEN_RE.test(token);
+}
+
+/**
+ * `sh [-l…] -c <script>` with exactly one argument after the `-c` flag, so the shell's command
+ * source is that single argument and nothing becomes a positional parameter (`$0`, `$1`…). The
+ * joined line `sh -c <script>` then unwraps (permission-rules) to exactly the script the shell
+ * runs. A script that starts with a quote is refused: rule matching strips one outer quote pair.
+ */
+function isProvablePosixShellCall(args: readonly string[], nativeWindows: boolean): boolean {
+  if (args.length < 2) return false;
+  const script = args[args.length - 1] as string;
+  const cFlag = args[args.length - 2] as string;
+  if (!POSIX_C_FLAG_RE.test(cFlag)) return false;
+  if (!args.slice(0, -2).every((flag) => POSIX_PRE_FLAG_RE.test(flag))) return false;
+  const trimmed = script.trim();
+  if (trimmed.length === 0 || trimmed[0] === '"' || trimmed[0] === "'") return false;
+  return !(nativeWindows && NATIVE_WINDOWS_SCRIPT_UNSAFE_RE.test(script));
+}
+
+/**
+ * `pwsh [-flags] -Command|-c <words…>`: PowerShell joins every argument after `-Command` with a
+ * space and parses the result, so the joined line equals its command source as long as each
+ * argument survives the launch's quoting unchanged: nothing before `-Command` is boundary-unsafe
+ * and nothing after it holds a `"` (whitespace-only arguments are wrapped in plain quotes, which
+ * both sides split identically).
+ */
+function isProvablePowerShellCall(args: readonly string[]): boolean {
+  const idx = args.findIndex((arg) => {
+    const lower = arg.toLowerCase();
+    return lower === '-c' || lower === '-command';
+  });
+  if (idx < 0) return !args.some(boundaryUnsafe);
+  if (args.slice(0, idx).some(boundaryUnsafe)) return false;
+  const rest = args.slice(idx + 1);
+  return rest.length > 0 && rest[0] !== '-' && !rest.some((arg) => arg.includes('"'));
+}
+
+/**
+ * True when the space-joined `command args…` line used for permission-rule matching cannot be
+ * proven to equal what the broker actually spawns (no shell; executable and arguments stay
+ * separate argv entries). Such a call is evaluated as opaque, so a scoped `allow` rule never
+ * authorises it (deny / ask still match the joined line). Fail-closed: a call is non-ambiguous
+ * only when
+ * - the executable is non-empty and has no whitespace / quotes, and no argument holds a CR / LF
+ *   (rule matching collapses it to a space, so `sh -c 'echo OK\nrm x'` would read as one `echo`);
+ * - a POSIX shell (`sh`, `bash`, `zsh`, …) has the exact shape `[-flags] -c <script>` with a
+ *   single argument after `-c` (later arguments are positional parameters, not command source,
+ *   so `sh -c ls extra` runs `ls`, not `ls extra`); on native Windows (`nativeWindows`, the
+ *   default) the script also holds no quote, backslash, glob or `~` character, because the MSYS /
+ *   Cygwin runtime re-parses its command line with rules that differ from the joined text;
+ * - `cmd` never gets an exemption for boundary-unsafe arguments: the launch quotes arguments with
+ *   `\"` escapes cmd does not understand, so its command line differs from the joined text;
+ * - `pwsh` / `powershell` follow {@link isProvablePowerShellCall};
+ * - `wsl` has only boundary-safe arguments, recognised options, and an inner argv that is itself
+ *   non-ambiguous (checked as a Linux argv);
+ * - any other executable has only boundary-safe arguments (non-empty, no whitespace / quotes).
+ */
+export function isAmbiguousTerminalArgv(
+  command: string,
+  args: readonly string[],
+  options: { readonly nativeWindows?: boolean } = {},
+): boolean {
+  const nativeWindows = options.nativeWindows ?? true;
   if (command.length === 0 || BOUNDARY_UNSAFE_TOKEN_RE.test(command)) return true;
   if (args.some((arg) => LINE_BREAK_RE.test(arg))) return true;
-  if (!args.some((arg) => arg.length === 0 || BOUNDARY_UNSAFE_TOKEN_RE.test(arg))) return false;
   const base = (command.split(/[\\/]/).pop() ?? command).toLowerCase().replace(/\.exe$/, '');
-  return !SHELL_EXECUTABLES.has(base);
+  if (POSIX_SHELL_BASE_RE.test(base)) return !isProvablePosixShellCall(args, nativeWindows);
+  if (base === 'pwsh' || base === 'powershell') return !isProvablePowerShellCall(args);
+  if (args.some(boundaryUnsafe)) return true;
+  if (base === 'wsl') {
+    for (let i = 0; i < args.length; i += 1) {
+      const lower = (args[i] as string).toLowerCase();
+      if (lower === '--' || lower === '-e' || lower === '--exec') {
+        const inner = args.slice(i + 1);
+        return (
+          inner.length > 0 &&
+          isAmbiguousTerminalArgv(inner[0] as string, inner.slice(1), {
+            nativeWindows: false,
+          })
+        );
+      }
+      if (WSL_VALUE_OPTIONS.has(lower)) {
+        i += 1;
+        continue;
+      }
+      if (lower.startsWith('-')) return true;
+      return isAmbiguousTerminalArgv(args[i] as string, args.slice(i + 1), {
+        nativeWindows: false,
+      });
+    }
+  }
+  return false;
 }
 
 export type MutationKind = 'fs.write' | 'terminal.exec';
@@ -682,6 +771,14 @@ export class WorktreeBroker {
     let proc: ChildProcess;
     try {
       const commandLine = [input.command, ...(input.args ?? [])].join(' ');
+      // A WSL root launches through `wsl.exe --exec`, which hands the Linux side the exact argv;
+      // anything else (or an unclassifiable root) is treated as a native Windows launch.
+      let nativeWindows = true;
+      try {
+        nativeWindows = classifyPath(targetCwd).kind !== 'wsl';
+      } catch {
+        nativeWindows = true;
+      }
       const allowed = await this.authorizeMutation(
         'terminal.exec',
         'terminal/create',
@@ -689,7 +786,7 @@ export class WorktreeBroker {
         commandLine,
         {
           ...(options?.signal ? { signal: options.signal } : {}),
-          ...(isAmbiguousTerminalArgv(input.command, input.args ?? [])
+          ...(isAmbiguousTerminalArgv(input.command, input.args ?? [], { nativeWindows })
             ? { opaqueSubject: true }
             : {}),
         },

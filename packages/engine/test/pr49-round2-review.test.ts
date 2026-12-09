@@ -207,10 +207,12 @@ describe('isAmbiguousTerminalArgv', () => {
     expect(isAmbiguousTerminalArgv('git', ['commit -m', 'x'])).toBe(true);
     expect(isAmbiguousTerminalArgv('git', ['log', ''])).toBe(true);
     expect(isAmbiguousTerminalArgv('git', ['"a'])).toBe(true);
-    // A shell re-parses its argv as a command line, so its payload keeps its meaning when joined.
+    // `sh -c <script>` with a single script argument keeps its meaning when joined.
     expect(isAmbiguousTerminalArgv('bash', ['-c', 'npm test'])).toBe(false);
+    // cmd re-parses a command line the launch quoted with `\"` escapes it does not understand
+    // (PR #49 round 3): never exempt.
     expect(isAmbiguousTerminalArgv('C:\\Windows\\System32\\cmd.exe', ['/c', 'npm test'])).toBe(
-      false,
+      true,
     );
   });
 
