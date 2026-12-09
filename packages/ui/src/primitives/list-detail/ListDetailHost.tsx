@@ -30,6 +30,8 @@ export interface ListDetailHostProps {
   readonly emptyDetail?: JSX.Element;
   /** Label of the narrow-layout Back button (default `listLabel`). */
   readonly backLabel?: string;
+  /** Truncate long single-line list labels in the middle (`head…tail`) instead of at the end. */
+  readonly middleTruncate?: boolean;
 }
 
 /**
@@ -46,8 +48,8 @@ export interface ListDetailHostProps {
  *   `--ura-border-subtle` hairline; both size to content (the page scrolls, never a nested
  *   scroller). Below a `720px` container width it is one column: the list, and opening a row swaps
  *   to the detail with a Back button (focus returns to the row).
- * - Selection change re-enters the detail with a critically damped `pane` spring (opacity + 6px
- *   rise); instant / reduced motion applies the end state at once (`motionAnimate`).
+ * - Selection change transitions the detail with a calm native opacity dissolve (`0.88 → 1`,
+ *   `115ms`, zero vertical travel); instant / reduced motion applies the end state at once (`motionAnimate`).
  * @consumers `SubagentsSettingsPanel` (Settings › Subagents); intended for Providers, Harnesses and
  *   Extensions settings
  */
@@ -78,11 +80,7 @@ export function ListDetailHost(props: ListDetailHostProps): JSX.Element {
       () => props.selectedId,
       (id, prev) => {
         if (prev === undefined || id === prev || !detailEl) return;
-        motionAnimate(
-          detailEl,
-          { opacity: [0, 1], transform: ['translateY(6px)', 'translateY(0px)'] },
-          { spring: 'pane' },
-        );
+        motionAnimate(detailEl, { opacity: [0.88, 1] }, { duration: 0.115, ease: [0.2, 0, 0, 1] });
       },
     ),
   );
@@ -94,6 +92,7 @@ export function ListDetailHost(props: ListDetailHostProps): JSX.Element {
           <VerticalTabList
             variant="index"
             activeLine
+            middleTruncate={props.middleTruncate}
             ariaLabel={props.listLabel}
             items={props.items}
             activeId={hasSelection() ? props.selectedId : null}

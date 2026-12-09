@@ -9,7 +9,6 @@ import {
   Show,
   untrack,
 } from 'solid-js';
-import type { ModalLayout, ModalSize } from '../../registries/modalRegistry';
 import { X } from '../icon';
 import {
   animateOriginBloom,
@@ -22,14 +21,17 @@ import {
 } from '../motion';
 import { setModalOverlayActive } from './modal-overlay-bridge';
 
+export type ModalShellSize = 'sm' | 'md' | 'lg' | 'xl' | 'palette';
+export type ModalShellLayout = 'default' | 'split';
+
 /** Props for {@link ModalShell}. */
 export interface ModalShellProps {
   readonly id?: string;
   readonly open: boolean;
   readonly title: JSX.Element;
   readonly description?: JSX.Element;
-  readonly size?: ModalSize;
-  readonly layout?: ModalLayout;
+  readonly size?: ModalShellSize;
+  readonly layout?: ModalShellLayout;
   readonly dismissible?: boolean;
   readonly modal?: boolean;
   readonly portalMount?: Node;
@@ -69,7 +71,7 @@ const SPLIT_FRAME_STYLE: JSX.CSSProperties = {
  */
 export function ModalShell(props: ModalShellProps): JSX.Element {
   const dismissible = (): boolean => props.dismissible !== false;
-  const size = (): ModalSize => props.size ?? 'md';
+  const size = (): ModalShellSize => props.size ?? 'md';
   const isModal = (): boolean => props.modal !== false;
   const isSplit = (): boolean => props.layout === 'split';
 

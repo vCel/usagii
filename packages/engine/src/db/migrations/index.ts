@@ -28,6 +28,11 @@ import { m0026SubagentEnabled } from './0026-subagent-enabled';
 import { m0027UsageRailSettings } from './0027-usage-rail-settings';
 import { m0028LegacyThemeIds } from './0028-legacy-theme-ids';
 import { m0029DropDirectBindings } from './0029-drop-direct-bindings';
+import { m0030TurnCheckpoints } from './0030-turn-checkpoints';
+import { m0031CheckpointRewindProgress } from './0031-checkpoint-rewind-progress';
+import { m0032CheckpointRewindSteps } from './0032-checkpoint-rewind-steps';
+import { m0033CheckpointIgnoredAtCapture } from './0033-checkpoint-ignored-at-capture';
+import { m0034ProjectSettings } from './0034-project-settings';
 
 /** Every migration, in order. Append only; never edit a shipped migration. */
 export const MIGRATIONS: readonly Migration[] = [
@@ -60,4 +65,9 @@ export const MIGRATIONS: readonly Migration[] = [
   m0027UsageRailSettings,
   m0028LegacyThemeIds,
   m0029DropDirectBindings,
+  m0030TurnCheckpoints,
+  m0031CheckpointRewindProgress,
+  m0032CheckpointRewindSteps,
+  m0033CheckpointIgnoredAtCapture,
+  m0034ProjectSettings,
 ];

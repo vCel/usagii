@@ -19,9 +19,12 @@ export interface AppendAcpEventInput {
     | 'handoff_event'
     | 'context_compacted'
     | 'diff.hunk_reverted'
+    | 'checkpoint.created'
+    | 'checkpoint.rewound'
     | 'acp.unknown'
     | 'ui.spec_patch'
-    | 'ui.action_result';
+    | 'ui.action_result'
+    | 'auto_verify.result';
   readonly idempotencyKey: string;
   readonly eventId: string;
   readonly payload: Record<string, unknown>;

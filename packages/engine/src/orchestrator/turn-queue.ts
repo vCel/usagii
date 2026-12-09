@@ -7,7 +7,7 @@ import type { SendQueueMode } from '@usagii/shared';
  * - `'steer'` notes drain cleanly at tool-call boundaries without aborting the active stream.
  * - `'queue'` follow-ups pop one-by-one in FIFO order only after the active turn settles.
  * - Enforces a bounded per-thread cap (`MAX_PENDING_PER_THREAD = 32`) so memory cannot grow unboundedly.
- * - `'queue'` follow-ups are mirrored to an optional `TurnQueuePersistence` port (enqueue/shift/promote/cancel/clear) and re-seeded with `restore`; `'steer'` notes are never persisted, and leftovers are moved to the front of the queue via `requeueSteerNotes` when their turn ends.
+ * - `'queue'` follow-ups are mirrored to an optional `TurnQueuePersistence` port (enqueue/settle/promote/cancel/clear; a shifted follow-up keeps its row until it settles, so a restart during admission re-seeds it) and re-seeded with `restore`; `unshiftQueuedTurn` puts a shifted follow-up that could not be admitted back at the front; a shifted follow-up keeps counting against the cap (in flight) until `settleQueuedTurn` or `unshiftQueuedTurn`, so buffered + in-flight never exceeds `MAX_PENDING_PER_THREAD`; each in-flight reservation belongs to one delivery (the object `shiftQueuedTurn` returned, never just its id), so a repeated id can never replace or release another delivery's slot, and `enqueue`/`restore` are idempotent per id across buffered and in-flight items; `'steer'` notes are never persisted, and leftovers are moved to the front of the queue via `requeueSteerNotes` when their turn ends.
  * - `onChange` (constructor arg or `setOnChange`) fires synchronously, once per mutation (enqueue, shift, promote, cancel, clear, requeue, restore) with the affected `threadId`; listener errors are swallowed so a failing subscriber never breaks queue state. `DurableChatService` uses it to push `queue.updated` before the RPC reply.
  * @consumers `DurableChatService`, `packages/engine/test/turn-queue.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
  */
@@ -40,6 +40,14 @@ export interface TurnQueuePersistence {
 
 export class TurnQueue {
   private readonly threads = new Map<string, ThreadQueues>();
+  /**
+   * Follow-ups shifted for dispatch and not yet settled; they still count against the cap. One
+   * reservation per delivery: the token is the exact object `shiftQueuedTurn` returned (never the
+   * item id), so two deliveries that share an id hold two slots, a later shift never overwrites an
+   * earlier reservation, and a late callback of an older dispatch (after `clear`, or after the same
+   * id was re-queued and shifted again) can never consume a newer one.
+   */
+  private readonly inFlight = new Map<string, Set<QueuedTurnInput>>();
   private onChange?: (threadId: string) => void;
 
   constructor(
@@ -74,15 +82,19 @@ export class TurnQueue {
 
   /**
    * Re-seeds `'queue'` follow-ups loaded from durable storage (engine restart). Items are appended
-   * in the given order without re-persisting; duplicates (same id) are skipped.
+   * in the given order without re-persisting; duplicates (an id already buffered in either channel
+   * or in flight on the thread) are skipped, so a restore never creates a second delivery of an id.
    */
   restore(items: readonly QueuedTurnInput[]): void {
     const touched = new Set<string>();
     for (const item of items) {
       if (item.mode !== 'queue') continue;
+      if (this.isInFlight(item.threadId, item.id)) continue;
       const entry = this.getOrCreate(item.threadId);
       if (entry.queue.some((q) => q.id === item.id)) continue;
-      if (entry.steer.length + entry.queue.length >= MAX_PENDING_PER_THREAD) continue;
+      if (entry.steer.some((q) => q.id === item.id)) continue;
+      const total = entry.steer.length + entry.queue.length + this.inFlightCount(item.threadId);
+      if (total >= MAX_PENDING_PER_THREAD) continue;
       entry.queue.push(item);
       touched.add(item.threadId);
     }
@@ -122,15 +134,31 @@ export class TurnQueue {
 
   /**
    * Buffers a mid-stream user prompt under `'steer'` or `'queue'`.
-   * Rejects (`accepted: false`) once the thread reaches `MAX_PENDING_PER_THREAD`.
+   * Rejects (`accepted: false`) once the thread reaches `MAX_PENDING_PER_THREAD`. Idempotent per
+   * id: a replay of an id already buffered or in flight on the thread reuses the original
+   * acceptance (no second item, so no second reservation can replace the first).
    */
   enqueue(item: QueuedTurnInput): {
     readonly accepted: boolean;
     readonly position: number;
     readonly mode: SendQueueMode;
   } {
+    const existing = this.threads.get(item.threadId);
+    for (const [mode, list] of [
+      ['steer', existing?.steer ?? []],
+      ['queue', existing?.queue ?? []],
+    ] as const) {
+      const at = list.findIndex((q) => q.id === item.id);
+      if (at >= 0) return { accepted: true, position: at, mode };
+    }
+    const flying = this.inFlightItem(item.threadId, item.id);
+    if (flying) {
+      // Report the retained delivery's mode: the replay adds nothing, so a `'steer'` replay of an
+      // in-flight follow-up must not claim a steer note was buffered.
+      return { accepted: true, position: 0, mode: flying.mode };
+    }
     const entry = this.getOrCreate(item.threadId);
-    const total = entry.steer.length + entry.queue.length;
+    const total = entry.steer.length + entry.queue.length + this.inFlightCount(item.threadId);
     if (total >= MAX_PENDING_PER_THREAD) {
       return { accepted: false, position: -1, mode: item.mode };
     }
@@ -164,7 +192,11 @@ export class TurnQueue {
     return notes.map((note, idx) => `[Mid-stream steer ${idx + 1}]: ${note.prompt}`).join('\n');
   }
 
-  /** Pops the next queued follow-up turn in FIFO order once the active turn completes. */
+  /**
+   * Pops the next queued follow-up turn in FIFO order once the active turn completes. The item
+   * keeps its slot against `MAX_PENDING_PER_THREAD` (in flight) until `settleQueuedTurn` (admitted
+   * or abandoned) or `unshiftQueuedTurn` (refused, back at the front) releases it.
+   */
   shiftQueuedTurn(threadId: string): QueuedTurnInput | undefined {
     const entry = this.threads.get(threadId);
     if (!entry || entry.queue.length === 0) return undefined;
@@ -173,10 +205,75 @@ export class TurnQueue {
       this.threads.delete(threadId);
     }
     if (next) {
-      this.persist((p) => p.delete(next.id));
+      // Keyed by the delivery object, not its id: a second delivery with the same id gets its own
+      // slot instead of replacing (and so un-counting, and orphaning) the first one's.
+      const flying = this.inFlight.get(threadId) ?? new Set<QueuedTurnInput>();
+      flying.add(next);
+      this.inFlight.set(threadId, flying);
+      // The durable row stays until the send settles (admitted or abandoned): a restart while
+      // the send waits for admission re-seeds it instead of losing the follow-up.
       this.notify(threadId);
     }
     return next;
+  }
+
+  /**
+   * Releases the in-flight slot of a shifted follow-up that was admitted or abandoned. `item` must
+   * be the exact delivery object `shiftQueuedTurn` returned: the slot is released only while that
+   * dispatch still holds it, so a stale callback can never settle a newer delivery sharing the id.
+   * Returns whether a slot was held.
+   */
+  settleQueuedTurn(threadId: string, item: QueuedTurnInput): boolean {
+    const held = this.releaseSlot(threadId, item);
+    if (!held) return false;
+    this.persist((p) => p.delete(held.id));
+    return true;
+  }
+
+  /** Drops the in-flight reservation of `item` (no persistence); returns the released item. */
+  private releaseSlot(threadId: string, item: QueuedTurnInput): QueuedTurnInput | undefined {
+    const flying = this.inFlight.get(threadId);
+    if (!flying || !flying.has(item)) return undefined;
+    flying.delete(item);
+    if (flying.size === 0) this.inFlight.delete(threadId);
+    return item;
+  }
+
+  private inFlightCount(threadId: string): number {
+    return this.inFlight.get(threadId)?.size ?? 0;
+  }
+
+  private isInFlight(threadId: string, id: string): boolean {
+    return this.inFlightItem(threadId, id) !== undefined;
+  }
+
+  /** The oldest in-flight delivery of `id` on `threadId`, if any. */
+  private inFlightItem(threadId: string, id: string): QueuedTurnInput | undefined {
+    const flying = this.inFlight.get(threadId);
+    if (!flying) return undefined;
+    for (const f of flying) if (f.id === id) return f;
+    return undefined;
+  }
+
+  /**
+   * Puts a follow-up taken with `shiftQueuedTurn` back at the *front* of its thread's `'queue'`
+   * channel (and re-persists it) when it could not be admitted, e.g. while a rewind holds the
+   * thread or its worktree. A duplicate id is ignored. It reuses its own in-flight slot (no extra
+   * reservation), so the buffered + in-flight total never exceeds the cap `restore` enforces.
+   * `item` must be the object `shiftQueuedTurn` returned and still hold its reservation: a late
+   * refusal after the thread's queue was cleared (an explicit stop) or after the reservation was
+   * settled is dropped, so a cancelled prompt never comes back. Returns whether it was restored.
+   */
+  unshiftQueuedTurn(item: QueuedTurnInput): boolean {
+    if (!this.releaseSlot(item.threadId, item)) return false;
+    const entry = this.getOrCreate(item.threadId);
+    if (entry.queue.some((q) => q.id === item.id)) return false;
+    const restored = { ...item, mode: 'queue' as const };
+    entry.queue.unshift(restored);
+    // Its durable row was kept while in flight (a clear drops the reservation too, so a cleared
+    // item never gets here): nothing to re-persist.
+    this.notify(item.threadId);
+    return true;
   }
 
   /** Lists pending `'steer'` and `'queue'` items for `threadId` without mutating state. */
@@ -241,6 +338,7 @@ export class TurnQueue {
   clear(threadId: string): void {
     const hadItems = this.threads.has(threadId);
     this.threads.delete(threadId);
+    this.inFlight.delete(threadId);
     this.persist((p) => p.clear(threadId));
     if (hadItems) this.notify(threadId);
   }

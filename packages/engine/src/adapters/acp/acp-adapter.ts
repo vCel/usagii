@@ -12,9 +12,18 @@ import {
   killAndReapProcess,
   type ProcessTreeGuard,
 } from '../../acp/transport/process-tree';
-import { WorktreeBroker, WorktreeBrokerError } from '../../acp/worktree-broker';
+import {
+  resolveContainedPath,
+  WorktreeBroker,
+  WorktreeBrokerError,
+  type WritePreparation,
+} from '../../acp/worktree-broker';
 import { type ProfileCliHomeOptions, sanitizeChildEnv } from '../../process/env-sanitizer';
 import type { ManagedChildHandle, ProcessRunner } from '../../process/process-runner';
+import {
+  extractAcpToolCallPaths,
+  permissionCallFromAcpToolCall,
+} from '../../security/permission-rules';
 import type { SessionReadHashTracker } from '../../tools/read-hashes';
 import type {
   AdapterCapabilities,
@@ -67,6 +76,17 @@ import {
  *   `ApprovalPolicyEngine` (emitting
  *   `InlineBlockRegistry`-compatible `approval_requested`/`approval_resolved` events) and enforces
  *   strict `WorktreeBroker` path containment on all `fs/*` and `terminal/*` callbacks.
+ * - An approved native permission awaits `onBeforeApprovedPermission` (all async preparation),
+ *   then re-checks stop/abort once: a cancelled reply awaits `onApprovedPermissionCancelled`; a
+ *   selected reply calls `onApprovedPermissionReleased` synchronously with no await before the
+ *   reply (errors swallowed). The call carries the worktree-contained files the request names
+ *   (`paths`, from `locations` / `rawInput`, exact names; names the host cannot represent are
+ *   dropped) if any.
+ * - `fs/write_text_file` passes its RPC `signal` to `WorktreeBroker.writeTextFile`, so a write
+ *   still awaiting `onBeforeWrite` when the turn stops is never performed.
+ * - `requestStop()`, `dispose()` and every process teardown call `WorktreeBroker.disposeAll()`
+ *   (and close the peer, aborting in-flight callback signals), so an approved `terminal/create`
+ *   still awaiting approval or `onBeforeTerminal` never spawns after a stop.
  * - Scrubs provider API keys via `sanitizeChildEnv` (`OfficialBinaryRoute`) and binds child
  *   processes via `ProcessRunner` / Win32 Job Objects for `<250ms` p95 tree termination.
  * @consumers `DurableChatService`, `HarnessRegistry`, `SubagentOrchestrator`, `acp/adapter.ts`
@@ -174,7 +194,16 @@ export interface AcpAdapterOptions {
   readonly resumeSessionId?: string;
   readonly maxFileBytes?: number;
   readonly onFileTouch?: (filePath: string) => void;
-  readonly onBeforeWrite?: (safePath: string, turnId: string) => void | Promise<void>;
+  /** See `WorktreeBrokerOptions.onBeforeWrite`: a returned preparation is committed or cancelled. */
+  readonly onBeforeWrite?: (
+    safePath: string,
+    turnId: string,
+  ) => WritePreparation | undefined | void | Promise<WritePreparation | undefined> | Promise<void>;
+  /** Approved `terminal/create` about to spawn (command line); may return a preparation. */
+  readonly onBeforeTerminal?: (
+    commandLine: string,
+    turnId: string,
+  ) => WritePreparation | undefined | void | Promise<WritePreparation | undefined> | Promise<void>;
   readonly interceptToolCall?: (input: {
     readonly callId: string;
     readonly name: string;
@@ -199,6 +228,89 @@ export interface AcpAdapterOptions {
   readonly onResumeFallback?: () => Promise<string | null>;
   readonly readHashTracker?: SessionReadHashTracker;
   readonly collapsePassingChecks?: boolean;
+  /**
+   * Called after a native `session/request_permission` is approved with an allow option and before
+   * the final stop/cancel check. Must finish every asynchronous preparation (e.g. a provisional
+   * turn checkpoint) here: nothing is awaited between that check and the allow reply.
+   */
+  readonly onBeforeApprovedPermission?: (call: AcpApprovedPermissionCall) => Promise<void> | void;
+  /**
+   * Called (awaited, errors swallowed) when a native permission request ends `cancelled` after
+   * `onBeforeApprovedPermission` ran (stop requested or the harness cancelled while the hook was
+   * awaiting), so the caller can discard whatever the hook prepared (e.g. a turn checkpoint).
+   */
+  readonly onApprovedPermissionCancelled?: (
+    call: AcpApprovedPermissionCall,
+  ) => Promise<void> | void;
+  /**
+   * Called synchronously (errors swallowed, a returned promise is not awaited) when the allow reply
+   * is ready to send: after `onBeforeApprovedPermission` ran and the final stop/cancel check
+   * passed, with no await in between. Commits what the hook prepared (e.g. marks the checkpoint
+   * released); it must not start new asynchronous preparation.
+   */
+  readonly onApprovedPermissionReleased?: (call: AcpApprovedPermissionCall) => void;
+}
+
+/** Native `session/request_permission` call passed to the approved-permission hooks. */
+export interface AcpApprovedPermissionCall {
+  readonly callId: string;
+  readonly name: string;
+  readonly title: string;
+  readonly kind: string;
+  readonly turnId: string;
+  /**
+   * Absolute files the tool call names (`toolCall.locations[].path`, `rawInput.path` /
+   * `file_path` / `filePath` / `paths`), each contained in the worktree via `resolveContainedPath`
+   * with `exact: true` (names kept verbatim, including trailing spaces; uncontained names and
+   * names the host cannot represent are dropped). Absent when the harness names none.
+   */
+  readonly paths?: readonly string[];
+}
+
+const MAX_PERMISSION_PATHS = 32;
+
+export interface ContainedPermissionPathsResult {
+  readonly paths: string[];
+  /** True when the request named more distinct contained (or raw) paths than the checkpoint cap. */
+  readonly truncated: boolean;
+}
+
+/**
+ * Contained absolute paths a native permission request names (see `AcpApprovedPermissionCall`),
+ * plus `truncated: true` when the request exceeds {@link MAX_PERMISSION_PATHS} so callers can
+ * refuse releasing an edit with an incomplete checkpoint.
+ */
+export function inspectContainedPermissionPaths(
+  worktreeRoot: string,
+  toolCall: unknown,
+): ContainedPermissionPathsResult {
+  const extracted = extractAcpToolCallPaths(toolCall);
+  const out = new Set<string>();
+  let truncated = extracted.truncated;
+  for (const candidate of extracted.paths) {
+    try {
+      // Exact name (a trailing space is part of a POSIX filename); unrepresentable names refused.
+      const resolved = resolveContainedPath(worktreeRoot, candidate, {
+        forWrite: true,
+        exact: true,
+      });
+      if (out.has(resolved)) continue;
+      if (out.size >= MAX_PERMISSION_PATHS) {
+        truncated = true;
+        break;
+      }
+      out.add(resolved);
+    } catch {
+      // Outside the worktree, invalid, or not representable on the host: not something a
+      // worktree checkpoint can restore.
+    }
+  }
+  return { paths: [...out], truncated };
+}
+
+/** Contained absolute paths a native permission request names (see `AcpApprovedPermissionCall`). */
+export function containedPermissionPaths(worktreeRoot: string, toolCall: unknown): string[] {
+  return inspectContainedPermissionPaths(worktreeRoot, toolCall).paths;
 }
 
 class AsyncEventQueue<T> {
@@ -312,6 +424,8 @@ export class AcpAdapter implements AdapterContract {
   private systemPromptInjectedOnSession = false;
   private resumeFallbackPrefix: string | null = null;
   private turnActivity = { visibleText: '', thoughtText: '', toolCallCount: 0 };
+  /** The teardown currently running (see `teardownProcess`), or `null`. */
+  private teardownInFlight: Promise<void> | null = null;
 
   constructor(private readonly options: AcpAdapterOptions) {
     this.spawnImpl = options.spawnImpl ?? spawn;
@@ -329,7 +443,16 @@ export class AcpAdapter implements AdapterContract {
               options.onBeforeWrite?.(safePath, this.activeTurnId || 'turn-init'),
           }
         : {}),
-      authorizeMutation: async (kind, toolKey, detail) => {
+      ...(options.onBeforeTerminal
+        ? {
+            onBeforeTerminal: (commandLine: string) =>
+              options.onBeforeTerminal?.(commandLine, this.activeTurnId || 'turn-init'),
+          }
+        : {}),
+      authorizeRead: (relPath, signal) => this.authorizeRuleGatedRead(relPath, signal),
+      authorizeMutation: async (kind, toolKey, detail, subject, gateOptions) => {
+        const signal = gateOptions?.signal;
+        if (signal?.aborted) return false;
         if (this.options.interceptToolCall) {
           const gate = await this.options.interceptToolCall({
             callId: `${kind}:${toolKey}`,
@@ -338,43 +461,135 @@ export class AcpAdapter implements AdapterContract {
           });
           if (gate.blocked) return false;
         }
-        const res = await this.options.approvals.requestApproval(
-          {
-            threadId: this.options.threadId,
-            turnId: this.activeTurnId || 'turn-init',
-            sessionId: this.activeSessionId ?? 'acp-session',
-            toolCallId: `${kind}:${toolKey}`,
-            toolKey,
-            title: `${kind === 'fs.write' ? 'Write worktree file' : 'Execute worktree command'}${
-              detail ? `: ${detail}` : ''
-            }`,
-            toolKind: kind === 'fs.write' ? 'edit' : 'execute',
-          },
-          {
-            onRequested: (rec) => {
-              this.eventQueue?.push({
-                kind: 'approval_requested',
-                requestId: rec.requestId,
-                sessionId: rec.sessionId,
-                toolCallId: rec.toolCallId,
-                toolKey: rec.toolKey,
-                title: rec.title,
-                toolKind: rec.toolKind,
-              });
+        if (signal?.aborted) return false;
+        // A harness cancel (the RPC signal) dismisses this request's own card at once, so it never
+        // waits for the user or the timeout while holding a terminal slot.
+        let pendingRequestId: string | null = null;
+        const onAbort = (): void => {
+          if (pendingRequestId) this.options.approvals.cancelRequest(pendingRequestId, 'stop');
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          const res = await this.options.approvals.requestApproval(
+            {
+              threadId: this.options.threadId,
+              turnId: this.activeTurnId || 'turn-init',
+              sessionId: this.activeSessionId ?? 'acp-session',
+              toolCallId: `${kind}:${toolKey}`,
+              toolKey,
+              title: `${kind === 'fs.write' ? 'Write worktree file' : 'Execute worktree command'}${
+                detail ? `: ${detail}` : ''
+              }`,
+              toolKind: kind === 'fs.write' ? 'edit' : 'execute',
+              permissionCall: {
+                toolName: toolKey,
+                argument: subject ?? detail ?? null,
+                worktreeRoot: options.worktreeRoot,
+                ...(gateOptions?.opaqueSubject ? { opaque: true } : {}),
+              },
             },
-            onResolved: (requestId, resolution) => {
-              this.eventQueue?.push({
-                kind: 'approval_resolved',
-                requestId,
-                decision: resolution.decision,
-                reason: resolution.reason,
-              });
+            {
+              onRequested: (rec) => {
+                pendingRequestId = rec.requestId;
+                if (signal?.aborted) {
+                  this.options.approvals.cancelRequest(rec.requestId, 'stop');
+                  return;
+                }
+                this.eventQueue?.push({
+                  kind: 'approval_requested',
+                  requestId: rec.requestId,
+                  sessionId: rec.sessionId,
+                  toolCallId: rec.toolCallId,
+                  toolKey: rec.toolKey,
+                  title: rec.title,
+                  toolKind: rec.toolKind,
+                });
+              },
+              onResolved: (requestId, resolution) => {
+                this.eventQueue?.push({
+                  kind: 'approval_resolved',
+                  requestId,
+                  decision: resolution.decision,
+                  reason: resolution.reason,
+                });
+              },
             },
-          },
-        );
-        return res.decision === 'allow_once' || res.decision === 'allow_tool_in_thread';
+          );
+          if (signal?.aborted) return false;
+          return res.decision === 'allow_once' || res.decision === 'allow_tool_in_thread';
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
+        }
       },
     });
+  }
+
+  /**
+   * `fs/read_text_file` rule gate: a matching `deny` rule refuses the read, an `ask` rule opens the
+   * approval card (allowed even in a `read_only` turn, since reading is permitted there), and
+   * anything else keeps reads ungated as before.
+   */
+  private async authorizeRuleGatedRead(relPath: string, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted || this.stopRequested) return false;
+    const call = {
+      toolName: 'fs/read_text_file',
+      argument: relPath,
+      worktreeRoot: this.options.worktreeRoot,
+    } as const;
+    const verdict = this.options.approvals.evaluateRules(call);
+    if (verdict.decision === 'deny') return false;
+    if (verdict.decision !== 'ask') return true;
+    let pendingRequestId: string | null = null;
+    const onAbort = (): void => {
+      if (pendingRequestId) {
+        this.options.approvals.cancelRequest(pendingRequestId, 'stop');
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const res = await this.options.approvals.requestApproval(
+        {
+          threadId: this.options.threadId,
+          turnId: this.activeTurnId || 'turn-init',
+          sessionId: this.activeSessionId ?? 'acp-session',
+          toolCallId: `fs.read:fs/read_text_file`,
+          toolKey: 'fs/read_text_file',
+          title: `Read worktree file: ${relPath.slice(0, 480)}`,
+          toolKind: 'read',
+          permissionCall: call,
+        },
+        {
+          onRequested: (rec) => {
+            pendingRequestId = rec.requestId;
+            if (signal?.aborted || this.stopRequested) {
+              this.options.approvals.cancelRequest(rec.requestId, 'stop');
+              return;
+            }
+            this.eventQueue?.push({
+              kind: 'approval_requested',
+              requestId: rec.requestId,
+              sessionId: rec.sessionId,
+              toolCallId: rec.toolCallId,
+              toolKey: rec.toolKey,
+              title: rec.title,
+              toolKind: rec.toolKind,
+            });
+          },
+          onResolved: (requestId, resolution) => {
+            this.eventQueue?.push({
+              kind: 'approval_resolved',
+              requestId,
+              decision: resolution.decision,
+              reason: resolution.reason,
+            });
+          },
+        },
+      );
+      if (signal?.aborted || this.stopRequested) return false;
+      return res.decision === 'allow_once' || res.decision === 'allow_tool_in_thread';
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   get sessionId(): string | undefined {
@@ -620,6 +835,19 @@ export class AcpAdapter implements AdapterContract {
     return this.settlePromise;
   }
 
+  /**
+   * Brokered terminals whose process survived termination (possible orphans). Non-zero after
+   * `dispose()` means the worktree may still be written to, so rewinds must keep waiting.
+   */
+  get survivingTerminalCount(): number {
+    return this.broker.survivingTerminalCount;
+  }
+
+  /** Resolves once no brokered terminal that survived termination is still alive. */
+  whenNoSurvivingTerminals(): Promise<void> {
+    return this.broker.whenNoSurvivingTerminals();
+  }
+
   async dispose(): Promise<void> {
     this.options.approvals.cancelAllPending('shutdown');
     this.peer?.close();
@@ -627,7 +855,21 @@ export class AcpAdapter implements AdapterContract {
     await this.broker.disposeAll();
   }
 
-  private async teardownProcess(): Promise<void> {
+  /**
+   * Tears the process down. A call while another teardown runs shares (and returns) that one's
+   * promise, so `dispose()` after a stop still waits for the stop-initiated reap; the stored
+   * promise is cleared once it settles, so a later teardown (e.g. after a respawn) runs normally.
+   */
+  private teardownProcess(): Promise<void> {
+    if (this.teardownInFlight) return this.teardownInFlight;
+    const run = this.runTeardown().finally(() => {
+      if (this.teardownInFlight === run) this.teardownInFlight = null;
+    });
+    this.teardownInFlight = run;
+    return run;
+  }
+
+  private async runTeardown(): Promise<void> {
     const managed = this.managedChild;
     const proc = this.child;
     const job = this.jobGuard;
@@ -870,6 +1112,25 @@ export class AcpAdapter implements AdapterContract {
     }
   }
 
+  /** Runs the cancel callback of an approved permission; its failure never changes the RPC reply. */
+  private async notifyApprovedPermissionCancelled(call: AcpApprovedPermissionCall): Promise<void> {
+    try {
+      await this.options.onApprovedPermissionCancelled?.(call);
+    } catch {
+      // Swallowed: cleanup bookkeeping must not turn a decided permission into an error.
+    }
+  }
+
+  /** Synchronous release commit of an approved permission (never awaited, never throws). */
+  private commitApprovedPermission(call: AcpApprovedPermissionCall): void {
+    try {
+      const res: unknown = this.options.onApprovedPermissionReleased?.(call);
+      if (res instanceof Promise) res.catch(() => undefined);
+    } catch {
+      // Swallowed: release bookkeeping must not turn a decided permission into an error.
+    }
+  }
+
   /**
    * Shows harness-native questions on the premade cards: synthesizes a flat form elicitation
    * (`questionsToElicitation`) and runs it through `onElicitation` (same coordinator path as
@@ -1067,6 +1328,10 @@ export class AcpAdapter implements AdapterContract {
           toolKey,
           title,
           toolKind,
+          permissionCall: permissionCallFromAcpToolCall(
+            parsed.data.toolCall as Parameters<typeof permissionCallFromAcpToolCall>[0],
+            this.options.worktreeRoot,
+          ),
         },
         {
           onRequested: (rec) => {
@@ -1093,7 +1358,12 @@ export class AcpAdapter implements AdapterContract {
 
       if (resolution.decision === 'reject_once') {
         const rejectOpt = parsed.data.options?.find((o) => o.kind === 'reject_once');
-        if (rejectOpt && resolution.reason === 'user_decision') {
+        // A declarative `deny` rule is a definitive refusal, like the user's: answer with the
+        // reject option so the agent sees "rejected", not a cancelled turn.
+        if (
+          rejectOpt &&
+          (resolution.reason === 'user_decision' || resolution.reason === 'rule_deny')
+        ) {
           return { outcome: { outcome: 'selected', optionId: rejectOpt.optionId } };
         }
         return { outcome: { outcome: 'cancelled' } };
@@ -1108,6 +1378,46 @@ export class AcpAdapter implements AdapterContract {
       if (!matched) {
         return { outcome: { outcome: 'cancelled' } };
       }
+      if (this.stopRequested || signal.aborted) {
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      const inspectedPaths = inspectContainedPermissionPaths(
+        this.options.worktreeRoot,
+        parsed.data.toolCall,
+      );
+      const isReadOnlyKind =
+        toolKind === 'read' ||
+        toolKind === 'search' ||
+        toolKind === 'fetch' ||
+        toolKind === 'think';
+      if (inspectedPaths.truncated && this.options.onBeforeApprovedPermission && !isReadOnlyKind) {
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      const affectedPaths = inspectedPaths.paths;
+      const approvedCall: AcpApprovedPermissionCall = {
+        callId: toolCallId,
+        name: toolKey,
+        title,
+        kind: toolKind,
+        turnId: this.activeTurnId || 'turn-init',
+        ...(affectedPaths.length > 0 ? { paths: affectedPaths } : {}),
+      };
+      try {
+        await this.options.onBeforeApprovedPermission?.(approvedCall);
+      } catch (err) {
+        // A failed preparation is still this request's to clean up.
+        await this.notifyApprovedPermissionCancelled(approvedCall);
+        throw err;
+      }
+      // Final check: all asynchronous preparation is done, and nothing is awaited from here until
+      // the allow reply is returned, so a stop either wins here or the mutation is committed.
+      if (this.stopRequested || signal.aborted) {
+        if (this.options.onBeforeApprovedPermission) {
+          await this.notifyApprovedPermissionCancelled(approvedCall);
+        }
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      this.commitApprovedPermission(approvedCall);
       return { outcome: { outcome: 'selected', optionId: matched.optionId } };
     }
 
@@ -1115,21 +1425,21 @@ export class AcpAdapter implements AdapterContract {
       if (method === 'fs/read_text_file') {
         const parsed = fsReadSchema.safeParse(params);
         if (!parsed.success) throw new AcpRpcError(-32602, 'Invalid fs/read_text_file params');
-        const res = await this.broker.readTextFile(parsed.data);
+        const res = await this.broker.readTextFile(parsed.data, { signal });
         this.options.onFileTouch?.(parsed.data.path);
         return res;
       }
       if (method === 'fs/write_text_file') {
         const parsed = fsWriteSchema.safeParse(params);
         if (!parsed.success) throw new AcpRpcError(-32602, 'Invalid fs/write_text_file params');
-        const res = await this.broker.writeTextFile(parsed.data);
+        const res = await this.broker.writeTextFile(parsed.data, { signal });
         this.options.onFileTouch?.(parsed.data.path);
         return res;
       }
       if (method === 'terminal/create') {
         const parsed = termCreateSchema.safeParse(params);
         if (!parsed.success) throw new AcpRpcError(-32602, 'Invalid terminal/create params');
-        return await this.broker.terminalCreate(parsed.data);
+        return await this.broker.terminalCreate(parsed.data, { signal });
       }
       if (method === 'terminal/output') {
         const parsed = termIdSchema.safeParse(params);

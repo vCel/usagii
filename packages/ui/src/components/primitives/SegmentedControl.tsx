@@ -1,5 +1,6 @@
 import { For, type JSX, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
+import { cn } from '../../lib/cn';
 import { PrimitiveErrorNote, PrimitiveStatusNote } from './shared';
 
 /**
@@ -35,7 +36,7 @@ const TRACK_CLASS =
   'ura-segmented-track relative inline-grid m-0 w-fit max-w-full min-w-0 rounded-pill bg-element-fill-rest border border-solid border-border-subtle p-1';
 
 const SEGMENT_CLASS =
-  'ura-segmented-btn relative z-10 inline-flex items-center justify-center rounded-pill border-0 bg-transparent hover:text-fg-primary aria-pressed:text-fg-primary aria-pressed:font-heading px-control-padding-inline font-ui font-label text-body text-fg-secondary cursor-pointer transition-colors duration-fast ease-motion motion-reduce:transition-none disabled:cursor-not-allowed disabled:text-fg-disabled focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
+  'ura-segmented-btn relative z-10 inline-flex items-center justify-center rounded-pill border-0 bg-transparent hover:text-fg-primary aria-pressed:text-fg-primary px-control-padding-inline font-ui font-label text-body text-fg-secondary cursor-pointer transition-colors duration-fast ease-motion motion-reduce:transition-none disabled:cursor-not-allowed disabled:text-fg-disabled focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
 
 function findNextEnabledWrap(
   count: number,
@@ -132,11 +133,11 @@ export function SegmentedControl<T extends string = string>(
           '--ura-seg-count': String(Math.max(1, props.options.length)),
           '--ura-seg-index': String(Math.max(0, selectedIndex())),
         }}
-        class={TRACK_CLASS}
-        classList={{
-          'border-safety-error-border': Boolean(props.error),
-          'ura-segmented-compact': Boolean(props.compact),
-        }}
+        class={cn(
+          TRACK_CLASS,
+          Boolean(props.error) && 'border-safety-error-border',
+          Boolean(props.compact) && 'ura-segmented-compact',
+        )}
       >
         <Show when={selectedIndex() >= 0}>
           <span

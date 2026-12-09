@@ -16,6 +16,8 @@ export interface EffortPopoverProps extends EffortSliderProps {
   anchor?: () => HTMLElement | undefined;
   id?: string;
   align?: 'start' | 'end';
+  placement?: 'up' | 'down';
+  showShortcut?: boolean;
 }
 
 export function EffortPopover(props: EffortPopoverProps): JSX.Element {
@@ -28,6 +30,7 @@ export function EffortPopover(props: EffortPopoverProps): JSX.Element {
       anchor={props.anchor}
       id={props.id}
       align={props.align}
+      placement={props.placement}
       role="dialog"
       label={t('chat.composer.effort.label')}
       class="ura-cmp-effort-pop"
@@ -42,7 +45,9 @@ export function EffortPopover(props: EffortPopoverProps): JSX.Element {
             )}
           </Show>
         </div>
-        <kbd class="ura-cmp-kbd">{t('chat.composer.effort.shortcut')}</kbd>
+        <Show when={props.showShortcut !== false}>
+          <kbd class="ura-cmp-kbd">{t('chat.composer.effort.shortcut')}</kbd>
+        </Show>
       </div>
       <EffortSlider value={props.value} onChange={props.onChange} />
       <div class="ura-effort-ticks">

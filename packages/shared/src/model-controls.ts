@@ -5,7 +5,7 @@ import { UiCapabilityTierSchema } from './generative-ui';
  * @primitive Composer model / effort / permission control contracts (`model-controls.ts`)
  * @invariants
  * - Pure shared Zod module (only `zod` + `generative-ui`): zero engine/UI imports and no credential fields.
- * - `modelIdSchema` is 1..200 printable ASCII chars without spaces; `CLI_SAFE_MODEL_ID_RE` additionally rejects flag injection and shell metacharacters so `buildHarnessTurnArgs` fails closed to the harness default on an unsafe model id.
+ * - `modelIdSchema` is 1..200 printable ASCII chars without spaces; `CLI_SAFE_MODEL_ID_RE` additionally rejects flag injection (a leading `-`) and shell metacharacters (one leading `@` / `~` before an alphanumeric is allowed, e.g. `@preset/x`, `~anthropic/claude-opus-latest`) so `buildHarnessTurnArgs` fails closed to the harness default on an unsafe model id.
  * - `harnessCliArgsSchema` is strict: 1..4 nonblank tokens per list (≤128 chars), `model` must contain the `{model}` placeholder, and unmapped effort levels append nothing.
  * - `openRouterModelSlug` maps two legacy short ids and otherwise returns the id only for a native `provider/model` slug, `undefined` for anything else.
  * @consumers `packages/shared/src/protocol.ts` (enum re-exports), `packages/shared/src/turn-protocol.ts` (`thread.send` fields), `packages/shared/src/subagents.ts`, `packages/shared/src/acp-manifest.ts`, `packages/engine/src/turns/durable-chat.ts`, `packages/engine/src/adapters/openrouter/adapter.ts`, `packages/ui/src/lib/model-catalog.ts`, `<Composer />`, `packages/engine/test/turn-controls.test.ts`
@@ -100,10 +100,12 @@ export const harnessCliArgsSchema = z.strictObject({
 export type HarnessCliArgs = z.infer<typeof harnessCliArgsSchema>;
 
 /**
- * Model ids substituted into a CLI arg must start alphanumeric (no flag
- * injection) and contain no shell metacharacters (`.cmd` shims may run via cmd).
+ * Model ids substituted into a CLI arg must start alphanumeric, or with one `@`
+ * / `~` followed by an alphanumeric (OpenRouter `@preset/...` and
+ * `~provider/model-latest` ids), never `-` (no flag injection), and contain no
+ * shell metacharacters (`.cmd` shims may run via cmd). 1..200 chars.
  */
-export const CLI_SAFE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
+export const CLI_SAFE_MODEL_ID_RE = /^(?=[@~]?[A-Za-z0-9])[@~A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
 
 /**
  * Builds the extra CLI args for one turn from a manifest's declarative

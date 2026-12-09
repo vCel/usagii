@@ -18,7 +18,20 @@ export interface SymbolRange {
   readonly kind: string;
   readonly startLine: number;
   readonly endLine: number;
+  /** Exact UTF-16 character offsets in the source string when a reliable node span is known. */
+  readonly startIndex?: number;
+  readonly endIndex?: number;
   readonly signature?: string;
+  /**
+   * Brace fallback only: the declaration's end could not be found (its body holds a template
+   * interpolation, an ambiguous `/`, an unprovable first `{`, …), so `endLine` covers only the
+   * header and the declaration may still enclose any later symbol. Ownership of a symbol at or
+   * after its start is then unknown, never "top-level". Absent when the declaration provably
+   * ended without a body (`;`, or, for a `const` arrow binding or `type` alias only, a brace-less
+   * line followed by another statement). A header continued on the next line (`extends`,
+   * `implements`, `where`) is scanned on, never "ended".
+   */
+  readonly extentUnknown?: true;
 }
 
 export interface AstWorkingSetEntry {
@@ -138,8 +151,49 @@ function findSymbolName(node: SyntaxNode): string | null {
   return null;
 }
 
-function walkTreeSymbols(node: SyntaxNode, out: SymbolRange[], depth = 0): void {
-  if (TARGET_NODE_TYPES.has(node.type)) {
+const BINDING_DECLARATION_TYPES = new Set<string>(['lexical_declaration', 'variable_declaration']);
+const FUNCTION_VALUE_TYPES = new Set<string>([
+  'arrow_function',
+  'function_expression',
+  'function',
+  'class',
+]);
+
+/** `const Foo = () => …`, `const Bar = memo(function () { … })`: the bound name, else null. */
+function findFunctionBindingName(node: SyntaxNode): string | null {
+  if (!BINDING_DECLARATION_TYPES.has(node.type)) return null;
+  const declarators = node.namedChildren.filter((c) => c.type === 'variable_declarator');
+  if (declarators.length !== 1) return null;
+  const declarator = declarators[0];
+  const name = declarator?.childForFieldName('name');
+  const value = declarator?.childForFieldName('value');
+  if (name?.type !== 'identifier' || !value) return null;
+  if (FUNCTION_VALUE_TYPES.has(value.type)) return name.text.trim();
+  if (value.type === 'call_expression') {
+    const args = value.childForFieldName('arguments');
+    if (args?.namedChildren.some((a) => FUNCTION_VALUE_TYPES.has(a.type))) return name.text.trim();
+  }
+  return null;
+}
+
+function walkTreeSymbols(
+  node: SyntaxNode,
+  out: SymbolRange[],
+  depth = 0,
+  includeBindings = false,
+): void {
+  const binding = includeBindings ? findFunctionBindingName(node) : null;
+  if (binding) {
+    out.push({
+      name: binding,
+      kind: 'function_binding',
+      startLine: node.startPosition.row + 1,
+      endLine: Math.max(node.startPosition.row + 1, node.endPosition.row + 1),
+      startIndex: node.startIndex,
+      endIndex: node.endIndex,
+      signature: node.text.split('\n', 1)[0]?.split('{', 1)[0]?.trim().slice(0, 160),
+    });
+  } else if (TARGET_NODE_TYPES.has(node.type)) {
     const name = findSymbolName(node);
     if (name) {
       out.push({
@@ -147,15 +201,20 @@ function walkTreeSymbols(node: SyntaxNode, out: SymbolRange[], depth = 0): void 
         kind: node.type.replace(/_(declaration|definition|item)$/, ''),
         startLine: node.startPosition.row + 1,
         endLine: Math.max(node.startPosition.row + 1, node.endPosition.row + 1),
+        startIndex: node.startIndex,
+        endIndex: node.endIndex,
         signature: node.text.split('\n', 1)[0]?.split('{', 1)[0]?.trim().slice(0, 160),
       });
     }
   }
   if (depth >= 4) return;
   for (const child of node.namedChildren) {
-    walkTreeSymbols(child, out, depth + 1);
+    walkTreeSymbols(child, out, depth + 1, includeBindings);
   }
 }
+
+/** A line that continues a declaration header (`extends` / `implements` / Rust `where`). */
+const HEADER_CONTINUATION_RE = /^(?:extends|implements|where)\b/;
 
 /**
  * Deterministic fallback outline extractor when a grammar WASM is absent or ABI-incompatible.
@@ -165,7 +224,12 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
   const ext = extname(filePath).toLowerCase();
   const symbols: SymbolRange[] = [];
 
-  const patterns: readonly { readonly kind: string; readonly re: RegExp }[] =
+  // `braceless`: the declaration may legally end without a `{…}` body (TS `const` arrow, `type`).
+  const patterns: readonly {
+    readonly kind: string;
+    readonly re: RegExp;
+    readonly braceless?: true;
+  }[] =
     ext === '.py'
       ? [
           { kind: 'class', re: /^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)/ },
@@ -199,7 +263,11 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
                 re: /^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)/,
               },
               { kind: 'interface', re: /^\s*(?:export\s+)?interface\s+([A-Za-z_$][A-Za-z0-9_$]*)/ },
-              { kind: 'type', re: /^\s*(?:export\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=/ },
+              {
+                kind: 'type',
+                re: /^\s*(?:export\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=/,
+                braceless: true,
+              },
               { kind: 'enum', re: /^\s*(?:export\s+)?enum\s+([A-Za-z_$][A-Za-z0-9_$]*)/ },
               {
                 kind: 'function',
@@ -208,6 +276,7 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
               {
                 kind: 'function',
                 re: /^\s*(?:export\s+)?const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?\([^)]*\)\s*(?::[^=]+)?=>/,
+                braceless: true,
               },
               {
                 kind: 'method',
@@ -215,26 +284,358 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
               },
             ];
 
-  const findBraceBlockEnd = (startIdx: number): number => {
-    let depth = 0;
-    let sawOpen = false;
-    for (let i = startIdx; i < lines.length; i += 1) {
-      const line = lines[i] ?? '';
-      for (let j = 0; j < line.length; j += 1) {
-        const ch = line[j];
-        if (ch === '{') {
-          depth += 1;
-          sawOpen = true;
-        } else if (ch === '}') {
-          depth -= 1;
-          if (sawOpen && depth <= 0) return i + 1;
-        }
-      }
-      if (i > startIdx && !sawOpen && ext !== '.py') {
-        return startIdx + 1;
+  const lineStarts: number[] = [];
+  const lineEnds: number[] = [];
+  {
+    let offset = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      lineStarts.push(offset);
+      const len = (lines[i] ?? '').length;
+      const end = offset + len;
+      lineEnds.push(end);
+      if (content[end] === '\r' && content[end + 1] === '\n') {
+        offset = end + 2;
+      } else if (content[end] === '\n') {
+        offset = end + 1;
+      } else {
+        offset = end;
       }
     }
-    return Math.min(lines.length, startIdx + 1);
+  }
+
+  const lineNumberForOffset = (off: number): number => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if ((lineStarts[mid] ?? 0) <= off) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+
+  /**
+   * Finds the exact closing `}` offset of a brace-delimited symbol starting at `startOffset`,
+   * skipping string literals and comments. Returns `null` if no balanced brace block is found, or
+   * when the first `{` cannot be proven to open the body: it sits inside the parameter list /
+   * brackets / generics (`f(x = { a: 1 }) {`, `Promise<{ a: 1 }>`) or directly follows a type or
+   * assignment operator (`): { a: 1 } {`, `type T = {`). Callers then omit offsets, so symbol
+   * rollback refuses with `unsupported_span` instead of splicing a partial declaration. Returns
+   * `'ended'` instead when the declaration provably ended before any body (`;`, or a brace-less
+   * line followed by another statement, only when `mayBeBraceless`: a `const` arrow binding or a
+   * `type` alias): it then encloses nothing after it, whereas after `null` its extent is unknown.
+   * A header left on `function` or `class` is never `'ended'`: an unfinished expression header has
+   * an unknown extent, and so has a line that opens with a continuing operator (`%`, `^`, `!=`, a
+   * call / index / tagged template, `in`, `instanceof`). For a brace-less-capable declaration, a
+   * `{` on a later line opens the body only while the scanner still waits for one (right after
+   * `=>`); after an arrow's expression body it returns `null`, so a standalone block is never
+   * spliced into the arrow's span.
+   */
+  const findBraceSpan = (
+    startIdx: number,
+    startOffset: number,
+    mayBeBraceless: boolean,
+  ): { readonly endLine: number; readonly endIndex: number } | 'ended' | null => {
+    const REGEX_PREFIX_KEYWORDS = new Set([
+      'return',
+      'case',
+      'throw',
+      'in',
+      'typeof',
+      'void',
+      'delete',
+      'new',
+      'yield',
+      'await',
+      'else',
+      'do',
+      'instanceof',
+    ]);
+    const isEcmascript =
+      ext === '.js' ||
+      ext === '.jsx' ||
+      ext === '.mjs' ||
+      ext === '.cjs' ||
+      ext === '.ts' ||
+      ext === '.tsx' ||
+      ext === '.mts' ||
+      ext === '.cts';
+    const isLineTerminator = (c: string): boolean =>
+      c === '\n' || (isEcmascript && (c === '\r' || c === '\u2028' || c === '\u2029'));
+    let depth = 0;
+    let sawOpen = false;
+    let quote: string | null = null;
+    let inLineComment = false;
+    let inBlockComment = false;
+    let parenDepth = 0;
+    let angleDepth = 0;
+    let prevSignificant = '';
+    let prevWasIncDec = false;
+    let prevWasRegexLiteral = false;
+    let prevWasPostfixBang = false;
+    let prevWasAmbiguousBang = false;
+    let sawNewlineSinceToken = false;
+    let prevWord = '';
+    let prevWordAfterDot = false;
+    let currentWord = '';
+    let currentWordAfterDot = false;
+    // Just after a top-level `=>`: the next token is either the arrow's block body (`{`) or the
+    // start of its expression body.
+    let awaitingArrowBody = false;
+    // The latest top-level arrow already has an expression body, so a later `{` on a new line is
+    // not that arrow's body (a standalone block, or a class / function expression body whose
+    // owner this scanner cannot tell apart).
+    let arrowExprBody = false;
+    const firstLineEnd = lineEnds[startIdx] ?? content.length;
+
+    for (let j = startOffset; j < content.length; j += 1) {
+      const ch = content[j] as string;
+      const next = content[j + 1];
+      if (inLineComment) {
+        if (isLineTerminator(ch)) {
+          inLineComment = false;
+          sawNewlineSinceToken = true;
+        }
+        continue;
+      }
+      if (inBlockComment) {
+        if (isLineTerminator(ch)) sawNewlineSinceToken = true;
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          j += 1;
+        }
+        continue;
+      }
+      if (quote !== null) {
+        if (ch === '\\') {
+          j += 1;
+          continue;
+        }
+        // A template interpolation can hold nested templates and braces whose boundaries this
+        // scanner does not track: omit exact offsets rather than publish a partial span.
+        if (quote === '`' && ch === '$' && next === '{') return null;
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        inLineComment = true;
+        j += 1;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        j += 1;
+        continue;
+      }
+      if (mayBeBraceless && !sawOpen && parenDepth === 0 && angleDepth === 0 && !/\s/.test(ch)) {
+        // A next-line `{` opens the body only while the scanner still waits for one (right after
+        // `=>`, or a function / class header); after an arrow's expression body the boundary is
+        // unknown, so no offsets.
+        if (ch === '{' && sawNewlineSinceToken && arrowExprBody && !awaitingArrowBody) return null;
+        if (awaitingArrowBody) {
+          awaitingArrowBody = false;
+          arrowExprBody = ch !== '{';
+        }
+        if (ch === '>' && prevSignificant === '=') {
+          awaitingArrowBody = true;
+          arrowExprBody = false;
+        }
+      }
+      // Before the body opens, a new line that neither continues an expression (the previous
+      // token or this one is an operator / separator) nor opens the body (`{`, Allman style) means
+      // the declaration ended without a brace (`const f = () => 1` then `function g() {…}`): the
+      // next `{` belongs to another declaration, so no offsets. Only the first non-whitespace
+      // character after the line break decides (indentation and blank lines are skipped). A header
+      // continuation keyword (`class A` / `extends Base {`) keeps scanning; a declaration that
+      // always has a body (class, function, …) is never "ended" here: its extent is unknown.
+      if (
+        !sawOpen &&
+        sawNewlineSinceToken &&
+        !/\s/.test(ch) &&
+        parenDepth === 0 &&
+        angleDepth === 0 &&
+        ch !== '{' &&
+        !/[.,?:|&+\-*/=<>)\]]/.test(ch) &&
+        !/[,([{=>:|&<?.+\-*/!~^%]/.test(prevSignificant) &&
+        !HEADER_CONTINUATION_RE.test(content.slice(j, j + 12))
+      ) {
+        // A header that ends on a bare `function` or `class` keyword (including `async function`)
+        // is an unfinished expression header (`const f = () => function`): extent unknown. After a
+        // dot it is a property name (`handlers.function`), so the declaration did end.
+        const unfinishedHeader =
+          (prevWord === 'function' || prevWord === 'class') && !prevWordAfterDot;
+        // A line that opens with a tagged template, a call/index, a binary operator this branch
+        // still sees (`%`, `^`, `!=` / `!==`) or a keyword operator continues the expression (no
+        // ASI here): the extent is unknown, never "ended".
+        const continuesExpression =
+          ch === '`' ||
+          ch === '(' ||
+          ch === '[' ||
+          ch === '%' ||
+          ch === '^' ||
+          (ch === '!' && next === '=') ||
+          /^(?:in|instanceof)(?![\w$])/.test(content.slice(j, j + 11));
+        if (mayBeBraceless && !unfinishedHeader && !continuesExpression) return 'ended';
+        return null;
+      }
+      if (ch === '/') {
+        const lastWord = currentWord || prevWord;
+        const lastWordAfterDot = currentWord ? currentWordAfterDot : prevWordAfterDot;
+        const canStartRegex =
+          !prevWasIncDec &&
+          !prevWasPostfixBang &&
+          !prevWasAmbiguousBang &&
+          (prevSignificant === '' ||
+            /[({[,;:!?=+\-*&|^~<>]/.test(prevSignificant) ||
+            (!lastWordAfterDot && REGEX_PREFIX_KEYWORDS.has(lastWord)));
+        if (canStartRegex) {
+          // Scan regex literal (`[...]` character class protects `/` and `}`); fail closed if unclosed on line.
+          let inClass = false;
+          let closed = false;
+          for (let k = j + 1; k < content.length; k += 1) {
+            const rc = content[k] as string;
+            if (isLineTerminator(rc)) break;
+            if (rc === '\\') {
+              k += 1;
+              continue;
+            }
+            if (rc === '[') {
+              inClass = true;
+              continue;
+            }
+            if (rc === ']' && inClass) {
+              inClass = false;
+              continue;
+            }
+            if (rc === '/' && !inClass) {
+              j = k;
+              closed = true;
+              break;
+            }
+          }
+          if (!closed) return null;
+          prevSignificant = '/';
+          prevWasIncDec = false;
+          prevWasRegexLiteral = true;
+          prevWasPostfixBang = false;
+          prevWasAmbiguousBang = false;
+          sawNewlineSinceToken = false;
+          prevWord = '';
+          prevWordAfterDot = false;
+          currentWord = '';
+          currentWordAfterDot = false;
+          continue;
+        }
+        // After `)` (e.g. `if (x) /[}]/`), `)!` (`if (x) !/[}]/` vs `fn()! / 2`), `++`/`--`
+        // (postfix `x++ / 2`), or contextual `of` (`return of / 2` vs `for (x of /re/)`), `/` is
+        // ambiguous without a full parser. Fail closed when the same line contains another `/`.
+        if (
+          prevWasIncDec ||
+          prevWasAmbiguousBang ||
+          prevSignificant === ')' ||
+          (!lastWordAfterDot && lastWord === 'of')
+        ) {
+          const nl = content.indexOf('\n', j + 1);
+          const lineRest = content.slice(j + 1, nl === -1 ? content.length : nl);
+          if (lineRest.includes('/')) return null;
+        }
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        prevSignificant = ch;
+        prevWasIncDec = false;
+        prevWasRegexLiteral = false;
+        prevWasPostfixBang = false;
+        prevWasAmbiguousBang = false;
+        sawNewlineSinceToken = false;
+        prevWord = '';
+        prevWordAfterDot = false;
+        currentWord = '';
+        currentWordAfterDot = false;
+        quote = ch;
+        continue;
+      }
+      if (!sawOpen) {
+        if (ch === '(' || ch === '[') parenDepth += 1;
+        else if (ch === ')' || ch === ']') parenDepth = Math.max(0, parenDepth - 1);
+        else if (parenDepth === 0 && ch === '<') angleDepth += 1;
+        else if (
+          parenDepth === 0 &&
+          ch === '>' &&
+          prevSignificant !== '=' &&
+          prevSignificant !== '-'
+        )
+          angleDepth = Math.max(0, angleDepth - 1);
+        if (ch === '{' && (parenDepth > 0 || angleDepth > 0 || /[:|&,<(=[?]/.test(prevSignificant)))
+          return null;
+      }
+      if (/[A-Za-z0-9_$]/.test(ch)) {
+        if (!currentWord) currentWordAfterDot = prevSignificant === '.';
+        currentWord += ch;
+        prevSignificant = ch;
+        prevWasIncDec = false;
+        prevWasRegexLiteral = false;
+        prevWasPostfixBang = false;
+        prevWasAmbiguousBang = false;
+        sawNewlineSinceToken = false;
+      } else if (!/\s/.test(ch)) {
+        const lastWord = currentWord || prevWord;
+        const lastWordAfterDot = currentWord ? currentWordAfterDot : prevWordAfterDot;
+        const nextWasPostfixBang: boolean =
+          ch === '!' &&
+          !sawNewlineSinceToken &&
+          (prevWasPostfixBang ||
+            prevWasRegexLiteral ||
+            prevSignificant === ']' ||
+            prevSignificant === "'" ||
+            prevSignificant === '"' ||
+            prevSignificant === '`' ||
+            (/[A-Za-z0-9_$]/.test(prevSignificant) &&
+              (lastWordAfterDot || !REGEX_PREFIX_KEYWORDS.has(lastWord))));
+        const nextWasAmbiguousBang: boolean =
+          ch === '!' && !sawNewlineSinceToken && (prevSignificant === ')' || prevWasAmbiguousBang);
+        if (currentWord) {
+          prevWord = currentWord;
+          prevWordAfterDot = currentWordAfterDot;
+          currentWord = '';
+          currentWordAfterDot = false;
+        } else {
+          prevWord = '';
+          prevWordAfterDot = false;
+        }
+        prevWasIncDec =
+          !prevWasIncDec &&
+          ((ch === '+' && prevSignificant === '+') || (ch === '-' && prevSignificant === '-'));
+        prevWasRegexLiteral = false;
+        prevWasPostfixBang = nextWasPostfixBang;
+        prevWasAmbiguousBang = nextWasAmbiguousBang;
+        prevSignificant = ch;
+        sawNewlineSinceToken = false;
+      } else {
+        if (isLineTerminator(ch)) sawNewlineSinceToken = true;
+        if (currentWord) {
+          prevWord = currentWord;
+          prevWordAfterDot = currentWordAfterDot;
+          currentWord = '';
+          currentWordAfterDot = false;
+        }
+      }
+      if (ch === '{') {
+        depth += 1;
+        sawOpen = true;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (sawOpen && depth <= 0) {
+          return { endLine: lineNumberForOffset(j), endIndex: j + 1 };
+        }
+      } else if (!sawOpen && j > firstLineEnd && ch === '\n') {
+        // Multi-line signatures can place `{` on a later line; stop only if we hit `;` before `{`.
+      } else if (!sawOpen && ch === ';' && parenDepth === 0 && angleDepth === 0) {
+        return 'ended';
+      } else if (!sawOpen && ch === ';') {
+        return null;
+      }
+    }
+    return null;
   };
 
   const findIndentBlockEnd = (startIdx: number): number => {
@@ -249,6 +650,75 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
       lastNonEmpty = i + 1;
     }
     return lastNonEmpty;
+  };
+
+  /**
+   * True only when indentation alone provably bounds the Python block `startIdx..endLine`: a
+   * single-line header ending in `:` (no `;`, no decorator above it), an indented body, no
+   * triple-quoted string or `\` continuation inside (either can hold lines at any indent), and a
+   * block that ends at real code (not a comment or a closing bracket, which may sit at a lower
+   * indent inside the declaration). Anything else gets no offsets (`unsupported_span`).
+   */
+  const isReliableIndentSpan = (startIdx: number, endLine: number): boolean => {
+    const header = (lines[startIdx] ?? '').replace(/\s+#.*$/, '').trimEnd();
+    if (header.includes(';') || !header.endsWith(':')) return false;
+    if (endLine <= startIdx + 1) return false;
+    for (let k = startIdx - 1; k >= 0; k -= 1) {
+      const prev = (lines[k] ?? '').trim();
+      if (!prev || prev.startsWith('#')) continue;
+      if (prev.startsWith('@')) return false;
+      break;
+    }
+    for (let k = startIdx; k < endLine; k += 1) {
+      const body = lines[k] ?? '';
+      if (body.includes('"""') || body.includes("'''") || /\\\s*$/.test(body)) return false;
+    }
+    const first = lines[startIdx] ?? '';
+    const baseIndent = first.length - first.trimStart().length;
+    for (let k = endLine; k < lines.length; k += 1) {
+      const raw = lines[k] ?? '';
+      const next = raw.trim();
+      if (!next) continue;
+      if (/^[)\]}]/.test(next)) return false;
+      // A dedented comment ends the scan early: the block continues if indented code follows.
+      if (next.startsWith('#')) continue;
+      return raw.length - raw.trimStart().length <= baseIndent;
+    }
+    return true;
+  };
+
+  /**
+   * True when indentation provably bounds where the Python block `startIdx..endLine` ends, so it
+   * can stand as the owner range of declarations inside it (start offsets are not needed here):
+   * the header opens no bracket it does not close and ends without a `\` continuation (a
+   * multi-line base list or parameter list ends the indent scan at its dedented `):`), the scan
+   * did not stop inside a triple-quoted string (a string line at any indent ends it early) or
+   * after a `\` continuation, and the next code line does not start with a closing bracket.
+   * Otherwise the symbol is `extentUnknown`: rewinds refuse anything at or after its start.
+   */
+  const isIndentExtentKnown = (startIdx: number, endLine: number): boolean => {
+    const header = (lines[startIdx] ?? '').replace(/\s+#.*$/, '').trimEnd();
+    let open = 0;
+    for (const c of header) {
+      if (c === '(' || c === '[' || c === '{') open += 1;
+      else if (c === ')' || c === ']' || c === '}') open -= 1;
+    }
+    if (open > 0 || header.endsWith('\\')) return false;
+    let inDouble = false;
+    let inSingle = false;
+    for (let k = startIdx; k < Math.max(endLine, startIdx + 1); k += 1) {
+      const body = lines[k] ?? '';
+      if ((body.split('"""').length - 1) % 2 === 1) inDouble = !inDouble;
+      if ((body.split("'''").length - 1) % 2 === 1) inSingle = !inSingle;
+    }
+    if (inDouble || inSingle) return false;
+    if (/\\\s*$/.test(lines[Math.max(endLine, startIdx + 1) - 1] ?? '')) return false;
+    for (let k = Math.max(endLine, startIdx + 1); k < lines.length; k += 1) {
+      const next = (lines[k] ?? '').trim();
+      if (!next || next.startsWith('#')) continue;
+      return !/^[)\]}]/.test(next);
+    }
+    return true;
   };
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -266,14 +736,41 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         ) {
           continue;
         }
-        const endLine = ext === '.py' ? findIndentBlockEnd(i) : findBraceBlockEnd(i);
-        symbols.push({
-          name,
-          kind: pat.kind,
-          startLine: i + 1,
-          endLine: Math.max(i + 1, endLine),
-          signature: line.split('{', 1)[0]?.trim().slice(0, 160),
-        });
+        const leadingWs = line.length - line.trimStart().length;
+        const startOffset = (lineStarts[i] ?? 0) + leadingWs;
+        if (ext === '.py') {
+          const endLine = findIndentBlockEnd(i);
+          // The line range always feeds the working set; offsets only when provably complete.
+          const hasReliableSpan = isReliableIndentSpan(i, endLine);
+          symbols.push({
+            name,
+            kind: pat.kind,
+            startLine: i + 1,
+            endLine: Math.max(i + 1, endLine),
+            ...(hasReliableSpan
+              ? { startIndex: startOffset, endIndex: lineEnds[endLine - 1] ?? content.length }
+              : {}),
+            // Without a provable end its owner range is unknown: declarations after its start may
+            // sit inside it even when the indent scan stopped early (`class A(\n  Base,\n):`).
+            ...(!hasReliableSpan && !isIndentExtentKnown(i, endLine)
+              ? { extentUnknown: true as const }
+              : {}),
+            signature: line.split('{', 1)[0]?.trim().slice(0, 160),
+          });
+        } else {
+          const found = findBraceSpan(i, startOffset, pat.braceless === true);
+          const span = found === 'ended' ? null : found;
+          const endLine = span ? span.endLine : Math.min(lines.length, i + 1);
+          symbols.push({
+            name,
+            kind: pat.kind,
+            startLine: i + 1,
+            endLine: Math.max(i + 1, endLine),
+            ...(span ? { startIndex: startOffset, endIndex: span.endIndex } : {}),
+            ...(found === null ? { extentUnknown: true as const } : {}),
+            signature: line.split('{', 1)[0]?.trim().slice(0, 160),
+          });
+        }
         break;
       }
     }
@@ -281,9 +778,16 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
   return symbols;
 }
 
+/**
+ * Tree-sitter outline of `content` (regex/line fallback when the grammar is missing).
+ * `includeFunctionBindings` also reports `const Foo = () => …` style bindings (kind
+ * `function_binding`), used by AST-scoped symbol rollback for components; off by default so the
+ * working-set outline is unchanged.
+ */
 export async function extractFileOutline(
   filePath: string,
   content: string,
+  options: { readonly includeFunctionBindings?: boolean } = {},
 ): Promise<SymbolRange[]> {
   const ext = extname(filePath).toLowerCase();
   const grammar = EXT_TO_GRAMMAR[ext];
@@ -305,7 +809,7 @@ export async function extractFileOutline(
       }
       try {
         const out: SymbolRange[] = [];
-        walkTreeSymbols(tree.rootNode, out);
+        walkTreeSymbols(tree.rootNode, out, 0, options.includeFunctionBindings === true);
         return out.length > 0 ? out : extractOutlineFallback(filePath, content);
       } finally {
         tree.delete();

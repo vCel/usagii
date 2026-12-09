@@ -33,7 +33,7 @@ const VIEWPORT_CLASS =
   'bg-bg-elevated rounded-panel border border-solid border-border-subtle overflow-y-auto p-2 scrollbar-ura flex flex-col gap-1 font-ui';
 
 const OPTION_CLASS =
-  'flex items-center justify-between gap-2 rounded-pill border border-solid border-transparent bg-element-fill-rest hover:bg-element-fill-hover aria-selected:bg-element-fill-selected aria-selected:border-border-strong aria-selected:font-heading min-h-control-height px-3 py-control-padding-block text-body text-fg-primary cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:bg-transparent aria-disabled:text-fg-disabled focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
+  'flex items-center justify-between gap-2 rounded-pill border border-solid border-transparent bg-element-fill-rest hover:bg-element-fill-hover aria-selected:bg-element-fill-selected aria-selected:border-border-strong min-h-control-height px-3 py-control-padding-block text-body text-fg-primary cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:bg-transparent aria-disabled:text-fg-disabled focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
 
 function findEnabledIndex(
   count: number,

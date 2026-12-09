@@ -14,6 +14,7 @@ interface InlineAlertProps {
   readonly action?: JSX.Element;
   readonly class?: string;
   readonly id?: string;
+  readonly variant?: 'boxed' | 'docked';
 }
 
 interface InlineAlertModule {
@@ -149,6 +150,24 @@ describe('InlineAlert primitive', () => {
     expect(classes.has('mt-2')).toBe(true);
     expect(classes.has('rounded-field')).toBe(true);
     expect(classes.has('bg-safety-error-bg')).toBe(true);
+  });
+
+  test('docked variant renders its message and action with the requested tone', () => {
+    const { getByRole } = render(() => (
+      <InlineAlert
+        tone="warning"
+        variant="docked"
+        message="No harness enabled"
+        action={<button type="button">Open</button>}
+      />
+    ));
+
+    const alert = getByRole('alert');
+    expect(alert.getAttribute('data-variant')).toBe('docked');
+    expect(alert.getAttribute('data-tone')).toBe('warning');
+    expect(alert.textContent).toContain('No harness enabled');
+    expect(alert.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(alert.contains(getByRole('button', { name: 'Open' }))).toBe(true);
   });
 
   test('PrimitiveErrorNote keeps its public contract through InlineAlert', () => {

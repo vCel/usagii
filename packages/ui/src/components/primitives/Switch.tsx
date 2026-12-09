@@ -1,5 +1,6 @@
 import { createRenderEffect, type JSX, onCleanup, Show, untrack } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
+import { cn } from '../../lib/cn';
 import { currentTranslate, motionAnimate, stopMotion } from '../../primitives/motion/animate';
 import { createPrimitiveId, PrimitiveErrorNote, PrimitiveStatusNote } from './shared';
 
@@ -24,6 +25,7 @@ export interface SwitchProps {
  * @invariants
  * - Borderless `36×20px` pill toggle (`role="switch"`) with `16×16px` spring-animated thumb that squashes cleanly on press (`ura-switch-track`).
  * - Syncs `aria-checked`, Space/Enter keyboard toggling without double-firing, and loading/error notes.
+ * - Merges state classes exclusively through `cn()` with zero `classList` usage.
  * @consumers `AppearancePanel`, settings forms
  */
 export function Switch(props: SwitchProps): JSX.Element {
@@ -63,11 +65,10 @@ export function Switch(props: SwitchProps): JSX.Element {
         <Show when={props.label !== undefined}>
           <span
             id={labelId}
-            class="font-ui text-body font-label"
-            classList={{
-              'text-fg-primary': !props.disabled,
-              'text-fg-disabled': Boolean(props.disabled),
-            }}
+            class={cn(
+              'font-ui text-body font-label',
+              props.disabled ? 'text-fg-disabled' : 'text-fg-primary',
+            )}
           >
             {props.label}
           </span>
@@ -87,17 +88,21 @@ export function Switch(props: SwitchProps): JSX.Element {
           aria-describedby={hasError() ? errorId : undefined}
           onClick={handleClick}
           onKeyDown={handleKeyDown}
-          class="ura-switch-track w-control-height h-6 rounded-pill border-0 bg-element-fill-selected aria-checked:bg-accent-solid inline-flex items-center justify-start aria-checked:justify-end shrink-0 cursor-pointer hover:bg-element-fill-hover aria-checked:hover:bg-accent-solid-hover focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring disabled:bg-bg-subtle disabled:cursor-not-allowed aria-busy:cursor-progress"
-          classList={{ 'ura-pressable': !isBlocked() }}
+          class={cn(
+            'ura-switch-track w-control-height h-6 rounded-pill border-0 bg-element-fill-selected aria-checked:bg-accent-solid inline-flex items-center justify-start aria-checked:justify-end shrink-0 cursor-pointer hover:bg-element-fill-hover aria-checked:hover:bg-accent-solid-hover focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring disabled:bg-bg-subtle disabled:cursor-not-allowed aria-busy:cursor-progress',
+            !isBlocked() && 'ura-pressable',
+          )}
         >
           <span
             ref={thumb}
-            class="ura-switch-thumb block size-4 rounded-pill"
-            classList={{
-              'bg-fg-disabled': Boolean(props.disabled),
-              'bg-accent-on-solid': !props.disabled && props.checked,
-              'bg-fg-primary': !props.disabled && !props.checked,
-            }}
+            class={cn(
+              'ura-switch-thumb block size-4 rounded-pill',
+              props.disabled
+                ? 'bg-fg-disabled'
+                : props.checked
+                  ? 'bg-accent-on-solid'
+                  : 'bg-fg-primary',
+            )}
           />
         </button>
       </div>

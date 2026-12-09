@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, type JSX, Show } from 'solid-js';
+import { cn } from '../../lib/cn';
 import type { RightPaneKind, RightPaneRegistry } from '../../registries/rightPaneRegistry';
 import { ErrorBoundaryCard } from '../controls/ErrorBoundaryCard';
 import { motionAnimate } from '../motion/animate';
@@ -224,12 +225,11 @@ export function PaneContainer(props: PaneContainerProps): JSX.Element {
         <div
           data-pane-body-shell="true"
           style={!deferred.ready() ? { contain: 'layout paint style' } : undefined}
-          class="flex-1 min-h-0 flex flex-col"
-          classList={{
-            'overflow-hidden': isHiddenSingleTab(),
-            'overflow-y-auto scrollbar-ura': !isHiddenSingleTab(),
-            'pointer-events-none': props.contentInert === true,
-          }}
+          class={cn(
+            'flex-1 min-h-0 flex flex-col',
+            isHiddenSingleTab() ? 'overflow-hidden' : 'overflow-y-auto scrollbar-ura',
+            props.contentInert === true && 'pointer-events-none',
+          )}
         >
           <Show
             when={props.pane.tabs.length > 0}
@@ -258,8 +258,10 @@ export function PaneContainer(props: PaneContainerProps): JSX.Element {
                           <div
                             data-pane-keepalive-tab={aliveId}
                             data-pane-tab-hidden={isHidden() ? 'true' : 'false'}
-                            class="flex-1 min-h-0 flex flex-col overflow-hidden"
-                            classList={{ hidden: isHidden() }}
+                            class={cn(
+                              'flex-1 min-h-0 flex flex-col overflow-hidden',
+                              isHidden() && 'hidden',
+                            )}
                             style={
                               isHidden()
                                 ? { visibility: 'hidden', 'pointer-events': 'none' }

@@ -1,20 +1,19 @@
 import type { JSX } from 'solid-js';
-import {
-  Button,
-  type ButtonRadius,
-  type ButtonSize,
-  type ButtonVariant,
-} from '../../components/primitives/Button';
+import { Button } from '../../components/primitives/Button';
 import { cn } from '../../lib/cn';
+
+export type IconButtonVariant = 'primary' | 'secondary' | 'ghost' | 'destructive';
+export type IconButtonSize = 'xs' | 'sm' | 'md' | 'lg';
+export type IconButtonRadius = 'pill' | 'row';
 
 /** Props for {@link IconButton}. */
 export interface IconButtonProps {
   /** Required accessible name announced to screen readers and shown as fallback tooltip. */
   readonly ariaLabel: string;
   readonly icon: JSX.Element;
-  readonly variant?: ButtonVariant;
-  readonly size?: ButtonSize;
-  readonly radius?: ButtonRadius;
+  readonly variant?: IconButtonVariant;
+  readonly size?: IconButtonSize;
+  readonly radius?: IconButtonRadius;
   readonly active?: boolean;
   readonly disabled?: boolean;
   readonly loading?: boolean;

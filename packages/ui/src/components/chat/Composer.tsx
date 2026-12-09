@@ -857,6 +857,28 @@ export function Composer(props: ComposerProps): JSX.Element {
         }}
       </Show>
 
+      {/* No usable harness: a docked notice attached above the composer, never inside the input. */}
+      <Show when={noHarnessEnabled()}>
+        <div class="ura-chat-column ura-chat-composer-dock">
+          <InlineAlert
+            tone="warning"
+            variant="docked"
+            message={t('chat.composer.noHarnesses')}
+            action={
+              props.models?.onOpenHarnesses ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => props.models?.onOpenHarnesses?.()}
+                >
+                  {t('providers.binding.openHarnesses')}
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
+      </Show>
+
       {/* Floating composer (design guide 4.3): textarea on top, icon-pill toolbar below. */}
       <div class="ura-chat-column ura-chat-composer-shell" ref={(el) => (composerShell = el)}>
         <SlashCommandMenu
@@ -887,25 +909,6 @@ export function Composer(props: ComposerProps): JSX.Element {
           <p role="alert" class="ura-chat-composer-note text-safety-error-fg">
             {t('chat.composer.pendingImagesBlocked')}
           </p>
-        </Show>
-
-        <Show when={noHarnessEnabled()}>
-          <InlineAlert
-            tone="warning"
-            class="ura-chat-composer-note"
-            message={t('chat.composer.noHarnesses')}
-            action={
-              props.models?.onOpenHarnesses ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => props.models?.onOpenHarnesses?.()}
-                >
-                  {t('providers.binding.openHarnesses')}
-                </Button>
-              ) : undefined
-            }
-          />
         </Show>
 
         <Show when={currentMissingKey()}>

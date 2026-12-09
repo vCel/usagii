@@ -189,6 +189,10 @@ impl From<PipeError> for SupervisorError {
 
 struct ConnectionState {
     client: Option<PipeClient>,
+    /// When true, the first successful `attach_or_start` replaces any already-running engine
+    /// instead of reattaching (used in debug dev builds running live workspace TypeScript via
+    /// Bun), then clears this flag so subsequent attaches reattach to the healthy engine.
+    force_fresh_pending: bool,
 }
 
 type PushSink = Arc<dyn Fn(String) + Send + Sync>;
@@ -248,7 +252,10 @@ impl Supervisor {
             lock_name,
             legacy_lock_name: None,
             spawn,
-            state: Arc::new(Mutex::new(ConnectionState { client: None })),
+            state: Arc::new(Mutex::new(ConnectionState {
+                client: None,
+                force_fresh_pending: false,
+            })),
             push_sink: Arc::new(std::sync::Mutex::new(None)),
             reconnect_sink: Arc::new(std::sync::Mutex::new(None)),
             reconnect: Arc::new(ReconnectTracker::default()),
@@ -258,6 +265,22 @@ impl Supervisor {
             engine_pid: Arc::new(AtomicU32::new(0)),
             expected_exit: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Forces the first successful `attach_or_start` to restart any already-running engine instead
+    /// of reattaching. Enabled in debug dev builds that run live workspace source via Bun so stale
+    /// engines are never silently reused across branch switches or engine edits; subsequent
+    /// attaches reattach normally once the fresh engine is running.
+    pub fn with_force_fresh_on_start(mut self, force: bool) -> Self {
+        if let Some(m) = Arc::get_mut(&mut self.state) {
+            m.get_mut().force_fresh_pending = force;
+        } else {
+            self.state = Arc::new(Mutex::new(ConnectionState {
+                client: None,
+                force_fresh_pending: force,
+            }));
+        }
+        self
     }
 
     /// Sets the pre-rename (`uraura`) engine mutex name checked before each spawn. When that
@@ -419,14 +442,16 @@ impl Supervisor {
     /// Attaches to a compatible engine, or spawns one detached after quitting any stale engine.
     pub async fn attach_or_start(&self) -> Result<AttachedInfo, SupervisorError> {
         let mut guard = self.state.lock().await;
+        let force_fresh = guard.force_fresh_pending;
         if let Ok((client, hello)) = self.try_connect_and_hello().await {
-            if self.attach_decision(&hello) == AttachDecision::Reattach {
+            if !force_fresh && self.attach_decision(&hello) == AttachDecision::Reattach {
                 self.install_client(&mut guard, client);
                 self.bind_engine(hello.pid);
                 return Ok(self.attached_info(hello, true));
             }
             eprintln!(
-                "usagii: restarting stale engine (expected build stamp {:?}; reported stamp {})",
+                "usagii: restarting {} engine (expected build stamp {:?}; reported stamp {})",
+                if force_fresh { "existing dev" } else { "stale" },
                 self.spawn.expected_build_stamp,
                 if hello.build_stamp.is_some() {
                     "differs"
@@ -446,6 +471,7 @@ impl Supervisor {
         loop {
             if let Ok((client, hello)) = self.try_connect_and_hello().await {
                 self.require_compatible(&hello)?;
+                guard.force_fresh_pending = false;
                 self.install_client(&mut guard, client);
                 self.bind_engine(hello.pid);
                 return Ok(self.attached_info(hello, false));
@@ -696,12 +722,15 @@ impl Supervisor {
             cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
         }
 
-        cmd.spawn().map_err(|err| {
+        let child = cmd.spawn().map_err(|err| {
             SupervisorError::Spawn(format!(
                 "failed to spawn {}: {err}",
                 self.spawn.program.display()
             ))
         })?;
+        // Bind immediately on spawn so the kill-on-close Job Object terminates the Bun/engine
+        // process with Tauri even if Tauri exits before handshake completes.
+        self.bind_engine(child.id());
         Ok(())
     }
 }

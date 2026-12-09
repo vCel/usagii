@@ -6,6 +6,7 @@ import {
   createRenderEffect,
   createSignal,
   For,
+  Index,
   type JSX,
   onCleanup,
   Show,
@@ -13,6 +14,7 @@ import {
 import { createStore, reconcile } from 'solid-js/store';
 import {
   type ApprovalGatePayload,
+  type AutoVerifyReceiptPayload,
   ensureDefaultChatInlineBlocks,
   type GitGraphBlockPayload,
   type InlineDiffPayload,
@@ -656,6 +658,22 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                   </div>
                                 </Show>
 
+                                <Show when={(currentTurn.autoVerify?.length ?? 0) > 0}>
+                                  <div class="flex flex-col gap-1">
+                                    {/* `Index`: a receipt updating running → passed keeps its pill mounted. */}
+                                    <Index each={currentTurn.autoVerify}>
+                                      {(receipt) => (
+                                        <InlineBlockHost<AutoVerifyReceiptPayload>
+                                          id={`auto-verify-${currentTurn.turnId}-${receipt().attempt}`}
+                                          kind="auto-verify-receipt"
+                                          registry={activeRegistry()}
+                                          payload={receipt()}
+                                        />
+                                      )}
+                                    </Index>
+                                  </div>
+                                </Show>
+
                                 <MarkdownReplyBody
                                   ref={(el) => {
                                     assistantBody = el;
@@ -774,6 +792,20 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                       {(time) => (
                                         <span class="ura-chat-meta-field font-code">{time()}</span>
                                       )}
+                                    </Show>
+                                    <Show
+                                      when={Boolean(
+                                        props.checkpointTurnIds?.has(currentTurn.turnId) ||
+                                          props.hasCheckpoint?.(currentTurn.turnId),
+                                      )}
+                                    >
+                                      <span
+                                        class="ura-checkpoint-badge"
+                                        data-checkpoint-badge={currentTurn.turnId}
+                                      >
+                                        <span class="ura-checkpoint-badge-dot" aria-hidden="true" />
+                                        <span>{t('chat.timeline.checkpointBadge')}</span>
+                                      </span>
                                     </Show>
                                   </div>
 

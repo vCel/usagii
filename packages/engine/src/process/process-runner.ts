@@ -32,8 +32,10 @@ import {
  * - Wraps `.cmd`/`.bat` shims via host `ComSpec` (`cmd.exe /d /s /c`) with `windowsVerbatimArguments`
  *   and cmd metacharacter escaping (rejecting `\r`, `\n`, and `\0` to prevent command injection),
  *   and routes WSL worktrees through `wsl.exe -d <distro> --cd <linuxPath>`.
+ * - `windowsVerbatimArguments: true` (Windows specs only) passes a caller-quoted command line
+ *   unescaped; it is ignored for WSL / POSIX spawns.
  * @consumers `main.ts` (single instance created at boot + `reapOrphans()`), `DurableChatService` ->
- *   `AcpAdapter` (injected via `DurableChatOptions.processRunner`)
+ *   `AcpAdapter` (injected via `DurableChatOptions.processRunner`), `createProcessRunnerExec`
  */
 
 export interface ManagedProcessIdentity {
@@ -51,6 +53,14 @@ export interface ProcessRunnerSpawnInput {
   readonly distro?: string;
   readonly label?: string;
   readonly stdio?: ['pipe' | 'ignore', 'pipe' | 'ignore', 'pipe' | 'ignore'];
+  /**
+   * Windows only: pass `args` to the child unquoted (Node's `windowsVerbatimArguments`). For a
+   * caller that already built a `cmd.exe /d /s /c "<line>"` command line, so `cmd.exe` receives
+   * embedded double quotes as typed instead of backslash-escaped.
+   */
+  readonly windowsVerbatimArguments?: boolean;
+  /** POSIX only: spawn as a process-group leader (`detached: true`) so group kills reach descendants. */
+  readonly detached?: boolean;
 }
 
 export interface ManagedChildHandle {
@@ -287,7 +297,10 @@ export class ProcessRunner {
       env: { ...input.env },
       stdio: input.stdio ?? ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      ...(isWinCmdShim ? { windowsVerbatimArguments: true } : {}),
+      ...(input.detached && this.platform !== 'win32' ? { detached: true } : {}),
+      ...(isWinCmdShim || (input.windowsVerbatimArguments && spec.kind === 'windows')
+        ? { windowsVerbatimArguments: true }
+        : {}),
     });
 
     const job = proc.pid ? this.attachJob(proc.pid) : null;
