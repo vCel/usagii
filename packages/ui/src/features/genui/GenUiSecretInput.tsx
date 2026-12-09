@@ -47,7 +47,11 @@ export function GenUiSecretInput(props: GenUiSecretInputProps): JSX.Element {
       props.submittedValue !== null &&
       (props.submittedValue as Record<string, unknown>).dismissed === true);
 
-  const isSubmitted = (): boolean => props.status === 'submitted' || localSubmittedMask() !== null;
+  const isRejected = (): boolean =>
+    props.status === 'rejected' || props.rejectionCode !== undefined;
+
+  const isSubmitted = (): boolean =>
+    !isRejected() && (props.status === 'submitted' || localSubmittedMask() !== null);
   const isSettled = (): boolean =>
     isSubmitted() ||
     isDismissed() ||
@@ -73,14 +77,23 @@ export function GenUiSecretInput(props: GenUiSecretInputProps): JSX.Element {
     setDraft('');
     setRevealed(false);
     setLocalError(undefined);
-    setLocalSubmittedMask(masked);
     const note = pendingNote?.trim();
-    void props.onSubmit({
-      ephemeralValue: raw,
-      maskedPreview: masked,
-      ...(props.envVar ? { envVar: props.envVar } : {}),
-      ...(note ? { note } : {}),
-    });
+    void Promise.resolve(
+      props.onSubmit({
+        ephemeralValue: raw,
+        maskedPreview: masked,
+        ...(props.envVar ? { envVar: props.envVar } : {}),
+        ...(note ? { note } : {}),
+      }),
+    )
+      .then(() => {
+        if (props.status !== 'rejected' && props.rejectionCode === undefined) {
+          setLocalSubmittedMask(masked);
+        }
+      })
+      .catch(() => {
+        setLocalError('Submission was rejected; the secret was scrubbed from this field.');
+      });
   };
 
   const errorMessage = (): string | undefined => {

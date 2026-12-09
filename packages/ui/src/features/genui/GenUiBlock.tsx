@@ -57,6 +57,10 @@ export interface GenUiBlockPayload {
   readonly onSubmit: (value: unknown) => Promise<void>;
   readonly onLocalPatch: (patches: readonly JsonPatchOp[]) => void;
   readonly onQuote?: (request: GenUiQuoteRequest) => void;
+  readonly onContinueConversation?: (
+    message: string,
+    context?: Readonly<Record<string, unknown>>,
+  ) => Promise<void> | void;
 }
 
 export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>): JSX.Element {
@@ -101,6 +105,15 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
         }
       } catch {
         // Ignore malformed URLs safely.
+      }
+      return;
+    }
+    if (
+      action.actionName === 'continue_conversation' &&
+      typeof action.context?.message === 'string'
+    ) {
+      if (props.payload.onContinueConversation) {
+        void props.payload.onContinueConversation(action.context.message, action.context);
       }
       return;
     }

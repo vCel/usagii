@@ -5,7 +5,7 @@ import type {
   SubagentRunState,
   TimeFormat,
 } from '@usagii/shared';
-import { createSignal, type JSX, Show } from 'solid-js';
+import { createMemo, createSignal, type JSX, Show } from 'solid-js';
 import { Composer, type ComposerModelSource } from '../components/chat/Composer';
 import { SideChatDrawer } from '../components/chat/SideChatDrawer';
 import { Timeline } from '../components/chat/Timeline';
@@ -233,8 +233,16 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
 
   const [quotedGenUiRefs, setQuotedGenUiRefs] = createSignal<readonly GenUiQuotedReference[]>([]);
 
+  const activeQuotedGenUiRefs = createMemo(() => {
+    const activeThread = props.session.activeThreadId() ?? undefined;
+    return quotedGenUiRefs().filter(
+      (item) => item.threadId === undefined || item.threadId === activeThread,
+    );
+  });
+
   const handleQuoteGenUiBlock = (ref: GenUiQuotedReference): void => {
-    setQuotedGenUiRefs((prev) => [...prev, ref]);
+    const sourceThreadId = ref.threadId ?? props.session.activeThreadId() ?? undefined;
+    setQuotedGenUiRefs((prev) => [...prev, { ...ref, threadId: sourceThreadId }]);
   };
 
   return (
@@ -315,11 +323,18 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
             onSendMidStream={handleSendMidStream}
             onRewindTurn={canRewind() ? executeRewind : undefined}
             checkpointTurnIds={props.checkpointTurnIds}
-            quotedReferences={quotedGenUiRefs()}
+            quotedReferences={activeQuotedGenUiRefs()}
             onRemoveQuotedReference={(id) =>
               setQuotedGenUiRefs((prev) => prev.filter((item) => item.id !== id))
             }
-            onClearQuotedReferences={() => setQuotedGenUiRefs([])}
+            onClearQuotedReferences={() => {
+              const activeThread = props.session.activeThreadId() ?? undefined;
+              setQuotedGenUiRefs((prev) =>
+                prev.filter(
+                  (item) => item.threadId !== undefined && item.threadId !== activeThread,
+                ),
+              );
+            }}
           />
         </div>
       </div>

@@ -306,35 +306,86 @@ describe('openui-solid standalone SolidJS renderer', () => {
     ));
 
     // Initial computed StatRow: 10 * 20 = $200/mo
-    expect(view.getByText('$200/mo')).toBeTruthy();
-
-    // PageUp Slider by +10 (10 -> 20) -> $400/mo live
     const slider = view.getByRole('slider', { name: 'Team seats' });
+    const toggle = view.getByRole('switch', { name: 'Annual billing' });
+    expect(view.getByText('$200/mo')).toBeTruthy();
+    expect(slider.getAttribute('aria-valuenow')).toBe('10');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+
+    // PageUp Slider by +10 (10 -> 20) -> $400/mo live and slider value reflects 20
     fireEvent.keyDown(slider, { key: 'PageUp' });
     expect(view.getByText('$400/mo')).toBeTruthy();
+    expect(slider.getAttribute('aria-valuenow')).toBe('20');
 
-    // Toggle Annual billing on -> 20 * 16 = $320/mo live
-    const toggle = view.getByRole('switch', { name: 'Annual billing' });
+    // Toggle Annual billing on -> 20 * 16 = $320/mo live and switch reflects true
     fireEvent.click(toggle);
     expect(view.getByText('$320/mo')).toBeTruthy();
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
 
-    // Click @Set($seats, 50) -> 50 * 16 = $800/mo live
+    // Click @Set($seats, 50) -> 50 * 16 = $800/mo live and slider updates to 50
     fireEvent.click(view.getByRole('button', { name: 'Preset 50' }));
     expect(view.getByText('$800/mo')).toBeTruthy();
+    expect(slider.getAttribute('aria-valuenow')).toBe('50');
 
-    // Click @Reset($seats, $annual) -> back to 10 & false ($200/mo)
+    // Click @Reset($seats, $annual) -> back to 10 & false ($200/mo) and both controls reset
     fireEvent.click(view.getByRole('button', { name: 'Reset' }));
     expect(view.getByText('$200/mo')).toBeTruthy();
+    expect(slider.getAttribute('aria-valuenow')).toBe('10');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
 
     // Click Action([@Set($seats, 25), @ToAssistant(...)]) -> updates $seats to 25 ($500/mo) and dispatches continue_conversation
     fireEvent.click(view.getByRole('button', { name: 'Ask' }));
     await waitFor(() => {
       expect(view.getByText('$500/mo')).toBeTruthy();
+      expect(slider.getAttribute('aria-valuenow')).toBe('25');
       expect(actions).toEqual([
         {
           actionName: 'continue_conversation',
           sourceComponentId: 'askBtn',
           context: { message: 'Quote for 25 seats' },
+        },
+      ]);
+    });
+  });
+
+  test('dispatches registered custom_action steps using step.name and step.params', async () => {
+    const actions: OpenUiActionPayload[] = [];
+    const customBtn = defineComponent({
+      name: 'CustomBtn',
+      description: 'Triggers a custom ActionPlan',
+      props: z.object({ label: z.string() }),
+      component: (ctx) => (
+        <button
+          type="button"
+          data-testid="custom-act-btn"
+          onClick={() => {
+            void ctx.triggerAction(ctx.props.label, {
+              steps: [{ type: 'custom_action', name: 'export_csv', params: { format: 'tsv' } }],
+            });
+          }}
+        >
+          {ctx.props.label}
+        </button>
+      ),
+    });
+
+    const lib = defineLibrary({ components: [customBtn] });
+    const view = render(() => (
+      <OpenUiRenderer
+        library={lib}
+        streamText={'root = CustomBtn("Export")'}
+        isStreaming={false}
+        onAction={(payload) => actions.push(payload)}
+      />
+    ));
+
+    fireEvent.click(view.getByTestId('custom-act-btn'));
+    await waitFor(() => {
+      expect(actions).toEqual([
+        {
+          actionName: 'export_csv',
+          sourceComponentId: 'root',
+          context: { format: 'tsv' },
         },
       ]);
     });

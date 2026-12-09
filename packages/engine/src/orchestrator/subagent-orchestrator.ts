@@ -48,32 +48,45 @@ const isBlockedChildTool = (name: string): boolean =>
   isSubagentSpawningTool(name) || isGenUiOrUserPromptTool(name);
 
 /**
- * Strips any ` ```openui `, ` ```openui-lang `, or ` ```spec ` fenced blocks from subagent output
- * while preserving ordinary prose and normal code fences (e.g. ` ```ts `).
+ * Strips any ` ```openui `, ` ```openui-lang `, or ` ```spec ` fenced blocks (backtick or tilde
+ * fences of length >= 3) from subagent output while preserving ordinary prose and normal code
+ * fences (e.g. ` ```ts ` or 4-backtick outer code blocks containing 3-backtick examples).
  */
 export function stripGenUiBlocksFromSubagentOutput(text: string): string {
-  if (!text.includes('```')) return text;
+  if (!text.includes('```') && !text.includes('~~~')) return text;
   const lines = text.split('\n');
   const out: string[] = [];
   let mode: 'prose' | 'code' | 'genui' = 'prose';
+  let fenceChar: '`' | '~' = '`';
+  let fenceLen = 3;
   for (const rawLine of lines) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     if (mode === 'prose') {
-      if (/^\s*```(?:openui|openui-lang|spec)\s*$/.test(line)) {
-        mode = 'genui';
-        continue;
-      }
-      if (/^\s*```/.test(line)) {
+      const openMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch?.[1]) {
+        const marker = openMatch[1];
+        const info = (openMatch[2] ?? '').trim();
+        fenceChar = marker[0] as '`' | '~';
+        fenceLen = marker.length;
+        if (/^(?:openui|openui-lang|spec)$/.test(info)) {
+          mode = 'genui';
+          continue;
+        }
         mode = 'code';
       }
       out.push(rawLine);
-    } else if (mode === 'code') {
-      if (/^\s*```\s*$/.test(line)) {
+    } else {
+      const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      const isMatchingClose =
+        closeMatch?.[1] !== undefined &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen;
+      if (mode === 'code') {
+        if (isMatchingClose) mode = 'prose';
+        out.push(rawLine);
+      } else if (isMatchingClose) {
         mode = 'prose';
       }
-      out.push(rawLine);
-    } else if (/^\s*```\s*$/.test(line)) {
-      mode = 'prose';
     }
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n');

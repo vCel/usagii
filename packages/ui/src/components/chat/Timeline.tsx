@@ -724,6 +724,28 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                                 onQuote: props.onQuoteGenUiBlock
                                                   ? (req) => setActiveQuoteRequest(req)
                                                   : undefined,
+                                                onContinueConversation: async (message) => {
+                                                  if (
+                                                    turns().some((entry) => entry.status === 'open')
+                                                  ) {
+                                                    await props.session.sendMidStream(
+                                                      'queue',
+                                                      message,
+                                                    );
+                                                    return;
+                                                  }
+                                                  props.session.updateCurrentDraft((prev) => ({
+                                                    ...prev,
+                                                    parts: [
+                                                      {
+                                                        kind: 'text',
+                                                        id: `genui-cont-${Date.now()}`,
+                                                        text: message,
+                                                      },
+                                                    ],
+                                                  }));
+                                                  await props.session.sendCurrentDraft();
+                                                },
                                               }}
                                             />
                                           )}

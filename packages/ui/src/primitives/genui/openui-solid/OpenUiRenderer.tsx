@@ -30,7 +30,16 @@ import {
 } from '@openuidev/lang-core';
 import type { ActionConfig } from '@openuidev/lang-core/runtime';
 import { cn } from 'cn';
-import { createEffect, createMemo, For, type JSX, onCleanup, Show, untrack } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  Show,
+  untrack,
+} from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { Dynamic } from 'solid-js/web';
 import type { OpenUiRendererProps, SolidLibrary } from './types';
@@ -207,6 +216,7 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
     vars: normalizeRecordKeys(untrack(() => props.initialState)),
     fields: {},
   });
+  const [stateRevision, setStateRevision] = createSignal(0);
 
   const langStore = createLangStore();
   let lastParseResult: ParseResult | null = null;
@@ -223,6 +233,7 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
 
   const reevaluateAfterStateChange = (): void => {
     setTreeStore('vars', reconcile(langStore.getSnapshot(), { merge: true }));
+    setStateRevision((n) => n + 1);
     const evaluated = evaluateParsedTree(lastParseResult, props.library, langStore);
     setTreeStore('root', reconcile(evaluated, { merge: true }));
     props.onStateChange?.({ ...langStore.getSnapshot() });
@@ -241,6 +252,7 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
     }
     langStore.initialize(defaults, persisted);
     setTreeStore('vars', reconcile(langStore.getSnapshot(), { merge: true }));
+    setStateRevision((n) => n + 1);
 
     const evaluated = evaluateParsedTree(result, library, langStore);
     setTreeStore('root', reconcile(evaluated, { merge: true }));
@@ -287,8 +299,9 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
   };
 
   function useStateField<T = unknown>(name: string, bindingValue: unknown): StateField<T> {
-    // Track Solid reactive store keys so callers reading field.value re-run when state changes.
-    void treeStore.vars;
+    // Track reactive state revision and local field entry so Solid refreshes bound controls on
+    // direct writes as well as @Set / @Reset action steps.
+    stateRevision();
     void treeStore.fields[name];
     const evalCtx = buildEvaluationContext(props.library, langStore);
     const resolved = resolveStateField<T>(
@@ -373,14 +386,25 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
             }
             break;
           }
+          case 'custom_action': {
+            if (stateMutated) {
+              reevaluateAfterStateChange();
+              stateMutated = false;
+            }
+            dispatchAction(sourceComponentId, step.name, {
+              ...step.params,
+              ...(formName !== undefined ? { formName } : {}),
+            });
+            break;
+          }
           default: {
             if (stateMutated) {
               reevaluateAfterStateChange();
               stateMutated = false;
             }
-            const customStep = step as { type: string; params?: Record<string, unknown> };
-            dispatchAction(sourceComponentId, customStep.type, {
-              ...(customStep.params ?? {}),
+            const fallbackStep = step as { type: string; params?: Record<string, unknown> };
+            dispatchAction(sourceComponentId, fallbackStep.type, {
+              ...(fallbackStep.params ?? {}),
               ...(formName !== undefined ? { formName } : {}),
             });
             break;

@@ -8,6 +8,7 @@ import type { GenUiQuoteRequest } from './GenUiBlock';
 export interface GenUiQuotedReference {
   readonly id: string;
   readonly blockId: string;
+  readonly threadId?: string;
   readonly kind: string;
   readonly title: string;
   readonly comment: string;

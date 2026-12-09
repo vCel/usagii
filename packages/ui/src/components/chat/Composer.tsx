@@ -449,33 +449,46 @@ export function Composer(props: ComposerProps): JSX.Element {
     props.session.updateCurrentDraft(() => createOrderedDraft(''));
     return true;
   };
-  const sendDraft = () => {
+  const sendDraft = async () => {
     if (isRewindCommand() && runRewindCommand()) return;
     if (runRegisteredCommand()) return;
-    const refs = props.quotedReferences ?? [];
-    if (refs.length > 0) {
-      const preamble = formatQuotedReferencesForPrompt(refs);
-      props.session.updateCurrentDraft((prev) => {
-        const firstTextIdx = prev.parts.findIndex((p) => p.kind === 'text');
-        if (firstTextIdx >= 0) {
-          const nextParts = prev.parts.map((part, idx) =>
-            idx === firstTextIdx && part.kind === 'text'
-              ? { ...part, text: `${preamble}${part.text}` }
-              : part,
-          );
-          return { ...prev, parts: nextParts };
-        }
-        return {
-          ...prev,
-          parts: [
-            { kind: 'text', id: `quote-preamble-${Date.now()}`, text: preamble },
-            ...prev.parts,
-          ],
-        };
-      });
-      props.onClearQuotedReferences?.();
+    const activeThreadId = props.session.activeThreadId();
+    const refs = (props.quotedReferences ?? []).filter(
+      (ref) => ref.threadId === undefined || ref.threadId === activeThreadId,
+    );
+    if (refs.length === 0) {
+      return props.session.sendCurrentDraft(effortDisabled() ? 'default' : undefined);
     }
-    return props.session.sendCurrentDraft(effortDisabled() ? 'default' : undefined);
+    const previousDraft = props.session.currentDraft();
+    const preamble = formatQuotedReferencesForPrompt(refs);
+    props.session.updateCurrentDraft((prev) => {
+      const firstTextIdx = prev.parts.findIndex((p) => p.kind === 'text');
+      if (firstTextIdx >= 0) {
+        const nextParts = prev.parts.map((part, idx) =>
+          idx === firstTextIdx && part.kind === 'text'
+            ? { ...part, text: `${preamble}${part.text}` }
+            : part,
+        );
+        return { ...prev, parts: nextParts };
+      }
+      return {
+        ...prev,
+        parts: [
+          { kind: 'text', id: `quote-preamble-${Date.now()}`, text: preamble },
+          ...prev.parts,
+        ],
+      };
+    });
+    await props.session.sendCurrentDraft(effortDisabled() ? 'default' : undefined);
+    const afterDraft = props.session.currentDraft();
+    const draftAccepted =
+      afterDraft.parts.length === 0 ||
+      afterDraft.parts.every((p) => p.kind === 'text' && p.text.trim().length === 0);
+    if (draftAccepted) {
+      props.onClearQuotedReferences?.();
+    } else if (props.session.activeThreadId() === activeThreadId) {
+      props.session.updateCurrentDraft(() => previousDraft);
+    }
   };
   const pickerModels = createMemo(() => {
     const tab = tabById(pickerTabId());

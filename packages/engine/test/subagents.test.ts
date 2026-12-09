@@ -1154,5 +1154,30 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
         'Done.',
       ].join('\n'),
     );
+
+    // Marker-family and fence-length tracking: 4-backtick outer code block keeps inner 3-backtick
+    // example; tilde openui fence closes only on >= opener tilde length.
+    const nested = [
+      '````md',
+      '```openui',
+      'root = Choice("Doc example", [{id:"a",label:"A"}])',
+      '```',
+      '````',
+      '~~~openui',
+      '```',
+      'root = Choice("Hidden", [{id:"b",label:"B"}])',
+      '~~~~',
+      'After.',
+    ].join('\n');
+    expect(stripGenUiBlocksFromSubagentOutput(nested)).toBe(
+      [
+        '````md',
+        '```openui',
+        'root = Choice("Doc example", [{id:"a",label:"A"}])',
+        '```',
+        '````',
+        'After.',
+      ].join('\n'),
+    );
   });
 });

@@ -6523,12 +6523,20 @@ export class DurableChatService implements ContextChatDelegate {
               turnId: bridge.turnId,
             },
             // Engine-boundary gate before the parent ever sees the request: built-in blocks
-            // (spawning tools, allowlist) and the profile's `onBeforeToolCall` rules.
-            (request) =>
-              ctx.hooks.beforeToolCall(subagentToolLabel(request.toolKind, request.title), {
+            // (child elicitations, spawning tools, GenUI/user-prompt tools, allowlist) and
+            // the profile's `onBeforeToolCall` rules.
+            (request) => {
+              if (request.toolKey.startsWith('elicitation:')) {
+                return Promise.resolve({
+                  allowed: false,
+                  reason: `${request.toolKey} prompts the user directly; subagents must ask the parent agent instead`,
+                });
+              }
+              return ctx.hooks.beforeToolCall(subagentToolLabel(request.toolKind, request.title), {
                 callId: request.toolCallId,
                 toolTitle: request.title,
-              }),
+              });
+            },
             { readOnly: readOnlyChild },
           );
           // Model / effort / read-only args come from the candidate (primary, then fallbacks). An
@@ -8130,7 +8138,25 @@ export class DurableChatService implements ContextChatDelegate {
             accum = { sourceTier: patch.sourceTier, patches: [] };
             genUiBlockAccum.set(patch.blockId, accum);
           }
-          accum.patches.push(...patch.patches);
+          for (const op of patch.patches) {
+            if (op.path === '/state/openuiSource' && (op.op === 'add' || op.op === 'replace')) {
+              const existingIdx = accum.patches.findIndex(
+                (prev) => prev.path === '/state/openuiSource',
+              );
+              const compactOp: JsonPatchOp = {
+                op: 'add',
+                path: '/state/openuiSource',
+                value: op.value,
+              };
+              if (existingIdx >= 0) {
+                accum.patches[existingIdx] = compactOp;
+              } else {
+                accum.patches.push(compactOp);
+              }
+            } else {
+              accum.patches.push(op);
+            }
+          }
           if (patch.isComplete) {
             const seq = ++genUiPersistSeq;
             const persistOp = this.worker
