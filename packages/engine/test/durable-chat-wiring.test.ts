@@ -606,22 +606,35 @@ describe('DurableChatService wiring: hooks, rewind capture, durable queue', () =
     failSetup = false;
     const realTurn = worker.turn.bind(worker);
     let failFinish = 1;
+    let finishAttempts = 0;
+    // The retry's finishTurn waits on this gate, so the assertions below never race the retry
+    // timer (on a slow runner the in-between send can outlast the retry delay).
+    let releaseRetry!: () => void;
+    const retryGate = new Promise<void>((r) => {
+      releaseRetry = r;
+    });
     (worker as unknown as { turn: typeof worker.turn }).turn = (async (
       method: string,
       input: unknown,
     ) => {
-      if (method === 'finishTurn' && failFinish > 0) {
-        failFinish -= 1;
-        throw new Error('SQLITE_BUSY');
+      if (method === 'finishTurn') {
+        finishAttempts += 1;
+        if (failFinish > 0) {
+          failFinish -= 1;
+          throw new Error('SQLITE_BUSY');
+        }
+        await retryGate;
       }
       return realTurn(method as never, input as never);
     }) as typeof worker.turn;
     internals.retireRetainedQueuedTurn(id, threadId);
-    await Bun.sleep(5);
-    // The first finishTurn failed: still retiring, and the abandoned send can never launch.
+    // The first finishTurn failed and the retry is parked on the gate: still retiring, and the
+    // abandoned send can never launch.
+    await waitFor(() => finishAttempts >= 2, 'retirement retried');
     expect(internals.retiringQueuedTurns.has(id)).toBe(true);
     expect((await sendAs()).type).toBe('error');
     expect(captured).toHaveLength(0);
+    releaseRetry();
     await waitFor(() => !internals.retiringQueuedTurns.has(id), 'retirement committed');
     // Closed now: a resend only repeats the acceptance.
     accepted(await sendAs());
