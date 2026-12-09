@@ -148,7 +148,7 @@ function utf8Length(s: string): number {
  * different request is a `journal_conflict`. `startTurn` checks a replay against the journaled
  * `turn.started` (same thread, preset and payload: prompt, retry link, agent/controls), not the
  * receipt digest, whose synthetic `turn.ended` entries depend on the turns open at the time; an
- * identical retry replays the original receipt even after that turn ended. Per-thread scans (`allEvents`: byte ends, checklist
+ * identical retry replays the original receipt even after that turn ended. `appendText` reads the byte end from the `turn.committed_byte_end` projection. Per-thread scans (`allEvents`: checklist
  * revisions, rebuild) page through the whole journal in 128-event pages, never just the first
  * page. Open turns (`turn.started` without `turn.ended`) are read straight from `event_log` in
  * one grouped query, so a long thread never hides a `turn.ended`.
@@ -235,11 +235,28 @@ export function createTurnStore(
     return out;
   }
 
+  /**
+   * The turn's committed text byte end, read from the `turn.committed_byte_end` projection that
+   * every `text.range` append raises in the same transaction (O(1) per flush instead of a scan of
+   * the whole thread journal). Without a turn row (no projected `turn.started`) it falls back to
+   * the turn-scoped journal scan below.
+   */
   function currentByteEnd(threadId: string, turnId: string): number {
+    const row = db
+      .query<{ end: number }, [string, string]>(
+        'SELECT committed_byte_end AS end FROM turn WHERE turn_id = ?1 AND thread_id = ?2',
+      )
+      .get(turnId, threadId);
+    if (row) return row.end;
     let end = 0;
-    for (const row of allEvents(threadId)) {
-      if (row.turnId !== turnId || row.kind !== 'text.range') continue;
-      const p = row.payload as { startByte?: unknown; text?: unknown };
+    const texts = db
+      .query<{ payloadJson: string }, [string, string]>(
+        `SELECT payload_json AS payloadJson FROM event_log
+          WHERE thread_id = ?1 AND turn_id = ?2 AND kind = 'text.range'`,
+      )
+      .all(threadId, turnId);
+    for (const { payloadJson } of texts) {
+      const p = JSON.parse(payloadJson) as { startByte?: unknown; text?: unknown };
       if (typeof p.startByte === 'number' && typeof p.text === 'string') {
         end = Math.max(end, p.startByte + utf8Length(p.text));
       }
