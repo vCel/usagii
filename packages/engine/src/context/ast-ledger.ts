@@ -371,6 +371,9 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
           j += 1;
           continue;
         }
+        // A template interpolation can hold nested templates and braces whose boundaries this
+        // scanner does not track: omit exact offsets rather than publish a partial span.
+        if (quote === '`' && ch === '$' && next === '{') return null;
         if (ch === quote) quote = null;
         continue;
       }
@@ -383,6 +386,21 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         inBlockComment = true;
         j += 1;
         continue;
+      }
+      // Before the body opens, a new line that neither continues an expression (the previous
+      // token or this one is an operator / separator) nor opens the body (`{`, Allman style) means
+      // the declaration ended without a brace (`const f = () => 1` then `function g() {…}`): the
+      // next `{` belongs to another declaration, so no offsets.
+      if (
+        !sawOpen &&
+        sawNewlineSinceToken &&
+        parenDepth === 0 &&
+        angleDepth === 0 &&
+        ch !== '{' &&
+        !/[.,?:|&+\-*/=<>)\]]/.test(ch) &&
+        !/[,([{=>:|&<?.+\-*/!~^%]/.test(prevSignificant)
+      ) {
+        return null;
       }
       if (ch === '/') {
         const lastWord = currentWord || prevWord;

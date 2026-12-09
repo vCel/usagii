@@ -12,6 +12,7 @@ import { ApprovalPolicyEngine } from '../src/acp/approvals';
 import { OPENCODE_ACP_DIALECT } from '../src/acp/dialects';
 import { HarnessRegistry, type LaunchResolution } from '../src/acp/registry';
 import { isAmbiguousTerminalArgv } from '../src/acp/worktree-broker';
+import { extractOutlineFallback } from '../src/context/ast-ledger';
 import { AgentHookRunner } from '../src/orchestrator/agent-hook-runner';
 
 const tempDirs: string[] = [];
@@ -96,6 +97,35 @@ describe('legacy allowedTools migration keeps alias meaning', () => {
     expect(strictToolPolicies(['read_file'])).toEqual(
       strictToolPolicies(['read_file', 'read_file']),
     );
+  });
+});
+
+describe('extractOutlineFallback span safety', () => {
+  test('a brace-less declaration never spans into the next declaration', () => {
+    const src = 'const f = () => 1\nfunction g() { return 2; }\n';
+    const f = extractOutlineFallback('x.ts', src).find((s) => s.name === 'f');
+    expect(f).toBeDefined();
+    expect(f?.endIndex).toBeUndefined();
+  });
+
+  test('a template interpolation omits offsets instead of publishing a partial span', () => {
+    const src = 'function f() { return `${`}`}`; }\nfunction g() {}\n';
+    const f = extractOutlineFallback('x.ts', src).find((s) => s.name === 'f');
+    expect(f).toBeDefined();
+    expect(f?.endIndex).toBeUndefined();
+  });
+
+  test('verified multiline braced declarations keep their offsets', () => {
+    const allman = 'function f()\n{\n  return 1;\n}\n';
+    expect(extractOutlineFallback('x.ts', allman)[0]).toMatchObject({
+      startIndex: 0,
+      endIndex: 28,
+    });
+    const params = 'export function f(\n  a: string,\n): void {\n  return;\n}\n';
+    expect(extractOutlineFallback('x.ts', params)[0]).toMatchObject({
+      startIndex: 0,
+      endIndex: params.trimEnd().length,
+    });
   });
 });
 
