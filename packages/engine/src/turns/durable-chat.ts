@@ -4438,10 +4438,18 @@ export class DurableChatService implements ContextChatDelegate {
         // replaying its admitted-but-unlaunched turn reuses that turn's hook result, so a hook
         // whose rewrite drifts between runs can never launch a prompt the journal didn't record.
         const retainedForReplay = this.retainedQueuedTurns.get(msg.id);
-        const hooked =
-          preHooked ??
-          (retainedForReplay?.threadId === threadId ? retainedForReplay.hooked : undefined) ??
-          (await this.applyPromptHooks(msg.payload.prompt));
+        let hooked: { readonly persisted: string; readonly effective: string };
+        if (preHooked) {
+          hooked = preHooked;
+        } else if (retainedForReplay?.threadId === threadId) {
+          // The admitted rewrite is what the journal recorded, so that is what launches. The hooks
+          // still run again for their current authorization decision: one that now blocks or fails
+          // closed refuses the retry (the turn stays open and retained), never a stale allow.
+          await this.applyPromptHooks(msg.payload.prompt);
+          hooked = retainedForReplay.hooked;
+        } else {
+          hooked = await this.applyPromptHooks(msg.payload.prompt);
+        }
         const prompt = hooked.persisted;
         const prepared = await this.prepareTurnLaunch({
           threadId,
