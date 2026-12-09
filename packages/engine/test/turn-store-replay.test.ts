@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { SqliteEventJournal } from '../src/db/event-journal';
 import { openProfileDb } from '../src/db/open';
 import { createTurnStore } from '../src/db/turn-store';
 
@@ -170,6 +171,56 @@ describe('startTurn replay classification', () => {
         open: false,
       });
     });
+  });
+
+  test('text appended through the batch journal raises the byte-end projection appendText reads', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'usagii-turn-byte-end-'));
+    try {
+      const { db } = openProfileDb(join(dir, 'profile.db'));
+      try {
+        let time = 1_700_000_000_000;
+        const store = createTurnStore(db, () => (time += 1));
+        const { threadId } = await store.createThread({
+          principalId: principal,
+          title: 'bytes',
+          commandId: 'c-thread',
+        });
+        const t = await start(store, threadId, 'c-turn');
+        await new SqliteEventJournal(db, () => (time += 1)).appendBatch(
+          {
+            commandId: 'c-batch',
+            threadId,
+            preset: { id: 'builder', version: 1 },
+            entries: [
+              {
+                kind: 'text.range',
+                eventId: 'batch-text',
+                turnId: t.turnId,
+                idempotencyKey: 'batch-text-key',
+                payload: { startByte: 0, text: 'abc' },
+              },
+            ],
+          },
+          principal,
+        );
+        const append = (commandId: string, startByte: number) =>
+          store.appendText({
+            principalId: principal,
+            threadId,
+            turnId: t.turnId,
+            commandId,
+            startByte,
+            text: 'd',
+          });
+        // An overlapping offset is refused; the true end (3) is accepted.
+        await expect(append('c-overlap', 0)).rejects.toBeDefined();
+        await append('c-next', 3);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('of two identical concurrent starts exactly one is new; the other is a replay', async () => {

@@ -3,6 +3,7 @@ import type { PermissionLevel, ReasoningEffort } from '@usagii/shared';
 import { DbError } from './errors';
 import { isCanonicalCursor, SqliteEventJournal } from './event-journal';
 import { detectAutoPin, estimateEventTokens, hasEventMetadataColumns } from './event-metadata';
+import { projectTextRangeByteEnd } from './turn-byte-end';
 
 /**
  * Durable turn store (S2.15). All state changes are appended as strict,
@@ -237,8 +238,9 @@ export function createTurnStore(
 
   /**
    * The turn's committed text byte end, read from the `turn.committed_byte_end` projection that
-   * every `text.range` append raises in the same transaction (O(1) per flush instead of a scan of
-   * the whole thread journal). Without a turn row (no projected `turn.started`) it falls back to
+   * every `text.range` writer raises in the same transaction (`projectTextRangeByteEnd`: this
+   * store, `SqliteEventJournal` and the ACP store; O(1) per flush instead of a scan of the whole
+   * thread journal). Without a turn row (no projected `turn.started`) it falls back to
    * the turn-scoped journal scan below.
    */
   function currentByteEnd(threadId: string, turnId: string): number {
@@ -349,13 +351,7 @@ export function createTurnStore(
         now(),
       ]);
     } else if (kind === 'text.range') {
-      if (turnId !== null) {
-        const end = (payload.startByte as number) + utf8Length(payload.text as string);
-        db.run(
-          'UPDATE turn SET committed_byte_end = MAX(committed_byte_end, ?2) WHERE turn_id = ?1',
-          [turnId, end],
-        );
-      }
+      projectTextRangeByteEnd(db, kind, threadId, turnId, payload);
     } else if (kind === 'checklist.changed') {
       if (turnId !== null) {
         const itemId = payload.itemId as string;
