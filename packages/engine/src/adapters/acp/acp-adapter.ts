@@ -450,7 +450,9 @@ export class AcpAdapter implements AdapterContract {
           }
         : {}),
       authorizeRead: (relPath, signal) => this.authorizeRuleGatedRead(relPath, signal),
-      authorizeMutation: async (kind, toolKey, detail, subject) => {
+      authorizeMutation: async (kind, toolKey, detail, subject, gateOptions) => {
+        const signal = gateOptions?.signal;
+        if (signal?.aborted) return false;
         if (this.options.interceptToolCall) {
           const gate = await this.options.interceptToolCall({
             callId: `${kind}:${toolKey}`,
@@ -459,46 +461,65 @@ export class AcpAdapter implements AdapterContract {
           });
           if (gate.blocked) return false;
         }
-        const res = await this.options.approvals.requestApproval(
-          {
-            threadId: this.options.threadId,
-            turnId: this.activeTurnId || 'turn-init',
-            sessionId: this.activeSessionId ?? 'acp-session',
-            toolCallId: `${kind}:${toolKey}`,
-            toolKey,
-            title: `${kind === 'fs.write' ? 'Write worktree file' : 'Execute worktree command'}${
-              detail ? `: ${detail}` : ''
-            }`,
-            toolKind: kind === 'fs.write' ? 'edit' : 'execute',
-            permissionCall: {
-              toolName: toolKey,
-              argument: subject ?? detail ?? null,
-              worktreeRoot: options.worktreeRoot,
+        if (signal?.aborted) return false;
+        // A harness cancel (the RPC signal) dismisses this request's own card at once, so it never
+        // waits for the user or the timeout while holding a terminal slot.
+        let pendingRequestId: string | null = null;
+        const onAbort = (): void => {
+          if (pendingRequestId) this.options.approvals.cancelRequest(pendingRequestId, 'stop');
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          const res = await this.options.approvals.requestApproval(
+            {
+              threadId: this.options.threadId,
+              turnId: this.activeTurnId || 'turn-init',
+              sessionId: this.activeSessionId ?? 'acp-session',
+              toolCallId: `${kind}:${toolKey}`,
+              toolKey,
+              title: `${kind === 'fs.write' ? 'Write worktree file' : 'Execute worktree command'}${
+                detail ? `: ${detail}` : ''
+              }`,
+              toolKind: kind === 'fs.write' ? 'edit' : 'execute',
+              permissionCall: {
+                toolName: toolKey,
+                argument: subject ?? detail ?? null,
+                worktreeRoot: options.worktreeRoot,
+                ...(gateOptions?.opaqueSubject ? { opaque: true } : {}),
+              },
             },
-          },
-          {
-            onRequested: (rec) => {
-              this.eventQueue?.push({
-                kind: 'approval_requested',
-                requestId: rec.requestId,
-                sessionId: rec.sessionId,
-                toolCallId: rec.toolCallId,
-                toolKey: rec.toolKey,
-                title: rec.title,
-                toolKind: rec.toolKind,
-              });
+            {
+              onRequested: (rec) => {
+                pendingRequestId = rec.requestId;
+                if (signal?.aborted) {
+                  this.options.approvals.cancelRequest(rec.requestId, 'stop');
+                  return;
+                }
+                this.eventQueue?.push({
+                  kind: 'approval_requested',
+                  requestId: rec.requestId,
+                  sessionId: rec.sessionId,
+                  toolCallId: rec.toolCallId,
+                  toolKey: rec.toolKey,
+                  title: rec.title,
+                  toolKind: rec.toolKind,
+                });
+              },
+              onResolved: (requestId, resolution) => {
+                this.eventQueue?.push({
+                  kind: 'approval_resolved',
+                  requestId,
+                  decision: resolution.decision,
+                  reason: resolution.reason,
+                });
+              },
             },
-            onResolved: (requestId, resolution) => {
-              this.eventQueue?.push({
-                kind: 'approval_resolved',
-                requestId,
-                decision: resolution.decision,
-                reason: resolution.reason,
-              });
-            },
-          },
-        );
-        return res.decision === 'allow_once' || res.decision === 'allow_tool_in_thread';
+          );
+          if (signal?.aborted) return false;
+          return res.decision === 'allow_once' || res.decision === 'allow_tool_in_thread';
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
+        }
       },
     });
   }

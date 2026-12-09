@@ -234,6 +234,27 @@ function clipDetail(detail: string): string {
     : detail;
 }
 
+/** Shell interpreters whose argv is re-parsed as a command line, so joining it loses nothing. */
+const SHELL_EXECUTABLES = new Set(['bash', 'sh', 'zsh', 'dash', 'cmd', 'pwsh', 'powershell']);
+
+/** A token whose boundary a space-joined command line cannot preserve. */
+const BOUNDARY_UNSAFE_TOKEN_RE = /[\s"'`]/;
+
+/**
+ * True when the space-joined `command args…` line used for permission-rule matching cannot stand
+ * for the argv the broker actually spawns (no shell; executable and arguments are separate): the
+ * executable is empty or contains whitespace / quotes (`"npm test"` vs `npm` + `test`), or an
+ * argument is empty or contains whitespace / quotes and the executable is not a shell interpreter
+ * that re-parses its argv as a command line anyway. Such a call is evaluated as opaque, so a
+ * scoped `allow` rule never authorises it (deny / ask still match the joined line).
+ */
+export function isAmbiguousTerminalArgv(command: string, args: readonly string[]): boolean {
+  if (command.length === 0 || BOUNDARY_UNSAFE_TOKEN_RE.test(command)) return true;
+  if (!args.some((arg) => arg.length === 0 || BOUNDARY_UNSAFE_TOKEN_RE.test(arg))) return false;
+  const base = (command.split(/[\\/]/).pop() ?? command).toLowerCase().replace(/\.exe$/, '');
+  return !SHELL_EXECUTABLES.has(base);
+}
+
 export type MutationKind = 'fs.write' | 'terminal.exec';
 
 /**
@@ -253,12 +274,17 @@ export interface WorktreeBrokerOptions {
    * Approval gate. `toolKey` is the stable grant key (`fs/write_text_file`, `terminal/create`);
    * `detail` is the worktree-relative path or the command line, clipped for display in the prompt;
    * `subject` is the same value unclipped, for declarative permission rule matching.
+   * `options.signal` aborts with the harness request (the gate cancels its pending approval);
+   * `options.opaqueSubject` marks a subject that cannot represent the operation exactly (a
+   * terminal argv whose executable / argument boundaries are lost by joining), so a scoped `allow`
+   * rule must never authorise it.
    */
   readonly authorizeMutation: (
     kind: MutationKind,
     toolKey: string,
     detail?: string,
     subject?: string,
+    options?: { readonly signal?: AbortSignal; readonly opaqueSubject?: boolean },
   ) => Promise<boolean>;
   /**
    * Optional read gate (declarative `Read(...)` rules), called with the contained,
@@ -551,6 +577,7 @@ export class WorktreeBroker {
       'fs/write_text_file',
       clipDetail(relPath),
       relPath,
+      options?.signal ? { signal: options.signal } : undefined,
     );
     if (!allowed) {
       throw new WorktreeBrokerError('approval_denied');
@@ -654,6 +681,12 @@ export class WorktreeBroker {
         'terminal/create',
         clipDetail(commandLine),
         commandLine,
+        {
+          ...(options?.signal ? { signal: options.signal } : {}),
+          ...(isAmbiguousTerminalArgv(input.command, input.args ?? [])
+            ? { opaqueSubject: true }
+            : {}),
+        },
       );
       if (!allowed) {
         throw new WorktreeBrokerError('approval_denied');

@@ -1,0 +1,134 @@
+/**
+ * PR #49 round-2 review: brokered terminal approvals keep argv boundaries (a scoped `allow` never
+ * covers an ambiguous executable / argument split) and a harness cancel dismisses the pending card.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ToolPermissionRule } from '@usagii/shared';
+import { AcpAdapter } from '../src/acp/adapter';
+import { ApprovalPolicyEngine } from '../src/acp/approvals';
+import { OPENCODE_ACP_DIALECT } from '../src/acp/dialects';
+import { HarnessRegistry, type LaunchResolution } from '../src/acp/registry';
+import { isAmbiguousTerminalArgv } from '../src/acp/worktree-broker';
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeLaunch(): LaunchResolution {
+  const registry = new HarnessRegistry();
+  registry.upsertCustomHarness({
+    harnessId: 'custom:mock',
+    displayName: 'Mock ACP',
+    command: process.execPath,
+    args: ['--version'],
+    envAllowlist: [],
+  });
+  registry.setCertification('custom:mock', {
+    state: 'available',
+    blocker: null,
+    verifiedVersion: '2.1.0',
+    capabilityTestDate: '2026-11-22',
+  });
+  const base = registry.resolveLaunchable('custom:mock');
+  return { ...base, manifest: { ...base.manifest, harnessId: 'opencode' } };
+}
+
+type CallbackFn = (method: string, params: unknown, signal: AbortSignal) => Promise<unknown>;
+
+function callbackOf(adapter: AcpAdapter): CallbackFn {
+  const target = adapter as unknown as { handleClientCallback: CallbackFn };
+  return target.handleClientCallback.bind(adapter);
+}
+
+function rule(decision: ToolPermissionRule['decision'], matcher: string): ToolPermissionRule {
+  return { id: `r-${decision}-${matcher}`, scope: 'user', decision, matcher };
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+}
+
+function adapterWith(approvals: ApprovalPolicyEngine, root: string): AcpAdapter {
+  return new AcpAdapter({
+    launch: makeLaunch(),
+    dialect: OPENCODE_ACP_DIALECT,
+    worktreeRoot: root,
+    threadId: 'thread-r2',
+    approvals,
+  });
+}
+
+describe('isAmbiguousTerminalArgv', () => {
+  test('flags executables and plain-program arguments whose boundaries joining loses', () => {
+    expect(isAmbiguousTerminalArgv('npm', ['test'])).toBe(false);
+    expect(isAmbiguousTerminalArgv('npm test', [])).toBe(true);
+    expect(isAmbiguousTerminalArgv('', ['x'])).toBe(true);
+    expect(isAmbiguousTerminalArgv('git', ['commit -m', 'x'])).toBe(true);
+    expect(isAmbiguousTerminalArgv('git', ['log', ''])).toBe(true);
+    expect(isAmbiguousTerminalArgv('git', ['"a'])).toBe(true);
+    // A shell re-parses its argv as a command line, so its payload keeps its meaning when joined.
+    expect(isAmbiguousTerminalArgv('bash', ['-c', 'npm test'])).toBe(false);
+    expect(isAmbiguousTerminalArgv('C:\\Windows\\System32\\cmd.exe', ['/c', 'npm test'])).toBe(
+      false,
+    );
+  });
+});
+
+describe('AcpAdapter terminal/create approvals (PR #49 round 2)', () => {
+  test('a scoped Bash allow never authorises an executable whose name contains a space', async () => {
+    const root = tempDir('usagii-r2-term-opaque-');
+    const approvals = new ApprovalPolicyEngine({
+      defaultMode: 'ask',
+      rules: [rule('allow', 'Bash(npm test)')],
+    });
+    const adapter = adapterWith(approvals, root);
+    const ac = new AbortController();
+    const pending = callbackOf(adapter)(
+      'terminal/create',
+      { sessionId: 'sess-1', command: 'npm test', args: [] },
+      ac.signal,
+    ).catch((err: unknown) => err);
+    await settle();
+    // Without argv boundaries the rule would match "npm test" and skip the card.
+    expect(approvals.listPending()).toHaveLength(1);
+    ac.abort();
+    expect(String(await pending)).toContain('approval_denied');
+    await adapter.dispose();
+  });
+
+  test('a harness cancel dismisses the pending terminal approval card at once', async () => {
+    const root = tempDir('usagii-r2-term-cancel-');
+    const approvals = new ApprovalPolicyEngine({ defaultMode: 'ask' });
+    const adapter = adapterWith(approvals, root);
+    const ac = new AbortController();
+    const pending = callbackOf(adapter)(
+      'terminal/create',
+      { sessionId: 'sess-1', command: process.execPath, args: ['-e', '0'] },
+      ac.signal,
+    ).catch((err: unknown) => err);
+    await settle();
+    expect(approvals.listPending()).toHaveLength(1);
+    ac.abort();
+    const outcome = await Promise.race([
+      pending,
+      new Promise((r) => setTimeout(() => r('still-waiting'), 500)),
+    ]);
+    expect(outcome).not.toBe('still-waiting');
+    expect(String(outcome)).toContain('approval_denied');
+    expect(approvals.listPending()).toHaveLength(0);
+    await adapter.dispose();
+  });
+});
