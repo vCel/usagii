@@ -780,6 +780,37 @@ describe('round 4: DurableChatService rewind durability', () => {
     expect(readFileSync(a, 'utf8')).toBe('a0');
   });
 
+  test('a legacy rewind reloads an inventory that was unreadable at startup once it is repaired', () => {
+    const outer = tempDir('usagii-r4-legacy-reload-');
+    const repo = join(outer, 'repo');
+    const fallback = join(outer, 'default');
+    for (const dir of [repo, fallback]) mkdirSync(dir, { recursive: true });
+    const legacyRewindRootsPath = join(outer, 'legacy-rewind-roots.json');
+    writeFileSync(legacyRewindRootsPath, '["C:/half-writ');
+    const a = join(repo, 'a.txt');
+    writeFileSync(a, 'a0');
+    const { chat, priv } = makeChat(fallback, { legacyRewindRootsPath });
+    priv.checkpointStore.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+      filePath: a,
+    });
+    writeFileSync(a, 'a1');
+
+    // Still corrupt: registration is refused and nothing is restored or overwritten.
+    const refused = chat.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
+    expect(refused.skippedReasons?._).toBe('rewind_registration_failed');
+    expect(readFileSync(a, 'utf8')).toBe('a1');
+    expect(readFileSync(legacyRewindRootsPath, 'utf8')).toBe('["C:/half-writ');
+
+    // Repaired without any admission check in between: the rewind reloads it and proceeds.
+    writeFileSync(legacyRewindRootsPath, '[]');
+    const done = chat.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
+    expect(done.rewound).toBe(true);
+    expect(readFileSync(a, 'utf8')).toBe('a0');
+  });
+
   test('a failed durable completion reports rewound:false, keeps progress, and a retry only completes', async () => {
     const root = tempDir('usagii-r4-complete-');
     const a = join(root, 'a.txt');

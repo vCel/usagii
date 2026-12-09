@@ -2485,9 +2485,15 @@ export class DurableChatService implements ContextChatDelegate {
   /**
    * Durably registers `root` before a legacy rewind may write to it. Returns `false` (and leaves no
    * in-memory entry, so a retry persists again) when the registration could not be written; the
-   * caller must then refuse the rewind. A root already present is already registered.
+   * caller must then refuse the rewind. A root already present is already registered. An
+   * unreadable inventory is reloaded first, so a repaired index unblocks registration; if the
+   * reload still fails, registration is refused.
    */
   private trackLegacyRewindRoot(root: string): boolean {
+    if (this.legacyRewindRootsUnreadable) {
+      this.loadLegacyRewindRoots();
+      if (this.legacyRewindRootsUnreadable) return false;
+    }
     if (this.legacyRewindRoots.has(root)) return true;
     this.legacyRewindRoots.add(root);
     if (this.persistLegacyRewindRoots()) return true;
