@@ -166,9 +166,10 @@ describe('round 11: write-ahead journal produced by the restore loop', () => {
       tid: string,
       op: 'pending' | 'done' | 'clear_pending',
       relPath: string,
+      attemptId?: string,
     ) => {
       if (op === 'pending') throw new Error('disk full');
-      append(r, tid, op, relPath);
+      append(r, tid, op, relPath, attemptId);
     };
     expect(() =>
       store.rewindFromTurn({ threadId: THREAD, turnId: 't1', worktreeRoot: root, scope: 'code' }),
@@ -187,9 +188,10 @@ describe('round 11: write-ahead journal produced by the restore loop', () => {
       tid: string,
       op: 'pending' | 'done' | 'clear_pending',
       relPath: string,
+      attemptId?: string,
     ) => {
       if (op === 'done') throw new Error('disk full');
-      append(r, tid, op, relPath);
+      append(r, tid, op, relPath, attemptId);
     };
     expect(() =>
       store.rewindFromTurn({ threadId: THREAD, turnId: 't1', worktreeRoot: root, scope: 'code' }),

@@ -1364,7 +1364,12 @@ export class AcpAdapter implements AdapterContract {
         this.options.worktreeRoot,
         parsed.data.toolCall,
       );
-      if (inspectedPaths.truncated && this.options.onBeforeApprovedPermission) {
+      const isReadOnlyKind =
+        toolKind === 'read' ||
+        toolKind === 'search' ||
+        toolKind === 'fetch' ||
+        toolKind === 'think';
+      if (inspectedPaths.truncated && this.options.onBeforeApprovedPermission && !isReadOnlyKind) {
         return { outcome: { outcome: 'cancelled' } };
       }
       const affectedPaths = inspectedPaths.paths;

@@ -19,7 +19,10 @@ import { runMigrations } from '../src/db/migrations';
 import { MIGRATIONS } from '../src/db/migrations/index';
 import { createTurnStore } from '../src/db/turn-store';
 import { resolveEditorconfigEol } from '../src/git/line-endings';
-import { resolveCanonicalWorktreeKey } from '../src/git/worktree-key';
+import {
+  resolveCanonicalWorktreeKey,
+  resolveCanonicalWorktreeKeyDetailed,
+} from '../src/git/worktree-key';
 import { AgentHookRunner } from '../src/orchestrator/agent-hook-runner';
 import { buildWslAutoVerifyKillScript } from '../src/orchestrator/auto-verify';
 import {
@@ -281,5 +284,48 @@ describe('PR #49 review fixes', () => {
     expect(a).toBe('wsl:ubuntu:/home/dev/real-repo');
     expect(a).toBe(b);
     expect(a).not.toBe(c);
+
+    const unresolved = await resolveCanonicalWorktreeKeyDetailed(
+      '\\\\wsl$\\Ubuntu\\home\\dev\\link-repo',
+      { resolveWslRealpath: async () => null },
+    );
+    expect(unresolved.wslUnresolvedDistro).toBe('ubuntu');
+  });
+
+  test('extractOutlineFallback does not treat identifier "of" as a regex prefix spanning into next function', () => {
+    const src = 'function f(of) { return of / 2; } function g() { return 4 / 2; }\n';
+    const symbols = extractOutlineFallback('div.js', src);
+    const fnF = symbols.find((s) => s.name === 'f');
+    expect(fnF).toBeDefined();
+    // Either omitted (fail closed -> unsupported_span) or bounded strictly to f, never g.
+    if (fnF?.endIndex !== undefined) {
+      expect(fnF.endIndex).toBeLessThanOrEqual(src.indexOf('function g'));
+    }
+  });
+
+  test('TurnCheckpointStore clears orphan .jsonl journals before starting a new rewind attempt', () => {
+    const root = makeTempDir('usagii-orphan-journal-');
+    const store = new TurnCheckpointStore();
+    const target = join(root, 'a.txt');
+    writeFileSync(target, 'v1\n', 'utf8');
+    store.capturePreEdit({
+      threadId: 'th-orphan',
+      turnId: 't1',
+      worktreeRoot: root,
+      filePath: target,
+    });
+    writeFileSync(target, 'v2\n', 'utf8');
+    // Plant an orphan `.jsonl` with no `.json` header marking `a.txt` already done.
+    const rewindsDir = join(root, '.usagii', 'checkpoints', 'rewinds');
+    mkdirSync(rewindsDir, { recursive: true });
+    writeFileSync(
+      join(rewindsDir, 'th-orphan.jsonl'),
+      `${JSON.stringify({ attemptId: 'old-attempt', op: 'done', path: 'a.txt' })}\n`,
+      'utf8',
+    );
+    const res = store.rewindFromTurn({ threadId: 'th-orphan', turnId: 't1', worktreeRoot: root });
+    expect(res.rewound).toBe(true);
+    expect(res.restoredFiles).toContain('a.txt');
+    expect(readFileSync(target, 'utf8')).toBe('v1\n');
   });
 });

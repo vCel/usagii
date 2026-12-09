@@ -168,6 +168,7 @@ export function createProcessRunnerExec(
       if (wslRunToken) {
         env.USAGII_AUTO_VERIFY_RUN_ID = wslRunToken;
       }
+      const posixDetached = process.platform !== 'win32';
       const handle = runner.spawnManaged({
         worktreeRoot,
         command: isWindowsRoot ? env.ComSpec || 'cmd.exe' : 'sh',
@@ -175,6 +176,7 @@ export function createProcessRunnerExec(
         // quotes (`bun -e "process.exit(0)"`) reach cmd.exe as typed, not backslash-escaped.
         args: isWindowsRoot ? ['/d', '/s', '/c', `"${command}"`] : ['-lc', command],
         ...(isWindowsRoot ? { windowsVerbatimArguments: true } : {}),
+        ...(posixDetached ? { detached: true } : {}),
         env,
         ...(distro ? { distro } : {}),
         label: 'auto-verify',
@@ -194,6 +196,36 @@ export function createProcessRunnerExec(
         if (exited) return;
         exited = true;
         resolveExit();
+      };
+      const isPosixGroupAlive = (pid: number): boolean => {
+        if (!posixDetached) return false;
+        try {
+          process.kill(-pid, 0);
+          return true;
+        } catch (err) {
+          return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+        }
+      };
+      let groupWatcher: ReturnType<typeof setInterval> | null = null;
+      const confirmExitOrWatchGroup = (): void => {
+        const pid = proc.pid;
+        if (pid === undefined || !isPosixGroupAlive(pid)) {
+          markExited();
+          return;
+        }
+        if (groupWatcher) return;
+        // A background descendant in the verifier's POSIX process group outlived the shell:
+        // keep `exited = false` (holding the worktree) until the entire group is gone.
+        groupWatcher = setInterval(() => {
+          if (!isPosixGroupAlive(pid)) {
+            if (groupWatcher) {
+              clearInterval(groupWatcher);
+              groupWatcher = null;
+            }
+            markExited();
+          }
+        }, 50);
+        groupWatcher.unref?.();
       };
       let stopPromise: Promise<void> | null = null;
       const onData = (chunk: Buffer): void => {
@@ -228,7 +260,7 @@ export function createProcessRunnerExec(
       };
       // Settle once termination completes even if the child never emits `close` (a survivor):
       // the gate must not outlive `timeoutMs` or the turn's abort, while `unconfirmedExit` keeps
-      // the worktree hold until the surviving process actually closes.
+      // the worktree hold until the surviving process (and its POSIX group) actually exits.
       const stopWslDistroTree = (): Promise<boolean> => {
         if (!wslRunToken) return Promise.resolve(true);
         const wslDistro = distro ?? (pathInfo.kind === 'wsl' ? pathInfo.distro : undefined);
@@ -245,14 +277,22 @@ export function createProcessRunnerExec(
         stopPromise = Promise.all([
           handle.requestStop().catch(() => undefined),
           stopWslDistroTree().catch(() => false),
-        ]).then(([, wslStopped]) =>
+        ]).then(([, wslStopped]) => {
+          if (posixDetached && proc.pid !== undefined && isPosixGroupAlive(proc.pid)) {
+            try {
+              process.kill(-proc.pid, 'SIGKILL');
+            } catch {
+              // Ignore ESRCH/EPERM; confirmExitOrWatchGroup tracks remaining liveness.
+            }
+            confirmExitOrWatchGroup();
+          }
           finish(
             null,
             wslStopped
               ? '\n[auto-verify] the command was stopped'
               : '\n[auto-verify] the command was stopped (WSL child termination could not be confirmed)',
-          ),
-        );
+          );
+        });
       };
       const timer = setTimeout(() => {
         timedOut = true;
@@ -261,11 +301,13 @@ export function createProcessRunnerExec(
       if (signal?.aborted) stop();
       else signal?.addEventListener('abort', stop, { once: true });
       proc.once('error', () => {
-        markExited();
+        // Only a spawn failure (no PID assigned) proves no child started; an `error` emitted after
+        // spawn (e.g. a failed `kill()`) does not confirm the process exited.
+        if (proc.pid === undefined) markExited();
         if (!stopPromise) finish(null, '\n[auto-verify] failed to start the command');
       });
       proc.once('close', (code) => {
-        markExited();
+        confirmExitOrWatchGroup();
         if (!stopPromise) finish(timedOut ? null : code);
       });
     });

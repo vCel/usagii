@@ -270,7 +270,22 @@ export function AppShell(props: AppShellProps): JSX.Element {
   const showDiagnostics = (): boolean => props.showDiagnostics === true;
   const appearanceSession = createAppearanceSession(props.ipc);
   const ahpClient = props.ahpPort ? createAhpClient(props.ahpPort) : undefined;
-  const chatIpc = resolveChatIpc(props);
+  const authoritativeThreadBindings = new Map<
+    string,
+    { readonly rootPath: string; readonly distro: string | undefined }
+  >();
+  const rawChatIpc = resolveChatIpc(props);
+  const chatIpc = {
+    ...rawChatIpc,
+    async setThreadWorktree(threadId: string, rootPath: string) {
+      const result = await rawChatIpc.setThreadWorktree(threadId, rootPath);
+      authoritativeThreadBindings.set(result.threadId, {
+        rootPath: result.rootPath,
+        distro: result.distro ?? undefined,
+      });
+      return result;
+    },
+  };
   const chatSession = createChatSession(chatIpc, {
     ...(ahpClient ? { ahp: ahpClient } : {}),
     renderMode: () => (appearanceSession.state().settings.visualResponses ? 'auto' : 'text-only'),
@@ -707,50 +722,22 @@ export function AppShell(props: AppShellProps): JSX.Element {
   };
   /**
    * Resolves the checkout root and distro that rewinding `threadId` will target, or `null` when
-   * the UI cannot prove which checkout the thread is bound to (e.g. multiple projects exist and
-   * the thread has no recorded project/worktree binding, so the selected workspace may differ).
+   * the UI cannot prove which checkout the engine has bound to `threadId`. Never reads sidebar
+   * `localStorage` metadata (`usagii.threadProjects` / `usagii.threadWorktrees`), which can drift
+   * from `thread.worktree.set`.
    */
   const resolveRewindTargetCheckout = (
     threadId: string | null,
   ): { readonly rootPath: string; readonly distro: string | undefined } | null => {
     if (!threadId) return null;
+    const confirmed = authoritativeThreadBindings.get(threadId);
+    if (confirmed) return confirmed;
+    // Without an engine-confirmed `thread.worktree.result` for this thread, only a single-project,
+    // single-checkout workspace proves the active root is the rewind target; otherwise keep the
+    // confirmation modal so a mismatch can never skip confirmation.
     const projects = workspaceSession.projects();
-    const readStored = (key: string): string | null => {
-      try {
-        const raw = window.localStorage.getItem(key);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw) as unknown;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const val = (parsed as Record<string, unknown>)[threadId];
-          return typeof val === 'string' && val.trim().length > 0 ? val : null;
-        }
-      } catch {
-        // Ignore storage errors and fall through to conservative check.
-      }
-      return null;
-    };
-    const boundWorktree = readStored('usagii.threadWorktrees');
-    const boundProjectId = readStored('usagii.threadProjects');
-    if (boundWorktree) {
-      const proj =
-        (boundProjectId ? projects.find((p) => p.projectId === boundProjectId) : undefined) ??
-        projects.find(
-          (p) =>
-            boundWorktree === p.rootPath ||
-            boundWorktree.startsWith(`${p.rootPath}/`) ||
-            boundWorktree.startsWith(`${p.rootPath}\\`),
-        );
-      return { rootPath: boundWorktree, distro: proj?.distro ?? undefined };
-    }
-    if (boundProjectId) {
-      const proj = projects.find((p) => p.projectId === boundProjectId);
-      if (!proj) return null;
-      return { rootPath: proj.rootPath, distro: proj.distro ?? undefined };
-    }
-    // Without an explicit thread binding, only a single-project workspace proves the active root
-    // is the rewind target; when multiple projects exist, selecting another project does not
-    // rebind the active thread, so we must keep the confirmation modal.
     if (projects.length !== 1) return null;
+    if ((workspaceSession.gitStatus()?.worktrees.length ?? 0) > 1) return null;
     const activeRoot = workspaceSession.activeWorktreePath();
     if (!activeRoot || activeRoot !== projects[0]?.rootPath) return null;
     return { rootPath: activeRoot, distro: projects[0]?.distro ?? undefined };

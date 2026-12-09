@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   existsSync,
@@ -21,7 +22,8 @@ import { resolveContainedPath } from '../acp/worktree-broker';
  * - Legacy read fallback: without an explicit `storageDir`, manifests and blobs missing under `.usagii/checkpoints` are read from the pre-rename `<worktreeRoot>/.uraura/checkpoints`; writes always go to `.usagii`. The legacy tree is never modified or moved.
  * - First-touch-per-turn invariant: only the initial pre-turn state of each file is captured during a turn so `/rewind` restores the exact pre-turn bytes even across multiple edits.
  * - Never mutates Git history or unrelated dirty working-tree files.
- * - Rewinding a turn-created file that has since become a directory never deletes the directory: it is reported in `skippedFiles` (reason `now_a_directory` in `skippedReasons`). Parent directories a turn created are not pruned (the manifest does not record them).
+ * - Rewinding a turn-created file that has since become a directory or symlink never follows the link or deletes the directory: it is reported in `skippedFiles` (`now_a_directory` / `now_a_symlink`).
+ * - Legacy-only `rewindFromTurn` persists an attempt header (`<base>/rewinds/<threadId>.json` with `attemptId`, `targetTurnId`, `turnIds`, `startedAt`) written once on start (after clearing any orphan `.jsonl`), plus an O(1) append-only NDJSON step journal (`<base>/rewinds/<threadId>.jsonl`) recording `attemptId`-bound `pending`, `done`, and `clear_pending` entries; both files are removed on completion or reset.
  * - Capture covers brokered ACP `fs/write_text_file` only (via `AcpAdapterOptions.onBeforeWrite` → `WorktreeBroker.onBeforeWrite`); writes a harness makes directly on disk are not observed.
  * - Legacy fallback since migration v30: `CheckpointManager` (`turn_checkpoints`) captures first; this store captures a file only when that fails (`capturePreEditDetailed` returns no record or `captured: false`), also when a shadow row for the turn exists.
  * - Snapshots are always read and restored under the root they were captured in (a thread's bound root, which may be a subdirectory of the Git top-level the shadow checkpoint records); `DurableChatService` maps them into the shadow root's coordinates and picks the earliest snapshot per path across both stores before restoring.
@@ -63,8 +65,10 @@ export interface RewindTurnResult {
   readonly skippedReasons?: Readonly<Record<string, string>>;
 }
 
-/** Durable progress of a thread's unfinished `rewindFromTurn` (`<base>/rewinds/<thread>.json`). */
+/** Durable progress of a thread's unfinished `rewindFromTurn` (`<base>/rewinds/<thread>.json` + `.jsonl`). */
 interface RewindAttemptFile {
+  /** Per-attempt generation id binding append-only `.jsonl` step entries to this header. */
+  readonly attemptId?: string;
   readonly threadId: string;
   readonly targetTurnId: string;
   /** Snapshot paths (store coordinates) already restored by this attempt. */
@@ -587,8 +591,12 @@ export class TurnCheckpointStore {
 
     // Progress is written once as a header before the first restore, then appended O(1) per step
     // (`pending` before changing the file, `done` or `clear_pending` after), so large rewinds do
-    // not rewrite the entire completed list on every path.
+    // not rewrite the entire completed list on every path. Each fresh attempt gets a unique
+    // `attemptId` (and clears any orphan `.jsonl` before publishing its header) so leftover
+    // journal lines from a previous attempt can never enter a new one.
+    const attemptId = prior?.attemptId ?? (prior ? undefined : randomUUID());
     const attempt: RewindAttemptFile = {
+      ...(attemptId !== undefined ? { attemptId } : {}),
       threadId: input.threadId,
       targetTurnId: input.turnId,
       completedPaths: [...(prior?.completedPaths ?? []), ...verifiedPending],
@@ -604,16 +612,24 @@ export class TurnCheckpointStore {
     let saved = prior !== null;
     if (saved && verifiedPending.length > 0) {
       for (const rel of verifiedPending) {
-        this.appendRewindStep(input.worktreeRoot, input.threadId, 'done', rel);
+        this.appendRewindStep(input.worktreeRoot, input.threadId, 'done', rel, attemptId);
       }
     }
     for (const snap of earliestByPath.values()) {
       if (completed.has(snap.relativePath)) continue;
       if (!saved) {
+        // Clear any orphan journal left behind by an interrupted cleanup before writing the new header.
+        rmSync(this.rewindAttemptJournalPath(input.worktreeRoot, input.threadId), { force: true });
         this.saveRewindAttempt(input.worktreeRoot, attempt);
         saved = true;
       }
-      this.appendRewindStep(input.worktreeRoot, input.threadId, 'pending', snap.relativePath);
+      this.appendRewindStep(
+        input.worktreeRoot,
+        input.threadId,
+        'pending',
+        snap.relativePath,
+        attemptId,
+      );
       const one = this.restoreSnapshots(input.worktreeRoot, [snap]);
       restoredFiles.push(...one.restoredFiles);
       removedFiles.push(...one.removedFiles);
@@ -621,7 +637,13 @@ export class TurnCheckpointStore {
       Object.assign(skippedReasons, one.skippedReasons);
       if (one.skippedFiles.length === 0) {
         completed.add(snap.relativePath);
-        this.appendRewindStep(input.worktreeRoot, input.threadId, 'done', snap.relativePath);
+        this.appendRewindStep(
+          input.worktreeRoot,
+          input.threadId,
+          'done',
+          snap.relativePath,
+          attemptId,
+        );
       } else {
         // A skipped path was not changed (atomic write / remove failed before touching it).
         this.appendRewindStep(
@@ -629,6 +651,7 @@ export class TurnCheckpointStore {
           input.threadId,
           'clear_pending',
           snap.relativePath,
+          attemptId,
         );
       }
     }
@@ -687,6 +710,7 @@ export class TurnCheckpointStore {
         !Array.isArray(raw.completedPaths) ||
         !raw.completedPaths.every((p) => typeof p === 'string') ||
         typeof raw.startedAt !== 'number' ||
+        (raw.attemptId !== undefined && typeof raw.attemptId !== 'string') ||
         (raw.turnIds !== undefined &&
           (!Array.isArray(raw.turnIds) || !raw.turnIds.every((t) => typeof t === 'string'))) ||
         (raw.pendingPaths !== undefined &&
@@ -703,8 +727,15 @@ export class TurnCheckpointStore {
         for (const line of lines) {
           const trimmed = line.trim();
           if (!trimmed) continue;
-          const entry = JSON.parse(trimmed) as { op?: unknown; path?: unknown };
+          const entry = JSON.parse(trimmed) as {
+            attemptId?: unknown;
+            op?: unknown;
+            path?: unknown;
+          };
           if (typeof entry.path !== 'string') return 'unreadable';
+          // Ignore entries belonging to a different attempt generation (e.g. an orphan journal).
+          if (raw.attemptId !== undefined && entry.attemptId !== raw.attemptId) continue;
+          if (raw.attemptId === undefined && entry.attemptId !== undefined) continue;
           if (entry.op === 'pending') {
             pending.add(entry.path);
           } else if (entry.op === 'done') {
@@ -718,6 +749,7 @@ export class TurnCheckpointStore {
         }
       }
       return {
+        ...(raw.attemptId !== undefined ? { attemptId: raw.attemptId } : {}),
         threadId: raw.threadId,
         targetTurnId: raw.targetTurnId,
         completedPaths: [...completed],
@@ -739,10 +771,15 @@ export class TurnCheckpointStore {
     threadId: string,
     op: 'pending' | 'done' | 'clear_pending',
     relPath: string,
+    attemptId?: string,
   ): void {
     const file = this.rewindAttemptJournalPath(worktreeRoot, threadId);
     mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, `${JSON.stringify({ op, path: relPath })}\n`, 'utf8');
+    appendFileSync(
+      file,
+      `${JSON.stringify({ ...(attemptId !== undefined ? { attemptId } : {}), op, path: relPath })}\n`,
+      'utf8',
+    );
   }
 
   private clearRewindAttempt(worktreeRoot: string, threadId: string): void {

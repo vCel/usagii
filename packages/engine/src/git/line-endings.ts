@@ -364,10 +364,18 @@ function isOutsideRoot(root: string, target: string): boolean {
 }
 
 /**
- * Resolves `end_of_line` for `absPath` from `.editorconfig` files between its directory and
- * `rootDir` (inclusive); the nearest file wins and `root = true` (or `end_of_line = unset`) stops
- * the walk. Never reads above `rootDir` or across symlinks escaping `rootDir`; unreadable files
- * are ignored.
+ * @primitive resolveEditorconfigEol (`packages/engine/src/git/line-endings.ts`)
+ * @invariants
+ * - Resolves `end_of_line` for `absPath` from `.editorconfig` files between its directory and
+ *   `rootDir` (inclusive): nearest matching section wins; `root = true` or an explicit matching
+ *   `end_of_line = unset` stops the walk (returning `null` instead of inheriting parent configs).
+ * - Never walks above `rootDir` (exact segment containment so sibling/hidden directories such as
+ *   `..cache` stay inside the worktree).
+ * - When `fs.lstatSync` is provided, rejects symlinked `.editorconfig` entries and non-regular or
+ *   oversized (`> EDITORCONFIG_MAX_BYTES`) files; when `fs.realpathSync` is provided, verifies the
+ *   resolved target stays under the canonical `rootDir`. Unreadable or unsafe configs are skipped.
+ * @consumers `preferredLineEnding`, `WorktreeBroker.withPreservedLineEndings`,
+ *   `packages/engine/test/checkpoints-worktrees.test.ts`, `packages/engine/test/pr49-review-fixes.test.ts`
  */
 export function resolveEditorconfigEol(
   rootDir: string,

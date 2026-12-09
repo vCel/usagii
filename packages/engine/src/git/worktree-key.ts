@@ -76,6 +76,55 @@ function defaultWslRealpath(distro: string, linuxPath: string): Promise<string |
   });
 }
 
+export interface ResolvedWorktreeKey {
+  readonly key: string;
+  readonly lexicalKey: string;
+  /** Lowercased WSL distro name when `root` is a WSL path whose distro realpath could not be resolved. */
+  readonly wslUnresolvedDistro?: string;
+}
+
+/**
+ * Detailed async variant of {@link canonicalWorktreeKey}: returns the resolved key, the lexical
+ * key, and `wslUnresolvedDistro` when a WSL root could not be resolved inside its distro (so
+ * admission can fail closed against active/durable rewinds in that distro).
+ */
+export async function resolveCanonicalWorktreeKeyDetailed(
+  root: string,
+  options: {
+    readonly distro?: string;
+    readonly resolveWslRealpath?: WslRealpathResolver;
+  } = {},
+): Promise<ResolvedWorktreeKey> {
+  let classified: ReturnType<typeof classifyPath>;
+  try {
+    classified = classifyPath(root);
+  } catch {
+    const fallback = trimSlashes(root.replaceAll('\\', '/'));
+    return { key: fallback, lexicalKey: fallback };
+  }
+  if (classified.kind === 'wsl' || (classified.kind === 'posix' && options.distro)) {
+    const distro = classified.kind === 'wsl' ? classified.distro : (options.distro as string);
+    const distroLower = distro.toLowerCase();
+    const rawLinux = classified.kind === 'wsl' ? classified.linuxPath : classified.path;
+    const lexicalLinux = posix.normalize(rawLinux);
+    const lexicalKey = `wsl:${distroLower}:${trimSlashes(lexicalLinux) || '/'}`;
+    const resolver = options.resolveWslRealpath ?? defaultWslRealpath;
+    let resolved: string | null = null;
+    try {
+      resolved = await resolver(distro, rawLinux);
+    } catch {
+      resolved = null;
+    }
+    if (resolved?.startsWith('/')) {
+      const linuxPath = posix.normalize(resolved);
+      return { key: `wsl:${distroLower}:${trimSlashes(linuxPath) || '/'}`, lexicalKey };
+    }
+    return { key: lexicalKey, lexicalKey, wslUnresolvedDistro: distroLower };
+  }
+  const key = canonicalWorktreeKey(root);
+  return { key, lexicalKey: key };
+}
+
 /**
  * Async variant of {@link canonicalWorktreeKey} that resolves WSL directory symlinks inside the
  * bound distro so a thread bound via a WSL symlink and a checkpoint storing Git's resolved
@@ -89,26 +138,7 @@ export async function resolveCanonicalWorktreeKey(
     readonly resolveWslRealpath?: WslRealpathResolver;
   } = {},
 ): Promise<string> {
-  let classified: ReturnType<typeof classifyPath>;
-  try {
-    classified = classifyPath(root);
-  } catch {
-    return trimSlashes(root.replaceAll('\\', '/'));
-  }
-  if (classified.kind === 'wsl' || (classified.kind === 'posix' && options.distro)) {
-    const distro = classified.kind === 'wsl' ? classified.distro : (options.distro as string);
-    const rawLinux = classified.kind === 'wsl' ? classified.linuxPath : classified.path;
-    const resolver = options.resolveWslRealpath ?? defaultWslRealpath;
-    let resolved: string | null = null;
-    try {
-      resolved = await resolver(distro, rawLinux);
-    } catch {
-      resolved = null;
-    }
-    const linuxPath = posix.normalize(resolved?.startsWith('/') ? resolved : rawLinux);
-    return `wsl:${distro.toLowerCase()}:${trimSlashes(linuxPath) || '/'}`;
-  }
-  return canonicalWorktreeKey(root);
+  return (await resolveCanonicalWorktreeKeyDetailed(root, options)).key;
 }
 
 /** True when `a` and `b` are the same root or one is an ancestor directory of the other. */

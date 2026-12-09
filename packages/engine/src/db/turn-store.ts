@@ -242,19 +242,15 @@ export function createTurnStore(
   function openTurns(threadId: string): string[] {
     const rows = db
       .query<{ turn_id: string }, [string]>(
-        `SELECT s.turn_id
-           FROM event_log s
-          WHERE s.thread_id = ?1
-            AND s.turn_id IS NOT NULL
-            AND s.kind = 'turn.started'
-            AND NOT EXISTS (
-              SELECT 1 FROM event_log e
-               WHERE e.thread_id = s.thread_id
-                 AND e.turn_id = s.turn_id
-                 AND e.kind = 'turn.ended'
-            )
-          GROUP BY s.turn_id
-          ORDER BY MIN(s.seq) ASC`,
+        `SELECT turn_id
+           FROM event_log
+          WHERE thread_id = ?1
+            AND turn_id IS NOT NULL
+            AND kind IN ('turn.started', 'turn.ended')
+          GROUP BY turn_id
+         HAVING MAX(CASE WHEN kind = 'turn.started' THEN 1 ELSE 0 END) = 1
+            AND MAX(CASE WHEN kind = 'turn.ended' THEN 1 ELSE 0 END) = 0
+          ORDER BY MIN(seq) ASC`,
       )
       .all(threadId);
     return rows.map((r) => r.turn_id);

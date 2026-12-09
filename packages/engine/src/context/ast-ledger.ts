@@ -308,7 +308,6 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
       'case',
       'throw',
       'in',
-      'of',
       'typeof',
       'void',
       'delete',
@@ -328,7 +327,9 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
     let angleDepth = 0;
     let prevSignificant = '';
     let prevWord = '';
+    let prevWordAfterDot = false;
     let currentWord = '';
+    let currentWordAfterDot = false;
     const firstLineEnd = lineEnds[startIdx] ?? content.length;
 
     for (let j = startOffset; j < content.length; j += 1) {
@@ -365,10 +366,11 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
       }
       if (ch === '/') {
         const lastWord = currentWord || prevWord;
+        const lastWordAfterDot = currentWord ? currentWordAfterDot : prevWordAfterDot;
         const canStartRegex =
           prevSignificant === '' ||
           /[({[,;:!?=+\-*&|^~<>]/.test(prevSignificant) ||
-          REGEX_PREFIX_KEYWORDS.has(lastWord);
+          (!lastWordAfterDot && REGEX_PREFIX_KEYWORDS.has(lastWord));
         if (canStartRegex) {
           // Scan regex literal (`[...]` character class protects `/` and `}`); fail closed if unclosed on line.
           let inClass = false;
@@ -397,13 +399,15 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
           if (!closed) return null;
           prevSignificant = '/';
           prevWord = '';
+          prevWordAfterDot = false;
           currentWord = '';
+          currentWordAfterDot = false;
           continue;
         }
-        // After `)` (e.g. `if (x) /[}]/`), `/` could be either division or a regex literal.
-        // Fail closed when the same line contains another `/` so a brace inside a regex can never
-        // terminate the symbol span.
-        if (prevSignificant === ')') {
+        // After `)` (e.g. `if (x) /[}]/`) or contextual `of` (which can be either a variable
+        // `return of / 2` or `for (x of /re/)`), `/` is ambiguous without a full parser.
+        // Fail closed when the same line contains another `/` so we never mis-span across code.
+        if (prevSignificant === ')' || (!lastWordAfterDot && lastWord === 'of')) {
           const nl = content.indexOf('\n', j + 1);
           const lineRest = content.slice(j + 1, nl === -1 ? content.length : nl);
           if (lineRest.includes('/')) return null;
@@ -412,7 +416,9 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
       if (ch === "'" || ch === '"' || ch === '`') {
         prevSignificant = ch;
         prevWord = '';
+        prevWordAfterDot = false;
         currentWord = '';
+        currentWordAfterDot = false;
         quote = ch;
         continue;
       }
@@ -431,19 +437,25 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
           return null;
       }
       if (/[A-Za-z0-9_$]/.test(ch)) {
+        if (!currentWord) currentWordAfterDot = prevSignificant === '.';
         currentWord += ch;
         prevSignificant = ch;
       } else if (!/\s/.test(ch)) {
         if (currentWord) {
           prevWord = currentWord;
+          prevWordAfterDot = currentWordAfterDot;
           currentWord = '';
+          currentWordAfterDot = false;
         } else {
           prevWord = '';
+          prevWordAfterDot = false;
         }
         prevSignificant = ch;
       } else if (currentWord) {
         prevWord = currentWord;
+        prevWordAfterDot = currentWordAfterDot;
         currentWord = '';
+        currentWordAfterDot = false;
       }
       if (ch === '{') {
         depth += 1;
