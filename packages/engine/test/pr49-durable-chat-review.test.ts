@@ -59,6 +59,12 @@ interface Priv {
     dispatch: () => void,
   ): void;
   dispatchNextQueuedTurn(threadId: string): void;
+  dispatchSelfHealTurn(
+    threadId: string,
+    origin: { turnId: string; presetId: string; worktreeRootKey: string | null },
+    context: { attempt: number; sendPayload: Record<string, unknown> },
+    prompt: string,
+  ): void;
 }
 
 function makeChat(
@@ -325,6 +331,52 @@ describe('F16: abortAll() fences launches and settles a suppressed self-heal', (
     // The self-heal went first; the follow-up is still queued for when the healed turn ends.
     expect(dispatched).toBe(1);
     expect(priv.turnQueue.list(THREAD).queue).toHaveLength(1);
+  });
+
+  test('a queued follow-up cannot take the thread while the dispatched self-heal awaits its hooks', async () => {
+    const root = tempDir('usagii-pr53-heal-hold-');
+    const { chat, priv } = makeChat(root);
+    let releaseHooks!: () => void;
+    const hooksGate = new Promise<void>((resolve) => {
+      releaseHooks = resolve;
+    });
+    const hookCalls: string[] = [];
+    (chat as unknown as { applyPromptHooks: (p: string) => Promise<unknown> }).applyPromptHooks =
+      async (prompt: string) => {
+        hookCalls.push(prompt);
+        await hooksGate;
+        // Fail the send after the hooks, like a launch refused for good.
+        throw new Error('launch refused');
+      };
+    priv.turnQueue.enqueue({
+      id: 'q-follow-up',
+      threadId: THREAD,
+      prompt: 'next',
+      mode: 'queue',
+      createdAt: 1,
+      metadata: {
+        payload: { threadId: THREAD, presetId: 'builder', route: 'fake', prompt: 'next' },
+      },
+    } as never);
+    priv.dispatchSelfHealTurn(
+      THREAD,
+      { turnId: T1, presetId: 'builder', worktreeRootKey: null },
+      {
+        attempt: 1,
+        sendPayload: { threadId: THREAD, presetId: 'builder', route: 'fake', prompt: 'orig' },
+      },
+      'heal',
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(hookCalls).toEqual(['heal']);
+    // E.g. a `thread.open` timer fires while the self-heal send is still in its hooks.
+    priv.dispatchNextQueuedTurn(THREAD);
+    expect(priv.turnQueue.list(THREAD).queue).toHaveLength(1);
+    expect(hookCalls).toEqual(['heal']);
+    // Once the self-heal fails, the hold is released and the follow-up is dispatched (no stall).
+    releaseHooks();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(hookCalls).toEqual(['heal', 'next']);
   });
 
   test('an uncancelled delayed self-heal dispatches once the verifier exits', async () => {

@@ -1328,6 +1328,12 @@ export class DurableChatService implements ContextChatDelegate {
    * once, see {@link cancelPendingSelfHeal}) by `abortAll()` or a thread abort.
    */
   private readonly pendingSelfHealDispatches = new Set<PendingSelfHeal>();
+  /**
+   * Self-heal `thread.send`s dispatched but not yet settled (command id → thread id). While one is
+   * in flight (e.g. awaiting its prompt hooks, before it reserves the thread) the thread's queue
+   * stays held, so a queued follow-up never takes the thread first. Released when the send settles.
+   */
+  private readonly selfHealSendsInFlight = new Map<string, string>();
   /** Non-zero while `abortAll()` is running; blocks new delayed self-heal registration/dispatch. */
   private abortingAllCount = 0;
   /** Launch / settle / subagent worktree holds (see {@link WorktreeHold}), by hold id. */
@@ -2085,6 +2091,9 @@ export class DurableChatService implements ContextChatDelegate {
         this.dispatchNextQueuedTurn(threadId);
       }
     };
+    // Hold the queue from now until this send settles: the pending entry that held it until the
+    // verifier exited is already gone, and the send awaits hooks before it reserves the thread.
+    this.selfHealSendsInFlight.set(id, threadId);
     void this.handleCommand({
       v: PROTOCOL_VERSION,
       id,
@@ -2099,11 +2108,23 @@ export class DurableChatService implements ContextChatDelegate {
     })
       .then((reply) => {
         this.selfHealAttempts.delete(id);
+        this.selfHealSendsInFlight.delete(id);
         // A refused self-heal send must mark the original turn needs_review and not strand queued follow-ups.
-        if (reply.type === 'error') void onHandoffFailed();
+        if (reply.type === 'error') {
+          void onHandoffFailed();
+        } else if (
+          // Launched: the healed turn's end drains the queue. If it already ended while this hold
+          // blocked that drain, drain now so the queue never stalls.
+          !this.isThreadOccupied(threadId) &&
+          !this.switchingThreads.has(threadId) &&
+          !this.rewindingThreads.has(threadId)
+        ) {
+          this.dispatchNextQueuedTurn(threadId);
+        }
       })
       .catch(() => {
         this.selfHealAttempts.delete(id);
+        this.selfHealSendsInFlight.delete(id);
         void onHandoffFailed();
       });
   }
@@ -2115,7 +2136,9 @@ export class DurableChatService implements ContextChatDelegate {
    * mirror too) and re-dispatched once the rewind releases its reservation. While the thread has a
    * registered delayed Auto-Verify self-heal (waiting for its verifier to exit) nothing is taken
    * either: the self-heal goes first, and the queue resumes when the healed turn ends, when its
-   * handoff fails (`onHandoffFailed`), or is cleared when it is suppressed.
+   * handoff fails (`onHandoffFailed`), or is cleared when it is suppressed. The hold lasts until the
+   * dispatched self-heal send settles (`selfHealSendsInFlight`), not just until the verifier exits,
+   * so a follow-up cannot reserve the thread while that send still awaits its prompt hooks.
    */
   private dispatchNextQueuedTurn(threadId: string): void {
     if (this.rewindingThreads.has(threadId)) {
@@ -2124,6 +2147,9 @@ export class DurableChatService implements ContextChatDelegate {
     }
     for (const pending of this.pendingSelfHealDispatches) {
       if (pending.threadId === threadId && !pending.cancelled) return;
+    }
+    for (const heldThreadId of this.selfHealSendsInFlight.values()) {
+      if (heldThreadId === threadId) return;
     }
     const queued = this.turnQueue.shiftQueuedTurn(threadId);
     const queuedPayload = queued?.metadata?.payload as
