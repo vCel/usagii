@@ -24,7 +24,10 @@ import {
   resolveCanonicalWorktreeKeyDetailed,
 } from '../src/git/worktree-key';
 import { AgentHookRunner } from '../src/orchestrator/agent-hook-runner';
-import { buildWslAutoVerifyKillScript } from '../src/orchestrator/auto-verify';
+import {
+  buildWslAutoVerifyKillScript,
+  createProcessRunnerExec,
+} from '../src/orchestrator/auto-verify';
 import {
   evaluatePermissionRules,
   permissionCallFromAcpToolCall,
@@ -332,5 +335,59 @@ describe('PR #49 review fixes', () => {
     expect(res.rewound).toBe(true);
     expect(res.restoredFiles).toContain('a.txt');
     expect(readFileSync(target, 'utf8')).toBe('v1\n');
+  });
+
+  test('extractOutlineFallback distinguishes TypeScript postfix ! from prefix ! before /', () => {
+    const postfix = 'function f(x?: number) { return x! / 2; } function g() { return 4 / 2; }';
+    const postfixSymbols = extractOutlineFallback('postfix.ts', postfix);
+    const fnPostfix = postfixSymbols.find((s) => s.name === 'f');
+    expect(fnPostfix?.endIndex).toBe(postfix.indexOf('} function g') + 1);
+
+    const prefix = 'function f(s: string) { return !/}/.test(s); } function g() { return 1; }';
+    const prefixSymbols = extractOutlineFallback('prefix.ts', prefix);
+    const fnPrefix = prefixSymbols.find((s) => s.name === 'f');
+    expect(fnPrefix?.endIndex).toBe(prefix.indexOf('} function g') + 1);
+
+    const ambiguous =
+      'function f(x?: () => number) { return x()! / 2; } function g() { return 4 / 2; }';
+    const ambiguousSymbols = extractOutlineFallback('ambiguous.ts', ambiguous);
+    const fnAmbiguous = ambiguousSymbols.find((s) => s.name === 'f');
+    expect(fnAmbiguous).toBeDefined();
+    if (fnAmbiguous?.endIndex !== undefined) {
+      expect(fnAmbiguous.endIndex).toBeLessThanOrEqual(ambiguous.indexOf('function g'));
+    }
+  });
+
+  test('createProcessRunnerExec forwards USAGII_AUTO_VERIFY_RUN_ID via WSLENV on WSL roots', async () => {
+    let capturedEnv: Record<string, string | undefined> | undefined;
+    const fakeRunner = {
+      spawnManaged(input: { env?: Record<string, string | undefined> }) {
+        capturedEnv = input.env;
+        const handlers = new Map<string, (...args: unknown[]) => void>();
+        const proc = {
+          pid: undefined,
+          stdout: null,
+          stderr: null,
+          once(event: string, fn: (...args: unknown[]) => void) {
+            handlers.set(event, fn);
+            if (event === 'close') {
+              queueMicrotask(() => fn(0));
+            }
+          },
+        };
+        return { process: proc, job: undefined };
+      },
+    };
+    const exec = createProcessRunnerExec(fakeRunner as never, {
+      WSLENV: 'EXISTING_VAR/u',
+    });
+    const result = await exec({
+      command: 'echo ok',
+      worktreeRoot: '\\\\wsl$\\Ubuntu\\home\\dev\\repo',
+      timeoutMs: 5_000,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(capturedEnv?.USAGII_AUTO_VERIFY_RUN_ID).toMatch(/^usagii-verify-/);
+    expect(capturedEnv?.WSLENV).toBe('EXISTING_VAR/u:USAGII_AUTO_VERIFY_RUN_ID');
   });
 });

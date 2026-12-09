@@ -169,6 +169,13 @@ export function createProcessRunnerExec(
       const wslRunToken = isWslRoot ? `usagii-verify-${randomUUID()}` : null;
       if (wslRunToken) {
         env.USAGII_AUTO_VERIFY_RUN_ID = wslRunToken;
+        // WSL only exposes Windows-side env vars to Linux processes when listed in `WSLENV`.
+        const wslEnvKey = Object.keys(env).find((k) => k.toLowerCase() === 'wslenv') ?? 'WSLENV';
+        const wslEnvEntries = (env[wslEnvKey] ?? '').split(':').filter(Boolean);
+        if (!wslEnvEntries.some((entry) => entry.split('/')[0] === 'USAGII_AUTO_VERIFY_RUN_ID')) {
+          wslEnvEntries.push('USAGII_AUTO_VERIFY_RUN_ID');
+        }
+        env[wslEnvKey] = wslEnvEntries.join(':');
       }
       const posixDetached = process.platform !== 'win32';
       const handle = runner.spawnManaged({

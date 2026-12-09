@@ -150,7 +150,6 @@ import {
 import type { GitExecFn } from '../git/service';
 import {
   canonicalWorktreeKey,
-  resolveCanonicalWorktreeKey,
   resolveCanonicalWorktreeKeyDetailed,
   worktreeKeyContains,
   worktreeKeysOverlap,
@@ -690,6 +689,8 @@ interface ActiveTurnState {
   readonly harnessId: string | null;
   /** Canonical worktree root (`canonicalWorktreeKey`), used to prevent rewind overlap. */
   readonly worktreeRootKey?: string;
+  /** Lowercase WSL distro when realpath resolution failed for this turn's root. */
+  readonly unresolvedWslDistro?: string;
   readonly adapter: AdapterContract;
   readonly approvals?: ApprovalPolicyEngine;
   readonly chunks: Uint8Array[];
@@ -736,6 +737,8 @@ interface WorktreeHold {
   readonly kind: 'launch' | 'settle' | 'subagent';
   /** Canonical root key (`canonicalWorktreeKey`). */
   readonly key?: string;
+  /** Lowercase WSL distro when realpath resolution failed for this hold's root. */
+  readonly unresolvedWslDistro?: string;
   readonly threadId?: string;
   readonly settled?: Promise<void>;
 }
@@ -1062,6 +1065,8 @@ export class DurableChatService implements ContextChatDelegate {
   private readonly activeTurns = new Map<string, ActiveTurnState>();
   /** Canonical worktree roots currently reserved by an in-progress rewind (turn or symbol). */
   private readonly rewindingRoots = new Set<string>();
+  /** Unresolved WSL distros held by in-progress rewinds, keyed by rewinding threadId. */
+  private readonly rewindingUnresolvedDistros = new Map<string, ReadonlySet<string>>();
   /** Threads currently executing a rewind (blocks concurrent rewinds or turns on that thread). */
   private readonly rewindingThreads = new Set<string>();
   /** Launch / settle / subagent worktree holds (see {@link WorktreeHold}), by hold id. */
@@ -2227,6 +2232,12 @@ export class DurableChatService implements ContextChatDelegate {
       if (rootKey && worktreeKeysOverlap(reserved, rootKey)) return true;
       if (distroPrefix && reserved.startsWith(distroPrefix)) return true;
     }
+    for (const distros of this.rewindingUnresolvedDistros.values()) {
+      for (const distro of distros) {
+        if (rootKey?.startsWith(`wsl:${distro}:`)) return true;
+        if (unresolvedWslDistro === distro) return true;
+      }
+    }
     return false;
   }
 
@@ -2301,25 +2312,38 @@ export class DurableChatService implements ContextChatDelegate {
   /**
    * True when an in-progress rewind, an active turn, or a launch / settle / subagent hold claims a
    * root overlapping any of `rootKeys` (same root, or one an ancestor of the other), or any root
-   * inside an unresolved WSL distro in `unresolvedDistros`.
+   * inside an unresolved WSL distro (either on the caller or on the active writer/hold/rewind).
    */
   private isWorktreeBusy(
     rootKeys: readonly string[],
     unresolvedDistros?: ReadonlySet<string>,
   ): boolean {
-    const hit = (key: string | undefined): boolean => {
-      if (key === undefined) return false;
-      if (rootKeys.some((k) => worktreeKeysOverlap(k, key))) return true;
-      if (unresolvedDistros && unresolvedDistros.size > 0) {
-        for (const distro of unresolvedDistros) {
-          if (key.startsWith(`wsl:${distro}:`)) return true;
+    const hit = (key: string | undefined, holderUnresolvedDistro?: string): boolean => {
+      if (key !== undefined) {
+        if (rootKeys.some((k) => worktreeKeysOverlap(k, key))) return true;
+        if (unresolvedDistros && unresolvedDistros.size > 0) {
+          for (const distro of unresolvedDistros) {
+            if (key.startsWith(`wsl:${distro}:`)) return true;
+          }
         }
+      }
+      if (holderUnresolvedDistro) {
+        const prefix = `wsl:${holderUnresolvedDistro}:`;
+        if (rootKeys.some((k) => k.startsWith(prefix))) return true;
+        if (unresolvedDistros?.has(holderUnresolvedDistro)) return true;
       }
       return false;
     };
     for (const reserved of this.rewindingRoots) if (hit(reserved)) return true;
-    for (const active of this.activeTurns.values()) if (hit(active.worktreeRootKey)) return true;
-    for (const hold of this.worktreeHolds.values()) if (hit(hold.key)) return true;
+    for (const distros of this.rewindingUnresolvedDistros.values()) {
+      for (const distro of distros) if (hit(undefined, distro)) return true;
+    }
+    for (const active of this.activeTurns.values()) {
+      if (hit(active.worktreeRootKey, active.unresolvedWslDistro)) return true;
+    }
+    for (const hold of this.worktreeHolds.values()) {
+      if (hit(hold.key, hold.unresolvedWslDistro)) return true;
+    }
     return false;
   }
 
@@ -2341,7 +2365,12 @@ export class DurableChatService implements ContextChatDelegate {
     ) {
       throw new DurableChatError('thread_busy');
     }
-    return this.acquireWorktreeHold({ kind: 'launch', threadId, ...(key ? { key } : {}) });
+    return this.acquireWorktreeHold({
+      kind: 'launch',
+      threadId,
+      ...(key ? { key } : {}),
+      ...(unresolvedWslDistro ? { unresolvedWslDistro } : {}),
+    });
   }
 
   /** Starts a rewind on `threadId` (refused while a turn is active/launching, a rewind runs, or a rebind is in flight). */
@@ -2370,15 +2399,23 @@ export class DurableChatService implements ContextChatDelegate {
         .map((r) => r.wslUnresolvedDistro)
         .filter((d): d is string => typeof d === 'string' && d.length > 0),
     );
-    const matchesTarget = (holdKey: string): boolean => {
-      if (keys.some((k) => worktreeKeysOverlap(k, holdKey))) return true;
-      for (const distro of unresolvedDistros) {
-        if (holdKey.startsWith(`wsl:${distro}:`)) return true;
+    const matchesTarget = (hold: WorktreeHold): boolean => {
+      if (hold.key) {
+        const holdKey = hold.key;
+        if (keys.some((k) => worktreeKeysOverlap(k, holdKey))) return true;
+        for (const distro of unresolvedDistros) {
+          if (holdKey.startsWith(`wsl:${distro}:`)) return true;
+        }
+      }
+      if (hold.unresolvedWslDistro) {
+        const prefix = `wsl:${hold.unresolvedWslDistro}:`;
+        if (keys.some((k) => k.startsWith(prefix))) return true;
+        if (unresolvedDistros.has(hold.unresolvedWslDistro)) return true;
       }
       return false;
     };
     const settling = [...this.worktreeHolds.values()]
-      .filter((h) => h.kind === 'settle' && h.key && matchesTarget(h.key))
+      .filter((h) => h.kind === 'settle' && matchesTarget(h))
       .map((h) => h.settled ?? Promise.resolve());
     if (settling.length > 0) {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2398,12 +2435,16 @@ export class DurableChatService implements ContextChatDelegate {
       throw new DurableChatError('thread_busy');
     }
     for (const key of keys) this.rewindingRoots.add(key);
+    if (unresolvedDistros.size > 0) {
+      this.rewindingUnresolvedDistros.set(threadId, unresolvedDistros);
+    }
     return keys;
   }
 
   /** Releases a rewind's thread + root reservation and resumes follow-ups it deferred. */
   private endRewind(threadId: string, rootKeys: readonly string[]): void {
     for (const key of rootKeys) this.rewindingRoots.delete(key);
+    this.rewindingUnresolvedDistros.delete(threadId);
     this.rewindingThreads.delete(threadId);
     this.rewindEpoch += 1;
     this.resumeDeferredQueues();
@@ -3754,9 +3795,12 @@ export class DurableChatService implements ContextChatDelegate {
           });
           const autoVerifyAttempt = this.selfHealAttempts.get(msg.id)?.attempt ?? 1;
           this.selfHealAttempts.delete(msg.id);
-          const launchRootKey = admittedRoot
-            ? await resolveCanonicalWorktreeKey(admittedRoot)
+          const launchResolved = admittedRoot
+            ? await resolveCanonicalWorktreeKeyDetailed(admittedRoot)
             : undefined;
+          const launchRootKey = launchResolved?.key;
+          const unresolvedWslDistro =
+            launchResolved?.wslUnresolvedDistro ?? admittedResolved?.wslUnresolvedDistro;
           // Registers the active turn synchronously, so the hold can be released right after.
           try {
             this.launchTurnExecution({
@@ -3772,6 +3816,7 @@ export class DurableChatService implements ContextChatDelegate {
               autoVerify: { attempt: autoVerifyAttempt, sendPayload: msg.payload },
               ...(admittedRootKey ? { pinnedWorktreeRootKey: admittedRootKey } : {}),
               ...(launchRootKey ? { resolvedWorktreeRootKey: launchRootKey } : {}),
+              ...(unresolvedWslDistro ? { unresolvedWslDistro } : {}),
               ...prepared,
             });
           } catch (launchErr) {
@@ -3918,9 +3963,12 @@ export class DurableChatService implements ContextChatDelegate {
             turnId: started.turnId,
             prompt: meta.prompt,
           });
-          const launchRootKey = retryRoot
-            ? await resolveCanonicalWorktreeKey(retryRoot)
+          const launchResolved = retryRoot
+            ? await resolveCanonicalWorktreeKeyDetailed(retryRoot)
             : undefined;
+          const launchRootKey = launchResolved?.key;
+          const unresolvedWslDistro =
+            launchResolved?.wslUnresolvedDistro ?? retryResolved?.wslUnresolvedDistro;
           try {
             this.launchTurnExecution({
               threadId,
@@ -3934,6 +3982,7 @@ export class DurableChatService implements ContextChatDelegate {
               activeSkillPaths: meta.activeSkillPaths,
               ...(retryRootKey ? { pinnedWorktreeRootKey: retryRootKey } : {}),
               ...(launchRootKey ? { resolvedWorktreeRootKey: launchRootKey } : {}),
+              ...(unresolvedWslDistro ? { unresolvedWslDistro } : {}),
               ...prepared,
             });
           } catch (launchErr) {
@@ -5879,7 +5928,13 @@ export class DurableChatService implements ContextChatDelegate {
           summary: 'A rewind is in progress on this thread or workspace.',
         };
       }
-      releaseWriteHold = this.acquireWorktreeHold({ kind: 'subagent', key: rootKey });
+      releaseWriteHold = this.acquireWorktreeHold({
+        kind: 'subagent',
+        key: rootKey,
+        ...(resolvedBridgeRoot.wslUnresolvedDistro
+          ? { unresolvedWslDistro: resolvedBridgeRoot.wslUnresolvedDistro }
+          : {}),
+      });
     }
 
     try {
@@ -6886,6 +6941,8 @@ export class DurableChatService implements ContextChatDelegate {
     readonly pinnedWorktreeRootKey?: string;
     /** Freshly resolved canonical worktree key at launch time (async WSL-aware). */
     readonly resolvedWorktreeRootKey?: string;
+    /** Lowercase WSL distro name when realpath resolution failed for this turn's root. */
+    readonly unresolvedWslDistro?: string;
   }): void {
     const turnRoot = input.worktreeRoot ?? this.defaultWorktreeRoot;
     const worktreeRootKey =
@@ -7205,6 +7262,7 @@ export class DurableChatService implements ContextChatDelegate {
       route: input.route,
       harnessId: input.harnessId,
       ...(worktreeRootKey ? { worktreeRootKey } : {}),
+      ...(input.unresolvedWslDistro ? { unresolvedWslDistro: input.unresolvedWslDistro } : {}),
       adapter,
       approvals,
       chunks: [],
@@ -8072,11 +8130,14 @@ export class DurableChatService implements ContextChatDelegate {
           adapterTeardown && verifierTeardown
             ? Promise.all([adapterTeardown, verifierTeardown]).then(() => undefined)
             : (adapterTeardown ?? verifierTeardown);
-        if (settleTeardown && worktreeRootKey) {
+        if (settleTeardown && (worktreeRootKey || input.unresolvedWslDistro)) {
           // Taken before the active entry goes away, so the root is never briefly unclaimed.
           const releaseSettle = this.acquireWorktreeHold({
             kind: 'settle',
-            key: worktreeRootKey,
+            ...(worktreeRootKey ? { key: worktreeRootKey } : {}),
+            ...(input.unresolvedWslDistro
+              ? { unresolvedWslDistro: input.unresolvedWslDistro }
+              : {}),
             settled: settleTeardown,
           });
           void settleTeardown.finally(releaseSettle);
@@ -8094,17 +8155,28 @@ export class DurableChatService implements ContextChatDelegate {
           this.turnQueue.requeueSteerNotes(input.threadId);
           if (selfHealPrompt && input.autoVerify) {
             // Auto-Verify self-heal goes ahead of the user's queued follow-ups (it finishes the
-            // same task); those dispatch when the self-heal turn ends.
-            this.dispatchSelfHealTurn(
-              input.threadId,
-              {
-                turnId: input.turnId,
-                presetId: input.presetId,
-                worktreeRootKey: worktreeRootKey ?? null,
-              },
-              input.autoVerify,
-              selfHealPrompt,
-            );
+            // same task); those dispatch when the self-heal turn ends. Wait for verifier exit
+            // confirmation before dispatching so a surviving background writer cannot race with
+            // the self-heal turn on the same worktree files.
+            const autoVerifyCtx = input.autoVerify;
+            const healPrompt = selfHealPrompt;
+            const dispatchHeal = (): void => {
+              this.dispatchSelfHealTurn(
+                input.threadId,
+                {
+                  turnId: input.turnId,
+                  presetId: input.presetId,
+                  worktreeRootKey: worktreeRootKey ?? null,
+                },
+                autoVerifyCtx,
+                healPrompt,
+              );
+            };
+            if (verifierTeardown) {
+              void verifierTeardown.finally(dispatchHeal);
+            } else {
+              dispatchHeal();
+            }
           } else {
             // Queued means "send when idle": a failed turn does not cancel the user's follow-ups.
             this.dispatchNextQueuedTurn(input.threadId);

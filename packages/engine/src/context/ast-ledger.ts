@@ -327,6 +327,9 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
     let angleDepth = 0;
     let prevSignificant = '';
     let prevWasIncDec = false;
+    let prevWasPostfixBang = false;
+    let prevWasAmbiguousBang = false;
+    let sawNewlineSinceToken = false;
     let prevWord = '';
     let prevWordAfterDot = false;
     let currentWord = '';
@@ -337,10 +340,14 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
       const ch = content[j] as string;
       const next = content[j + 1];
       if (inLineComment) {
-        if (ch === '\n') inLineComment = false;
+        if (ch === '\n') {
+          inLineComment = false;
+          sawNewlineSinceToken = true;
+        }
         continue;
       }
       if (inBlockComment) {
+        if (ch === '\n' || ch === '\r') sawNewlineSinceToken = true;
         if (ch === '*' && next === '/') {
           inBlockComment = false;
           j += 1;
@@ -370,6 +377,8 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         const lastWordAfterDot = currentWord ? currentWordAfterDot : prevWordAfterDot;
         const canStartRegex =
           !prevWasIncDec &&
+          !prevWasPostfixBang &&
+          !prevWasAmbiguousBang &&
           (prevSignificant === '' ||
             /[({[,;:!?=+\-*&|^~<>]/.test(prevSignificant) ||
             (!lastWordAfterDot && REGEX_PREFIX_KEYWORDS.has(lastWord)));
@@ -401,16 +410,24 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
           if (!closed) return null;
           prevSignificant = '/';
           prevWasIncDec = false;
+          prevWasPostfixBang = false;
+          prevWasAmbiguousBang = false;
+          sawNewlineSinceToken = false;
           prevWord = '';
           prevWordAfterDot = false;
           currentWord = '';
           currentWordAfterDot = false;
           continue;
         }
-        // After `)` (e.g. `if (x) /[}]/`), `++`/`--` (postfix `x++ / 2`), or contextual `of`
-        // (`return of / 2` vs `for (x of /re/)`), `/` is ambiguous without a full parser.
-        // Fail closed when the same line contains another `/` so we never mis-span across code.
-        if (prevWasIncDec || prevSignificant === ')' || (!lastWordAfterDot && lastWord === 'of')) {
+        // After `)` (e.g. `if (x) /[}]/`), `)!` (`if (x) !/[}]/` vs `fn()! / 2`), `++`/`--`
+        // (postfix `x++ / 2`), or contextual `of` (`return of / 2` vs `for (x of /re/)`), `/` is
+        // ambiguous without a full parser. Fail closed when the same line contains another `/`.
+        if (
+          prevWasIncDec ||
+          prevWasAmbiguousBang ||
+          prevSignificant === ')' ||
+          (!lastWordAfterDot && lastWord === 'of')
+        ) {
           const nl = content.indexOf('\n', j + 1);
           const lineRest = content.slice(j + 1, nl === -1 ? content.length : nl);
           if (lineRest.includes('/')) return null;
@@ -419,6 +436,9 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
       if (ch === "'" || ch === '"' || ch === '`') {
         prevSignificant = ch;
         prevWasIncDec = false;
+        prevWasPostfixBang = false;
+        prevWasAmbiguousBang = false;
+        sawNewlineSinceToken = false;
         prevWord = '';
         prevWordAfterDot = false;
         currentWord = '';
@@ -445,7 +465,25 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         currentWord += ch;
         prevSignificant = ch;
         prevWasIncDec = false;
+        prevWasPostfixBang = false;
+        prevWasAmbiguousBang = false;
+        sawNewlineSinceToken = false;
       } else if (!/\s/.test(ch)) {
+        const lastWord = currentWord || prevWord;
+        const lastWordAfterDot = currentWord ? currentWordAfterDot : prevWordAfterDot;
+        const nextWasPostfixBang: boolean =
+          ch === '!' &&
+          !sawNewlineSinceToken &&
+          (prevWasPostfixBang ||
+            prevSignificant === ']' ||
+            prevSignificant === "'" ||
+            prevSignificant === '"' ||
+            prevSignificant === '`' ||
+            prevSignificant === '/' ||
+            (/[A-Za-z0-9_$]/.test(prevSignificant) &&
+              (lastWordAfterDot || !REGEX_PREFIX_KEYWORDS.has(lastWord))));
+        const nextWasAmbiguousBang: boolean =
+          ch === '!' && !sawNewlineSinceToken && (prevSignificant === ')' || prevWasAmbiguousBang);
         if (currentWord) {
           prevWord = currentWord;
           prevWordAfterDot = currentWordAfterDot;
@@ -458,12 +496,18 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         prevWasIncDec =
           !prevWasIncDec &&
           ((ch === '+' && prevSignificant === '+') || (ch === '-' && prevSignificant === '-'));
+        prevWasPostfixBang = nextWasPostfixBang;
+        prevWasAmbiguousBang = nextWasAmbiguousBang;
         prevSignificant = ch;
-      } else if (currentWord) {
-        prevWord = currentWord;
-        prevWordAfterDot = currentWordAfterDot;
-        currentWord = '';
-        currentWordAfterDot = false;
+        sawNewlineSinceToken = false;
+      } else {
+        if (ch === '\n' || ch === '\r') sawNewlineSinceToken = true;
+        if (currentWord) {
+          prevWord = currentWord;
+          prevWordAfterDot = currentWordAfterDot;
+          currentWord = '';
+          currentWordAfterDot = false;
+        }
       }
       if (ch === '{') {
         depth += 1;
