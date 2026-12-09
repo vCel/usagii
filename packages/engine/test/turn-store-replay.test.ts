@@ -309,6 +309,12 @@ describe('startTurn replay classification', () => {
       await expect(send('hi (x)', 'hi', 'c-plain')).rejects.toMatchObject({
         code: 'journal_conflict',
       });
+      // A resend of a legacy start (no digest stored) is still matched exactly, ignoring only
+      // the incoming digest: the same prompt replays even when the resend carries a raw input.
+      expect(await send('hi', 'hi', 'c-plain')).toMatchObject({
+        turnId: plain.turnId,
+        replayed: true,
+      });
       expect(await start(store, threadId, 'c-plain')).toMatchObject({
         turnId: plain.turnId,
         replayed: true,

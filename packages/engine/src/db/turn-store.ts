@@ -146,8 +146,8 @@ function uuid(input: string): string {
 /**
  * True when a journaled `turn.started` payload stands for the same start request as `next`. With a
  * recorded raw-input digest (`inputSha256`) on both sides, the digests must match and the rest of
- * the payload must be identical, whatever `prompt` the hooks rewrote to; otherwise (legacy rows,
- * or a request without raw input) the payloads must be identical.
+ * the payload must be identical, whatever `prompt` the hooks rewrote to. A legacy row without a
+ * digest is compared exactly, ignoring only the incoming digest (it records the same raw input).
  */
 function sameTurnStart(storedJson: string, next: Record<string, unknown>): boolean {
   if (storedJson === JSON.stringify(next)) return true;
@@ -159,7 +159,11 @@ function sameTurnStart(storedJson: string, next: Record<string, unknown>): boole
   }
   if (typeof stored !== 'object' || stored === null) return false;
   const s = stored as Record<string, unknown>;
-  if (typeof s.inputSha256 !== 'string' || typeof next.inputSha256 !== 'string') return false;
+  if (typeof s.inputSha256 !== 'string') {
+    const { inputSha256: _nextSha, ...nextRest } = next;
+    return JSON.stringify(s) === JSON.stringify(nextRest);
+  }
+  if (typeof next.inputSha256 !== 'string') return false;
   if (s.inputSha256 !== next.inputSha256) return false;
   const { prompt: _sp, ...storedRest } = s;
   const { prompt: _np, ...nextRest } = next;
