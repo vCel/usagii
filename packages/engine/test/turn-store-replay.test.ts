@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { SqliteEventJournal } from '../src/db/event-journal';
 import { openProfileDb } from '../src/db/open';
 import { createTurnStore } from '../src/db/turn-store';
 
@@ -122,6 +123,203 @@ describe('startTurn replay classification', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('a reused command id with a different request is a journal_conflict, also after the turn ended', async () => {
+    await withStore(async (store) => {
+      const { threadId } = await store.createThread({
+        principalId: principal,
+        title: 'conflict',
+        commandId: 'c-thread',
+      });
+      const other = await store.createThread({
+        principalId: principal,
+        title: 'other',
+        commandId: 'c-thread-2',
+      });
+      const first = await start(store, threadId, 'c-send');
+      // A later start closes `first` with a synthetic turn.ended (changes the stored digest input).
+      await start(store, threadId, 'c-next');
+      const reuse = (input: Partial<Parameters<typeof store.startTurn>[0]>) =>
+        store.startTurn({
+          principalId: principal,
+          threadId,
+          commandId: 'c-send',
+          prompt: 'hi',
+          presetId: 'builder',
+          route: 'fake',
+          ...input,
+        });
+      await expect(reuse({ prompt: 'something else' })).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      await expect(reuse({ presetId: 'reviewer' })).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      await expect(reuse({ threadId: other.threadId })).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      // A command id that belongs to a different operation is not a start receipt.
+      await expect(reuse({ commandId: 'c-thread' })).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      // The identical retry still replays the original receipt.
+      expect(await reuse({})).toMatchObject({
+        turnId: first.turnId,
+        receipt: first.receipt,
+        replayed: true,
+        open: false,
+      });
+    });
+  });
+
+  test('text appended through the batch journal raises the byte-end projection appendText reads', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'usagii-turn-byte-end-'));
+    try {
+      const { db } = openProfileDb(join(dir, 'profile.db'));
+      try {
+        let time = 1_700_000_000_000;
+        const store = createTurnStore(db, () => (time += 1));
+        const { threadId } = await store.createThread({
+          principalId: principal,
+          title: 'bytes',
+          commandId: 'c-thread',
+        });
+        const t = await start(store, threadId, 'c-turn');
+        await new SqliteEventJournal(db, () => (time += 1)).appendBatch(
+          {
+            commandId: 'c-batch',
+            threadId,
+            preset: { id: 'builder', version: 1 },
+            entries: [
+              {
+                kind: 'text.range',
+                eventId: 'batch-text',
+                turnId: t.turnId,
+                idempotencyKey: 'batch-text-key',
+                payload: { startByte: 0, text: 'abc' },
+              },
+            ],
+          },
+          principal,
+        );
+        const append = (commandId: string, startByte: number) =>
+          store.appendText({
+            principalId: principal,
+            threadId,
+            turnId: t.turnId,
+            commandId,
+            startByte,
+            text: 'd',
+          });
+        // An overlapping offset is refused; the true end (3) is accepted.
+        await expect(append('c-overlap', 0)).rejects.toBeDefined();
+        await append('c-next', 3);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a projection behind its journal (upgraded database) is reconciled before appendText', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'usagii-turn-byte-upgrade-'));
+    try {
+      const { db } = openProfileDb(join(dir, 'profile.db'));
+      try {
+        let time = 1_700_000_000_000;
+        const store = createTurnStore(db, () => (time += 1));
+        const { threadId } = await store.createThread({
+          principalId: principal,
+          title: 'upgrade',
+          commandId: 'c-thread',
+        });
+        const t = await start(store, threadId, 'c-turn');
+        await new SqliteEventJournal(db, () => (time += 1)).appendBatch(
+          {
+            commandId: 'c-old-batch',
+            threadId,
+            preset: { id: 'builder', version: 1 },
+            entries: [
+              {
+                kind: 'text.range',
+                eventId: 'old-text',
+                turnId: t.turnId,
+                idempotencyKey: 'old-text-key',
+                payload: { startByte: 0, text: 'abc' },
+              },
+            ],
+          },
+          principal,
+        );
+        // An older engine's batch writer never raised the projection.
+        db.run('UPDATE turn SET committed_byte_end = 0 WHERE turn_id = ?1', [t.turnId]);
+        const append = (commandId: string, startByte: number) =>
+          store.appendText({
+            principalId: principal,
+            threadId,
+            turnId: t.turnId,
+            commandId,
+            startByte,
+            text: 'd',
+          });
+        await expect(append('c-overlap', 0)).rejects.toBeDefined();
+        await append('c-next', 3);
+        await expect(append('c-overlap-2', 3)).rejects.toBeDefined();
+        await append('c-next-2', 4);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a retransmission whose input hook rewrote differently still replays its stored receipt', async () => {
+    await withStore(async (store) => {
+      const { threadId } = await store.createThread({
+        principalId: principal,
+        title: 'raw',
+        commandId: 'c-thread',
+      });
+      const send = (prompt: string, rawPrompt: string, commandId = 'c-send') =>
+        store.startTurn({
+          principalId: principal,
+          threadId,
+          commandId,
+          prompt,
+          rawPrompt,
+          presetId: 'builder',
+          route: 'fake',
+        });
+      const first = await send('hi (rewritten at 1)', 'hi');
+      // Same command, same raw input; the hook's rewrite changed (e.g. a timestamp).
+      expect(await send('hi (rewritten at 2)', 'hi')).toMatchObject({
+        turnId: first.turnId,
+        receipt: first.receipt,
+        replayed: true,
+      });
+      // Different content under the same command id is still a conflict.
+      await expect(send('hi (rewritten at 1)', 'something else')).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      // A start without a raw input keeps exact matching on the prompt.
+      const plain = await start(store, threadId, 'c-plain');
+      await expect(send('hi (x)', 'hi', 'c-plain')).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      // A resend of a legacy start (no digest stored) is still matched exactly, ignoring only
+      // the incoming digest: the same prompt replays even when the resend carries a raw input.
+      expect(await send('hi', 'hi', 'c-plain')).toMatchObject({
+        turnId: plain.turnId,
+        replayed: true,
+      });
+      expect(await start(store, threadId, 'c-plain')).toMatchObject({
+        turnId: plain.turnId,
+        replayed: true,
+      });
+    });
   });
 
   test('of two identical concurrent starts exactly one is new; the other is a replay', async () => {

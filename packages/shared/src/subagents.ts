@@ -138,6 +138,77 @@ export const SUBAGENT_WRITE_TOOL_IDS: readonly UsagiiCanonicalToolId[] = [
 ];
 export const SUBAGENT_SHELL_TOOL_IDS: readonly UsagiiCanonicalToolId[] = ['run_command'];
 
+/**
+ * Foreign (harness-native) tool names -> canonical usagii tool ids, keyed by a compact lowercase
+ * form (`[^a-z0-9]` removed) so `MultiEdit`, `multi_edit` and `multiedit` all match.
+ * Sources: Claude Code (`Read`, `Grep`, `Glob`, `LS`, `Edit`, `MultiEdit`, `Write`, `Bash`,
+ * `WebFetch`), OpenCode (`read`, `grep`, `glob`, `list`, `edit`, `write`, `patch`, `bash`,
+ * `webfetch`), Gemini CLI (`read_file`, `read_many_files`, `search_file_content`, `glob`,
+ * `list_directory`, `replace`, `write_file`, `run_shell_command`, `web_fetch`), Cursor and ACP
+ * tool kinds (`read`, `search`, `edit`, `execute`, `fetch`).
+ */
+const FOREIGN_TOOL_ALIASES: Readonly<Record<string, UsagiiCanonicalToolId>> = {
+  read: 'read_file',
+  readfile: 'read_file',
+  readmanyfiles: 'read_file',
+  view: 'read_file',
+  notebookread: 'read_file',
+  grep: 'grep_search',
+  grepsearch: 'grep_search',
+  search: 'grep_search',
+  searchfilecontent: 'grep_search',
+  codebasesearch: 'grep_search',
+  glob: 'list_files',
+  ls: 'list_files',
+  list: 'list_files',
+  listfiles: 'list_files',
+  listdirectory: 'list_files',
+  listdir: 'list_files',
+  astoutline: 'ast_outline',
+  gitdiff: 'git_diff',
+  gitlog: 'git_log',
+  webfetch: 'web_fetch',
+  fetch: 'web_fetch',
+  edit: 'edit_file',
+  editfile: 'edit_file',
+  multiedit: 'edit_file',
+  replace: 'edit_file',
+  patch: 'edit_file',
+  applypatch: 'edit_file',
+  notebookedit: 'edit_file',
+  strreplace: 'edit_file',
+  write: 'write_file',
+  writefile: 'write_file',
+  create: 'write_file',
+  bash: 'run_command',
+  shell: 'run_command',
+  execute: 'run_command',
+  runcommand: 'run_command',
+  runshellcommand: 'run_command',
+  runterminalcmd: 'run_command',
+  terminal: 'run_command',
+  runtests: 'run_tests',
+  typecheck: 'typecheck',
+};
+
+const CANONICAL_TOOL_ID_SET: ReadonlySet<string> = new Set(USAGII_CANONICAL_TOOL_IDS);
+
+/**
+ * @primitive canonicalizeSubagentToolName
+ * @invariants Maps a canonical, foreign (`Read`, `MultiEdit`, `run_shell_command`, ...) or
+ *   MCP-qualified (`mcp__server__tool`) tool name to its canonical usagii tool id, or `null` when it
+ *   has no equivalent. Pure; the single alias table the engine runner and the profile migration
+ *   share, so a migrated allowlist means what the legacy runner enforced.
+ * @consumers `canonicalizeToolName` (engine `tool-aliases.ts`), `strictToolPolicies`
+ */
+export function canonicalizeSubagentToolName(name: string): UsagiiCanonicalToolId | null {
+  const trimmed = name.trim();
+  if (CANONICAL_TOOL_ID_SET.has(trimmed)) return trimmed as UsagiiCanonicalToolId;
+  const base = trimmed.includes('__') ? (trimmed.split('__').at(-1) ?? trimmed) : trimmed;
+  if (CANONICAL_TOOL_ID_SET.has(base)) return base as UsagiiCanonicalToolId;
+  return FOREIGN_TOOL_ALIASES[base.toLowerCase().replace(/[^a-z0-9]/g, '')] ?? null;
+}
+
 export const agentHookEventSchema = z.enum([
   'onBeforeToolCall',
   'onFileMutated',
@@ -447,15 +518,25 @@ export type SubagentOrchestrationSettings = z.infer<typeof subagentOrchestration
 
 /**
  * @primitive strictToolPolicies
- * @invariants Turns a tool list into explicit `toolPolicies`: every listed tool is `allow`, every
- *   other canonical tool is `deny`; non-canonical names in `allowed` are kept as `allow`. Tools
- *   outside the canonical set stay unlisted, so they inherit the parent thread's policy.
- * @consumers `DEFAULT_SUBAGENT_PROFILES`, `scanRepoAgents` (agent file `tools` / `allowedTools` frontmatter)
+ * @invariants Turns a tool list into explicit `toolPolicies`: every listed tool is `allow`, and so
+ *   is the canonical id it resolves to through `canonicalizeSubagentToolName` (legacy
+ *   `allowedTools: ['Read']` allows `read_file`, as the legacy runner did); every other canonical
+ *   tool is `deny`; non-canonical names in `allowed` are kept as `allow`. Tools outside the
+ *   canonical set that are not listed stay unlisted, so they inherit the parent thread's policy
+ *   (unlike the legacy allowlist runner, which refused unrecognised permission-path tools once the
+ *   list named a recognised one; a migrated profile does not carry that default-deny).
+ * @consumers `DEFAULT_SUBAGENT_PROFILES`, `scanRepoAgents` (agent file `tools` / `allowedTools`
+ *   frontmatter), legacy `allowedTools` profile migration
  */
 export function strictToolPolicies(allowed: readonly string[]): Record<string, SubagentToolPolicy> {
   const policies: Record<string, SubagentToolPolicy> = {};
+  const allowedCanonical = new Set<string>();
+  for (const tool of allowed) {
+    const canonical = canonicalizeSubagentToolName(tool);
+    if (canonical) allowedCanonical.add(canonical);
+  }
   for (const tool of USAGII_CANONICAL_TOOL_IDS) {
-    policies[tool] = allowed.includes(tool) ? 'allow' : 'deny';
+    policies[tool] = allowedCanonical.has(tool) ? 'allow' : 'deny';
   }
   for (const tool of allowed) {
     policies[tool] = 'allow';

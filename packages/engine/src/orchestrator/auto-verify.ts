@@ -160,6 +160,17 @@ export function buildSelfHealPrompt(input: {
   ].join('\n');
 }
 
+/**
+ * Whether a withheld secret value is scrubbed literally from the verifier's output: every value of
+ * at least 4 characters (short tokens and PINs included) except flag words (`true`, `false`,
+ * `null`, `none`, `yes`, `no`), which would erase unrelated diagnostics. Values of 1–3 characters
+ * are not scrubbed (they would erase digits and words everywhere); they carry next to no secrecy.
+ */
+function isRedactableSecretValue(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.length >= 4 && !/^(?:true|false|null|none|yes|no)$/i.test(trimmed);
+}
+
 /** Poll interval of the exit watcher while a descendant is known to be alive. */
 const EXIT_WATCH_INTERVAL_MS = 50;
 /** Cap of the backoff between unreadable Job Object count retries. */
@@ -203,7 +214,7 @@ export function createProcessRunnerExec(
       for (const [k, v] of Object.entries(baseEnv)) {
         if (typeof v !== 'string') continue;
         if (isSecretEnvEntry(k, v)) {
-          if (v.length >= 8) secretValues.push(v);
+          if (isRedactableSecretValue(v)) secretValues.push(v.trim());
         } else {
           env[k] = v;
         }
@@ -411,7 +422,9 @@ export function createProcessRunnerExec(
               }
             }
             // The stop terminated the job; a still-dying job member keeps the hold until it exits.
-            if (treeState() !== 'gone') confirmExitOrWatchGroup();
+            // Always confirm: an already-empty tree whose `close` never arrives is confirmed here
+            // (WSL still needs a fresh sweep), so the worktree hold cannot outlive the verifier.
+            confirmExitOrWatchGroup();
             finish(
               null,
               wslStopped

@@ -380,12 +380,13 @@ interface ExpandedShellLine {
 const MAX_SHELL_UNWRAP_DEPTH = 4;
 
 function expandShellLine(command: string, out: ExpandedShellLine, depth: number): void {
-  const whole = unwrapShell(normalizeCommand(command));
-  const segments =
-    whole.kind === 'none' ? splitShellSegments(command) : [normalizeCommand(command)];
+  // Normalised once: re-normalising the whole line per segment made long lists quadratic.
+  const normalized = normalizeCommand(command);
+  const whole = unwrapShell(normalized);
+  const segments = whole.kind === 'none' ? splitShellSegments(command) : [normalized];
   for (const segment of segments) {
     out.checks.push(segment);
-    const unwrapped = segment === normalizeCommand(command) ? whole : unwrapShell(segment);
+    const unwrapped = segment === normalized ? whole : unwrapShell(segment);
     if (unwrapped.kind === 'none') {
       out.leaves.push(segment);
     } else if (unwrapped.kind === 'opaque' || depth >= MAX_SHELL_UNWRAP_DEPTH) {

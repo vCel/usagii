@@ -500,6 +500,7 @@ export {
   agentHookActionSchema,
   agentHookEventSchema,
   agentHookRuleSchema,
+  canonicalizeSubagentToolName,
   DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
   DEFAULT_SUBAGENT_PROFILES,
   inferSubagentRoleKind,

@@ -10,6 +10,7 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -160,6 +161,16 @@ function firstOid(stdout: string): string | null {
 
 function sha256Hex(bytes: Uint8Array): string {
   return new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
+}
+
+/** UTF-8 text of `absPath` when it is a readable regular file; `null` otherwise (never throws). */
+function readRegularFileUtf8(absPath: string): string | null {
+  try {
+    if (!statSync(absPath).isFile()) return null;
+    return readFileSync(absPath, 'utf8');
+  } catch {
+    return null;
+  }
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
@@ -1432,8 +1443,9 @@ export class CheckpointManager {
     } catch {
       return { reverted: false, reason: 'invalid_path' };
     }
-    if (!existsSync(absPath)) return { reverted: false, reason: 'file_missing' };
-    const current = readFileSync(absPath, 'utf8');
+    // Not a regular file (a directory, FIFO, …) or unreadable: a typed refusal, never a throw.
+    const current = readRegularFileUtf8(absPath);
+    if (current === null) return { reverted: false, reason: 'file_missing' };
     const before = await this.preTurnContent(record, rel);
     if (before === null) return { reverted: false, reason: 'symbol_not_in_checkpoint' };
 
@@ -1482,6 +1494,13 @@ export class CheckpointManager {
     if (ownerChain(oldNode, oldOutline) !== ownerChain(newNode, newOutline)) {
       return { reverted: false, reason: 'symbol_ambiguous' };
     }
+    // An earlier (or same-line) declaration whose extent is unknown may enclose the selection, so
+    // its owner chain is unknown, not empty: refuse rather than treat it as top-level.
+    const ownershipUnknown = (node: SymbolRange, outline: readonly SymbolRange[]): boolean =>
+      outline.some((o) => o !== node && o.extentUnknown === true && o.startLine <= node.startLine);
+    if (ownershipUnknown(oldNode, oldOutline) || ownershipUnknown(newNode, newOutline)) {
+      return { reverted: false, reason: 'unsupported_span' };
+    }
     if (
       oldNode.startIndex === undefined ||
       oldNode.endIndex === undefined ||
@@ -1511,7 +1530,8 @@ export class CheckpointManager {
       if (writePath !== absPath) return { reverted: false, reason: 'file_changed' };
       // Revalidate immediately before write so concurrent editor saves are never clobbered.
       if (!existsSync(absPath)) return { reverted: false, reason: 'file_missing' };
-      if (readFileSync(absPath, 'utf8') !== current) {
+      // Re-read as a regular file: an entry replaced by a directory while parsing is a change.
+      if (readRegularFileUtf8(absPath) !== current) {
         return { reverted: false, reason: 'file_changed' };
       }
       const next =

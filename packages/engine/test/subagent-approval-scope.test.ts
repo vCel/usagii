@@ -278,3 +278,96 @@ describe('SubagentApprovalScope (read-only): the mutation ceiling', () => {
     expect(subagentPolicyNamesForCall({ toolName: 'Read' })).toEqual(['Read']);
   });
 });
+
+describe('SubagentApprovalScope: PR #49 round-2 review', () => {
+  const writeScope = (parent: ApprovalPolicyEngine, policy: SubagentToolPolicy) =>
+    new SubagentApprovalScope(parent, SCOPE, async () => ({ allowed: true, policy }), {
+      toolPolicy: () => policy,
+    });
+
+  test('a write child: profile Read deny / ask is authoritative on the direct read path', async () => {
+    const full = new ApprovalPolicyEngine({ defaultMode: 'allow' });
+    const fsRead = { toolName: 'fs/read_text_file', argument: 'src/a.ts' } as const;
+    expect(writeScope(full, 'deny').evaluateRules(fsRead).decision).toBe('deny');
+    expect(writeScope(full, 'ask').evaluateRules(fsRead).decision).toBe('ask');
+    // allow / inherit keep the parent's verdict (no rule => no verdict; a parent deny stays deny).
+    expect(writeScope(full, 'allow').evaluateRules(fsRead).decision).toBeNull();
+    const denying = new ApprovalPolicyEngine({
+      defaultMode: 'allow',
+      rules: [rule('deny', 'Read')],
+    });
+    expect(writeScope(denying, 'ask').evaluateRules(fsRead).decision).toBe('deny');
+    expect(writeScope(denying, 'allow').evaluateRules(fsRead).decision).toBe('deny');
+  });
+
+  test('a write child: a profile deny refuses and a profile ask forces a card under Full Auto', async () => {
+    const full = new ApprovalPolicyEngine({ defaultMode: 'allow' });
+    // The gate answers plain `allowed` (its tool label maps to no policy); the sync lookup decides.
+    const scopeFor = (policy: SubagentToolPolicy) =>
+      new SubagentApprovalScope(full, SCOPE, async () => ({ allowed: true }), {
+        toolPolicy: () => policy,
+      });
+    expect((await scopeFor('deny').requestApproval(req('read', 'Read'))).reason).toBe(
+      'tool_policy_deny',
+    );
+    const asking = scopeFor('ask');
+    const pending = asking.requestApproval(req('read', 'Read'));
+    await settle();
+    expect(asking.listPending(SCOPE.threadId)).toHaveLength(1);
+    asking.cancelAllPending('stop');
+    expect((await pending).decision).toBe('reject_once');
+  });
+
+  test('cancelRequest forwards only the child own ids to the parent engine', async () => {
+    const parent = new ApprovalPolicyEngine({ defaultMode: 'ask' });
+    const scope = writeScope(parent, 'inherit');
+    const sibling = writeScope(parent, 'inherit');
+    let childId = '';
+    const childPending = scope.requestApproval(req('read', 'Read'), {
+      onRequested: (rec) => {
+        childId = rec.requestId;
+      },
+    });
+    const siblingPending = sibling.requestApproval(req('read', 'Read'));
+    await settle();
+    const siblingId = sibling.listPending()[0]?.requestId ?? '';
+    expect(childId).not.toBe('');
+    expect(scope.cancelRequest(siblingId)).toBe(false);
+    expect(scope.cancelRequest(childId, 'stop')).toBe(true);
+    expect(await childPending).toEqual({ decision: 'reject_once', optionId: null, reason: 'stop' });
+    expect(parent.listPending().map((r) => r.requestId)).toEqual([siblingId]);
+    sibling.cancelAllPending();
+    await siblingPending;
+  });
+
+  test('a child stop while the gate runs never opens a parent card (write and read-only)', async () => {
+    for (const readOnly of [false, true]) {
+      const parent = new ApprovalPolicyEngine({ defaultMode: 'ask' });
+      let release: () => void = () => {};
+      const gateDone = new Promise<void>((r) => {
+        release = r;
+      });
+      const scope = new SubagentApprovalScope(
+        parent,
+        SCOPE,
+        async () => {
+          await gateDone;
+          return { allowed: true };
+        },
+        { readOnly, toolPolicy: () => 'inherit' },
+      );
+      const pending = scope.requestApproval(req('read', 'Read'));
+      await settle();
+      expect(scope.cancelAllPending('stop')).toBe(0);
+      release();
+      expect(await pending).toEqual({ decision: 'reject_once', optionId: null, reason: 'stop' });
+      expect(parent.listPending()).toHaveLength(0);
+      // A later request (a fallback adapter sharing the scope) is not affected.
+      const next = scope.requestApproval(req('read', 'Read'));
+      await settle();
+      expect(parent.listPending()).toHaveLength(1);
+      scope.cancelAllPending('stop');
+      await next;
+    }
+  });
+});

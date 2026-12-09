@@ -22,6 +22,16 @@ export interface SymbolRange {
   readonly startIndex?: number;
   readonly endIndex?: number;
   readonly signature?: string;
+  /**
+   * Brace fallback only: the declaration's end could not be found (its body holds a template
+   * interpolation, an ambiguous `/`, an unprovable first `{`, …), so `endLine` covers only the
+   * header and the declaration may still enclose any later symbol. Ownership of a symbol at or
+   * after its start is then unknown, never "top-level". Absent when the declaration provably
+   * ended without a body (`;`, or, for a `const` arrow binding or `type` alias only, a brace-less
+   * line followed by another statement). A header continued on the next line (`extends`,
+   * `implements`, `where`) is scanned on, never "ended".
+   */
+  readonly extentUnknown?: true;
 }
 
 export interface AstWorkingSetEntry {
@@ -203,6 +213,9 @@ function walkTreeSymbols(
   }
 }
 
+/** A line that continues a declaration header (`extends` / `implements` / Rust `where`). */
+const HEADER_CONTINUATION_RE = /^(?:extends|implements|where)\b/;
+
 /**
  * Deterministic fallback outline extractor when a grammar WASM is absent or ABI-incompatible.
  */
@@ -211,7 +224,12 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
   const ext = extname(filePath).toLowerCase();
   const symbols: SymbolRange[] = [];
 
-  const patterns: readonly { readonly kind: string; readonly re: RegExp }[] =
+  // `braceless`: the declaration may legally end without a `{…}` body (TS `const` arrow, `type`).
+  const patterns: readonly {
+    readonly kind: string;
+    readonly re: RegExp;
+    readonly braceless?: true;
+  }[] =
     ext === '.py'
       ? [
           { kind: 'class', re: /^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)/ },
@@ -245,7 +263,11 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
                 re: /^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)/,
               },
               { kind: 'interface', re: /^\s*(?:export\s+)?interface\s+([A-Za-z_$][A-Za-z0-9_$]*)/ },
-              { kind: 'type', re: /^\s*(?:export\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=/ },
+              {
+                kind: 'type',
+                re: /^\s*(?:export\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=/,
+                braceless: true,
+              },
               { kind: 'enum', re: /^\s*(?:export\s+)?enum\s+([A-Za-z_$][A-Za-z0-9_$]*)/ },
               {
                 kind: 'function',
@@ -254,6 +276,7 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
               {
                 kind: 'function',
                 re: /^\s*(?:export\s+)?const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?\([^)]*\)\s*(?::[^=]+)?=>/,
+                braceless: true,
               },
               {
                 kind: 'method',
@@ -297,12 +320,18 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
    * when the first `{` cannot be proven to open the body: it sits inside the parameter list /
    * brackets / generics (`f(x = { a: 1 }) {`, `Promise<{ a: 1 }>`) or directly follows a type or
    * assignment operator (`): { a: 1 } {`, `type T = {`). Callers then omit offsets, so symbol
-   * rollback refuses with `unsupported_span` instead of splicing a partial declaration.
+   * rollback refuses with `unsupported_span` instead of splicing a partial declaration. Returns
+   * `'ended'` instead when the declaration provably ended before any body (`;`, or a brace-less
+   * line followed by another statement, only when `mayBeBraceless`: a `const` arrow binding or a
+   * `type` alias): it then encloses nothing after it, whereas after `null` its extent is unknown.
+   * A header left on `function` or `class` is never `'ended'`: an unfinished expression header has
+   * an unknown extent.
    */
   const findBraceSpan = (
     startIdx: number,
     startOffset: number,
-  ): { readonly endLine: number; readonly endIndex: number } | null => {
+    mayBeBraceless: boolean,
+  ): { readonly endLine: number; readonly endIndex: number } | 'ended' | null => {
     const REGEX_PREFIX_KEYWORDS = new Set([
       'return',
       'case',
@@ -371,6 +400,9 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
           j += 1;
           continue;
         }
+        // A template interpolation can hold nested templates and braces whose boundaries this
+        // scanner does not track: omit exact offsets rather than publish a partial span.
+        if (quote === '`' && ch === '$' && next === '{') return null;
         if (ch === quote) quote = null;
         continue;
       }
@@ -383,6 +415,39 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         inBlockComment = true;
         j += 1;
         continue;
+      }
+      // Before the body opens, a new line that neither continues an expression (the previous
+      // token or this one is an operator / separator) nor opens the body (`{`, Allman style) means
+      // the declaration ended without a brace (`const f = () => 1` then `function g() {…}`): the
+      // next `{` belongs to another declaration, so no offsets. Only the first non-whitespace
+      // character after the line break decides (indentation and blank lines are skipped). A header
+      // continuation keyword (`class A` / `extends Base {`) keeps scanning; a declaration that
+      // always has a body (class, function, …) is never "ended" here: its extent is unknown.
+      if (
+        !sawOpen &&
+        sawNewlineSinceToken &&
+        !/\s/.test(ch) &&
+        parenDepth === 0 &&
+        angleDepth === 0 &&
+        ch !== '{' &&
+        !/[.,?:|&+\-*/=<>)\]]/.test(ch) &&
+        !/[,([{=>:|&<?.+\-*/!~^%]/.test(prevSignificant) &&
+        !HEADER_CONTINUATION_RE.test(content.slice(j, j + 12))
+      ) {
+        // A header that ends on a bare `function` or `class` keyword (including `async function`)
+        // is an unfinished expression header (`const f = () => function`): extent unknown. After a
+        // dot it is a property name (`handlers.function`), so the declaration did end.
+        const unfinishedHeader =
+          (prevWord === 'function' || prevWord === 'class') && !prevWordAfterDot;
+        // A line that opens with a tagged template, a call/index or a keyword operator continues
+        // the expression (no ASI here): the extent is unknown, never "ended".
+        const continuesExpression =
+          ch === '`' ||
+          ch === '(' ||
+          ch === '[' ||
+          /^(?:in|instanceof)(?![\w$])/.test(content.slice(j, j + 11));
+        if (mayBeBraceless && !unfinishedHeader && !continuesExpression) return 'ended';
+        return null;
       }
       if (ch === '/') {
         const lastWord = currentWord || prevWord;
@@ -535,6 +600,8 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         }
       } else if (!sawOpen && j > firstLineEnd && ch === '\n') {
         // Multi-line signatures can place `{` on a later line; stop only if we hit `;` before `{`.
+      } else if (!sawOpen && ch === ';' && parenDepth === 0 && angleDepth === 0) {
+        return 'ended';
       } else if (!sawOpen && ch === ';') {
         return null;
       }
@@ -623,7 +690,8 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
             signature: line.split('{', 1)[0]?.trim().slice(0, 160),
           });
         } else {
-          const span = findBraceSpan(i, startOffset);
+          const found = findBraceSpan(i, startOffset, pat.braceless === true);
+          const span = found === 'ended' ? null : found;
           const endLine = span ? span.endLine : Math.min(lines.length, i + 1);
           symbols.push({
             name,
@@ -631,6 +699,7 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
             startLine: i + 1,
             endLine: Math.max(i + 1, endLine),
             ...(span ? { startIndex: startOffset, endIndex: span.endIndex } : {}),
+            ...(found === null ? { extentUnknown: true as const } : {}),
             signature: line.split('{', 1)[0]?.trim().slice(0, 160),
           });
         }

@@ -28,7 +28,7 @@ import { resolveContainedPath } from '../acp/worktree-broker';
  * - Legacy fallback since migration v30: `CheckpointManager` (`turn_checkpoints`) captures first; this store captures a file only when that fails (`capturePreEditDetailed` returns no record or `captured: false`), also when a shadow row for the turn exists.
  * - Snapshots are always read and restored under the root they were captured in (a thread's bound root, which may be a subdirectory of the Git top-level the shadow checkpoint records); `DurableChatService` maps them into the shadow root's coordinates and picks the earliest snapshot per path across both stores before restoring.
  * - Restoring a path whose current bytes already match the snapshot does not rewrite it.
- * - `rewindFromTurn` persists its progress (`<base>/rewinds/<threadId>.json`: target turn + restored paths) before the first restore and after every finished path, and deletes it once every path succeeded, so a retry — also after a restart — never rewrites a path an earlier attempt restored (even if the user changed it since). An unfinished attempt for another target turn or over another manifest range (a turn added or removed since, recorded as `turnIds`), or an unreadable progress file, is reset instead: the progress file is deleted without writing any other file and the result is `rewound: false`, `skippedReasons._` = `rewind_attempt_reset` with the attempt's restored (possibly partly restored state) paths in `skippedFiles` (capped), or `rewind_attempt_reset_failed` with nothing changed when the delete fails; the next request runs a fresh attempt. Mixed shadow + legacy rewinds keep their legacy progress with the shadow attempt instead (`CheckpointStore`).
+ * - `rewindFromTurn` persists its progress (`<base>/rewinds/<threadId>.json`: target turn + restored paths) before the first restore and after every finished path, and deletes it once every path succeeded, so a retry — also after a restart — never rewrites a path an earlier attempt restored (even if the user changed it since). An unfinished attempt for another target turn or over another manifest range (a turn added or removed since, recorded as `turnIds`), or an unreadable progress file, is reset instead: the progress file is deleted without writing any other file and the result is `rewound: false`, `skippedReasons._` = `rewind_attempt_reset` with the attempt's restored (possibly partly restored state) paths in `skippedFiles` (capped), or `rewind_attempt_reset_failed` with nothing changed when the header delete fails (the header delete is the commit point; a failed step-journal delete is cleanup, still reported as `rewind_attempt_reset`, and a new attempt never publishes its header until that stale journal is removed); the next request runs a fresh attempt. Mixed shadow + legacy rewinds keep their legacy progress with the shadow attempt instead (`CheckpointStore`).
  * @consumers `DurableChatService` (fallback `onBeforeWrite` capture, `rewindThreadFromTurn` for pre-v30 turns, `listCheckpointTurnIds`), `packages/engine/test/turn-checkpoint-store.test.ts`, `packages/engine/test/durable-chat-wiring.test.ts`
  */
 
@@ -618,8 +618,9 @@ export class TurnCheckpointStore {
     for (const snap of earliestByPath.values()) {
       if (completed.has(snap.relativePath)) continue;
       if (!saved) {
-        // Clear any orphan journal left behind by an interrupted cleanup before writing the new header.
-        rmSync(this.rewindAttemptJournalPath(input.worktreeRoot, input.threadId), { force: true });
+        // Clear any orphan journal left behind by an interrupted cleanup before writing the new
+        // header; a failure throws here, so no header is ever published over a stale journal.
+        this.removeRewindJournal(input.worktreeRoot, input.threadId);
         this.saveRewindAttempt(input.worktreeRoot, attempt);
         saved = true;
       }
@@ -782,8 +783,22 @@ export class TurnCheckpointStore {
     );
   }
 
+  /**
+   * Retires the thread's attempt. Removing the header is the commit point (a later request sees
+   * no attempt), so only that failure throws; the journal is cleanup: a leftover one is ignored by
+   * attempt id and must be removed before a new header is published (see `rewindFromTurn`).
+   */
   private clearRewindAttempt(worktreeRoot: string, threadId: string): void {
     rmSync(this.rewindAttemptPath(worktreeRoot, threadId), { force: true });
+    try {
+      this.removeRewindJournal(worktreeRoot, threadId);
+    } catch {
+      // Cleanup only; the next attempt's header publish removes it first or fails.
+    }
+  }
+
+  /** Unlinks the attempt's step journal (throws on failure). */
+  private removeRewindJournal(worktreeRoot: string, threadId: string): void {
     rmSync(this.rewindAttemptJournalPath(worktreeRoot, threadId), { force: true });
   }
 

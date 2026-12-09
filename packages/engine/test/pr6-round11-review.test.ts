@@ -16,7 +16,7 @@ import type { CheckpointRecord } from '../src/db/checkpoint-store';
 import type { SqliteWorkerClient } from '../src/db/worker-client';
 import type { CheckpointManager } from '../src/git/checkpoint-manager';
 import type { TurnQueue } from '../src/orchestrator/turn-queue';
-import { DurableChatService } from '../src/turns/durable-chat';
+import { DurableChatError, DurableChatService } from '../src/turns/durable-chat';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -270,6 +270,249 @@ describe('round 11: queued follow-up recovery through the service', () => {
         .map(([m]) => m),
     ).toEqual(['deleteQueuedFollowup']);
     expect(second.priv.turnQueue.list(THREAD).queue).toEqual([]);
+  });
+});
+
+describe('PR #53: a retransmitted send is matched on its pre-hook input', () => {
+  test('startTurn receives the raw input next to the hook-rewritten prompt', async () => {
+    const root = tempDir('usagii-pr53-raw-input-');
+    const starts: Array<{ prompt: string; rawPrompt?: string }> = [];
+    const { chat } = makeChat(
+      root,
+      worker({
+        turn: async (m, input) => {
+          if (m !== 'startTurn') return null;
+          starts.push(input as { prompt: string; rawPrompt?: string });
+          return { turnId: T1, receipt: RECEIPT, replayed: starts.length > 1, open: false };
+        },
+      }),
+    );
+    let runs = 0;
+    (chat as unknown as { applyPromptHooks: (p: string) => Promise<unknown> }).applyPromptHooks =
+      async (prompt: string) => {
+        runs += 1;
+        return { persisted: `${prompt} @${runs}`, effective: `${prompt} @${runs}` };
+      };
+    await send(chat, 'cmd-1');
+    const again = await send(chat, 'cmd-1');
+    expect(again).toMatchObject({ type: 'thread.accepted', payload: { turnId: T1 } });
+    expect(starts.map((s) => [s.prompt, s.rawPrompt])).toEqual([
+      ['hi @1', 'hi'],
+      ['hi @2', 'hi'],
+    ]);
+  });
+
+  test('a retry after a failed setup launches the prompt its turn.started journaled', async () => {
+    const root = tempDir('usagii-pr53-setup-retry-');
+    const startPrompts: string[] = [];
+    let failPersist = true;
+    const w = worker({
+      turn: async (m, input) => {
+        if (m !== 'startTurn') return null;
+        startPrompts.push((input as { prompt: string }).prompt);
+        return startPrompts.length === 1
+          ? { turnId: T1, receipt: RECEIPT }
+          : { turnId: T1, receipt: RECEIPT, replayed: true, open: true };
+      },
+    });
+    const threadOp = w.threadOp.bind(w);
+    w.threadOp = async (method: string, input: unknown) => {
+      if (method === 'upsertSearchDoc' && failPersist) {
+        failPersist = false;
+        throw new Error('disk full');
+      }
+      return threadOp(method, input);
+    };
+    const { chat, launched } = makeChat(root, w);
+    // A prompt hook whose rewrite differs on every run (e.g. it stamps the time).
+    let hookRuns = 0;
+    (chat as unknown as { applyPromptHooks: (p: string) => Promise<unknown> }).applyPromptHooks =
+      async (prompt: string) => {
+        hookRuns += 1;
+        return { persisted: `${prompt} #${hookRuns}`, effective: `${prompt} #${hookRuns}` };
+      };
+    // The setup after admission fails: the open turn is kept for a same-command retry.
+    expect(await send(chat, 'cmd-1')).toMatchObject({ type: 'error' });
+    const reply = await send(chat, 'cmd-1');
+    expect(reply).toMatchObject({ type: 'thread.accepted', payload: { turnId: T1 } });
+    // The retry reuses the admitted hook result: the journaled prompt is launched, not `hi #2`.
+    expect(startPrompts).toEqual(['hi #1', 'hi #1']);
+    expect(launched).toEqual([T1]);
+    // The hooks still ran again for their current decision (authorization is re-checked).
+    expect(hookRuns).toBe(2);
+  });
+
+  test('a retry launches the journaled text with the current hook context, not the stale one', async () => {
+    const root = tempDir('usagii-pr53-setup-context-');
+    let starts = 0;
+    let failPersist = true;
+    const w = worker({
+      turn: async (m) => {
+        if (m !== 'startTurn') return null;
+        starts += 1;
+        return starts === 1
+          ? { turnId: T1, receipt: RECEIPT }
+          : { turnId: T1, receipt: RECEIPT, replayed: true, open: true };
+      },
+    });
+    const threadOp = w.threadOp.bind(w);
+    w.threadOp = async (method: string, input: unknown) => {
+      if (method === 'upsertSearchDoc' && failPersist) {
+        failPersist = false;
+        throw new Error('disk full');
+      }
+      return threadOp(method, input);
+    };
+    const { chat, priv } = makeChat(root, w);
+    const prompts: string[] = [];
+    priv.launchTurnExecution = (input) => {
+      prompts.push((input as unknown as { prompt: string }).prompt);
+    };
+    let hookRuns = 0;
+    (chat as unknown as { applyPromptHooks: (p: string) => Promise<unknown> }).applyPromptHooks =
+      async (prompt: string) => {
+        hookRuns += 1;
+        const text = `${prompt} #${hookRuns}`;
+        return { persisted: text, effective: `${text}\n\n[ctx ${hookRuns}]` };
+      };
+    expect(await send(chat, 'cmd-1')).toMatchObject({ type: 'error' });
+    expect(await send(chat, 'cmd-1')).toMatchObject({ type: 'thread.accepted' });
+    expect(prompts).toEqual(['hi #1\n\n[ctx 2]']);
+  });
+
+  test('a retry re-checks the hooks: one that now blocks never launches the cached prompt', async () => {
+    const root = tempDir('usagii-pr53-setup-reauth-');
+    const startPrompts: string[] = [];
+    let failPersist = true;
+    const w = worker({
+      turn: async (m, input) => {
+        if (m !== 'startTurn') return null;
+        startPrompts.push((input as { prompt: string }).prompt);
+        return startPrompts.length === 1
+          ? { turnId: T1, receipt: RECEIPT }
+          : { turnId: T1, receipt: RECEIPT, replayed: true, open: true };
+      },
+    });
+    const threadOp = w.threadOp.bind(w);
+    w.threadOp = async (method: string, input: unknown) => {
+      if (method === 'upsertSearchDoc' && failPersist) {
+        failPersist = false;
+        throw new Error('disk full');
+      }
+      return threadOp(method, input);
+    };
+    const { chat, launched } = makeChat(root, w);
+    let hookRuns = 0;
+    (chat as unknown as { applyPromptHooks: (p: string) => Promise<unknown> }).applyPromptHooks =
+      async (prompt: string) => {
+        hookRuns += 1;
+        if (hookRuns > 1) throw new DurableChatError('prompt_blocked');
+        return { persisted: `${prompt} #${hookRuns}`, effective: `${prompt} #${hookRuns}` };
+      };
+    expect(await send(chat, 'cmd-1')).toMatchObject({ type: 'error' });
+    expect(await send(chat, 'cmd-1')).toMatchObject({ type: 'error' });
+    expect(launched).toEqual([]);
+  });
+});
+
+describe('PR #53: a queued send retried after a busy launch resumes its admitted turn', () => {
+  test('the retry reuses the first attempt’s hooked prompt, so a drifting hook never conflicts', async () => {
+    const root = tempDir('usagii-pr53-queue-retry-');
+    const startPrompts: string[] = [];
+    let commandId: string | null = null;
+    const { chat, priv, launched } = makeChat(
+      root,
+      worker({
+        turn: async (m, input) => {
+          if (m !== 'startTurn') return null;
+          const i = input as { commandId: string; prompt: string };
+          startPrompts.push(i.prompt);
+          if (commandId === null) {
+            commandId = i.commandId;
+            return { turnId: T1, receipt: RECEIPT };
+          }
+          // The journal replays the same command only with the same `turn.started` payload.
+          if (i.commandId !== commandId || i.prompt !== startPrompts[0]) {
+            throw Object.assign(new Error('journal conflict'), { code: 'journal_conflict' });
+          }
+          return { turnId: T1, receipt: RECEIPT, replayed: true, open: true };
+        },
+      }),
+    );
+    // A prompt hook whose rewrite differs on every run (e.g. it stamps the time).
+    let hookRuns = 0;
+    (chat as unknown as { applyPromptHooks: (p: string) => Promise<unknown> }).applyPromptHooks =
+      async (prompt: string) => {
+        hookRuns += 1;
+        return { persisted: `${prompt} #${hookRuns}`, effective: `${prompt} #${hookRuns}` };
+      };
+    // The first launch finds the thread busy; the queue retries the same command.
+    let busy = true;
+    priv.launchTurnExecution = (input) => {
+      if (busy) {
+        busy = false;
+        throw new DurableChatError('thread_busy');
+      }
+      launched.push(input.turnId);
+    };
+    const payload = { threadId: THREAD, presetId: 'builder', route: 'fake', prompt: 'next' };
+    priv.turnQueue.enqueue({
+      id: 'q1',
+      threadId: THREAD,
+      prompt: 'next',
+      mode: 'queue',
+      createdAt: 1,
+      metadata: { payload },
+    });
+    priv.dispatchNextQueuedTurn(THREAD);
+    for (let i = 0; i < 50 && launched.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(startPrompts).toEqual(['next #1', 'next #1']);
+    expect(launched).toEqual([T1]);
+    expect(priv.turnQueue.list(THREAD).queue).toEqual([]);
+  });
+
+  test('a retry that fails for good retires the retained open turn instead of stranding it', async () => {
+    const root = tempDir('usagii-pr53-queue-retire-');
+    const finished: Array<Record<string, unknown>> = [];
+    let starts = 0;
+    const { priv, launched } = makeChat(
+      root,
+      worker({
+        turn: async (m, input) => {
+          if (m === 'finishTurn') {
+            finished.push(input as Record<string, unknown>);
+            return null;
+          }
+          if (m !== 'startTurn') return null;
+          starts += 1;
+          if (starts === 1) return { turnId: T1, receipt: RECEIPT };
+          throw Object.assign(new Error('worker down'), { code: 'worker_failed' });
+        },
+      }),
+    );
+    priv.launchTurnExecution = () => {
+      throw new DurableChatError('thread_busy');
+    };
+    const payload = { threadId: THREAD, presetId: 'builder', route: 'fake', prompt: 'next' };
+    priv.turnQueue.enqueue({
+      id: 'q1',
+      threadId: THREAD,
+      prompt: 'next',
+      mode: 'queue',
+      createdAt: 1,
+      metadata: { payload },
+    });
+    priv.dispatchNextQueuedTurn(THREAD);
+    for (let i = 0; i < 50 && finished.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(starts).toBe(2);
+    expect(launched).toEqual([]);
+    expect(finished).toHaveLength(1);
+    expect(finished[0]).toMatchObject({ turnId: T1, status: 'stopped', reason: 'interrupted' });
+    expect(priv.turnQueue.list(THREAD).queue).toEqual([]);
   });
 });
 
