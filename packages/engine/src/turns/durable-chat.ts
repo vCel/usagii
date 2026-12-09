@@ -1334,6 +1334,12 @@ export class DurableChatService implements ContextChatDelegate {
    * stays held, so a queued follow-up never takes the thread first. Released when the send settles.
    */
   private readonly selfHealSendsInFlight = new Map<string, string>();
+  /**
+   * In-flight self-heal sends `abortAll()` cancelled (command ids). Such a send is refused at
+   * admission, also when its prompt hooks return after `abortAll()` finished, and is suppressed
+   * ({@link suppressSelfHeal}) instead of reported as a failed handoff.
+   */
+  private readonly cancelledSelfHealSends = new Set<string>();
   /** Non-zero while `abortAll()` is running; blocks new delayed self-heal registration/dispatch. */
   private abortingAllCount = 0;
   /** Launch / settle / subagent worktree holds (see {@link WorktreeHold}), by hold id. */
@@ -2119,8 +2125,12 @@ export class DurableChatService implements ContextChatDelegate {
       .then((reply) => {
         this.selfHealAttempts.delete(id);
         this.selfHealSendsInFlight.delete(id);
-        // A refused self-heal send must mark the original turn needs_review and not strand queued follow-ups.
-        if (reply.type === 'error') {
+        const cancelled = this.cancelledSelfHealSends.delete(id);
+        if (reply.type === 'error' && cancelled) {
+          // Cancelled by `abortAll()` before admission: suppressed like a delayed self-heal.
+          void this.suppressSelfHeal(threadId, origin, context.attempt).catch(() => undefined);
+        } else if (reply.type === 'error') {
+          // A refused self-heal send must mark the original turn needs_review and not strand queued follow-ups.
           void onHandoffFailed();
         } else if (
           // Launched: the healed turn's end drains the queue. If it already ended while this hold
@@ -2135,7 +2145,11 @@ export class DurableChatService implements ContextChatDelegate {
       .catch(() => {
         this.selfHealAttempts.delete(id);
         this.selfHealSendsInFlight.delete(id);
-        void onHandoffFailed();
+        if (this.cancelledSelfHealSends.delete(id)) {
+          void this.suppressSelfHeal(threadId, origin, context.attempt).catch(() => undefined);
+        } else {
+          void onHandoffFailed();
+        }
       });
   }
 
@@ -4202,12 +4216,20 @@ export class DurableChatService implements ContextChatDelegate {
     }
   }
 
+  /**
+   * Engine shutdown: stops every active turn, cancels (and suppresses) delayed self-heals, and marks
+   * every dispatched self-heal send still in flight (e.g. awaiting its prompt hooks) cancelled, so
+   * it never admits a turn, also when its hooks return after this resolves.
+   */
   async abortAll(): Promise<void> {
     this.abortingAllCount += 1;
     const cancelPendingSelfHeals = (): void => {
       for (const pending of [...this.pendingSelfHealDispatches]) {
         this.cancelPendingSelfHeal(pending);
       }
+      // A dispatched self-heal still awaiting its prompt hooks could admit a turn once this
+      // returns: mark it cancelled so admission refuses it.
+      for (const id of this.selfHealSendsInFlight.keys()) this.cancelledSelfHealSends.add(id);
     };
     cancelPendingSelfHeals();
     this.subagentBridgeSessions.clear();
@@ -4507,6 +4529,8 @@ export class DurableChatService implements ContextChatDelegate {
         ) {
           throw new DurableChatError('thread_busy');
         }
+        // A self-heal send `abortAll()` cancelled while it awaited its hooks never admits a turn.
+        if (this.cancelledSelfHealSends.has(msg.id)) throw new DurableChatError('thread_busy');
         const releaseAdmission = this.admitTurnLaunch(
           threadId,
           admittedRoot,

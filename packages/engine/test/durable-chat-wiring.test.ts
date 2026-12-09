@@ -520,6 +520,68 @@ describe('DurableChatService wiring: hooks, rewind capture, durable queue', () =
     expect(chat.listQueuedTurns(threadId).steer).toHaveLength(0);
   });
 
+  test('abortAll cancels a self-heal send still awaiting its prompt hooks (PR #49 R14)', async () => {
+    const { chat, captured, send } = await setup([{}, {}]);
+    let releaseHook!: () => void;
+    const hookGate = new Promise<void>((r) => {
+      releaseHook = r;
+    });
+    let hookEntered = false;
+    const host = new ExtensionHost();
+    host.registerHook({
+      pluginId: 'slow',
+      point: 'input.receive',
+      handler: async (p) => {
+        if (p.text === 'HEAL') {
+          hookEntered = true;
+          await hookGate;
+        }
+        return { decision: 'continue' } as never;
+      },
+    });
+    chat.setExtensionHost(host);
+    const threadId = await newThread(chat);
+    accepted(await send(threadId, 'turn 1'));
+    await waitFor(() => captured.length === 1 && idle(chat), 'turn 1 done');
+    const origin = captured[0]?.turnId ?? '';
+    const suppressed: string[] = [];
+    const internals = chat as unknown as {
+      suppressSelfHeal: (threadId: string, origin: { turnId: string }) => Promise<void>;
+      dispatchSelfHealTurn: (
+        threadId: string,
+        origin: { turnId: string; presetId: string; worktreeRootKey: string | null },
+        context: { attempt: number; sendPayload: Record<string, unknown> },
+        prompt: string,
+      ) => void;
+    };
+    internals.suppressSelfHeal = async (_t, o) => {
+      suppressed.push(o.turnId);
+    };
+    internals.dispatchSelfHealTurn(
+      threadId,
+      { turnId: origin, presetId: 'builder', worktreeRootKey: null },
+      {
+        attempt: 1,
+        sendPayload: {
+          threadId,
+          prompt: 'turn 1',
+          presetId: 'builder',
+          route: 'acp',
+          harnessId: 'gemini-cli',
+        },
+      },
+      'HEAL',
+    );
+    await waitFor(() => hookEntered, 'self-heal hook running');
+    await chat.abortAll();
+    releaseHook();
+    await waitFor(() => suppressed.length === 1, 'self-heal suppressed');
+    await Bun.sleep(50);
+    // No turn was admitted after shutdown began.
+    expect(captured).toHaveLength(1);
+    expect(suppressed).toEqual([origin]);
+  });
+
   test('turn.rewind reads the attempt-level reason, never a skipped file named `_` (PR #49 R17)', async () => {
     const { chat } = await setup([{}]);
     const threadId = await newThread(chat);
