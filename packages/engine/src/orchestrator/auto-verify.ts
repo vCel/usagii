@@ -245,9 +245,12 @@ export function createProcessRunnerExec(
       // live-process count stays readable after the shell exits or the run is stopped.
       const job = handle.job;
       const releaseJobPin = job?.activeProcessCount && job.retain ? job.retain() : null;
-      // A native Windows verifier that started but has no pinned Job Object (attach failed) has
-      // untracked descendants: its tree is unknown, never empty, so its exit is never confirmed.
-      const jobUnattached = isWindowsRoot && proc.pid !== undefined && releaseJobPin === null;
+      // On a Windows host, a verifier that started but has no pinned Job Object (attach failed)
+      // has untracked descendants: its tree is unknown, never empty, so its exit is never
+      // confirmed. This covers `wsl.exe` launches too: a Windows executable started through WSL
+      // interop is outside the Linux token sweep and can outlive `wsl.exe`.
+      const jobUnattached =
+        process.platform === 'win32' && proc.pid !== undefined && releaseJobPin === null;
       const chunks: Buffer[] = [];
       let bytes = 0;
       let timedOut = false;
@@ -446,6 +449,13 @@ export function createProcessRunnerExec(
  * Builds the POSIX `sh` script that kills lingering WSL descendants tagged with `wslRunToken`,
  * then re-scans and exits non-zero while any tagged process is still running (a killed zombie has
  * an unreadable `environ` and counts as gone), so a `0` exit confirms the sweep.
+ *
+ * Matching is by the token in each process's environment, so parentage, session and process
+ * group do not matter (`setsid` or daemonised writers are found). Documented limit: each pass is a
+ * single non-atomic `/proc/[0-9]*` expansion, not a freeze. A tagged process that forks after a
+ * pass has listed PIDs, then exits before its `environ` is read, leaves an unlisted tagged
+ * descendant; a writer that double-forks across both passes can therefore survive a `0` exit.
+ * Closing that race needs a cgroup or PID-namespace boundary for WSL runs, which this sweep lacks.
  */
 export function buildWslAutoVerifyKillScript(wslRunToken: string): string {
   const forEachTagged = (action: string): string[] => [

@@ -1170,6 +1170,11 @@ export class DurableChatService implements ContextChatDelegate {
   private readonly legacyRewindRoots = new Set<string>();
   private readonly legacyRewindRootsPath: string | undefined;
   /**
+   * True while an existing `legacyRewindRootsPath` cannot be read or parsed: its roots are unknown,
+   * so durable rewind admission fails closed and legacy rewinds are refused until a reload succeeds.
+   */
+  private legacyRewindRootsUnreadable = false;
+  /**
    * Pending delayed self-heal callbacks waiting on verifier teardown; cancelled (and suppressed at
    * once, see {@link cancelPendingSelfHeal}) by `abortAll()` or a thread abort.
    */
@@ -2428,37 +2433,66 @@ export class DurableChatService implements ContextChatDelegate {
     return canonicalWorktreeKey(root);
   }
 
-  /** Seeds {@link legacyRewindRoots} from `legacyRewindRootsPath`; a missing or bad file adds none. */
+  /**
+   * Seeds {@link legacyRewindRoots} from `legacyRewindRootsPath`. A missing file is an empty
+   * inventory. An existing file that cannot be read or parsed (not a JSON array of non-empty
+   * strings) is never treated as empty: {@link legacyRewindRootsUnreadable} is set, durable rewind
+   * admission fails closed and no legacy rewind starts (nothing overwrites the file) until a later
+   * load succeeds (the file is repaired or removed).
+   */
   private loadLegacyRewindRoots(): void {
     if (!this.legacyRewindRootsPath) return;
+    let text: string;
     try {
-      const raw: unknown = JSON.parse(readFileSync(this.legacyRewindRootsPath, 'utf8'));
-      if (!Array.isArray(raw)) return;
-      for (const root of raw) {
-        if (typeof root === 'string' && root.length > 0) this.legacyRewindRoots.add(root);
-      }
-    } catch {
-      // No index yet (or unreadable): nothing to restore.
+      text = readFileSync(this.legacyRewindRootsPath, 'utf8');
+    } catch (err) {
+      this.legacyRewindRootsUnreadable = (err as NodeJS.ErrnoException).code !== 'ENOENT';
+      return;
     }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      this.legacyRewindRootsUnreadable = true;
+      return;
+    }
+    if (!Array.isArray(raw) || !raw.every((r) => typeof r === 'string' && r.length > 0)) {
+      this.legacyRewindRootsUnreadable = true;
+      return;
+    }
+    for (const root of raw as string[]) this.legacyRewindRoots.add(root);
+    this.legacyRewindRootsUnreadable = false;
   }
 
-  /** Writes {@link legacyRewindRoots} to `legacyRewindRootsPath` atomically (best effort). */
-  private persistLegacyRewindRoots(): void {
-    if (!this.legacyRewindRootsPath) return;
+  /**
+   * Writes {@link legacyRewindRoots} to `legacyRewindRootsPath` atomically. Returns `false` when
+   * the write failed, or when the existing inventory is unreadable (it is never overwritten).
+   */
+  private persistLegacyRewindRoots(): boolean {
+    if (!this.legacyRewindRootsPath) return true;
+    if (this.legacyRewindRootsUnreadable) return false;
     try {
       mkdirSync(dirname(this.legacyRewindRootsPath), { recursive: true });
       const tmp = `${this.legacyRewindRootsPath}.tmp-${process.pid}`;
       writeFileSync(tmp, JSON.stringify([...this.legacyRewindRoots]));
       renameSync(tmp, this.legacyRewindRootsPath);
+      return true;
     } catch {
-      // The in-memory set still guards this process.
+      return false;
     }
   }
 
-  private trackLegacyRewindRoot(root: string): void {
-    if (this.legacyRewindRoots.has(root)) return;
+  /**
+   * Durably registers `root` before a legacy rewind may write to it. Returns `false` (and leaves no
+   * in-memory entry, so a retry persists again) when the registration could not be written; the
+   * caller must then refuse the rewind. A root already present is already registered.
+   */
+  private trackLegacyRewindRoot(root: string): boolean {
+    if (this.legacyRewindRoots.has(root)) return true;
     this.legacyRewindRoots.add(root);
-    this.persistLegacyRewindRoots();
+    if (this.persistLegacyRewindRoots()) return true;
+    this.legacyRewindRoots.delete(root);
+    return false;
   }
 
   private untrackLegacyRewindRoot(root: string): void {
@@ -2530,7 +2564,12 @@ export class DurableChatService implements ContextChatDelegate {
     // Check legacy-only unfinished rewind attempts on the target worktree, its ancestors, any
     // overlapping default root, and any tracked legacy rewind roots (keeping unrelated roots free).
     // Tracked roots are persisted (`legacyRewindRootsPath`), so a descendant root's unfinished
-    // rewind still overlaps after a restart.
+    // rewind still overlaps after a restart. An unreadable inventory is unknown, never empty: retry
+    // the load, and fail closed while it stays unreadable.
+    if (this.legacyRewindRootsUnreadable) {
+      this.loadLegacyRewindRoots();
+      if (this.legacyRewindRootsUnreadable) return true;
+    }
     const legacyOverlapRoots = new Set<string>();
     const addAncestors = (start: string): void => {
       let cur = start;
@@ -3012,7 +3051,16 @@ export class DurableChatService implements ContextChatDelegate {
       // No known worktree root: never guess `process.cwd()` and touch unrelated files.
       return { rewound: false, restoredFiles: [], removedFiles: [] };
     }
-    this.trackLegacyRewindRoot(root);
+    // Restore only once the root is durably registered, so a crash mid-rewind stays discoverable.
+    if (!this.trackLegacyRewindRoot(root)) {
+      return {
+        rewound: false,
+        restoredFiles: [],
+        removedFiles: [],
+        skippedFiles: [],
+        skippedReasons: { _: 'rewind_registration_failed' },
+      };
+    }
     try {
       return this.checkpointStore.rewindTurn({
         threadId: input.threadId,
@@ -3039,7 +3087,18 @@ export class DurableChatService implements ContextChatDelegate {
       // No known worktree root: never guess `process.cwd()` and touch unrelated files.
       return { rewound: false, restoredFiles: [], removedFiles: [], scope, turnsIncluded: 0 };
     }
-    this.trackLegacyRewindRoot(root);
+    // Restore only once the root is durably registered, so a crash mid-rewind stays discoverable.
+    if (!this.trackLegacyRewindRoot(root)) {
+      return {
+        rewound: false,
+        restoredFiles: [],
+        removedFiles: [],
+        skippedFiles: [],
+        skippedReasons: { _: 'rewind_registration_failed' },
+        scope,
+        turnsIncluded: 0,
+      };
+    }
     try {
       return this.checkpointStore.rewindFromTurn({
         threadId: input.threadId,

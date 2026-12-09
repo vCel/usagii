@@ -23,6 +23,7 @@ import {
   buildWslRealpathArgs,
   resolveCanonicalWorktreeKey,
   resolveCanonicalWorktreeKeyDetailed,
+  worktreeKeysOverlap,
 } from '../src/git/worktree-key';
 import { AgentHookRunner } from '../src/orchestrator/agent-hook-runner';
 import {
@@ -318,6 +319,26 @@ describe('PR #49 review fixes', () => {
     });
     expect(calls[1]).toEqual(['-d', 'Ubuntu', '--exec', 'realpath', '/home/dev/$(id);`x`']);
     expect(viaUnc).toBe(`wsl:ubuntu:${hostile}`);
+  });
+
+  test('default WSL realpath probe keeps significant whitespace in the resolved directory name', async () => {
+    const runWsl = async (args: readonly string[]): Promise<string | null> => `${args[4]}\n`;
+    const parent = await resolveCanonicalWorktreeKeyDetailed('/home/dev/repo ', {
+      distro: 'Ubuntu',
+      runWsl,
+    });
+    expect(parent.key).toBe('wsl:ubuntu:/home/dev/repo ');
+    expect(parent.wslUnresolvedDistro).toBeUndefined();
+    const child = await resolveCanonicalWorktreeKeyDetailed('/home/dev/repo /sub', {
+      distro: 'Ubuntu',
+      runWsl,
+    });
+    expect(worktreeKeysOverlap(parent.key, child.key)).toBe(true);
+    const leading = await resolveCanonicalWorktreeKey('/home/dev/ repo', {
+      distro: 'Ubuntu',
+      runWsl: async () => '/home/dev/ repo\n',
+    });
+    expect(leading).toBe('wsl:ubuntu:/home/dev/ repo');
   });
 
   test('default WSL realpath probe never runs for a non-absolute or option-like path', async () => {

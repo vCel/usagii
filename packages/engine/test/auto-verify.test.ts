@@ -647,6 +647,47 @@ describe('createProcessRunnerExec', () => {
     expect(await settledWithin(result.unconfirmedExit, 150)).toBe(false);
   });
 
+  test.if(process.platform === 'win32')(
+    'a WSL verifier on Windows whose Job Object failed to attach never confirms its exit, even after a clean sweep',
+    async () => {
+      const proc = new EventEmitter() as EventEmitter & {
+        stdout: EventEmitter;
+        stderr: EventEmitter;
+        pid: number;
+      };
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.pid = 4343;
+      const runner = {
+        spawnManaged: () => ({
+          process: proc,
+          identity: null,
+          job: null,
+          requestStop: async () => undefined,
+        }),
+      } as unknown as ProcessRunner;
+      let sweeps = 0;
+      const exec = createProcessRunnerExec(
+        runner,
+        {},
+        {
+          runWsl: async () => {
+            sweeps += 1;
+            return true;
+          },
+          wslSweepRetryDelaysMs: [10],
+        },
+      );
+      const pending = exec({ command: 'bun test', worktreeRoot: WSL_ROOT, timeoutMs: 60_000 });
+      proc.emit('close', 0);
+      const result = await pending;
+      if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+      // The Linux sweep succeeds, but an interop Windows child is untracked without the job.
+      expect(await settledWithin(result.unconfirmedExit, 150)).toBe(false);
+      expect(sweeps).toBeGreaterThanOrEqual(1);
+    },
+  );
+
   test('the heal prompt fences output so embedded backtick fences cannot escape it', () => {
     const prompt = buildSelfHealPrompt({
       command: 'bun test',

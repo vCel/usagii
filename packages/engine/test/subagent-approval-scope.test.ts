@@ -98,6 +98,41 @@ describe('SubagentApprovalScope (read-only)', () => {
     expect(res.reason).toBe('read_file is denied by profile p');
   });
 
+  test('a forced ask on a read reaches a read-only parent with no matching rule as a card', async () => {
+    const parent = new ApprovalPolicyEngine({ defaultMode: 'deny' });
+    for (const options of [{ readOnly: true }, {}]) {
+      const scope = new SubagentApprovalScope(
+        parent,
+        SCOPE,
+        async () => ({ allowed: true, requireApproval: true }),
+        options,
+      );
+      const pending = scope.requestApproval(req('read', 'Read'));
+      await Promise.resolve();
+      await Promise.resolve();
+      const open = scope.listPending(SCOPE.threadId);
+      expect(open).toHaveLength(1);
+      expect(scope.resolveRequest(open[0]?.requestId ?? '', 'allow_once', SCOPE.threadId).ok).toBe(
+        true,
+      );
+      expect((await pending).decision).toBe('allow_once');
+    }
+  });
+
+  test('a forced ask in a read-only parent keeps deny rules and the mutation ceiling', async () => {
+    const parent = new ApprovalPolicyEngine({
+      defaultMode: 'deny',
+      rules: [{ id: 'r', scope: 'project', decision: 'deny', matcher: 'Grep' }],
+    });
+    const scope = new SubagentApprovalScope(parent, SCOPE, async () => ({
+      allowed: true,
+      requireApproval: true,
+    }));
+    expect((await scope.requestApproval(req('edit', 'Edit'))).reason).toBe('policy_deny');
+    expect((await scope.requestApproval(req('search', 'Grep'))).reason).toBe('rule_deny');
+    expect(parent.listPending()).toHaveLength(0);
+  });
+
   test('read-only scopes keep their own empty rule set (reads stay ungated by parent rules)', () => {
     const parent = new ApprovalPolicyEngine({
       rules: [{ id: 'r', scope: 'project', decision: 'deny', matcher: 'Read' }],

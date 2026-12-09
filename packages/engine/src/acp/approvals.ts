@@ -71,7 +71,9 @@ export interface ApprovalPolicyOptions {
  * - Declarative rule gate (requests carrying `permissionCall`), in this order:
  *   1. a matching `deny` rule rejects (`rule_deny`) — never overridden by `allow` or Full Auto;
  *   2. a `read_only` turn (`defaultMode: 'deny'`) rejects every mutating call (`policy_deny`)
- *      whatever the rules say; non-mutating calls (Read/Search/WebFetch) may still `ask`/`allow`;
+ *      whatever the rules say; non-mutating calls (Read/Search/WebFetch) may still `ask`/`allow`
+ *      through a matching rule or a `forceAsk` request (which opens a card), and are otherwise
+ *      denied;
  *   3. a matching `ask` rule always opens an interactive card, ignoring Full Auto and thread grants;
  *   4. a matching `allow` rule auto-allows (`rule_allow`);
  *   5. otherwise the existing thread-grant / mode policy applies unchanged.
@@ -156,7 +158,9 @@ export class ApprovalPolicyEngine {
       return autoResolve({ decision: 'reject_once', optionId: null, reason: 'rule_deny' });
     }
 
-    if (this.defaultMode === 'deny' && (mutating || !verdict?.decision)) {
+    // A forced ask (a hook's `requireApproval`, e.g. forwarded from a subagent) may still open a
+    // card for a non-mutating call in a read-only turn; mutations stay refused.
+    if (this.defaultMode === 'deny' && (mutating || (!verdict?.decision && !input.forceAsk))) {
       return autoResolve({ decision: 'reject_once', optionId: null, reason: 'policy_deny' });
     }
 

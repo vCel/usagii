@@ -87,7 +87,10 @@ function createDefaultWslRealpath(run: WslExecRunner): WslRealpathResolver {
   return async (distro, linuxPath) => {
     const args = buildWslRealpathArgs(distro, linuxPath);
     if (!args) return null;
-    const out = (await run(args))?.trim() ?? '';
+    const raw = (await run(args)) ?? '';
+    // Strip only realpath's single `\n` record terminator: leading/trailing spaces (or a `\r`) are
+    // part of the resolved directory name, and trimming them would change the key.
+    const out = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
     return out.startsWith('/') ? out : null;
   };
 }
