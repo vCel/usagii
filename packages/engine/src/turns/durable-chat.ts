@@ -3264,6 +3264,7 @@ export class DurableChatService implements ContextChatDelegate {
         removedFiles: [],
         skippedFiles: [],
         skippedReasons: { _: 'rewind_registration_failed' },
+        attemptReason: 'rewind_registration_failed',
       };
     }
     try {
@@ -3300,6 +3301,7 @@ export class DurableChatService implements ContextChatDelegate {
         removedFiles: [],
         skippedFiles: [],
         skippedReasons: { _: 'rewind_registration_failed' },
+        attemptReason: 'rewind_registration_failed',
         scope,
         turnsIncluded: 0,
       };
@@ -3390,6 +3392,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkpoint_read_failed' },
+          attemptReason: 'checkpoint_read_failed',
           scope,
           turnsIncluded: 0,
         };
@@ -3401,6 +3404,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkout_unknown' },
+          attemptReason: 'checkout_unknown',
           scope,
           turnsIncluded: 0,
         };
@@ -3472,6 +3476,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkout_unknown' },
+          attemptReason: 'checkout_unknown',
           scope,
           turnsIncluded: 0,
         };
@@ -3486,6 +3491,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'worktree_mismatch' },
+          attemptReason: 'worktree_mismatch',
           scope,
           turnsIncluded: 0,
         };
@@ -3509,6 +3515,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkout_unknown' },
+          attemptReason: 'checkout_unknown',
           scope,
           turnsIncluded: 0,
         };
@@ -3524,6 +3531,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'worktree_mismatch' },
+          attemptReason: 'worktree_mismatch',
           scope,
           turnsIncluded: 0,
         };
@@ -3550,6 +3558,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'no_checkpoint' },
+          attemptReason: 'no_checkpoint',
           scope,
           turnsIncluded: 0,
         };
@@ -3570,14 +3579,14 @@ export class DurableChatService implements ContextChatDelegate {
       } catch {
         // A checkpoint read failed while planning (or the bound root's filesystem identity changed
         // under it): refuse before either store writes.
+        const reason = legacyRootStillPinned() ? 'checkpoint_read_failed' : 'worktree_mismatch';
         return {
           rewound: false,
           restoredFiles: [],
           removedFiles: [],
           skippedFiles: [],
-          skippedReasons: {
-            _: legacyRootStillPinned() ? 'checkpoint_read_failed' : 'worktree_mismatch',
-          },
+          skippedReasons: { _: reason },
+          attemptReason: reason,
           scope,
           turnsIncluded: 0,
         };
@@ -3595,6 +3604,7 @@ export class DurableChatService implements ContextChatDelegate {
           // Every path the cleared attempt restored (or may have) loses its retry protection.
           skippedFiles: reset ? rewindResetPaths(plan.priorShadowPaths, plan.priorLegacyPaths) : [],
           skippedReasons: { _: reset ? 'rewind_attempt_reset' : 'rewind_attempt_reset_failed' },
+          attemptReason: reset ? 'rewind_attempt_reset' : 'rewind_attempt_reset_failed',
           scope,
           turnsIncluded: 0,
         };
@@ -3624,6 +3634,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: shadowResult.removedFiles,
           skippedFiles,
           skippedReasons: shadowResult.skippedReasons,
+          attemptReason: shadowResult.refusal,
           scope,
           turnsIncluded: shadowResult.rewoundTurnIds.length,
         };
@@ -3716,6 +3727,7 @@ export class DurableChatService implements ContextChatDelegate {
         skippedReasons[toShadowCoords(rel)] = reason;
       }
       let rewound = shadowResult.rewound && legacyResult.rewound;
+      let attemptReason: string | undefined;
       // Durable completion marks the checkpoints rewound and drops all progress at once. If it
       // fails, the rewind is reported incomplete with its progress kept: a retry restores nothing
       // again and only finishes the transition.
@@ -3728,9 +3740,11 @@ export class DurableChatService implements ContextChatDelegate {
       ) {
         rewound = false;
         skippedReasons._ = 'completion_failed';
+        attemptReason = 'completion_failed';
       }
       return {
         rewound,
+        ...(attemptReason ? { attemptReason } : {}),
         restoredFiles,
         removedFiles,
         // Built from the per-store file lists, not `skippedReasons` keys: `_` there may be the
@@ -5669,7 +5683,9 @@ export class DurableChatService implements ContextChatDelegate {
           Math.min(restored.length, REWIND_FILE_LIST_CAP) < result.restoredFiles.length ||
           Math.min(removed.length, REWIND_FILE_LIST_CAP) < result.removedFiles.length ||
           Math.min(skipped.length, REWIND_FILE_LIST_CAP) < skippedTotal;
-        const refusal = result.skippedReasons?._;
+        // The attempt-level reason, never the `_` key of `skippedReasons`: a file named `_` (e.g.
+        // skipped as `now_a_directory` by a partial attempt) is a per-file skip, not a refusal.
+        const refusal = result.attemptReason;
         const refusedBeforeWrite =
           !result.rewound &&
           refusal !== undefined &&

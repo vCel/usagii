@@ -63,6 +63,12 @@ export interface RewindTurnResult {
    * over the wire; `turn.rewind` replies carry only `skippedFiles`.
    */
   readonly skippedReasons?: Readonly<Record<string, string>>;
+  /**
+   * The attempt-level reason (also written to `skippedReasons._` for engine diagnostics): a
+   * whole-rewind refusal or reset (`rewind_attempt_reset`, `no_checkpoint`, `completion_failed`,
+   * …). Read this, never the `_` key, which may name a skipped file called `_`.
+   */
+  readonly attemptReason?: string;
 }
 
 /** Durable progress of a thread's unfinished `rewindFromTurn` (`<base>/rewinds/<thread>.json` + `.jsonl`). */
@@ -577,6 +583,7 @@ export class TurnCheckpointStore {
                 .slice(0, REWIND_RESET_MAX_FILES)
             : [],
         skippedReasons: { _: reason },
+        attemptReason: reason,
         scope,
         turnsIncluded: 0,
       };
@@ -717,6 +724,7 @@ export class TurnCheckpointStore {
               .slice(0, REWIND_RESET_MAX_FILES)
           : [],
       skippedReasons: { _: reason },
+      attemptReason: reason,
       scope,
       turnsIncluded: 0,
     };

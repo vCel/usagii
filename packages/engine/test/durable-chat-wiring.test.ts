@@ -520,6 +520,48 @@ describe('DurableChatService wiring: hooks, rewind capture, durable queue', () =
     expect(chat.listQueuedTurns(threadId).steer).toHaveLength(0);
   });
 
+  test('turn.rewind reads the attempt-level reason, never a skipped file named `_` (PR #49 R17)', async () => {
+    const { chat } = await setup([{}]);
+    const threadId = await newThread(chat);
+    let next: Record<string, unknown> = {};
+    (chat as unknown as { rewindThreadFromTurn: unknown }).rewindThreadFromTurn = async () => next;
+    const rewind = async () => {
+      const reply = await chat.handleCommand(
+        cmd('turn.rewind', { threadId, turnId: '11111111-1111-4111-8111-111111111111' }),
+      );
+      if (reply.type !== 'turn.rewind.result') throw new Error(reply.type);
+      return reply.payload;
+    };
+    // A retry that wrote nothing new and still skips a file literally named `_`.
+    next = {
+      rewound: false,
+      restoredFiles: [],
+      removedFiles: [],
+      skippedFiles: ['_'],
+      skippedReasons: { _: 'now_a_directory' },
+      scope: 'code',
+      turnsIncluded: 1,
+    };
+    const partial = await rewind();
+    expect(partial.outcome).toBe('partial');
+    expect(partial.refusalReason).toBeUndefined();
+    expect(partial.skippedFiles).toEqual(['_']);
+    // A genuine pre-write refusal is still reported as one.
+    next = {
+      rewound: false,
+      restoredFiles: [],
+      removedFiles: [],
+      skippedFiles: [],
+      skippedReasons: { _: 'no_checkpoint' },
+      attemptReason: 'no_checkpoint',
+      scope: 'code',
+      turnsIncluded: 0,
+    };
+    const refused = await rewind();
+    expect(refused.outcome).toBe('refused');
+    expect(refused.refusalReason).toBe('no_checkpoint');
+  });
+
   test('turn.rewind never forwards the conversation scope (code is always restored)', async () => {
     const { chat } = await setup([{}]);
     const threadId = await newThread(chat);
