@@ -297,15 +297,23 @@ describe('F16: abortAll() fences launches and settles a suppressed self-heal', (
     const root = tempDir('usagii-g3-dispatch-');
     const { priv } = makeChat(root);
     let dispatched = 0;
+    let exitVerifier!: () => void;
+    const teardown = new Promise<void>((resolve) => {
+      exitVerifier = resolve;
+    });
     priv.scheduleSelfHealAfterTeardown(
       THREAD,
       { turnId: T1, presetId: 'builder' },
       1,
-      Promise.resolve(),
+      teardown,
       () => {
         dispatched += 1;
       },
     );
+    // While the verifier is still alive, the self-heal must not dispatch.
+    await new Promise((r) => setTimeout(r, 10));
+    expect(dispatched).toBe(0);
+    exitVerifier();
     await new Promise((r) => setTimeout(r, 10));
     expect(dispatched).toBe(1);
   });
