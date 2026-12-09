@@ -223,6 +223,59 @@ describe('startTurn replay classification', () => {
     }
   });
 
+  test('a projection behind its journal (upgraded database) is reconciled before appendText', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'usagii-turn-byte-upgrade-'));
+    try {
+      const { db } = openProfileDb(join(dir, 'profile.db'));
+      try {
+        let time = 1_700_000_000_000;
+        const store = createTurnStore(db, () => (time += 1));
+        const { threadId } = await store.createThread({
+          principalId: principal,
+          title: 'upgrade',
+          commandId: 'c-thread',
+        });
+        const t = await start(store, threadId, 'c-turn');
+        await new SqliteEventJournal(db, () => (time += 1)).appendBatch(
+          {
+            commandId: 'c-old-batch',
+            threadId,
+            preset: { id: 'builder', version: 1 },
+            entries: [
+              {
+                kind: 'text.range',
+                eventId: 'old-text',
+                turnId: t.turnId,
+                idempotencyKey: 'old-text-key',
+                payload: { startByte: 0, text: 'abc' },
+              },
+            ],
+          },
+          principal,
+        );
+        // An older engine's batch writer never raised the projection.
+        db.run('UPDATE turn SET committed_byte_end = 0 WHERE turn_id = ?1', [t.turnId]);
+        const append = (commandId: string, startByte: number) =>
+          store.appendText({
+            principalId: principal,
+            threadId,
+            turnId: t.turnId,
+            commandId,
+            startByte,
+            text: 'd',
+          });
+        await expect(append('c-overlap', 0)).rejects.toBeDefined();
+        await append('c-next', 3);
+        await expect(append('c-overlap-2', 3)).rejects.toBeDefined();
+        await append('c-next-2', 4);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('of two identical concurrent starts exactly one is new; the other is a replay', async () => {
     await withStore(async (store) => {
       const { threadId } = await store.createThread({

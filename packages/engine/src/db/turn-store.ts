@@ -239,17 +239,35 @@ export function createTurnStore(
   /**
    * The turn's committed text byte end, read from the `turn.committed_byte_end` projection that
    * every `text.range` writer raises in the same transaction (`projectTextRangeByteEnd`: this
-   * store, `SqliteEventJournal` and the ACP store; O(1) per flush instead of a scan of the whole
+   * store and `SqliteEventJournal`; O(1) per flush instead of a scan of the whole
    * thread journal). Without a turn row (no projected `turn.started`) it falls back to
-   * the turn-scoped journal scan below.
+   * the turn-scoped journal scan below. A database written by an older engine can hold
+   * `text.range` rows its batch writer never projected, so the first read of each turn in this
+   * store reconciles the row with that scan (raising it, never lowering it); later reads are O(1).
    */
+  const reconciledByteEndTurns = new Set<string>();
   function currentByteEnd(threadId: string, turnId: string): number {
     const row = db
       .query<{ end: number }, [string, string]>(
         'SELECT committed_byte_end AS end FROM turn WHERE turn_id = ?1 AND thread_id = ?2',
       )
       .get(turnId, threadId);
-    if (row) return row.end;
+    if (row && reconciledByteEndTurns.has(turnId)) return row.end;
+    const scanned = journalByteEnd(threadId, turnId);
+    if (!row) return scanned;
+    if (scanned > row.end) {
+      db.run(
+        `UPDATE turn SET committed_byte_end = MAX(committed_byte_end, ?3)
+          WHERE turn_id = ?1 AND thread_id = ?2`,
+        [turnId, threadId, scanned],
+      );
+    }
+    reconciledByteEndTurns.add(turnId);
+    return Math.max(row.end, scanned);
+  }
+
+  /** The turn's text byte end from a turn-scoped scan of its journaled `text.range` rows. */
+  function journalByteEnd(threadId: string, turnId: string): number {
     let end = 0;
     const texts = db
       .query<{ payloadJson: string }, [string, string]>(
