@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import type { PermissionLevel, ReasoningEffort } from '@usagii/shared';
+import type { PermissionLevel, ReasoningEffort, UiRenderMode } from '@usagii/shared';
 import { DbError } from './errors';
 import { isCanonicalCursor, SqliteEventJournal } from './event-journal';
 import { detectAutoPin, estimateEventTokens, hasEventMetadataColumns } from './event-metadata';
@@ -65,6 +65,12 @@ export interface TurnStorePort {
     providerId?: string | null;
     effort?: ReasoningEffort | null;
     permission?: PermissionLevel | null;
+    /**
+     * GenUI render mode the turn is prepared and launched with; normalised (`null` / absent →
+     * `'auto'`) and journaled as `agent.renderMode`, so it is part of the replay identity. A legacy
+     * `turn.started` without it is matched whatever mode the retransmission carries.
+     */
+    renderMode?: UiRenderMode | null;
   }): Promise<{
     turnId: string;
     receipt: Receipt;
@@ -148,8 +154,10 @@ function uuid(input: string): string {
  * recorded raw-input digest (`inputSha256`) on both sides, the digests must match and the rest of
  * the payload must be identical, whatever `prompt` the hooks rewrote to. A legacy row without a
  * digest is compared exactly, ignoring only the incoming digest (it records the same raw input).
+ * A legacy row without `agent.renderMode` ignores the incoming render mode (it never recorded one).
  */
-function sameTurnStart(storedJson: string, next: Record<string, unknown>): boolean {
+function sameTurnStart(storedJson: string, nextPayload: Record<string, unknown>): boolean {
+  let next = nextPayload;
   if (storedJson === JSON.stringify(next)) return true;
   let stored: unknown;
   try {
@@ -159,6 +167,22 @@ function sameTurnStart(storedJson: string, next: Record<string, unknown>): boole
   }
   if (typeof stored !== 'object' || stored === null) return false;
   const s = stored as Record<string, unknown>;
+  // A legacy start journaled no render mode: it cannot be told apart, so the incoming one is
+  // ignored (an unchanged retransmission of such a turn stays replayable).
+  const storedAgent = s.agent;
+  const nextAgent = next.agent;
+  if (
+    typeof storedAgent === 'object' &&
+    storedAgent !== null &&
+    !('renderMode' in storedAgent) &&
+    typeof nextAgent === 'object' &&
+    nextAgent !== null &&
+    'renderMode' in nextAgent
+  ) {
+    const { renderMode: _rm, ...agentRest } = nextAgent as Record<string, unknown>;
+    next = { ...next, agent: agentRest };
+    if (storedJson === JSON.stringify(next)) return true;
+  }
   if (typeof s.inputSha256 !== 'string') {
     const { inputSha256: _nextSha, ...nextRest } = next;
     return JSON.stringify(s) === JSON.stringify(nextRest);
@@ -184,7 +208,11 @@ function utf8Length(s: string): number {
  * receipt digest, whose synthetic `turn.ended` entries depend on the turns open at the time; an
  * identical retry replays the original receipt even after that turn ended. A start given its
  * pre-hook `rawPrompt` journals that input's digest (`inputSha256`), and its replay is matched on
- * the digest plus the rest of the payload, never on the hook-rewritten `prompt`.
+ * the digest plus the rest of the payload, never on the hook-rewritten `prompt`. The normalised
+ * `renderMode` (`agent.renderMode`, absent → `'auto'`) is part of that payload; a legacy row
+ * without it matches any mode. The replay check runs before the 16,384-byte limit on `prompt`
+ * (which only a new turn must meet), and also when a concurrent start of the same command
+ * committed while this one was hashing (its `journal_conflict` is re-checked the same way).
  * `appendText` reads the byte end from the `turn.committed_byte_end` projection (reconciled once
  * per turn with the journal). Per-thread scans (`allEvents`: checklist
  * revisions, rebuild) page through the whole journal in 128-event pages, never just the first
@@ -671,18 +699,20 @@ export function createTurnStore(
       providerId,
       effort,
       permission,
+      renderMode,
     }) {
       assertOwner(principalId, threadId);
-      if (
-        typeof prompt !== 'string' ||
-        utf8Length(prompt) < 1 ||
-        utf8Length(prompt) > 16_384 ||
-        !prompt.trim()
-      ) {
-        throw invalid();
-      }
+      if (typeof prompt !== 'string') throw invalid();
       if (commandId.startsWith(INTERNAL_PREFIX)) throw invalid();
       if (rawPrompt !== undefined && rawPrompt !== null && typeof rawPrompt !== 'string') {
+        throw invalid();
+      }
+      const normalizedRenderMode = renderMode ?? 'auto';
+      if (
+        normalizedRenderMode !== 'auto' &&
+        normalizedRenderMode !== 'cards' &&
+        normalizedRenderMode !== 'text-only'
+      ) {
         throw invalid();
       }
       const turnId = uuid(`turn:${principalId}:${commandId}`);
@@ -715,18 +745,18 @@ export function createTurnStore(
           ...(effort ? { effort } : {}),
           ...(permission ? { permission } : {}),
           ...(harnessId ? { harnessId } : {}),
+          renderMode: normalizedRenderMode,
           permissions: route === 'acp' ? 'acp-broker' : 'chat-only',
           maxSteps: 1,
           tools: [],
           delegation: [],
         },
       };
-      const r = storedReceipt(principalId, commandId);
-      if (r) {
-        // Only an identical start (same thread, preset and `turn.started` payload) replays the
-        // receipt, also after that turn ended; any other reuse of the command id is a conflict.
-        // A start that recorded its raw (pre-hook) input is matched on that input's digest instead
-        // of the rewritten prompt, so a hook whose rewrite changed never refuses a retransmission.
+      // Only an identical start (same thread, preset and `turn.started` payload) replays the
+      // receipt, also after that turn ended; any other reuse of the command id is a conflict.
+      // A start that recorded its raw (pre-hook) input is matched on that input's digest instead
+      // of the rewritten prompt, so a hook whose rewrite changed never refuses a retransmission.
+      const replayStart = (receipt: Receipt) => {
         const stored = storedTurnStart(turnId);
         if (
           !stored ||
@@ -736,7 +766,14 @@ export function createTurnStore(
         ) {
           throw conflict();
         }
-        return { turnId, receipt: r, replayed: true, open: isTurnOpen(threadId, turnId) };
+        return { turnId, receipt, replayed: true, open: isTurnOpen(threadId, turnId) };
+      };
+      const r = storedReceipt(principalId, commandId);
+      // Checked before the persistence limit: a retransmission matched on its raw input replays
+      // even when this run's rewrite of that input is too long to journal.
+      if (r) return replayStart(r);
+      if (utf8Length(prompt) < 1 || utf8Length(prompt) > 16_384 || !prompt.trim()) {
+        throw invalid();
       }
       const entries: Entry[] = [];
       for (const open of openTurns(threadId)) {
@@ -752,13 +789,27 @@ export function createTurnStore(
         });
       }
       entries.push({ kind: 'turn.started', turnId, payload: startedPayload });
-      const { receipt, reused } = await appendDetailed(
-        principalId,
-        commandId,
-        threadId,
-        { id: presetId, version: 1 },
-        entries,
-      );
+      let appended: { receipt: Receipt; reused: boolean };
+      try {
+        appended = await appendDetailed(
+          principalId,
+          commandId,
+          threadId,
+          { id: presetId, version: 1 },
+          entries,
+        );
+      } catch (err) {
+        // A concurrent start of this command committed while this one was hashing: its digest
+        // covers a different rewrite (or other open turns), so apply the same stable start check
+        // as the early lookup instead of the full-entry digest.
+        const late =
+          err instanceof DbError && err.code === 'journal_conflict'
+            ? storedReceipt(principalId, commandId)
+            : undefined;
+        if (late) return replayStart(late);
+        throw err;
+      }
+      const { receipt, reused } = appended;
       // A concurrent identical call committed first while this one was hashing: a replay too.
       if (reused) {
         return { turnId, receipt, replayed: true, open: isTurnOpen(threadId, turnId) };

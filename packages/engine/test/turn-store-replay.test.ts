@@ -322,6 +322,137 @@ describe('startTurn replay classification', () => {
     });
   });
 
+  test('renderMode is part of the replay identity; a legacy row without it still replays (R9)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'usagii-turn-render-'));
+    try {
+      const { db } = openProfileDb(join(dir, 'profile.db'));
+      try {
+        let time = 1_700_000_000_000;
+        const store = createTurnStore(db, () => (time += 1));
+        const { threadId } = await store.createThread({
+          principalId: principal,
+          title: 'render',
+          commandId: 'c-thread',
+        });
+        const send = (commandId: string, renderMode?: 'auto' | 'cards' | 'text-only' | null) =>
+          store.startTurn({
+            principalId: principal,
+            threadId,
+            commandId,
+            prompt: 'hi',
+            presetId: 'builder',
+            route: 'fake',
+            ...(renderMode !== undefined ? { renderMode } : {}),
+          });
+        const cards = await send('c-cards', 'cards');
+        expect(await send('c-cards', 'cards')).toMatchObject({
+          turnId: cards.turnId,
+          replayed: true,
+        });
+        await expect(send('c-cards', 'text-only')).rejects.toMatchObject({
+          code: 'journal_conflict',
+        });
+        await expect(send('c-cards')).rejects.toMatchObject({ code: 'journal_conflict' });
+        // Absent / null normalise to `auto`.
+        const auto = await send('c-auto');
+        expect(await send('c-auto', null)).toMatchObject({ turnId: auto.turnId, replayed: true });
+        expect(await send('c-auto', 'auto')).toMatchObject({ turnId: auto.turnId, replayed: true });
+        // A row journaled before the render mode was recorded matches any retransmitted mode.
+        const legacy = await send('c-legacy', 'cards');
+        const row = db
+          .query<{ seq: number; payload_json: string }, [string]>(
+            `SELECT seq, payload_json FROM event_log WHERE turn_id = ?1 AND kind = 'turn.started'`,
+          )
+          .get(legacy.turnId);
+        const payload = JSON.parse(row?.payload_json ?? '{}') as {
+          agent: Record<string, unknown>;
+        };
+        delete payload.agent.renderMode;
+        // Simulate an older engine's row (the append-only triggers are lifted for the edit).
+        const triggers = db
+          .query<{ name: string; sql: string }, []>(
+            `SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'event_log'`,
+          )
+          .all();
+        for (const t of triggers) db.run(`DROP TRIGGER ${t.name}`);
+        db.run('UPDATE event_log SET payload_json = ?1 WHERE seq = ?2', [
+          JSON.stringify(payload),
+          row?.seq ?? 0,
+        ]);
+        for (const t of triggers) db.run(t.sql);
+        expect(await send('c-legacy', 'cards')).toMatchObject({
+          turnId: legacy.turnId,
+          replayed: true,
+        });
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a replay is matched before the persistence limit applies to the rewrite (R10)', async () => {
+    await withStore(async (store) => {
+      const { threadId } = await store.createThread({
+        principalId: principal,
+        title: 'limit',
+        commandId: 'c-thread',
+      });
+      const send = (commandId: string, prompt: string) =>
+        store.startTurn({
+          principalId: principal,
+          threadId,
+          commandId,
+          prompt,
+          rawPrompt: 'hi',
+          presetId: 'builder',
+          route: 'fake',
+        });
+      const first = await send('c-send', 'hi (short rewrite)');
+      const long = 'x'.repeat(20_000);
+      expect(await send('c-send', long)).toMatchObject({ turnId: first.turnId, replayed: true });
+      // A new turn still has to fit.
+      await expect(send('c-new', long)).rejects.toMatchObject({ code: 'invalid_event' });
+    });
+  });
+
+  test('concurrent starts with the same raw input but different rewrites both succeed (R11)', async () => {
+    await withStore(async (store) => {
+      const { threadId } = await store.createThread({
+        principalId: principal,
+        title: 'race-rewrite',
+        commandId: 'c-thread',
+      });
+      const send = (prompt: string) =>
+        store.startTurn({
+          principalId: principal,
+          threadId,
+          commandId: 'c-same',
+          prompt,
+          rawPrompt: 'hi',
+          presetId: 'builder',
+          route: 'fake',
+        });
+      const [a, b] = await Promise.all([send('hi (at 1)'), send('hi (at 2)')]);
+      expect(a.turnId).toBe(b.turnId);
+      expect([a.replayed === true, b.replayed === true].filter(Boolean)).toHaveLength(1);
+      // A genuinely different concurrent request is still a conflict.
+      const other = (rawPrompt: string, commandId: string) =>
+        store.startTurn({
+          principalId: principal,
+          threadId,
+          commandId,
+          prompt: rawPrompt,
+          rawPrompt,
+          presetId: 'builder',
+          route: 'fake',
+        });
+      const results = await Promise.allSettled([other('one', 'c-diff'), other('two', 'c-diff')]);
+      expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    });
+  });
+
   test('of two identical concurrent starts exactly one is new; the other is a replay', async () => {
     await withStore(async (store) => {
       const { threadId } = await store.createThread({
