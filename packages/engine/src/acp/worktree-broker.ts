@@ -3,6 +3,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -50,6 +51,11 @@ export interface WorktreeFsPort {
   readonly realpathSync: (path: string) => string;
   readonly existsSync: (path: string) => boolean;
   readonly statSync: (path: string) => { size: number; isFile?: () => boolean };
+  readonly lstatSync?: (path: string) => {
+    size: number;
+    isFile?: () => boolean;
+    isSymbolicLink?: () => boolean;
+  };
   readonly readFileSync: (path: string, encoding: 'utf8') => string;
   readonly writeFileSync: (path: string, data: string, encoding: 'utf8') => void;
   readonly mkdirSync: (path: string, opts: { recursive: boolean }) => void;
@@ -59,6 +65,7 @@ const DEFAULT_FS: WorktreeFsPort = {
   realpathSync: (p) => realpathSync(p),
   existsSync,
   statSync,
+  lstatSync,
   readFileSync,
   writeFileSync,
   mkdirSync,

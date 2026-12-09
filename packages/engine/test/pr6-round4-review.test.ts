@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { AcpAdapter } from '../src/acp/adapter';
 import type { ApprovalPolicyEngine } from '../src/acp/approvals';
 import { OPENCODE_ACP_DIALECT } from '../src/acp/dialects';
@@ -662,6 +662,153 @@ describe('round 4: DurableChatService rewind durability', () => {
     expect(done.rewound).toBe(true);
     expect(readFileSync(a, 'utf8')).toBe('a-user');
     expect(readFileSync(c, 'utf8')).toBe('c-user');
+  });
+
+  test('an unfinished legacy rewind in a descendant root still blocks parent admission after a restart', async () => {
+    const outer = tempDir('usagii-r4-legacy-desc-');
+    const repo = join(outer, 'repo');
+    const sub = join(repo, 'sub');
+    const other = join(outer, 'other');
+    const fallback = join(outer, 'default');
+    for (const dir of [sub, other, fallback]) mkdirSync(dir, { recursive: true });
+    const legacyRewindRootsPath = join(outer, 'profile', 'legacy-rewind-roots.json');
+    const d = join(sub, 'd.txt');
+    const first = makeChat(fallback, { legacyRewindRootsPath });
+    first.priv.checkpointStore.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: sub,
+      filePath: d,
+    });
+    // A directory where the snapshot expects no file makes the legacy restore skip: partial.
+    mkdirSync(d);
+    const partial = first.chat.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: sub });
+    expect(partial.rewound).toBe(false);
+    expect(first.priv.checkpointStore.hasOpenRewindAttempt(sub)).toBe(true);
+
+    // "Restart": a fresh service has no in-memory legacy roots, only the persisted index.
+    const second = makeChat(fallback, { legacyRewindRootsPath });
+    const blocking = (
+      second.chat as unknown as {
+        isDurableRewindBlocking(
+          threadId: string | undefined,
+          rootKey: string | undefined,
+          worktreeRoot?: string,
+        ): Promise<boolean>;
+      }
+    ).isDurableRewindBlocking.bind(second.chat);
+    const OTHER_THREAD = '33333333-3333-4333-8333-333333333333';
+    expect(await blocking(OTHER_THREAD, canonicalWorktreeKey(repo), repo)).toBe(true);
+    expect(await blocking(OTHER_THREAD, canonicalWorktreeKey(other), other)).toBe(false);
+  });
+
+  test('an unreadable legacy rewind index is never treated as empty: admission and legacy rewinds fail closed until it loads', async () => {
+    const outer = tempDir('usagii-r4-legacy-corrupt-');
+    const repo = join(outer, 'repo');
+    const fallback = join(outer, 'default');
+    for (const dir of [repo, fallback]) mkdirSync(dir, { recursive: true });
+    const legacyRewindRootsPath = join(outer, 'profile', 'legacy-rewind-roots.json');
+    mkdirSync(dirname(legacyRewindRootsPath), { recursive: true });
+    writeFileSync(legacyRewindRootsPath, '["C:/half-writ');
+    const a = join(repo, 'a.txt');
+    writeFileSync(a, 'a0');
+    const { chat, priv } = makeChat(fallback, { legacyRewindRootsPath });
+    const blocking = (
+      chat as unknown as {
+        isDurableRewindBlocking(
+          threadId: string | undefined,
+          rootKey: string | undefined,
+          worktreeRoot?: string,
+        ): Promise<boolean>;
+      }
+    ).isDurableRewindBlocking.bind(chat);
+    const OTHER_THREAD = '33333333-3333-4333-8333-333333333333';
+    expect(await blocking(OTHER_THREAD, canonicalWorktreeKey(repo), repo)).toBe(true);
+
+    priv.checkpointStore.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+      filePath: a,
+    });
+    writeFileSync(a, 'a1');
+    const refused = chat.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
+    expect(refused.rewound).toBe(false);
+    expect(refused.skippedReasons?._).toBe('rewind_registration_failed');
+    expect(readFileSync(a, 'utf8')).toBe('a1');
+    // The unknown inventory is never overwritten.
+    expect(readFileSync(legacyRewindRootsPath, 'utf8')).toBe('["C:/half-writ');
+
+    // Recovered (the file is removed): admission reloads it and opens again.
+    rmSync(legacyRewindRootsPath);
+    expect(await blocking(OTHER_THREAD, canonicalWorktreeKey(repo), repo)).toBe(false);
+  });
+
+  test('a legacy rewind whose root registration cannot be written restores nothing, and a retry registers again', () => {
+    const outer = tempDir('usagii-r4-legacy-regfail-');
+    const repo = join(outer, 'repo');
+    const fallback = join(outer, 'default');
+    for (const dir of [repo, fallback]) mkdirSync(dir, { recursive: true });
+    // The index's parent is a file, so the registration write fails.
+    const blocker = join(outer, 'profile');
+    writeFileSync(blocker, 'not a directory');
+    const legacyRewindRootsPath = join(blocker, 'legacy-rewind-roots.json');
+    const a = join(repo, 'a.txt');
+    writeFileSync(a, 'a0');
+    const { chat, priv } = makeChat(fallback, { legacyRewindRootsPath });
+    priv.checkpointStore.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+      filePath: a,
+    });
+    writeFileSync(a, 'a1');
+
+    const refused = chat.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
+    expect(refused.rewound).toBe(false);
+    expect(refused.skippedReasons?._).toBe('rewind_registration_failed');
+    expect(readFileSync(a, 'utf8')).toBe('a1');
+    expect(priv.checkpointStore.hasOpenRewindAttempt(repo)).toBe(false);
+    const single = chat.rewindTurn({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
+    expect(single.skippedReasons?._).toBe('rewind_registration_failed');
+    expect(readFileSync(a, 'utf8')).toBe('a1');
+
+    // Once the index is writable, the retry persists the registration again and rewinds.
+    rmSync(blocker);
+    const done = chat.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
+    expect(done.rewound).toBe(true);
+    expect(readFileSync(a, 'utf8')).toBe('a0');
+  });
+
+  test('a legacy rewind reloads an inventory that was unreadable at startup once it is repaired', () => {
+    const outer = tempDir('usagii-r4-legacy-reload-');
+    const repo = join(outer, 'repo');
+    const fallback = join(outer, 'default');
+    for (const dir of [repo, fallback]) mkdirSync(dir, { recursive: true });
+    const legacyRewindRootsPath = join(outer, 'legacy-rewind-roots.json');
+    writeFileSync(legacyRewindRootsPath, '["C:/half-writ');
+    const a = join(repo, 'a.txt');
+    writeFileSync(a, 'a0');
+    const { chat, priv } = makeChat(fallback, { legacyRewindRootsPath });
+    priv.checkpointStore.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: repo,
+      filePath: a,
+    });
+    writeFileSync(a, 'a1');
+
+    // Still corrupt: registration is refused and nothing is restored or overwritten.
+    const refused = chat.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
+    expect(refused.skippedReasons?._).toBe('rewind_registration_failed');
+    expect(readFileSync(a, 'utf8')).toBe('a1');
+    expect(readFileSync(legacyRewindRootsPath, 'utf8')).toBe('["C:/half-writ');
+
+    // Repaired without any admission check in between: the rewind reloads it and proceeds.
+    writeFileSync(legacyRewindRootsPath, '[]');
+    const done = chat.rewindFromTurn({ threadId: THREAD, turnId: T1, worktreeRoot: repo });
+    expect(done.rewound).toBe(true);
+    expect(readFileSync(a, 'utf8')).toBe('a0');
   });
 
   test('a failed durable completion reports rewound:false, keeps progress, and a retry only completes', async () => {

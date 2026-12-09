@@ -315,6 +315,379 @@ describe('createProcessRunnerExec', () => {
     expect(result.output).not.toContain('hunter2secret');
   });
 
+  function jobCountingRunner() {
+    const proc = new EventEmitter() as EventEmitter & {
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+    };
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    const state: { active: number | null; closed: boolean; pins: number; terminations: number } = {
+      active: 1,
+      closed: false,
+      pins: 0,
+      terminations: 0,
+    };
+    const job = {
+      terminate: () => {
+        state.closed = true;
+        state.terminations += 1;
+        return true;
+      },
+      close: () => {
+        state.closed = true;
+        // Mirrors the real guard: closing a pinned job kills its survivors.
+        if (state.pins > 0) state.terminations += 1;
+      },
+      activeProcessCount: () => state.active,
+      retain: () => {
+        state.pins += 1;
+        let done = false;
+        return () => {
+          if (done) return;
+          done = true;
+          state.pins -= 1;
+        };
+      },
+    };
+    const runner = {
+      spawnManaged: () => ({
+        process: proc,
+        identity: null,
+        job,
+        requestStop: async () => {
+          job.terminate();
+        },
+      }),
+    } as unknown as ProcessRunner;
+    return { runner, proc, state };
+  }
+
+  async function settledWithin(promise: Promise<void>, ms: number): Promise<boolean> {
+    let settled = false;
+    void promise.then(() => {
+      settled = true;
+    });
+    await new Promise((r) => setTimeout(r, ms));
+    return settled;
+  }
+
+  test('a job descendant that outlives the shell keeps unconfirmedExit pending until the job is empty', async () => {
+    const fake = jobCountingRunner();
+    const exec = createProcessRunnerExec(fake.runner, {});
+    const pending = exec({
+      command: 'start /b writer',
+      worktreeRoot: 'C:\\repo',
+      timeoutMs: 60_000,
+    });
+    // The shell exited, but a background descendant is still in the job.
+    fake.state.active = 1;
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    expect(result.exitCode).toBe(0);
+    expect(result.unconfirmedExit).toBeDefined();
+    // Settling closed the pinned job, which kills the survivor without releasing the handle.
+    expect(fake.state.closed).toBe(true);
+    expect(fake.state.terminations).toBe(1);
+    expect(fake.state.pins).toBe(1);
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 120)).toBe(false);
+
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 200)).toBe(true);
+    expect(fake.state.pins).toBe(0);
+  });
+
+  test('an empty job at shell exit confirms the exit immediately and releases the pin', async () => {
+    const fake = jobCountingRunner();
+    const exec = createProcessRunnerExec(fake.runner, {});
+    const pending = exec({ command: 'bun test', worktreeRoot: 'C:\\repo', timeoutMs: 60_000 });
+    fake.state.active = 0;
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    expect(result.unconfirmedExit).toBeUndefined();
+    expect(fake.state.pins).toBe(0);
+  });
+
+  test('a stopped run holds until every terminated job member has exited', async () => {
+    const fake = jobCountingRunner();
+    const exec = createProcessRunnerExec(fake.runner, {});
+    // The shell and a descendant never close on their own; the stop terminates the job.
+    fake.state.active = 2;
+    const result = await exec({ command: 'sleep 999', worktreeRoot: 'C:\\repo', timeoutMs: 10 });
+    expect(result.timedOut).toBe(true);
+    expect(fake.state.terminations).toBeGreaterThanOrEqual(1);
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 120)).toBe(false);
+
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 200)).toBe(true);
+    expect(fake.state.pins).toBe(0);
+  });
+
+  test('an unreadable job count keeps the hold and the pin, and retries until it reads zero', async () => {
+    const fake = jobCountingRunner();
+    const exec = createProcessRunnerExec(fake.runner, {});
+    const pending = exec({ command: 'bun test', worktreeRoot: 'C:\\repo', timeoutMs: 60_000 });
+    fake.state.active = null;
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 150)).toBe(false);
+    expect(fake.state.pins).toBe(1);
+
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 600)).toBe(true);
+    expect(fake.state.pins).toBe(0);
+  });
+
+  test('a job count that stays unreadable stops polling but never confirms the exit', async () => {
+    const fake = jobCountingRunner();
+    const exec = createProcessRunnerExec(fake.runner, {}, { maxUnknownJobCountPolls: 2 });
+    const pending = exec({ command: 'bun test', worktreeRoot: 'C:\\repo', timeoutMs: 60_000 });
+    fake.state.active = null;
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    // Retries at ~100ms and ~200ms, then the watcher gives up and drops its pin.
+    expect(await settledWithin(result.unconfirmedExit, 450)).toBe(false);
+    expect(fake.state.pins).toBe(0);
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 150)).toBe(false);
+  });
+
+  const WSL_ROOT = '\\\\wsl.localhost\\Ubuntu\\home\\dev\\repo';
+
+  test('a failed WSL sweep keeps the hold and is retried until a sweep confirms', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    const sweeps: Array<readonly string[]> = [];
+    const outcomes = [false, false, true];
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        runWsl: async (args) => {
+          sweeps.push(args);
+          return outcomes[sweeps.length - 1] ?? false;
+        },
+        wslSweepRetryDelaysMs: [10, 10, 10],
+      },
+    );
+    const pending = exec({ command: 'bun test', worktreeRoot: WSL_ROOT, timeoutMs: 60_000 });
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 150)).toBe(true);
+    expect(sweeps).toHaveLength(3);
+    // `--exec` keeps the distro's login shell from expanding the script's variables.
+    expect(sweeps[0]?.slice(0, 5)).toEqual(['-d', 'Ubuntu', '--exec', 'sh', '-c']);
+  });
+
+  test('a posix root with a distro gets a run token and holds a surviving Linux writer', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    const sweeps: Array<readonly string[]> = [];
+    let writerAlive = true;
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        // The sweep fails while the background writer outlives the shell.
+        runWsl: async (args) => {
+          sweeps.push(args);
+          return !writerAlive;
+        },
+        wslSweepRetryDelaysMs: [30, 30, 30, 30, 30],
+      },
+    );
+    const pending = exec({
+      command: 'bun test & sleep 999 &',
+      worktreeRoot: '/home/dev/repo',
+      distro: 'Ubuntu',
+      timeoutMs: 60_000,
+    });
+    const token = fake.spawns[0]?.env?.USAGII_AUTO_VERIFY_RUN_ID;
+    expect(token).toMatch(/^usagii-verify-/);
+    expect(fake.spawns[0]?.env?.WSLENV).toContain('USAGII_AUTO_VERIFY_RUN_ID');
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 50)).toBe(false);
+    expect(sweeps[0]?.slice(0, 5)).toEqual(['-d', 'Ubuntu', '--exec', 'sh', '-c']);
+    expect(sweeps[0]?.[5]).toContain(`tok='${token}'`);
+
+    writerAlive = false;
+    expect(await settledWithin(result.unconfirmedExit, 200)).toBe(true);
+  });
+
+  test('a posix root without a distro gets no WSL run token', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    let sweeps = 0;
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        runWsl: async () => {
+          sweeps += 1;
+          return true;
+        },
+      },
+    );
+    const pending = exec({
+      command: 'bun test',
+      worktreeRoot: '/home/dev/repo',
+      timeoutMs: 60_000,
+    });
+    expect(fake.spawns[0]?.env?.USAGII_AUTO_VERIFY_RUN_ID).toBeUndefined();
+    fake.proc.emit('close', 0);
+    await pending;
+    expect(sweeps).toBe(0);
+  });
+
+  test('a WSL sweep that never succeeds leaves the exit unconfirmed', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    let sweeps = 0;
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        runWsl: async () => {
+          sweeps += 1;
+          return false;
+        },
+        wslSweepRetryDelaysMs: [10, 10],
+      },
+    );
+    const pending = exec({ command: 'bun test', worktreeRoot: WSL_ROOT, timeoutMs: 60_000 });
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 200)).toBe(false);
+    expect(sweeps).toBe(3);
+  });
+
+  test('a WSL sweep run in parallel with stop teardown never confirms the exit without a fresh post-drain sweep', async () => {
+    const fake = jobCountingRunner();
+    const sweepsWhileHostAlive: number[] = [];
+    let sweeps = 0;
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        runWsl: async () => {
+          sweeps += 1;
+          // The teardown-time scan succeeds while the host tree is still draining.
+          if (fake.state.active !== 0) {
+            sweepsWhileHostAlive.push(sweeps);
+            return true;
+          }
+          return false;
+        },
+        wslSweepRetryDelaysMs: [10, 10],
+      },
+    );
+    fake.state.active = 1;
+    const result = await exec({ command: 'bun test', worktreeRoot: WSL_ROOT, timeoutMs: 10 });
+    expect(result.timedOut).toBe(true);
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(sweepsWhileHostAlive).toEqual([1]);
+    // The host tree drains; the earlier successful scan must not confirm the exit, and every
+    // post-drain sweep (fresh + retries) fails here.
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 250)).toBe(false);
+    expect(sweeps).toBe(4);
+  });
+
+  test('a successful sweep taken after the host tree drains confirms a stopped WSL run', async () => {
+    const fake = jobCountingRunner();
+    let sweeps = 0;
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        runWsl: async () => {
+          sweeps += 1;
+          return true;
+        },
+        wslSweepRetryDelaysMs: [10],
+      },
+    );
+    fake.state.active = 1;
+    const result = await exec({ command: 'bun test', worktreeRoot: WSL_ROOT, timeoutMs: 10 });
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(sweeps).toBe(1);
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 250)).toBe(true);
+    // The stop-time sweep plus one fresh sweep after the drain.
+    expect(sweeps).toBe(2);
+  });
+
+  test('a native Windows verifier whose Job Object failed to attach never confirms its exit', async () => {
+    const proc = new EventEmitter() as EventEmitter & {
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+      pid: number;
+    };
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.pid = 4242;
+    const runner = {
+      spawnManaged: () => ({
+        process: proc,
+        identity: null,
+        job: null,
+        requestStop: async () => undefined,
+      }),
+    } as unknown as ProcessRunner;
+    const exec = createProcessRunnerExec(runner, {});
+    const pending = exec({ command: 'bun test', worktreeRoot: 'C:\\repo', timeoutMs: 60_000 });
+    proc.emit('close', 0);
+    const result = await pending;
+    expect(result.exitCode).toBe(0);
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 150)).toBe(false);
+  });
+
+  test.if(process.platform === 'win32')(
+    'a WSL verifier on Windows whose Job Object failed to attach never confirms its exit, even after a clean sweep',
+    async () => {
+      const proc = new EventEmitter() as EventEmitter & {
+        stdout: EventEmitter;
+        stderr: EventEmitter;
+        pid: number;
+      };
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.pid = 4343;
+      const runner = {
+        spawnManaged: () => ({
+          process: proc,
+          identity: null,
+          job: null,
+          requestStop: async () => undefined,
+        }),
+      } as unknown as ProcessRunner;
+      let sweeps = 0;
+      const exec = createProcessRunnerExec(
+        runner,
+        {},
+        {
+          runWsl: async () => {
+            sweeps += 1;
+            return true;
+          },
+          wslSweepRetryDelaysMs: [10],
+        },
+      );
+      const pending = exec({ command: 'bun test', worktreeRoot: WSL_ROOT, timeoutMs: 60_000 });
+      proc.emit('close', 0);
+      const result = await pending;
+      if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+      // The Linux sweep succeeds, but an interop Windows child is untracked without the job.
+      expect(await settledWithin(result.unconfirmedExit, 150)).toBe(false);
+      expect(sweeps).toBeGreaterThanOrEqual(1);
+    },
+  );
+
   test('the heal prompt fences output so embedded backtick fences cannot escape it', () => {
     const prompt = buildSelfHealPrompt({
       command: 'bun test',

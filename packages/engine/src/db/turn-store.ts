@@ -140,6 +140,18 @@ function utf8Length(s: string): number {
   return new TextEncoder().encode(s).length;
 }
 
+/**
+ * @primitive createTurnStore (`TurnStorePort`)
+ * @invariants Every state change is a canonical lifecycle event appended to the append-only
+ * `event_log` with one `command_receipt` per command, mirrored into the projections in the same
+ * transaction; a replayed `commandId` with the same request returns its stored receipt and a
+ * different request is a `journal_conflict`. Per-thread scans (`allEvents`: byte ends, checklist
+ * revisions, rebuild) page through the whole journal in 128-event pages, never just the first
+ * page. Open turns (`turn.started` without `turn.ended`) are read straight from `event_log` in
+ * one grouped query, so a long thread never hides a `turn.ended`.
+ * @consumers `packages/engine/src/db/sqlite-worker.ts` (worker `turn` ops),
+ * `packages/engine/src/import/project-importer.ts`
+ */
 export function createTurnStore(
   db: Database,
   now: () => number,
@@ -192,7 +204,17 @@ export function createTurnStore(
   }
 
   function allEvents(threadId: string): BroadRow[] {
-    return journal.readPage(threadId, null, 128) as unknown as BroadRow[];
+    const out: BroadRow[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const page = journal.readPage(threadId, cursor, 128) as unknown as BroadRow[];
+      if (page.length === 0) break;
+      out.push(...page);
+      if (page.length < 128) break;
+      cursor = page[page.length - 1]?.seq ?? null;
+      if (!cursor) break;
+    }
+    return out;
   }
 
   function currentByteEnd(threadId: string, turnId: string): number {
@@ -230,14 +252,20 @@ export function createTurnStore(
   }
 
   function openTurns(threadId: string): string[] {
-    const started: string[] = [];
-    const ended = new Set<string>();
-    for (const row of allEvents(threadId)) {
-      if (row.turnId === null) continue;
-      if (row.kind === 'turn.started') started.push(row.turnId);
-      if (row.kind === 'turn.ended') ended.add(row.turnId);
-    }
-    return started.filter((t) => !ended.has(t));
+    const rows = db
+      .query<{ turn_id: string }, [string]>(
+        `SELECT turn_id
+           FROM event_log
+          WHERE thread_id = ?1
+            AND turn_id IS NOT NULL
+            AND kind IN ('turn.started', 'turn.ended')
+          GROUP BY turn_id
+         HAVING MAX(CASE WHEN kind = 'turn.started' THEN 1 ELSE 0 END) = 1
+            AND MAX(CASE WHEN kind = 'turn.ended' THEN 1 ELSE 0 END) = 0
+          ORDER BY MIN(seq) ASC`,
+      )
+      .all(threadId);
+    return rows.map((r) => r.turn_id);
   }
 
   function assertOwner(principal: string, threadId: string): void {

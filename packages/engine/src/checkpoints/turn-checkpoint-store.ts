@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -20,7 +22,8 @@ import { resolveContainedPath } from '../acp/worktree-broker';
  * - Legacy read fallback: without an explicit `storageDir`, manifests and blobs missing under `.usagii/checkpoints` are read from the pre-rename `<worktreeRoot>/.uraura/checkpoints`; writes always go to `.usagii`. The legacy tree is never modified or moved.
  * - First-touch-per-turn invariant: only the initial pre-turn state of each file is captured during a turn so `/rewind` restores the exact pre-turn bytes even across multiple edits.
  * - Never mutates Git history or unrelated dirty working-tree files.
- * - Rewinding a turn-created file that has since become a directory never deletes the directory: it is reported in `skippedFiles` (reason `now_a_directory` in `skippedReasons`). Parent directories a turn created are not pruned (the manifest does not record them).
+ * - Rewinding a turn-created file that has since become a directory or symlink never follows the link or deletes the directory: it is reported in `skippedFiles` (`now_a_directory` / `now_a_symlink`).
+ * - Legacy-only `rewindFromTurn` persists an attempt header (`<base>/rewinds/<threadId>.json` with `attemptId`, `targetTurnId`, `turnIds`, `startedAt`) written once on start (after clearing any orphan `.jsonl`), plus an O(1) append-only NDJSON step journal (`<base>/rewinds/<threadId>.jsonl`) recording `attemptId`-bound `pending`, `done`, and `clear_pending` entries; both files are removed on completion or reset.
  * - Capture covers brokered ACP `fs/write_text_file` only (via `AcpAdapterOptions.onBeforeWrite` → `WorktreeBroker.onBeforeWrite`); writes a harness makes directly on disk are not observed.
  * - Legacy fallback since migration v30: `CheckpointManager` (`turn_checkpoints`) captures first; this store captures a file only when that fails (`capturePreEditDetailed` returns no record or `captured: false`), also when a shadow row for the turn exists.
  * - Snapshots are always read and restored under the root they were captured in (a thread's bound root, which may be a subdirectory of the Git top-level the shadow checkpoint records); `DurableChatService` maps them into the shadow root's coordinates and picks the earliest snapshot per path across both stores before restoring.
@@ -62,8 +65,10 @@ export interface RewindTurnResult {
   readonly skippedReasons?: Readonly<Record<string, string>>;
 }
 
-/** Durable progress of a thread's unfinished `rewindFromTurn` (`<base>/rewinds/<thread>.json`). */
+/** Durable progress of a thread's unfinished `rewindFromTurn` (`<base>/rewinds/<thread>.json` + `.jsonl`). */
 interface RewindAttemptFile {
+  /** Per-attempt generation id binding append-only `.jsonl` step entries to this header. */
+  readonly attemptId?: string;
   readonly threadId: string;
   readonly targetTurnId: string;
   /** Snapshot paths (store coordinates) already restored by this attempt. */
@@ -241,10 +246,25 @@ export class TurnCheckpointStore {
 
     for (const snap of snaps) {
       try {
-        const safePath = resolveContainedPath(worktreeRoot, snap.relativePath, {
+        // Containment check on the full path (rejects invalid syntax / escaping parents).
+        resolveContainedPath(worktreeRoot, snap.relativePath, {
           forWrite: true,
           exact: true,
         });
+        // Resolve the parent directory on its own so a final-entry symlink is never followed.
+        const parentRel = dirname(snap.relativePath);
+        const parent = resolveContainedPath(worktreeRoot, parentRel === '' ? '.' : parentRel, {
+          forWrite: true,
+          exact: true,
+        });
+        const entry = join(parent, basename(snap.relativePath));
+        let st: ReturnType<typeof lstatSync> | null;
+        try {
+          st = lstatSync(entry);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          st = null;
+        }
         if (snap.existed) {
           if (!snap.sha256) {
             skip(snap.relativePath, 'missing_digest: manifest entry has no sha256');
@@ -255,21 +275,36 @@ export class TurnCheckpointStore {
             skip(snap.relativePath, 'missing_blob: snapshot blob is missing or corrupt');
             continue;
           }
+          if (st?.isSymbolicLink()) {
+            skip(snap.relativePath, 'now_a_symlink: file was replaced by a symbolic link');
+            continue;
+          }
+          if (st?.isDirectory()) {
+            skip(snap.relativePath, 'now_a_directory: file was replaced by a directory');
+            continue;
+          }
           // Already at the snapshot (e.g. restored by an earlier, partially failed attempt): no
           // rewrite, so a retry never touches a finished path.
-          if (!isRegularFileWithDigest(safePath, snap.sha256)) writeAtomic(safePath, bytes);
+          if (!isRegularFileWithDigest(entry, snap.sha256)) writeAtomic(entry, bytes);
           restoredFiles.push(snap.relativePath);
-        } else if (existsSync(safePath)) {
-          // A turn-created file that is now a directory is left alone: removing it would delete
-          // contents the turn never recorded.
-          if (lstatSync(safePath).isDirectory()) {
+        } else if (st !== null) {
+          // A turn-created file that is now a symlink or directory is left alone: following a
+          // symlink would delete its target, and removing a directory would delete unrecorded files.
+          if (st.isSymbolicLink()) {
+            skip(
+              snap.relativePath,
+              'now_a_symlink: turn-created file was replaced by a symbolic link',
+            );
+            continue;
+          }
+          if (st.isDirectory()) {
             skip(
               snap.relativePath,
               'now_a_directory: turn-created file was replaced by a directory',
             );
             continue;
           }
-          rmSync(safePath, { force: true });
+          rmSync(entry, { force: true });
           removedFiles.push(snap.relativePath);
         }
       } catch (error) {
@@ -554,10 +589,14 @@ export class TurnCheckpointStore {
       };
     }
 
-    // Progress is written before the first restore, before each path (pending) and after it
-    // (completed), so a retry — also after a restart — skips finished paths and never rewrites one
-    // whose interrupted outcome it cannot verify.
+    // Progress is written once as a header before the first restore, then appended O(1) per step
+    // (`pending` before changing the file, `done` or `clear_pending` after), so large rewinds do
+    // not rewrite the entire completed list on every path. Each fresh attempt gets a unique
+    // `attemptId` (and clears any orphan `.jsonl` before publishing its header) so leftover
+    // journal lines from a previous attempt can never enter a new one.
+    const attemptId = prior?.attemptId ?? (prior ? undefined : randomUUID());
     const attempt: RewindAttemptFile = {
+      ...(attemptId !== undefined ? { attemptId } : {}),
       threadId: input.threadId,
       targetTurnId: input.turnId,
       completedPaths: [...(prior?.completedPaths ?? []), ...verifiedPending],
@@ -571,11 +610,26 @@ export class TurnCheckpointStore {
     const skippedFiles: string[] = [];
     const skippedReasons: Record<string, string> = Object.create(null);
     let saved = prior !== null;
+    if (saved && verifiedPending.length > 0) {
+      for (const rel of verifiedPending) {
+        this.appendRewindStep(input.worktreeRoot, input.threadId, 'done', rel, attemptId);
+      }
+    }
     for (const snap of earliestByPath.values()) {
       if (completed.has(snap.relativePath)) continue;
-      attempt.pendingPaths = [snap.relativePath];
-      this.saveRewindAttempt(input.worktreeRoot, attempt);
-      saved = true;
+      if (!saved) {
+        // Clear any orphan journal left behind by an interrupted cleanup before writing the new header.
+        rmSync(this.rewindAttemptJournalPath(input.worktreeRoot, input.threadId), { force: true });
+        this.saveRewindAttempt(input.worktreeRoot, attempt);
+        saved = true;
+      }
+      this.appendRewindStep(
+        input.worktreeRoot,
+        input.threadId,
+        'pending',
+        snap.relativePath,
+        attemptId,
+      );
       const one = this.restoreSnapshots(input.worktreeRoot, [snap]);
       restoredFiles.push(...one.restoredFiles);
       removedFiles.push(...one.removedFiles);
@@ -583,11 +637,23 @@ export class TurnCheckpointStore {
       Object.assign(skippedReasons, one.skippedReasons);
       if (one.skippedFiles.length === 0) {
         completed.add(snap.relativePath);
-        attempt.completedPaths.push(snap.relativePath);
+        this.appendRewindStep(
+          input.worktreeRoot,
+          input.threadId,
+          'done',
+          snap.relativePath,
+          attemptId,
+        );
+      } else {
+        // A skipped path was not changed (atomic write / remove failed before touching it).
+        this.appendRewindStep(
+          input.worktreeRoot,
+          input.threadId,
+          'clear_pending',
+          snap.relativePath,
+          attemptId,
+        );
       }
-      // A skipped path was not changed (atomic write / remove failed before touching it).
-      attempt.pendingPaths = [];
-      this.saveRewindAttempt(input.worktreeRoot, attempt);
     }
     if (skippedFiles.length === 0 && saved) {
       this.clearRewindAttempt(input.worktreeRoot, input.threadId);
@@ -608,6 +674,27 @@ export class TurnCheckpointStore {
     return join(this.resolveBaseDir(worktreeRoot), 'rewinds', `${sanitizeSegment(threadId)}.json`);
   }
 
+  private rewindAttemptJournalPath(worktreeRoot: string, threadId: string): string {
+    return join(this.resolveBaseDir(worktreeRoot), 'rewinds', `${sanitizeSegment(threadId)}.jsonl`);
+  }
+
+  /**
+   * True when `worktreeRoot` has an unfinished legacy rewind attempt on disk (for `threadId` if
+   * provided, or for any thread in `worktreeRoot` if omitted). Fails closed on unreadable dir.
+   */
+  hasOpenRewindAttempt(worktreeRoot: string, threadId?: string): boolean {
+    try {
+      if (threadId !== undefined) {
+        return existsSync(this.rewindAttemptPath(worktreeRoot, threadId));
+      }
+      const dir = join(this.resolveBaseDir(worktreeRoot), 'rewinds');
+      if (!existsSync(dir)) return false;
+      return readdirSync(dir).some((entry) => entry.endsWith('.json'));
+    } catch {
+      return true;
+    }
+  }
+
   /** The thread's unfinished `rewindFromTurn` attempt, `null`, or `'unreadable'` (fail closed). */
   private loadRewindAttempt(
     worktreeRoot: string,
@@ -623,6 +710,7 @@ export class TurnCheckpointStore {
         !Array.isArray(raw.completedPaths) ||
         !raw.completedPaths.every((p) => typeof p === 'string') ||
         typeof raw.startedAt !== 'number' ||
+        (raw.attemptId !== undefined && typeof raw.attemptId !== 'string') ||
         (raw.turnIds !== undefined &&
           (!Array.isArray(raw.turnIds) || !raw.turnIds.every((t) => typeof t === 'string'))) ||
         (raw.pendingPaths !== undefined &&
@@ -631,7 +719,44 @@ export class TurnCheckpointStore {
       ) {
         return 'unreadable';
       }
-      return raw as RewindAttemptFile;
+      const completed = new Set<string>(raw.completedPaths);
+      const pending = new Set<string>(raw.pendingPaths ?? []);
+      const journal = this.rewindAttemptJournalPath(worktreeRoot, threadId);
+      if (existsSync(journal)) {
+        const lines = readFileSync(journal, 'utf8').split('\n');
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          const entry = JSON.parse(trimmed) as {
+            attemptId?: unknown;
+            op?: unknown;
+            path?: unknown;
+          };
+          if (typeof entry.path !== 'string') return 'unreadable';
+          // Ignore entries belonging to a different attempt generation (e.g. an orphan journal).
+          if (raw.attemptId !== undefined && entry.attemptId !== raw.attemptId) continue;
+          if (raw.attemptId === undefined && entry.attemptId !== undefined) continue;
+          if (entry.op === 'pending') {
+            pending.add(entry.path);
+          } else if (entry.op === 'done') {
+            pending.delete(entry.path);
+            completed.add(entry.path);
+          } else if (entry.op === 'clear_pending') {
+            pending.delete(entry.path);
+          } else {
+            return 'unreadable';
+          }
+        }
+      }
+      return {
+        ...(raw.attemptId !== undefined ? { attemptId: raw.attemptId } : {}),
+        threadId: raw.threadId,
+        targetTurnId: raw.targetTurnId,
+        completedPaths: [...completed],
+        startedAt: raw.startedAt,
+        ...(raw.turnIds !== undefined ? { turnIds: raw.turnIds } : {}),
+        pendingPaths: [...pending],
+      };
     } catch {
       return 'unreadable';
     }
@@ -641,8 +766,25 @@ export class TurnCheckpointStore {
     writeAtomic(this.rewindAttemptPath(worktreeRoot, attempt.threadId), JSON.stringify(attempt));
   }
 
+  private appendRewindStep(
+    worktreeRoot: string,
+    threadId: string,
+    op: 'pending' | 'done' | 'clear_pending',
+    relPath: string,
+    attemptId?: string,
+  ): void {
+    const file = this.rewindAttemptJournalPath(worktreeRoot, threadId);
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(
+      file,
+      `${JSON.stringify({ ...(attemptId !== undefined ? { attemptId } : {}), op, path: relPath })}\n`,
+      'utf8',
+    );
+  }
+
   private clearRewindAttempt(worktreeRoot: string, threadId: string): void {
     rmSync(this.rewindAttemptPath(worktreeRoot, threadId), { force: true });
+    rmSync(this.rewindAttemptJournalPath(worktreeRoot, threadId), { force: true });
   }
 
   /**

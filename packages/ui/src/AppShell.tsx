@@ -270,7 +270,22 @@ export function AppShell(props: AppShellProps): JSX.Element {
   const showDiagnostics = (): boolean => props.showDiagnostics === true;
   const appearanceSession = createAppearanceSession(props.ipc);
   const ahpClient = props.ahpPort ? createAhpClient(props.ahpPort) : undefined;
-  const chatIpc = resolveChatIpc(props);
+  const authoritativeThreadBindings = new Map<
+    string,
+    { readonly rootPath: string; readonly distro: string | undefined }
+  >();
+  const rawChatIpc = resolveChatIpc(props);
+  const chatIpc = {
+    ...rawChatIpc,
+    async setThreadWorktree(threadId: string, rootPath: string) {
+      const result = await rawChatIpc.setThreadWorktree(threadId, rootPath);
+      authoritativeThreadBindings.set(result.threadId, {
+        rootPath: result.rootPath,
+        distro: result.distro ?? undefined,
+      });
+      return result;
+    },
+  };
   const chatSession = createChatSession(chatIpc, {
     ...(ahpClient ? { ahp: ahpClient } : {}),
     renderMode: () => (appearanceSession.state().settings.visualResponses ? 'auto' : 'text-only'),
@@ -706,19 +721,43 @@ export function AppShell(props: AppShellProps): JSX.Element {
     req?.resolve(confirmed);
   };
   /**
-   * True only when a fresh `git status` read of the active worktree confirms it is clean. The
-   * cached `gitStatus()` / `diffFiles()` may be stale, and a missing or failed read is unknown,
-   * so both count as "not clean" and the confirm modal is shown.
+   * Resolves the checkout root and distro that rewinding `threadId` will target, or `null` when
+   * the UI cannot prove which checkout the engine has bound to `threadId`. Never reads sidebar
+   * `localStorage` metadata (`usagii.threadProjects` / `usagii.threadWorktrees`), which can drift
+   * from `thread.worktree.set`.
+   */
+  const resolveRewindTargetCheckout = (
+    threadId: string | null,
+  ): { readonly rootPath: string; readonly distro: string | undefined } | null => {
+    if (!threadId) return null;
+    const confirmed = authoritativeThreadBindings.get(threadId);
+    if (confirmed) return confirmed;
+    // Without an engine-confirmed `thread.worktree.result` for this thread, only a single-project,
+    // single-checkout workspace proves the active root is the rewind target; otherwise keep the
+    // confirmation modal so a mismatch can never skip confirmation. A missing (unloaded or failed)
+    // git status cannot prove the checkout is the only one, so it also keeps the modal.
+    const projects = workspaceSession.projects();
+    if (projects.length !== 1) return null;
+    const status = workspaceSession.gitStatus();
+    if (!status || status.worktrees.length > 1) return null;
+    const activeRoot = workspaceSession.activeWorktreePath();
+    if (!activeRoot || activeRoot !== projects[0]?.rootPath) return null;
+    return { rootPath: activeRoot, distro: projects[0]?.distro ?? undefined };
+  };
+  /**
+   * True only when a fresh `git status` read of the rewind target worktree confirms it is clean.
+   * The cached `gitStatus()` / `diffFiles()` may be stale, and a missing, ambiguous, or failed
+   * read is unknown, so all of those count as "not clean" and the confirm modal is shown.
    */
   const isWorktreeConfirmedClean = async (): Promise<boolean> => {
-    const repoPath = workspaceSession.activeWorktreePath();
-    if (!repoPath) return false;
-    const projectId = workspaceSession.activeProjectId();
-    const distro =
-      workspaceSession.projects().find((p) => p.projectId === projectId)?.distro ?? undefined;
+    const threadId = chatSession.activeThreadId();
+    const target = resolveRewindTargetCheckout(threadId);
+    if (!target) return false;
     try {
-      const status = await workspaceIpc.getGitStatus(repoPath, distro);
-      if (repoPath !== workspaceSession.activeWorktreePath()) return false;
+      const status = await workspaceIpc.getGitStatus(target.rootPath, target.distro);
+      if (chatSession.activeThreadId() !== threadId) return false;
+      const rechecked = resolveRewindTargetCheckout(threadId);
+      if (!rechecked || rechecked.rootPath !== target.rootPath) return false;
       return status.entries.length === 0;
     } catch {
       return false;

@@ -1,4 +1,4 @@
-import { basename, dirname, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 export type LineEnding = 'lf' | 'crlf';
 
@@ -12,6 +12,14 @@ export interface LineEndingFs {
    * be read in full before the parser's cap applies).
    */
   readonly statSync?: (path: string) => { size: number; isFile?: () => boolean };
+  /** When present, rejects symbolic links before opening `.editorconfig`. */
+  readonly lstatSync?: (path: string) => {
+    size: number;
+    isFile?: () => boolean;
+    isSymbolicLink?: () => boolean;
+  };
+  /** When present, verifies each `.editorconfig` resolves inside the canonical worktree root. */
+  readonly realpathSync?: (path: string) => string;
 }
 
 /** Largest `.editorconfig` read from disk (UTF-8 bytes; 4 per char covers `EDITORCONFIG_MAX_CHARS`). */
@@ -322,9 +330,9 @@ function sectionMatches(section: string, relPath: string): boolean {
 function parseEditorconfig(
   text: string,
   relPath: string,
-): { readonly eol: LineEnding | null; readonly root: boolean } {
+): { readonly eol: LineEnding | 'unset' | null; readonly root: boolean } {
   let section: string | null = null;
-  let eol: LineEnding | null = null;
+  let eol: LineEnding | 'unset' | null = null;
   let root = false;
   for (const rawLine of text.slice(0, EDITORCONFIG_MAX_CHARS).split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -344,16 +352,30 @@ function parseEditorconfig(
     }
     if (key === 'end_of_line' && sectionMatches(section, relPath)) {
       if (value === 'lf' || value === 'crlf') eol = value;
-      else if (value === 'unset') eol = null;
+      else if (value === 'unset') eol = 'unset';
     }
   }
   return { eol, root };
 }
 
+function isOutsideRoot(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
 /**
- * Resolves `end_of_line` for `absPath` from `.editorconfig` files between its directory and
- * `rootDir` (inclusive); the nearest file wins and `root = true` stops the walk. Never reads
- * above `rootDir`; unreadable files are ignored.
+ * @primitive resolveEditorconfigEol (`packages/engine/src/git/line-endings.ts`)
+ * @invariants
+ * - Resolves `end_of_line` for `absPath` from `.editorconfig` files between its directory and
+ *   `rootDir` (inclusive): nearest matching section wins; `root = true` or an explicit matching
+ *   `end_of_line = unset` stops the walk (returning `null` instead of inheriting parent configs).
+ * - Never walks above `rootDir` (exact segment containment so sibling/hidden directories such as
+ *   `..cache` stay inside the worktree).
+ * - When `fs.lstatSync` is provided, rejects symlinked `.editorconfig` entries and non-regular or
+ *   oversized (`> EDITORCONFIG_MAX_BYTES`) files; when `fs.realpathSync` is provided, verifies the
+ *   resolved target stays under the canonical `rootDir`. Unreadable or unsafe configs are skipped.
+ * @consumers `preferredLineEnding`, `WorktreeBroker.withPreservedLineEndings`,
+ *   `packages/engine/test/checkpoints-worktrees.test.ts`, `packages/engine/test/pr49-review-fixes.test.ts`
  */
 export function resolveEditorconfigEol(
   rootDir: string,
@@ -361,12 +383,36 @@ export function resolveEditorconfigEol(
   fs: LineEndingFs,
 ): LineEnding | null {
   const root = resolve(rootDir);
+  let canonicalRoot = root;
+  if (fs.realpathSync) {
+    try {
+      canonicalRoot = resolve(fs.realpathSync(root));
+    } catch {
+      canonicalRoot = root;
+    }
+  }
   let dir = dirname(resolve(absPath));
   for (let depth = 0; depth < 64; depth += 1) {
     const rel = relative(dir, resolve(absPath)).split(sep).join('/');
     const candidate = resolve(dir, '.editorconfig');
     if (fs.existsSync(candidate)) {
       try {
+        if (fs.lstatSync) {
+          const lst = fs.lstatSync(candidate);
+          if (
+            lst.isSymbolicLink?.() ||
+            (lst.isFile && !lst.isFile()) ||
+            lst.size > EDITORCONFIG_MAX_BYTES
+          ) {
+            throw new Error('unsafe_editorconfig');
+          }
+        }
+        if (fs.realpathSync) {
+          const realCandidate = resolve(fs.realpathSync(candidate));
+          if (isOutsideRoot(canonicalRoot, realCandidate)) {
+            throw new Error('unsafe_editorconfig');
+          }
+        }
         if (fs.statSync) {
           const st = fs.statSync(candidate);
           if ((st.isFile && !st.isFile()) || st.size > EDITORCONFIG_MAX_BYTES) {
@@ -374,15 +420,16 @@ export function resolveEditorconfigEol(
           }
         }
         const parsed = parseEditorconfig(fs.readFileSync(candidate, 'utf8'), rel);
+        if (parsed.eol === 'unset') return null;
         if (parsed.eol) return parsed.eol;
         if (parsed.root) return null;
       } catch {
-        // Unreadable config: keep walking.
+        // Unreadable or out-of-worktree config: keep walking.
       }
     }
     if (dir === root) return null;
     const parent = dirname(dir);
-    if (parent === dir || relative(root, parent).startsWith('..')) return null;
+    if (parent === dir || isOutsideRoot(root, parent)) return null;
     dir = parent;
   }
   return null;

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
-  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -152,8 +151,8 @@ describe('legacy rewind write-ahead pending paths', () => {
 describe('round 11: write-ahead journal produced by the restore loop', () => {
   type Attempt = { completedPaths: string[]; pendingPaths?: string[] };
   const journal = (store: TurnCheckpointStore, root: string): Attempt | null => {
-    const file = store['rewindAttemptPath'](root, THREAD);
-    return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Attempt) : null;
+    const loaded = store['loadRewindAttempt'](root, THREAD);
+    return loaded && loaded !== 'unreadable' ? loaded : null;
   };
 
   test('a failed pending save prevents the restore', () => {
@@ -161,10 +160,16 @@ describe('round 11: write-ahead journal produced by the restore loop', () => {
     const store = new TurnCheckpointStore();
     writeFileSync(join(root, 'a.txt'), 'v1\n', 'utf8');
     editInTurn(store, root, 't1', 'a.txt', 'v2\n');
-    const save = store['saveRewindAttempt'].bind(store);
-    store['saveRewindAttempt'] = (r: string, attempt: Attempt) => {
-      if ((attempt.pendingPaths ?? []).length > 0) throw new Error('disk full');
-      save(r, attempt as never);
+    const append = store['appendRewindStep'].bind(store);
+    store['appendRewindStep'] = (
+      r: string,
+      tid: string,
+      op: 'pending' | 'done' | 'clear_pending',
+      relPath: string,
+      attemptId?: string,
+    ) => {
+      if (op === 'pending') throw new Error('disk full');
+      append(r, tid, op, relPath, attemptId);
     };
     expect(() =>
       store.rewindFromTurn({ threadId: THREAD, turnId: 't1', worktreeRoot: root, scope: 'code' }),
@@ -177,12 +182,16 @@ describe('round 11: write-ahead journal produced by the restore loop', () => {
     const store = new TurnCheckpointStore();
     writeFileSync(join(root, 'a.txt'), 'v1\n', 'utf8');
     editInTurn(store, root, 't1', 'a.txt', 'v2\n');
-    const save = store['saveRewindAttempt'].bind(store);
-    store['saveRewindAttempt'] = (r: string, attempt: Attempt) => {
-      if ((attempt.pendingPaths ?? []).length === 0 && attempt.completedPaths.length > 0) {
-        throw new Error('disk full');
-      }
-      save(r, attempt as never);
+    const append = store['appendRewindStep'].bind(store);
+    store['appendRewindStep'] = (
+      r: string,
+      tid: string,
+      op: 'pending' | 'done' | 'clear_pending',
+      relPath: string,
+      attemptId?: string,
+    ) => {
+      if (op === 'done') throw new Error('disk full');
+      append(r, tid, op, relPath, attemptId);
     };
     expect(() =>
       store.rewindFromTurn({ threadId: THREAD, turnId: 't1', worktreeRoot: root, scope: 'code' }),

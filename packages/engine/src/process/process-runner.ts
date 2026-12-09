@@ -59,6 +59,8 @@ export interface ProcessRunnerSpawnInput {
    * embedded double quotes as typed instead of backslash-escaped.
    */
   readonly windowsVerbatimArguments?: boolean;
+  /** POSIX only: spawn as a process-group leader (`detached: true`) so group kills reach descendants. */
+  readonly detached?: boolean;
 }
 
 export interface ManagedChildHandle {
@@ -295,6 +297,7 @@ export class ProcessRunner {
       env: { ...input.env },
       stdio: input.stdio ?? ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(input.detached && this.platform !== 'win32' ? { detached: true } : {}),
       ...(isWinCmdShim || (input.windowsVerbatimArguments && spec.kind === 'windows')
         ? { windowsVerbatimArguments: true }
         : {}),
