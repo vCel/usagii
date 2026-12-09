@@ -20,6 +20,7 @@ import { MIGRATIONS } from '../src/db/migrations/index';
 import { createTurnStore } from '../src/db/turn-store';
 import { resolveEditorconfigEol } from '../src/git/line-endings';
 import {
+  buildWslRealpathArgs,
   resolveCanonicalWorktreeKey,
   resolveCanonicalWorktreeKeyDetailed,
 } from '../src/git/worktree-key';
@@ -293,6 +294,37 @@ describe('PR #49 review fixes', () => {
       { resolveWslRealpath: async () => null },
     );
     expect(unresolved.wslUnresolvedDistro).toBe('ubuntu');
+  });
+
+  test('default WSL realpath probe passes a shell-metacharacter path verbatim as one --exec argv entry', async () => {
+    const hostile = '/home/dev/x;$(touch /tmp/pwn)`id`\'q"&|<>*';
+    const calls: Array<readonly string[]> = [];
+    const runWsl = async (args: readonly string[]): Promise<string | null> => {
+      calls.push(args);
+      return `${hostile}\n`;
+    };
+    const detailed = await resolveCanonicalWorktreeKeyDetailed(hostile, {
+      distro: 'Ubuntu',
+      runWsl,
+    });
+    expect(calls).toEqual([['-d', 'Ubuntu', '--exec', 'realpath', hostile]]);
+    // Never the shell-mediated `--` command mode.
+    expect(calls[0]?.indexOf('--exec')).toBe(2);
+    expect(detailed.key).toBe(`wsl:ubuntu:${hostile}`);
+    expect(detailed.wslUnresolvedDistro).toBeUndefined();
+
+    const viaUnc = await resolveCanonicalWorktreeKey('\\\\wsl$\\Ubuntu\\home\\dev\\$(id);`x`', {
+      runWsl,
+    });
+    expect(calls[1]).toEqual(['-d', 'Ubuntu', '--exec', 'realpath', '/home/dev/$(id);`x`']);
+    expect(viaUnc).toBe(`wsl:ubuntu:${hostile}`);
+  });
+
+  test('default WSL realpath probe never runs for a non-absolute or option-like path', async () => {
+    expect(buildWslRealpathArgs('Ubuntu', '-e')).toBeNull();
+    expect(buildWslRealpathArgs('Ubuntu', 'rel/path')).toBeNull();
+    expect(buildWslRealpathArgs('-x', '/home')).toBeNull();
+    expect(buildWslRealpathArgs('Ubuntu', '/home/a\0b')).toBeNull();
   });
 
   test('extractOutlineFallback does not treat identifier "of" or postfix "++" as a regex prefix spanning into next function', () => {

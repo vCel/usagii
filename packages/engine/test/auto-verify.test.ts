@@ -505,6 +505,88 @@ describe('createProcessRunnerExec', () => {
     expect(sweeps).toBe(3);
   });
 
+  test('a WSL sweep run in parallel with stop teardown never confirms the exit without a fresh post-drain sweep', async () => {
+    const fake = jobCountingRunner();
+    const sweepsWhileHostAlive: number[] = [];
+    let sweeps = 0;
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        runWsl: async () => {
+          sweeps += 1;
+          // The teardown-time scan succeeds while the host tree is still draining.
+          if (fake.state.active !== 0) {
+            sweepsWhileHostAlive.push(sweeps);
+            return true;
+          }
+          return false;
+        },
+        wslSweepRetryDelaysMs: [10, 10],
+      },
+    );
+    fake.state.active = 1;
+    const result = await exec({ command: 'bun test', worktreeRoot: WSL_ROOT, timeoutMs: 10 });
+    expect(result.timedOut).toBe(true);
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(sweepsWhileHostAlive).toEqual([1]);
+    // The host tree drains; the earlier successful scan must not confirm the exit, and every
+    // post-drain sweep (fresh + retries) fails here.
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 250)).toBe(false);
+    expect(sweeps).toBe(4);
+  });
+
+  test('a successful sweep taken after the host tree drains confirms a stopped WSL run', async () => {
+    const fake = jobCountingRunner();
+    let sweeps = 0;
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        runWsl: async () => {
+          sweeps += 1;
+          return true;
+        },
+        wslSweepRetryDelaysMs: [10],
+      },
+    );
+    fake.state.active = 1;
+    const result = await exec({ command: 'bun test', worktreeRoot: WSL_ROOT, timeoutMs: 10 });
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(sweeps).toBe(1);
+    fake.state.active = 0;
+    expect(await settledWithin(result.unconfirmedExit, 250)).toBe(true);
+    // The stop-time sweep plus one fresh sweep after the drain.
+    expect(sweeps).toBe(2);
+  });
+
+  test('a native Windows verifier whose Job Object failed to attach never confirms its exit', async () => {
+    const proc = new EventEmitter() as EventEmitter & {
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+      pid: number;
+    };
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.pid = 4242;
+    const runner = {
+      spawnManaged: () => ({
+        process: proc,
+        identity: null,
+        job: null,
+        requestStop: async () => undefined,
+      }),
+    } as unknown as ProcessRunner;
+    const exec = createProcessRunnerExec(runner, {});
+    const pending = exec({ command: 'bun test', worktreeRoot: 'C:\\repo', timeoutMs: 60_000 });
+    proc.emit('close', 0);
+    const result = await pending;
+    expect(result.exitCode).toBe(0);
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 150)).toBe(false);
+  });
+
   test('the heal prompt fences output so embedded backtick fences cannot escape it', () => {
     const prompt = buildSelfHealPrompt({
       command: 'bun test',

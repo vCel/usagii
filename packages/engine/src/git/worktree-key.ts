@@ -57,23 +57,39 @@ export function canonicalWorktreeKey(root: string): string {
 
 export type WslRealpathResolver = (distro: string, linuxPath: string) => Promise<string | null>;
 
-function defaultWslRealpath(distro: string, linuxPath: string): Promise<string | null> {
+/** Runs `wsl.exe <args>` without a shell; resolves its stdout, or `null` when it failed. */
+export type WslExecRunner = (args: readonly string[]) => Promise<string | null>;
+
+const defaultWslExecRunner: WslExecRunner = (args) => {
   if (process.platform !== 'win32') return Promise.resolve(null);
   return new Promise<string | null>((resolve) => {
-    execFile(
-      'wsl.exe',
-      ['-d', distro, '--', 'realpath', '--', linuxPath],
-      { timeout: 3_000, windowsHide: true },
-      (err, stdout) => {
-        if (err) {
-          resolve(null);
-          return;
-        }
-        const out = stdout.trim();
-        resolve(out.startsWith('/') ? out : null);
-      },
+    execFile('wsl.exe', [...args], { timeout: 3_000, windowsHide: true }, (err, stdout) =>
+      resolve(err ? null : stdout),
     );
   });
+};
+
+/**
+ * `wsl.exe` argv for resolving `linuxPath` inside `distro`. `--exec` runs `realpath` directly,
+ * never through the distro's login shell (`--` would hand the joined line to that shell, so a
+ * crafted path such as `/x;$(cmd)` would execute as the distro user); the path stays one argv
+ * entry. Returns `null` for a non-absolute path (or a `-`-prefixed distro), so no value can be
+ * parsed as an option; realpath gets no `--`, which busybox `realpath` rejects as a path.
+ */
+export function buildWslRealpathArgs(distro: string, linuxPath: string): string[] | null {
+  if (!linuxPath.startsWith('/') || linuxPath.includes('\0') || distro.startsWith('-')) {
+    return null;
+  }
+  return ['-d', distro, '--exec', 'realpath', linuxPath];
+}
+
+function createDefaultWslRealpath(run: WslExecRunner): WslRealpathResolver {
+  return async (distro, linuxPath) => {
+    const args = buildWslRealpathArgs(distro, linuxPath);
+    if (!args) return null;
+    const out = (await run(args))?.trim() ?? '';
+    return out.startsWith('/') ? out : null;
+  };
 }
 
 export interface ResolvedWorktreeKey {
@@ -87,9 +103,13 @@ export interface ResolvedWorktreeKey {
  * @primitive resolveCanonicalWorktreeKeyDetailed (`packages/engine/src/git/worktree-key.ts`)
  * @invariants
  * - Returns `{ key, lexicalKey, wslUnresolvedDistro? }`: `key` resolves WSL directory symlinks
- *   inside the bound distro (`wsl.exe -d <distro> -- realpath -- <linuxPath>` on Windows, or
- *   injectable `resolveWslRealpath`), `lexicalKey` preserves the lexical `wsl:<distro>:<path>`
- *   form, and `wslUnresolvedDistro` is set whenever WSL realpath resolution fails.
+ *   inside the bound distro (`wsl.exe -d <distro> --exec realpath <linuxPath>` on Windows, or
+ *   injectable `resolveWslRealpath` / `runWsl`), `lexicalKey` preserves the lexical
+ *   `wsl:<distro>:<path>` form, and `wslUnresolvedDistro` is set whenever WSL realpath resolution
+ *   fails.
+ * - The Linux path is never shell-interpreted: `--exec` (no login shell) with the path as one argv
+ *   entry; only absolute (`/`-leading) paths are probed, so the path can never be parsed as an
+ *   option, and anything else fails closed as unresolved.
  * - Consumers enforcing rewind/writer exclusion (`DurableChatService`) must reserve both `key` and
  *   `lexicalKey`, and fail closed (`thread_busy`) against active turns, holds, or open rewind
  *   attempts in `wsl:<wslUnresolvedDistro>:` whenever `wslUnresolvedDistro` is present.
@@ -103,6 +123,8 @@ export async function resolveCanonicalWorktreeKeyDetailed(
   options: {
     readonly distro?: string;
     readonly resolveWslRealpath?: WslRealpathResolver;
+    /** Process boundary of the default resolver (tests inject a fake `wsl.exe`). */
+    readonly runWsl?: WslExecRunner;
   } = {},
 ): Promise<ResolvedWorktreeKey> {
   let classified: ReturnType<typeof classifyPath>;
@@ -118,7 +140,9 @@ export async function resolveCanonicalWorktreeKeyDetailed(
     const rawLinux = classified.kind === 'wsl' ? classified.linuxPath : classified.path;
     const lexicalLinux = posix.normalize(rawLinux);
     const lexicalKey = `wsl:${distroLower}:${trimSlashes(lexicalLinux) || '/'}`;
-    const resolver = options.resolveWslRealpath ?? defaultWslRealpath;
+    const resolver =
+      options.resolveWslRealpath ??
+      createDefaultWslRealpath(options.runWsl ?? defaultWslExecRunner);
     let resolved: string | null = null;
     try {
       resolved = await resolver(distro, rawLinux);
@@ -148,6 +172,7 @@ export async function resolveCanonicalWorktreeKey(
   options: {
     readonly distro?: string;
     readonly resolveWslRealpath?: WslRealpathResolver;
+    readonly runWsl?: WslExecRunner;
   } = {},
 ): Promise<string> {
   return (await resolveCanonicalWorktreeKeyDetailed(root, options)).key;

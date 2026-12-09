@@ -28,10 +28,13 @@ import { classifyPath } from '../wsl/paths';
  *   `kill(-pid, 0)`, so only processes that stay in that group are tracked (one that leaves it,
  *   e.g. via `setsid`, is not covered by the hold); Windows runs pin the Job Object and are watched through its active-process
  *   count (closing the job on settle kills survivors); WSL runs sweep their run-token-tagged Linux
- *   descendants on exit or stop and hold until a sweep confirms none is left.
+ *   descendants on exit or stop and hold until a sweep taken after the host tree has drained
+ *   confirms none is left (a sweep that ran in parallel with teardown never confirms the exit).
  * - Exit is only confirmed, never assumed: an unreadable job count (`null`) is retried with
  *   bounded backoff, and a failed WSL sweep is retried; once those retries are spent the watcher
  *   stops (no timer outlives them) and `unconfirmedExit` stays pending, so the worktree stays held.
+ *   A native Windows verifier whose Job Object could not be attached or pinned is unknown, never
+ *   empty: its exit is never confirmed.
  * - The child never receives secret-named environment variables (`isSecretEnvName`), and captured
  *   output is scrubbed (`redactSensitiveText`, plus the withheld secret values) before it is stored
  *   or fed back to the harness.
@@ -237,6 +240,9 @@ export function createProcessRunnerExec(
       // live-process count stays readable after the shell exits or the run is stopped.
       const job = handle.job;
       const releaseJobPin = job?.activeProcessCount && job.retain ? job.retain() : null;
+      // A native Windows verifier that started but has no pinned Job Object (attach failed) has
+      // untracked descendants: its tree is unknown, never empty, so its exit is never confirmed.
+      const jobUnattached = isWindowsRoot && proc.pid !== undefined && releaseJobPin === null;
       const chunks: Buffer[] = [];
       let bytes = 0;
       let timedOut = false;
@@ -262,7 +268,7 @@ export function createProcessRunnerExec(
       };
       // A count that cannot be read (`null`) is unknown, never empty: it keeps the hold.
       const jobState = (): 'alive' | 'gone' | 'unknown' => {
-        if (releaseJobPin === null) return 'gone';
+        if (releaseJobPin === null) return jobUnattached ? 'unknown' : 'gone';
         const count = job?.activeProcessCount?.();
         if (count === null || count === undefined) return 'unknown';
         return count > 0 ? 'alive' : 'gone';
@@ -290,11 +296,17 @@ export function createProcessRunnerExec(
         if (treeGone) return;
         treeGone = true;
         releaseJobPin?.();
-        if (!wslSweep) {
+        if (!wslRunToken) {
           markExited();
           return;
         }
-        void confirmWslGone(wslSweep).then(
+        // A sweep started before the host tree drained (stop/timeout runs one in parallel with
+        // host teardown) is no barrier to Linux process creation: confirm only with a fresh sweep
+        // taken after that tree is gone (and after any earlier sweep has settled).
+        const prior = wslSweep ?? Promise.resolve(true);
+        const fresh = prior.then(() => stopWslDistroTree().catch(() => false));
+        wslSweep = fresh;
+        void confirmWslGone(fresh).then(
           (gone) => {
             if (gone) markExited();
           },
@@ -309,6 +321,8 @@ export function createProcessRunnerExec(
           onTreeGone();
           return;
         }
+        // No job to read: polling can never confirm, so stop now and keep the hold.
+        if (state === 'unknown' && jobUnattached) return;
         let delay = EXIT_WATCH_INTERVAL_MS;
         if (state === 'unknown') {
           unknownPolls += 1;
@@ -413,9 +427,11 @@ export function createProcessRunnerExec(
       });
       proc.once('close', (code) => {
         // wsl.exe exiting does not end Linux background descendants of the verifier: sweep them
-        // (as closing the Job Object does on Windows) and hold the worktree until the sweep ends.
-        if (wslRunToken) wslSweep ??= stopWslDistroTree().catch(() => false);
+        // (as closing the Job Object does on Windows) and hold the worktree until a sweep taken
+        // after the host tree drained confirms none is left. A tree already gone here gets that
+        // sweep from `onTreeGone`; otherwise kill now and confirm once the tree drains.
         confirmExitOrWatchGroup();
+        if (wslRunToken && !treeGone) wslSweep ??= stopWslDistroTree().catch(() => false);
         if (!stopPromise) finish(timedOut ? null : code);
       });
     });
