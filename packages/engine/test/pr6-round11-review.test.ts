@@ -273,6 +273,36 @@ describe('round 11: queued follow-up recovery through the service', () => {
   });
 });
 
+describe('PR #53: a retransmitted send is matched on its pre-hook input', () => {
+  test('startTurn receives the raw input next to the hook-rewritten prompt', async () => {
+    const root = tempDir('usagii-pr53-raw-input-');
+    const starts: Array<{ prompt: string; rawPrompt?: string }> = [];
+    const { chat } = makeChat(
+      root,
+      worker({
+        turn: async (m, input) => {
+          if (m !== 'startTurn') return null;
+          starts.push(input as { prompt: string; rawPrompt?: string });
+          return { turnId: T1, receipt: RECEIPT, replayed: starts.length > 1, open: false };
+        },
+      }),
+    );
+    let runs = 0;
+    (chat as unknown as { applyPromptHooks: (p: string) => Promise<unknown> }).applyPromptHooks =
+      async (prompt: string) => {
+        runs += 1;
+        return { persisted: `${prompt} @${runs}`, effective: `${prompt} @${runs}` };
+      };
+    await send(chat, 'cmd-1');
+    const again = await send(chat, 'cmd-1');
+    expect(again).toMatchObject({ type: 'thread.accepted', payload: { turnId: T1 } });
+    expect(starts.map((s) => [s.prompt, s.rawPrompt])).toEqual([
+      ['hi @1', 'hi'],
+      ['hi @2', 'hi'],
+    ]);
+  });
+});
+
 describe('PR #53: a queued send retried after a busy launch resumes its admitted turn', () => {
   test('the retry reuses the first attempt’s hooked prompt, so a drifting hook never conflicts', async () => {
     const root = tempDir('usagii-pr53-queue-retry-');

@@ -4497,6 +4497,9 @@ export class DurableChatService implements ContextChatDelegate {
             threadId,
             commandId: msg.id,
             prompt,
+            // The pre-hook input: a retransmission of this command replays its receipt even when
+            // `input.receive` rewrites it differently this time (or after a restart).
+            rawPrompt: msg.payload.prompt,
             presetId,
             route,
             harnessId,

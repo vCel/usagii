@@ -50,6 +50,12 @@ export interface TurnStorePort {
     threadId: string;
     commandId: string;
     prompt: string;
+    /**
+     * The sender's input before `input.receive` hooks rewrote it into `prompt`. When given, the
+     * journaled `turn.started` records its digest (`inputSha256`) and a replay of `commandId` is
+     * matched on that digest instead of on the (possibly differently) rewritten `prompt`.
+     */
+    rawPrompt?: string | null;
     presetId: 'builder' | 'reviewer';
     route: 'fake' | 'openrouter' | 'acp';
     harnessId?: string | null;
@@ -137,6 +143,29 @@ function uuid(input: string): string {
   );
 }
 
+/**
+ * True when a journaled `turn.started` payload stands for the same start request as `next`. With a
+ * recorded raw-input digest (`inputSha256`) on both sides, the digests must match and the rest of
+ * the payload must be identical, whatever `prompt` the hooks rewrote to; otherwise (legacy rows,
+ * or a request without raw input) the payloads must be identical.
+ */
+function sameTurnStart(storedJson: string, next: Record<string, unknown>): boolean {
+  if (storedJson === JSON.stringify(next)) return true;
+  let stored: unknown;
+  try {
+    stored = JSON.parse(storedJson);
+  } catch {
+    return false;
+  }
+  if (typeof stored !== 'object' || stored === null) return false;
+  const s = stored as Record<string, unknown>;
+  if (typeof s.inputSha256 !== 'string' || typeof next.inputSha256 !== 'string') return false;
+  if (s.inputSha256 !== next.inputSha256) return false;
+  const { prompt: _sp, ...storedRest } = s;
+  const { prompt: _np, ...nextRest } = next;
+  return JSON.stringify(storedRest) === JSON.stringify(nextRest);
+}
+
 function utf8Length(s: string): number {
   return new TextEncoder().encode(s).length;
 }
@@ -149,7 +178,11 @@ function utf8Length(s: string): number {
  * different request is a `journal_conflict`. `startTurn` checks a replay against the journaled
  * `turn.started` (same thread, preset and payload: prompt, retry link, agent/controls), not the
  * receipt digest, whose synthetic `turn.ended` entries depend on the turns open at the time; an
- * identical retry replays the original receipt even after that turn ended. `appendText` reads the byte end from the `turn.committed_byte_end` projection. Per-thread scans (`allEvents`: checklist
+ * identical retry replays the original receipt even after that turn ended. A start given its
+ * pre-hook `rawPrompt` journals that input's digest (`inputSha256`), and its replay is matched on
+ * the digest plus the rest of the payload, never on the hook-rewritten `prompt`.
+ * `appendText` reads the byte end from the `turn.committed_byte_end` projection (reconciled once
+ * per turn with the journal). Per-thread scans (`allEvents`: checklist
  * revisions, rebuild) page through the whole journal in 128-event pages, never just the first
  * page. Open turns (`turn.started` without `turn.ended`) are read straight from `event_log` in
  * one grouped query, so a long thread never hides a `turn.ended`.
@@ -624,6 +657,7 @@ export function createTurnStore(
       threadId,
       commandId,
       prompt,
+      rawPrompt,
       presetId,
       route,
       harnessId,
@@ -644,11 +678,17 @@ export function createTurnStore(
         throw invalid();
       }
       if (commandId.startsWith(INTERNAL_PREFIX)) throw invalid();
+      if (rawPrompt !== undefined && rawPrompt !== null && typeof rawPrompt !== 'string') {
+        throw invalid();
+      }
       const turnId = uuid(`turn:${principalId}:${commandId}`);
+      const inputSha256 =
+        typeof rawPrompt === 'string' ? await digest(['turn-input-v1', rawPrompt]) : undefined;
       // The stable part of the request: independent of which turns happen to be open, so a replay
       // can be checked against it after the synthetic `turn.ended` entries changed the digest.
       const startedPayload: Record<string, unknown> = {
         prompt,
+        ...(inputSha256 ? { inputSha256 } : {}),
         retryOf: retryOf ?? null,
         agent: {
           instructions:
@@ -681,12 +721,14 @@ export function createTurnStore(
       if (r) {
         // Only an identical start (same thread, preset and `turn.started` payload) replays the
         // receipt, also after that turn ended; any other reuse of the command id is a conflict.
+        // A start that recorded its raw (pre-hook) input is matched on that input's digest instead
+        // of the rewritten prompt, so a hook whose rewrite changed never refuses a retransmission.
         const stored = storedTurnStart(turnId);
         if (
           !stored ||
           stored.threadId !== threadId ||
           stored.presetId !== presetId ||
-          stored.payloadJson !== JSON.stringify(startedPayload)
+          !sameTurnStart(stored.payloadJson, startedPayload)
         ) {
           throw conflict();
         }

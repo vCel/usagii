@@ -276,6 +276,46 @@ describe('startTurn replay classification', () => {
     }
   });
 
+  test('a retransmission whose input hook rewrote differently still replays its stored receipt', async () => {
+    await withStore(async (store) => {
+      const { threadId } = await store.createThread({
+        principalId: principal,
+        title: 'raw',
+        commandId: 'c-thread',
+      });
+      const send = (prompt: string, rawPrompt: string, commandId = 'c-send') =>
+        store.startTurn({
+          principalId: principal,
+          threadId,
+          commandId,
+          prompt,
+          rawPrompt,
+          presetId: 'builder',
+          route: 'fake',
+        });
+      const first = await send('hi (rewritten at 1)', 'hi');
+      // Same command, same raw input; the hook's rewrite changed (e.g. a timestamp).
+      expect(await send('hi (rewritten at 2)', 'hi')).toMatchObject({
+        turnId: first.turnId,
+        receipt: first.receipt,
+        replayed: true,
+      });
+      // Different content under the same command id is still a conflict.
+      await expect(send('hi (rewritten at 1)', 'something else')).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      // A start without a raw input keeps exact matching on the prompt.
+      const plain = await start(store, threadId, 'c-plain');
+      await expect(send('hi (x)', 'hi', 'c-plain')).rejects.toMatchObject({
+        code: 'journal_conflict',
+      });
+      expect(await start(store, threadId, 'c-plain')).toMatchObject({
+        turnId: plain.turnId,
+        replayed: true,
+      });
+    });
+  });
+
   test('of two identical concurrent starts exactly one is new; the other is a replay', async () => {
     await withStore(async (store) => {
       const { threadId } = await store.createThread({
