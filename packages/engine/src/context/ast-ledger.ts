@@ -439,7 +439,14 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
         // dot it is a property name (`handlers.function`), so the declaration did end.
         const unfinishedHeader =
           (prevWord === 'function' || prevWord === 'class') && !prevWordAfterDot;
-        if (mayBeBraceless && !unfinishedHeader) return 'ended';
+        // A line that opens with a tagged template, a call/index or a keyword operator continues
+        // the expression (no ASI here): the extent is unknown, never "ended".
+        const continuesExpression =
+          ch === '`' ||
+          ch === '(' ||
+          ch === '[' ||
+          /^(?:in|instanceof)(?![\w$])/.test(content.slice(j, j + 11));
+        if (mayBeBraceless && !unfinishedHeader && !continuesExpression) return 'ended';
         return null;
       }
       if (ch === '/') {
