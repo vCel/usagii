@@ -34,7 +34,7 @@ import {
   type PassageAnchor,
   passageContentRevision,
 } from '../../lib/passage-anchor';
-import { sendSubagentPrompt } from '../../lib/subagent-prompt';
+import { type SubagentPromptPort, sendSubagentPrompt } from '../../lib/subagent-prompt';
 import type { WorkspaceSession } from '../../lib/workspace-session';
 import { SmartScrollArea } from '../../primitives/controls/SmartScrollArea';
 import type { CommitGraphItem } from '../../primitives/display';
@@ -150,6 +150,23 @@ export function Timeline(props: TimelineProps): JSX.Element {
     t('chat.timeline.duration', { seconds: (elapsed / 1000).toFixed(1) });
 
   const turns = (): readonly HydratedTurn[] => props.session.activeThread()?.turns ?? [];
+  const continuationPromptPort: SubagentPromptPort = {
+    activeThreadId: () => props.session.activeThreadId(),
+    isTurnRunning: () => turns().some((entry) => entry.status === 'open'),
+    currentDraft: () => props.session.currentDraft(),
+    updateCurrentDraft: (updater) => props.session.updateCurrentDraft(updater),
+    updateDraftForThread: (threadId, updater) => {
+      if (props.session.updateDraftForThread) {
+        props.session.updateDraftForThread(threadId, updater);
+      } else {
+        props.session.updateCurrentDraft(updater);
+      }
+    },
+    sendCurrentDraft: async () => {
+      await props.session.sendCurrentDraft();
+    },
+    sendMidStream: (_mode, prompt) => props.session.sendMidStream('queue', prompt),
+  };
   const [rendered, setRendered] = createStore<{ turns: readonly HydratedTurn[] }>({ turns: [] });
   // Hydration refreshes snapshots during streaming. Keep each turn's DOM and disclosure state.
   createRenderEffect(() => setRendered('turns', reconcile(turns(), { key: 'turnId' })));
@@ -727,25 +744,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                                   : undefined,
                                                 onContinueConversation: async (message) => {
                                                   await sendSubagentPrompt(
-                                                    {
-                                                      activeThreadId: props.session.activeThreadId,
-                                                      isTurnRunning: () =>
-                                                        turns().some(
-                                                          (entry) => entry.status === 'open',
-                                                        ),
-                                                      currentDraft: props.session.currentDraft,
-                                                      updateCurrentDraft:
-                                                        props.session.updateCurrentDraft,
-                                                      updateDraftForThread:
-                                                        props.session.updateDraftForThread,
-                                                      sendCurrentDraft:
-                                                        props.session.sendCurrentDraft,
-                                                      sendMidStream: (_mode, prompt) =>
-                                                        props.session.sendMidStream(
-                                                          'queue',
-                                                          prompt,
-                                                        ),
-                                                    },
+                                                    continuationPromptPort,
                                                     message,
                                                   );
                                                 },

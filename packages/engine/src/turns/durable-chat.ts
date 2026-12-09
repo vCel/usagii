@@ -6723,13 +6723,12 @@ export class DurableChatService implements ContextChatDelegate {
               settled = await childAdapter.settle();
             } catch (err) {
               if (ctx.signal.aborted) {
-                return chunks.join('').trim() || 'Cancelled.';
+                return stripGenUiBlocksFromSubagentOutput(chunks.join('')).trim() || 'Cancelled.';
               }
               throw err;
             }
-            const text =
-              stripGenUiBlocksFromSubagentOutput(chunks.join('')).trim() ||
-              'Completed without text output.';
+            const sanitizedText = stripGenUiBlocksFromSubagentOutput(chunks.join('')).trim();
+            const text = sanitizedText || 'Completed without text output.';
             if (ctx.signal.aborted) return text;
             const baseOid = ctx.worktreePath ? worktreeBases.get(ctx.worktreePath) : undefined;
             if (settled.outcome !== 'completed') {
@@ -6740,8 +6739,7 @@ export class DurableChatService implements ContextChatDelegate {
                 ctx.worktreePath && baseOid
                   ? `\n\n[worktree] Worker did not complete; its edits were discarded and branch ${branchName} deleted.`
                   : '';
-              const detail =
-                chunks.join('').trim() || `Subagent did not complete (${settled.outcome}).`;
+              const detail = sanitizedText || `Subagent did not complete (${settled.outcome}).`;
               throw new Error(`${detail}${worktreeNote}`);
             }
             // End-of-turn hook gate (`onFileMutated` + `onTurnCompleted`) BEFORE any merge-back,
@@ -8155,7 +8153,8 @@ export class DurableChatService implements ContextChatDelegate {
               if (
                 lastOp &&
                 lastOp.path === '/state/openuiSource' &&
-                (lastOp.op === 'add' || lastOp.op === 'replace')
+                ((lastOp.op === 'add' && (op.op === 'add' || op.op === 'replace')) ||
+                  (lastOp.op === 'replace' && op.op === 'replace'))
               ) {
                 accum.patches[lastIdx] = {
                   op: lastOp.op,

@@ -487,17 +487,18 @@ export function Composer(props: ComposerProps): JSX.Element {
       preparedDraft = next;
       return next;
     });
-    await props.session.sendCurrentDraft(effortDisabled() ? 'default' : undefined);
-    let accepted = false;
+    const outcome = await props.session.sendCurrentDraft(effortDisabled() ? 'default' : undefined);
+    let accepted = outcome === 'accepted';
     const reconcileOriginatingDraft = (current: OrderedDraftState): OrderedDraftState => {
       const isCleared =
         current.parts.length === 0 ||
         current.parts.every((p) => p.kind === 'text' && p.text.trim().length === 0);
-      if (isCleared) {
+      if (outcome === undefined && isCleared) {
         accepted = true;
         return current;
       }
-      // Restore `previousDraft` only when the send did not clear the draft AND nothing else
+      if (accepted) return current;
+      // Restore `previousDraft` only when the send was not accepted AND nothing else
       // (user typing, refresh, or hydration) modified `preparedDraft` in the meantime.
       return current === preparedDraft ? previousDraft : current;
     };
@@ -506,7 +507,7 @@ export function Composer(props: ComposerProps): JSX.Element {
     } else if (props.session.activeThreadId() === activeThreadId) {
       props.session.updateCurrentDraft(reconcileOriginatingDraft);
     }
-    if (accepted) {
+    if (accepted || outcome === 'unknown') {
       props.onConsumeQuotedReferences?.(sentIds);
     }
   };
