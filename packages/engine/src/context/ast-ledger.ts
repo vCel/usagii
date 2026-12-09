@@ -687,6 +687,40 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
     return true;
   };
 
+  /**
+   * True when indentation provably bounds where the Python block `startIdx..endLine` ends, so it
+   * can stand as the owner range of declarations inside it (start offsets are not needed here):
+   * the header opens no bracket it does not close and ends without a `\` continuation (a
+   * multi-line base list or parameter list ends the indent scan at its dedented `):`), the scan
+   * did not stop inside a triple-quoted string (a string line at any indent ends it early) or
+   * after a `\` continuation, and the next code line does not start with a closing bracket.
+   * Otherwise the symbol is `extentUnknown`: rewinds refuse anything at or after its start.
+   */
+  const isIndentExtentKnown = (startIdx: number, endLine: number): boolean => {
+    const header = (lines[startIdx] ?? '').replace(/\s+#.*$/, '').trimEnd();
+    let open = 0;
+    for (const c of header) {
+      if (c === '(' || c === '[' || c === '{') open += 1;
+      else if (c === ')' || c === ']' || c === '}') open -= 1;
+    }
+    if (open > 0 || header.endsWith('\\')) return false;
+    let inDouble = false;
+    let inSingle = false;
+    for (let k = startIdx; k < Math.max(endLine, startIdx + 1); k += 1) {
+      const body = lines[k] ?? '';
+      if ((body.split('"""').length - 1) % 2 === 1) inDouble = !inDouble;
+      if ((body.split("'''").length - 1) % 2 === 1) inSingle = !inSingle;
+    }
+    if (inDouble || inSingle) return false;
+    if (/\\\s*$/.test(lines[Math.max(endLine, startIdx + 1) - 1] ?? '')) return false;
+    for (let k = Math.max(endLine, startIdx + 1); k < lines.length; k += 1) {
+      const next = (lines[k] ?? '').trim();
+      if (!next || next.startsWith('#')) continue;
+      return !/^[)\]}]/.test(next);
+    }
+    return true;
+  };
+
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? '';
     for (const pat of patterns) {
@@ -715,6 +749,11 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
             endLine: Math.max(i + 1, endLine),
             ...(hasReliableSpan
               ? { startIndex: startOffset, endIndex: lineEnds[endLine - 1] ?? content.length }
+              : {}),
+            // Without a provable end its owner range is unknown: declarations after its start may
+            // sit inside it even when the indent scan stopped early (`class A(\n  Base,\n):`).
+            ...(!hasReliableSpan && !isIndentExtentKnown(i, endLine)
+              ? { extentUnknown: true as const }
               : {}),
             signature: line.split('{', 1)[0]?.trim().slice(0, 160),
           });

@@ -147,6 +147,40 @@ describe('extractOutlineFallback arrow spans (R6, R7)', () => {
   });
 });
 
+describe('extractOutlineFallback Python owner ranges (R12)', () => {
+  test('a class whose multi-line header ends the indent scan early has an unknown extent', () => {
+    const src = 'class A(\n    Base,\n):\n    def f(self):\n        return 1\n';
+    const outline = extractOutlineFallback('m.py', src);
+    expect(outline.find((s) => s.name === 'A')?.extentUnknown).toBe(true);
+  });
+
+  test('a block that the scan left inside a triple-quoted string has an unknown extent', () => {
+    const src = 'class A:\n    """Doc\nflush left\n    """\n    def f(self):\n        return 1\n';
+    expect(extractOutlineFallback('m.py', src).find((s) => s.name === 'A')?.extentUnknown).toBe(
+      true,
+    );
+  });
+
+  test('ordinary Python blocks keep a known extent', () => {
+    const src = [
+      'class B:',
+      '    """Doc."""',
+      '    def g(self):',
+      '        return 2',
+      '',
+      '@decorator',
+      'def h():',
+      '    return 3',
+      '',
+      'def one(): return 1',
+      '',
+    ].join('\n');
+    for (const s of extractOutlineFallback('m.py', src)) {
+      expect(s.extentUnknown).toBeUndefined();
+    }
+  });
+});
+
 describe('WorktreeBroker WSL terminal teardown (R3)', () => {
   const WSL_ROOT = '\\\\wsl.localhost\\Ubuntu\\home\\u\\repo';
 
