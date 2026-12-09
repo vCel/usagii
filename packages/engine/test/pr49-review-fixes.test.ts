@@ -366,6 +366,11 @@ describe('PR #49 review fixes', () => {
     const lsPrefixBang = "function f(x) { x\u2028 !/}/.test('new'); }";
     const lsSymbols = extractOutlineFallback('ls-bang.js', lsPrefixBang);
     expect(lsSymbols.find((s) => s.name === 'f')?.endIndex).toBe(lsPrefixBang.length);
+
+    // Go line comments end only at LF, not U+2028/U+2029.
+    const goComment = 'package main\nfunc f() { // note\u2028 }\n println("new")\n}\n';
+    const goSymbols = extractOutlineFallback('a.go', goComment);
+    expect(goSymbols.find((s) => s.name === 'f')?.endIndex).toBe(goComment.lastIndexOf('}') + 1);
   });
 
   test('createProcessRunnerExec forwards USAGII_AUTO_VERIFY_RUN_ID via WSLENV on WSL roots', async () => {

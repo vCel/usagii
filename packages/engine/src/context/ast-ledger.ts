@@ -318,8 +318,17 @@ export function extractOutlineFallback(filePath: string, content: string): Symbo
       'do',
       'instanceof',
     ]);
+    const isEcmascript =
+      ext === '.js' ||
+      ext === '.jsx' ||
+      ext === '.mjs' ||
+      ext === '.cjs' ||
+      ext === '.ts' ||
+      ext === '.tsx' ||
+      ext === '.mts' ||
+      ext === '.cts';
     const isLineTerminator = (c: string): boolean =>
-      c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
+      c === '\n' || (isEcmascript && (c === '\r' || c === '\u2028' || c === '\u2029'));
     let depth = 0;
     let sawOpen = false;
     let quote: string | null = null;
