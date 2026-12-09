@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -498,5 +499,25 @@ describe('round 11: symbol rewind evidence and write-time authority', () => {
     const ok = await manager.rewindSymbol(THREAD, T1, 'mod.ts', 'f', { targetAllowed: () => true });
     expect(ok).toMatchObject({ reverted: true });
     expect(readFileSync(mod, 'utf8')).toContain('return 1');
+  });
+
+  test('a source that became a directory is a typed refusal, not a thrown error', async () => {
+    const root = tempDir('usagii-r2-symbol-dir-');
+    const mod = join(root, 'mod.ts');
+    writeFileSync(mod, 'export function f() {\n  return 1;\n}\n');
+    const store = createCheckpointStore(freshDb());
+    const manager = managerOver(asAsyncCheckpointStore(store));
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      filePath: mod,
+    });
+    rmSync(mod);
+    mkdirSync(mod);
+    expect(await manager.rewindSymbol(THREAD, T1, 'mod.ts', 'f')).toEqual({
+      reverted: false,
+      reason: 'file_missing',
+    });
   });
 });
