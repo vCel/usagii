@@ -1359,6 +1359,8 @@ export class DurableChatService implements ContextChatDelegate {
    * hooks, so a hook whose rewrite changes between runs cannot make the journal refuse the replay
    * of the admitted turn, nor launch a prompt other than the one `turn.started` recorded. Filled
    * when a queued launch finds the thread busy and when a launch fails after admission (setup).
+   * Kept only while the admitted turn can still retry setup: evicted on launch, on retirement, when
+   * a new start on the thread closes it (superseded), or when a replay finds it closed.
    */
   private readonly retainedQueuedTurns = new Map<
     string,
@@ -1368,6 +1370,17 @@ export class DurableChatService implements ContextChatDelegate {
       readonly hooked: { readonly persisted: string; readonly effective: string };
     }
   >();
+  /**
+   * Abandoned queued sends whose turn is being closed ({@link retireRetainedQueuedTurn}) and whose
+   * `finishTurn` has not been confirmed yet, by send command ID. A send with such an id is refused
+   * at admission, so the abandoned send can never launch while the close is retried.
+   */
+  private readonly retiringQueuedTurns = new Map<
+    string,
+    { readonly threadId: string; readonly turnId: string }
+  >();
+  /** Delays before each retry of a failed retirement `finishTurn`. */
+  private readonly retireRetryDelaysMs: readonly number[] = [250, 1_000, 4_000, 15_000];
   /** Threads whose next queued follow-up waits for a rewind to release its reservation. */
   private readonly deferredQueueThreads = new Set<string>();
   /**
@@ -4059,27 +4072,52 @@ export class DurableChatService implements ContextChatDelegate {
     return cancelled;
   }
 
+  /** Drops the retained prompts of `threadId`'s other sends: a new start closed their turns. */
+  private evictRetainedTurnsOfThread(threadId: string, exceptCmdId: string): void {
+    for (const [cmdId, retained] of this.retainedQueuedTurns) {
+      if (cmdId !== exceptCmdId && retained.threadId === threadId) {
+        this.retainedQueuedTurns.delete(cmdId);
+      }
+    }
+  }
+
   /**
    * Closes (`stopped`, `interrupted`) the admitted-but-unlaunched turn retained for queued send
    * `cmdId`, if any: once its delivery is cancelled or settled without a launch, no replay will
-   * ever launch it, so it must not stay open. Idempotent.
+   * ever launch it, so it must not stay open. The retirement stays pending (`retiringQueuedTurns`:
+   * a send with that command id is refused, never launched) until the worker confirms
+   * `finishTurn`; a failed write is retried with the same command id (`retireRetryDelaysMs`). When
+   * every retry fails the send stays refused; engine-start recovery closes the open turn. Idempotent.
    */
   private retireRetainedQueuedTurn(cmdId: string, threadId: string): void {
     const retained = this.retainedQueuedTurns.get(cmdId);
     if (!retained || retained.threadId !== threadId) return;
     this.retainedQueuedTurns.delete(cmdId);
-    void this.worker
-      .turn('finishTurn', {
-        principalId: this.principalId,
-        threadId,
-        turnId: retained.turnId,
-        commandId: `${cmdId}:cancel`.slice(0, 64),
-        status: 'stopped',
-        needsReview: false,
-        reason: 'interrupted',
-        usage: null,
-      })
-      .catch(() => undefined);
+    this.retiringQueuedTurns.set(cmdId, { threadId, turnId: retained.turnId });
+    const attempt = (retry: number): void => {
+      void this.worker
+        .turn('finishTurn', {
+          principalId: this.principalId,
+          threadId,
+          turnId: retained.turnId,
+          commandId: `${cmdId}:cancel`.slice(0, 64),
+          status: 'stopped',
+          needsReview: false,
+          reason: 'interrupted',
+          usage: null,
+        })
+        .then(
+          () => {
+            this.retiringQueuedTurns.delete(cmdId);
+          },
+          () => {
+            const delay = this.retireRetryDelaysMs[retry];
+            if (delay === undefined) return;
+            setTimeout(() => attempt(retry + 1), delay).unref?.();
+          },
+        );
+    };
+    attempt(0);
   }
 
   /** Lists pending buffered `'steer'` and `'queue'` follow-ups for `threadId`. */
@@ -4531,6 +4569,8 @@ export class DurableChatService implements ContextChatDelegate {
         }
         // A self-heal send `abortAll()` cancelled while it awaited its hooks never admits a turn.
         if (this.cancelledSelfHealSends.has(msg.id)) throw new DurableChatError('thread_busy');
+        // An abandoned queued send whose turn is still being closed never launches.
+        if (this.retiringQueuedTurns.has(msg.id)) throw new DurableChatError('invalid_request');
         const releaseAdmission = this.admitTurnLaunch(
           threadId,
           admittedRoot,
@@ -4559,6 +4599,14 @@ export class DurableChatService implements ContextChatDelegate {
             activeSkillPaths: msg.payload.activeSkillPaths,
             ...controls,
           });
+          if (started.replayed && started.open !== true) {
+            // Its turn is closed: no retry can launch it any more, so drop its retained prompt.
+            this.retainedQueuedTurns.delete(msg.id);
+          } else if (!started.replayed) {
+            // A new start closed every earlier open turn of this thread (synthetic `turn.ended`):
+            // their retained prompts can never launch.
+            this.evictRetainedTurnsOfThread(threadId, msg.id);
+          }
           // The same command already started this turn (a retried frame, or a queued follow-up
           // re-dispatched after a restart that hit between admission and its row's removal). A turn
           // that ended, or that this process already launched, is never started again: the reply

@@ -520,6 +520,115 @@ describe('DurableChatService wiring: hooks, rewind capture, durable queue', () =
     expect(chat.listQueuedTurns(threadId).steer).toHaveLength(0);
   });
 
+  test('retained prompts are evicted once their turn is superseded or replays closed (PR #49 R16)', async () => {
+    const { chat, captured } = await setup([{}, {}]);
+    const internals = chat as unknown as {
+      retainedQueuedTurns: Map<string, unknown>;
+      persistInitialTurnState: (input: unknown) => Promise<void>;
+    };
+    const realPersist = internals.persistInitialTurnState.bind(chat);
+    let failSetup = true;
+    internals.persistInitialTurnState = async (input) => {
+      if (failSetup) throw new Error('setup failed');
+      return realPersist(input);
+    };
+    const threadId = await newThread(chat);
+    const sendAs = (id: string, prompt: string) =>
+      chat.handleCommand({
+        v: 1,
+        id,
+        type: 'thread.send',
+        payload: { threadId, prompt, presetId: 'builder', route: 'acp', harnessId: 'gemini-cli' },
+      } as unknown as DurableInboundMessage);
+    const failedId = randomUUID();
+    expect((await sendAs(failedId, 'first')).type).toBe('error');
+    expect(internals.retainedQueuedTurns.has(failedId)).toBe(true);
+    // A later send starts a new turn, which closes the earlier open one: its prompt is released.
+    failSetup = false;
+    accepted(await sendAs(randomUUID(), 'second'));
+    expect(internals.retainedQueuedTurns.has(failedId)).toBe(false);
+    await waitFor(() => captured.length === 1 && idle(chat), 'second turn done');
+
+    // A replay that finds its turn closed releases the retained prompt too.
+    failSetup = true;
+    const otherId = randomUUID();
+    expect((await sendAs(otherId, 'third')).type).toBe('error');
+    expect(internals.retainedQueuedTurns.has(otherId)).toBe(true);
+    const turnId = (internals.retainedQueuedTurns.get(otherId) as { turnId: string }).turnId;
+    await (chat as unknown as { worker: SqliteWorkerClient }).worker.turn('finishTurn', {
+      principalId: 'principal-wiring',
+      threadId,
+      turnId,
+      commandId: `${otherId}:test-close`.slice(0, 64),
+      status: 'stopped',
+      needsReview: false,
+      reason: 'interrupted',
+      usage: null,
+    });
+    failSetup = false;
+    accepted(await sendAs(otherId, 'third'));
+    expect(internals.retainedQueuedTurns.has(otherId)).toBe(false);
+    expect(captured).toHaveLength(1);
+  });
+
+  test('a queued-turn retirement stays pending and retried until finishTurn commits (PR #49 R15)', async () => {
+    const { chat, captured, worker } = await setup([{}, {}]);
+    const internals = chat as unknown as {
+      retainedQueuedTurns: Map<string, { turnId: string }>;
+      retiringQueuedTurns: Map<string, unknown>;
+      retireRetryDelaysMs: number[];
+      persistInitialTurnState: (input: unknown) => Promise<void>;
+      retireRetainedQueuedTurn: (cmdId: string, threadId: string) => void;
+    };
+    internals.retireRetryDelaysMs = [30];
+    const realPersist = internals.persistInitialTurnState.bind(chat);
+    let failSetup = true;
+    internals.persistInitialTurnState = async (input) => {
+      if (failSetup) throw new Error('setup failed');
+      return realPersist(input);
+    };
+    const threadId = await newThread(chat);
+    const id = randomUUID();
+    const sendAs = () =>
+      chat.handleCommand({
+        v: 1,
+        id,
+        type: 'thread.send',
+        payload: {
+          threadId,
+          prompt: 'p',
+          presetId: 'builder',
+          route: 'acp',
+          harnessId: 'gemini-cli',
+        },
+      } as unknown as DurableInboundMessage);
+    expect((await sendAs()).type).toBe('error');
+    failSetup = false;
+    const realTurn = worker.turn.bind(worker);
+    let failFinish = 1;
+    (worker as unknown as { turn: typeof worker.turn }).turn = (async (
+      method: string,
+      input: unknown,
+    ) => {
+      if (method === 'finishTurn' && failFinish > 0) {
+        failFinish -= 1;
+        throw new Error('SQLITE_BUSY');
+      }
+      return realTurn(method as never, input as never);
+    }) as typeof worker.turn;
+    internals.retireRetainedQueuedTurn(id, threadId);
+    await Bun.sleep(5);
+    // The first finishTurn failed: still retiring, and the abandoned send can never launch.
+    expect(internals.retiringQueuedTurns.has(id)).toBe(true);
+    expect((await sendAs()).type).toBe('error');
+    expect(captured).toHaveLength(0);
+    await waitFor(() => !internals.retiringQueuedTurns.has(id), 'retirement committed');
+    // Closed now: a resend only repeats the acceptance.
+    accepted(await sendAs());
+    await Bun.sleep(50);
+    expect(captured).toHaveLength(0);
+  });
+
   test('abortAll cancels a self-heal send still awaiting its prompt hooks (PR #49 R14)', async () => {
     const { chat, captured, send } = await setup([{}, {}]);
     let releaseHook!: () => void;
