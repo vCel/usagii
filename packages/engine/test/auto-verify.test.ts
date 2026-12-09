@@ -483,6 +483,66 @@ describe('createProcessRunnerExec', () => {
     expect(sweeps[0]?.slice(0, 5)).toEqual(['-d', 'Ubuntu', '--exec', 'sh', '-c']);
   });
 
+  test('a posix root with a distro gets a run token and holds a surviving Linux writer', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    const sweeps: Array<readonly string[]> = [];
+    let writerAlive = true;
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        // The sweep fails while the background writer outlives the shell.
+        runWsl: async (args) => {
+          sweeps.push(args);
+          return !writerAlive;
+        },
+        wslSweepRetryDelaysMs: [30, 30, 30, 30, 30],
+      },
+    );
+    const pending = exec({
+      command: 'bun test & sleep 999 &',
+      worktreeRoot: '/home/dev/repo',
+      distro: 'Ubuntu',
+      timeoutMs: 60_000,
+    });
+    const token = fake.spawns[0]?.env?.USAGII_AUTO_VERIFY_RUN_ID;
+    expect(token).toMatch(/^usagii-verify-/);
+    expect(fake.spawns[0]?.env?.WSLENV).toContain('USAGII_AUTO_VERIFY_RUN_ID');
+    fake.proc.emit('close', 0);
+    const result = await pending;
+    if (!result.unconfirmedExit) throw new Error('expected an exit hold');
+    expect(await settledWithin(result.unconfirmedExit, 50)).toBe(false);
+    expect(sweeps[0]?.slice(0, 5)).toEqual(['-d', 'Ubuntu', '--exec', 'sh', '-c']);
+    expect(sweeps[0]?.[5]).toContain(`tok='${token}'`);
+
+    writerAlive = false;
+    expect(await settledWithin(result.unconfirmedExit, 200)).toBe(true);
+  });
+
+  test('a posix root without a distro gets no WSL run token', async () => {
+    const fake = fakeRunner({ closeOnStop: true });
+    let sweeps = 0;
+    const exec = createProcessRunnerExec(
+      fake.runner,
+      {},
+      {
+        runWsl: async () => {
+          sweeps += 1;
+          return true;
+        },
+      },
+    );
+    const pending = exec({
+      command: 'bun test',
+      worktreeRoot: '/home/dev/repo',
+      timeoutMs: 60_000,
+    });
+    expect(fake.spawns[0]?.env?.USAGII_AUTO_VERIFY_RUN_ID).toBeUndefined();
+    fake.proc.emit('close', 0);
+    await pending;
+    expect(sweeps).toBe(0);
+  });
+
   test('a WSL sweep that never succeeds leaves the exit unconfirmed', async () => {
     const fake = fakeRunner({ closeOnStop: true });
     let sweeps = 0;

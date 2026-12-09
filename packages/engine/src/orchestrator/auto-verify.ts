@@ -18,7 +18,8 @@ import { classifyPath } from '../wsl/paths';
  *   mutated workspace files; otherwise returns `{ status: 'skipped' }` without spawning anything
  *   and without a timeline receipt.
  * - Executes `config.command` in the workspace's owning environment through `ProcessRunner`
- *   (`wsl.exe -d <distro> --cd <linuxPath> -- sh -lc <command>` for WSL roots, `cmd.exe /d /s /c`
+ *   (`wsl.exe -d <distro> --cd <linuxPath> -- sh -lc <command>` for WSL roots and for posix roots
+ *   given a `distro`, `cmd.exe /d /s /c`
  *   for Windows roots, with the line passed verbatim so embedded quotes survive), bounded by
  *   `config.timeoutMs` and the turn's abort signal; the child tree is killed on timeout/abort and
  *   the run settles once termination completes, even if the child never closes. The Job Object is
@@ -27,7 +28,8 @@ import { classifyPath } from '../wsl/paths';
  *   just the outer shell: POSIX runs are process-group leaders (`detached`) and are watched with
  *   `kill(-pid, 0)`, so only processes that stay in that group are tracked (one that leaves it,
  *   e.g. via `setsid`, is not covered by the hold); Windows runs pin the Job Object and are watched through its active-process
- *   count (closing the job on settle kills survivors); WSL runs sweep their run-token-tagged Linux
+ *   count (closing the job on settle kills survivors); WSL runs (every launch through `wsl.exe`,
+ *   including a posix root with a `distro`) sweep their run-token-tagged Linux
  *   descendants on exit or stop and hold until a sweep taken after the host tree has drained
  *   confirms none is left (a sweep that ran in parallel with teardown never confirms the exit).
  * - Exit is only confirmed, never assumed: an unreadable job count (`null`) is retried with
@@ -209,8 +211,11 @@ export function createProcessRunnerExec(
       // Classify the root so both `C:\...` and extended `\\?\C:\...` Windows roots run natively.
       const pathInfo = classifyPath(worktreeRoot);
       const isWindowsRoot = pathInfo.kind === 'windows';
-      const isWslRoot = pathInfo.kind === 'wsl';
-      const wslRunToken = isWslRoot ? `usagii-verify-${randomUUID()}` : null;
+      // Every launch through `wsl.exe` needs the run token: a UNC WSL root, and a posix root with a
+      // distro (`buildWorktreeSpawnSpec` routes both through `wsl.exe -d <distro>`), whose Linux
+      // descendants the Windows Job Object cannot see.
+      const isWslLaunch = pathInfo.kind === 'wsl' || (pathInfo.kind === 'posix' && Boolean(distro));
+      const wslRunToken = isWslLaunch ? `usagii-verify-${randomUUID()}` : null;
       if (wslRunToken) {
         env.USAGII_AUTO_VERIFY_RUN_ID = wslRunToken;
         // WSL only exposes Windows-side env vars to Linux processes when listed in `WSLENV`.

@@ -190,6 +190,7 @@ import type { ProcessRunner } from '../process/process-runner';
 import { buildEndpointLaunch, isLocalEndpoint } from '../providers/endpoint';
 import { OPENROUTER_PROVIDER_ID, ProviderKeyStore } from '../providers/key-store';
 import {
+  isMutatingPermissionTool,
   loadPermissionRules,
   type PermissionRuleVerdict,
   type PermissionToolCall,
@@ -517,7 +518,12 @@ export function subagentProfileRunsHookCommands(profile: {
  * overrides a deny (a `deny` rule, a `read_only` ceiling or a refusing gate still rejects). Child ids never collide with the parent's: `sessionId` becomes
  * `subagent:<runId>`, `toolCallId` `subagent:<runId>:<id>`, `requestId` `apr-sub-<runId>-<uuid>`.
  * `cancelAllPending` (child stop/dispose) rejects only this child's own open requests, never the
- * parent's. Read-only subagents do not use it (they keep a `deny` engine).
+ * parent's. With `readOnly: true` (read-only subagents) it is a `deny` engine with one exception:
+ * a recognised non-mutating call (`permissionCall` present and `!isMutatingPermissionTool`) whose
+ * gate answers `requireApproval` (profile `toolPolicies` `ask`, e.g. `read_file: ask`) is
+ * forwarded to the parent with `forceAsk`. Every mutating or unrecognised request, and every other
+ * non-mutating one, is still refused without reaching the parent (`policy_deny`, or the gate's
+ * reason); `isReadOnly` is `true`, and its own declarative rules stay empty (reads stay ungated).
  * @consumers `DurableChatService.handleSubagentSpawn`, `packages/engine/test/durable-chat-subagents.integration.test.ts`
  */
 export class SubagentApprovalScope extends ApprovalPolicyEngine {
@@ -539,12 +545,16 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
       readonly reason?: string;
       readonly requireApproval?: boolean;
     }>,
+    /** Read-only subagent: deny everything except an explicit `ask` on a non-mutating call. */
+    private readonly options: { readonly readOnly?: boolean } = {},
   ) {
     super({ defaultMode: 'deny' });
   }
 
   override hasThreadGrant(toolKey: string): boolean {
-    return this.parent.hasThreadGrant(toolKey);
+    return this.options.readOnly
+      ? super.hasThreadGrant(toolKey)
+      : this.parent.hasThreadGrant(toolKey);
   }
 
   override listPending(threadId?: string): PendingApprovalRecord[] {
@@ -552,11 +562,11 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
   }
 
   override get isReadOnly(): boolean {
-    return this.parent.isReadOnly;
+    return this.options.readOnly === true || this.parent.isReadOnly;
   }
 
   override evaluateRules(call: PermissionToolCall): PermissionRuleVerdict {
-    return this.parent.evaluateRules(call);
+    return this.options.readOnly ? super.evaluateRules(call) : this.parent.evaluateRules(call);
   }
 
   override requestApproval(
@@ -567,6 +577,28 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
     },
   ): Promise<ApprovalResolution> {
     const gate = this.gate;
+    if (this.options.readOnly) {
+      const call = input.permissionCall;
+      // Mutations (and calls we cannot classify) are refused before any gate or parent sees them.
+      if (!gate || !call || isMutatingPermissionTool(call.toolName)) {
+        return super.requestApproval(input, callbacks);
+      }
+      return gate(input).then(
+        (decision) => {
+          if (!decision.allowed) {
+            return {
+              decision: 'reject_once',
+              optionId: null,
+              reason: decision.reason ?? 'blocked_by_hook',
+            } satisfies ApprovalResolution;
+          }
+          return decision.requireApproval
+            ? this.forwardToParent({ ...input, forceAsk: true }, callbacks)
+            : super.requestApproval(input, callbacks);
+        },
+        () => ({ decision: 'reject_once', optionId: null, reason: 'hook_gate_failed' }),
+      );
+    }
     if (!gate) return this.forwardToParent(input, callbacks);
     return gate(input).then(
       (decision) =>
@@ -6412,25 +6444,26 @@ export class DurableChatService implements ContextChatDelegate {
           }
           const childRoot = ctx.worktreePath ?? bridge.worktreeRoot;
           const readOnlyChild = ctx.route.sandboxPolicy === 'read-only';
-          // Read-only roles deny every mutation; write roles route approvals through the PARENT
-          // turn's engine (ask => parent approval, full => allow) with collision-free ids.
-          const childApprovals: ApprovalPolicyEngine = readOnlyChild
-            ? new ApprovalPolicyEngine({ defaultMode: 'deny', timeoutMs: this.approvalTimeoutMs })
-            : new SubagentApprovalScope(
-                bridge.approvals,
-                {
-                  runId: ctx.runId,
-                  threadId: bridge.threadId,
-                  turnId: bridge.turnId,
-                },
-                // Engine-boundary gate before the parent ever sees the request: built-in blocks
-                // (spawning tools, allowlist) and the profile's `onBeforeToolCall` rules.
-                (request) =>
-                  ctx.hooks.beforeToolCall(subagentToolLabel(request.toolKind, request.title), {
-                    callId: request.toolCallId,
-                    toolTitle: request.title,
-                  }),
-              );
+          // Read-only roles deny every mutation (an explicit profile `ask` on a non-mutating call,
+          // e.g. `read_file: ask`, still prompts through the parent); write roles route approvals
+          // through the PARENT turn's engine (ask => parent approval, full => allow) with
+          // collision-free ids.
+          const childApprovals: ApprovalPolicyEngine = new SubagentApprovalScope(
+            bridge.approvals,
+            {
+              runId: ctx.runId,
+              threadId: bridge.threadId,
+              turnId: bridge.turnId,
+            },
+            // Engine-boundary gate before the parent ever sees the request: built-in blocks
+            // (spawning tools, allowlist) and the profile's `onBeforeToolCall` rules.
+            (request) =>
+              ctx.hooks.beforeToolCall(subagentToolLabel(request.toolKind, request.title), {
+                callId: request.toolCallId,
+                toolTitle: request.title,
+              }),
+            { readOnly: readOnlyChild },
+          );
           // Model / effort / read-only args come from the candidate (primary, then fallbacks). An
           // `'inherit'` candidate runs on the parent's harness, where a model id means nothing; a
           // `'default'` model id means "the harness's own default" (no model arg).
