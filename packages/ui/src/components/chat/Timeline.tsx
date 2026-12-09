@@ -167,6 +167,17 @@ export function Timeline(props: TimelineProps): JSX.Element {
     },
     sendMidStream: (_mode, prompt) => props.session.sendMidStream('queue', prompt),
   };
+  let continuationChain: Promise<void> = Promise.resolve();
+  const enqueueContinuation = (sourceThreadId: string, message: string): Promise<void> => {
+    const run = continuationChain
+      .catch(() => undefined)
+      .then(async () => {
+        if (props.session.activeThreadId() !== sourceThreadId) return;
+        await sendSubagentPrompt(continuationPromptPort, message);
+      });
+    continuationChain = run;
+    return run;
+  };
   const [rendered, setRendered] = createStore<{ turns: readonly HydratedTurn[] }>({ turns: [] });
   // Hydration refreshes snapshots during streaming. Keep each turn's DOM and disclosure state.
   createRenderEffect(() => setRendered('turns', reconcile(turns(), { key: 'turnId' })));
@@ -743,8 +754,8 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                                   ? (req) => setActiveQuoteRequest(req)
                                                   : undefined,
                                                 onContinueConversation: async (message) => {
-                                                  await sendSubagentPrompt(
-                                                    continuationPromptPort,
+                                                  await enqueueContinuation(
+                                                    block.threadId,
                                                     message,
                                                   );
                                                 },

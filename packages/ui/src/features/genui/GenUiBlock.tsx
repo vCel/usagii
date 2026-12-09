@@ -35,6 +35,7 @@ import {
 /** Metadata emitted when a user clicks Quote on any embedded GenUI block. */
 export interface GenUiQuoteRequest {
   readonly blockId: string;
+  readonly threadId?: string;
   readonly kind: string;
   readonly title: string;
   readonly anchorEl: HTMLButtonElement;
@@ -76,6 +77,7 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
       ? (anchorEl: HTMLButtonElement): void => {
           props.payload.onQuote?.({
             blockId: props.payload.block.blockId,
+            threadId: props.payload.block.threadId,
             kind,
             title,
             anchorEl,

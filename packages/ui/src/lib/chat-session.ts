@@ -1686,7 +1686,7 @@ export function createChatSession(
     }
 
     sendingDraft = true;
-    let admitted = false;
+    let settledOutcome: 'accepted' | 'unknown' | null = null;
     try {
       setErrorCode(null);
       const selection = turnSelection(effortOverride);
@@ -1731,6 +1731,7 @@ export function createChatSession(
         // No ACK in time: the turn may already have started, so never resend it over v1.
         if (result.status === 'timeout') {
           setErrorCode('ahp_timeout');
+          settledOutcome = 'unknown';
           await hydrateThread(targetThreadId);
           return 'unknown';
         }
@@ -1746,7 +1747,7 @@ export function createChatSession(
         });
         turnId = res.turnId;
       }
-      admitted = true;
+      settledOutcome = 'accepted';
       drafts.set(keyBefore, createOrderedDraft());
       drafts.set(targetThreadId, createOrderedDraft());
       setDraftVersion((v) => v + 1);
@@ -1759,7 +1760,7 @@ export function createChatSession(
       return 'accepted';
     } catch (err) {
       captureError(err);
-      return admitted ? 'accepted' : 'rejected';
+      return settledOutcome ?? 'rejected';
     } finally {
       sendingDraft = false;
     }

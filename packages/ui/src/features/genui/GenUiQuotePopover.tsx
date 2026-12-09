@@ -52,6 +52,7 @@ export function GenUiQuotePopover(props: GenUiQuotePopoverProps): JSX.Element {
     props.onCommit({
       id: `quote-${nextQuoteSeq++}`,
       blockId: req.blockId,
+      ...(req.threadId !== undefined ? { threadId: req.threadId } : {}),
       kind: req.kind,
       title: req.title,
       comment: comment().trim(),

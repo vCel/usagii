@@ -1179,5 +1179,13 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
         'After.',
       ].join('\n'),
     );
+
+    // Ordinary code fences with consecutive blank lines are preserved byte-for-byte.
+    const codeWithBlankLines = '```ts\nconst s = `\n\n\n`;\n```';
+    expect(stripGenUiBlocksFromSubagentOutput(codeWithBlankLines)).toBe(codeWithBlankLines);
+    const mixedWithBlankLines = `${codeWithBlankLines}\n\n\`\`\`openui\nroot = Choice("X", [])\n\`\`\`\n\n\nEnd.`;
+    expect(stripGenUiBlocksFromSubagentOutput(mixedWithBlankLines)).toBe(
+      `${codeWithBlankLines}\n\nEnd.`,
+    );
   });
 });

@@ -59,6 +59,7 @@ export function stripGenUiBlocksFromSubagentOutput(text: string): string {
   let mode: 'prose' | 'code' | 'genui' = 'prose';
   let fenceChar: '`' | '~' = '`';
   let fenceLen = 3;
+  let strippedAny = false;
   for (const rawLine of lines) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     if (mode === 'prose') {
@@ -70,6 +71,7 @@ export function stripGenUiBlocksFromSubagentOutput(text: string): string {
         fenceLen = marker.length;
         if (/^(?:openui|openui-lang|spec)$/.test(info)) {
           mode = 'genui';
+          strippedAny = true;
           continue;
         }
         mode = 'code';
@@ -89,7 +91,43 @@ export function stripGenUiBlocksFromSubagentOutput(text: string): string {
       }
     }
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n');
+  if (!strippedAny) return text;
+  // Collapse 3+ blank lines only in prose; never alter blank lines inside code fences.
+  const collapsed: string[] = [];
+  let inCode = false;
+  let blankRun = 0;
+  for (const rawLine of out) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (!inCode) {
+      const openMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (openMatch?.[1]) {
+        inCode = true;
+        fenceChar = openMatch[1][0] as '`' | '~';
+        fenceLen = openMatch[1].length;
+        blankRun = 0;
+        collapsed.push(rawLine);
+        continue;
+      }
+      if (line.trim().length === 0) {
+        blankRun += 1;
+        if (blankRun > 1) continue;
+      } else {
+        blankRun = 0;
+      }
+      collapsed.push(rawLine);
+    } else {
+      const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (
+        closeMatch?.[1] !== undefined &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen
+      ) {
+        inCode = false;
+      }
+      collapsed.push(rawLine);
+    }
+  }
+  return collapsed.join('\n');
 }
 
 export const DEFAULT_LIGHTWEIGHT_MODEL_BY_PROVIDER: Readonly<Record<string, string>> = {
