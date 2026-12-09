@@ -6,12 +6,13 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ToolPermissionRule } from '@usagii/shared';
+import { strictToolPolicies, subagentProfileSchema, type ToolPermissionRule } from '@usagii/shared';
 import { AcpAdapter } from '../src/acp/adapter';
 import { ApprovalPolicyEngine } from '../src/acp/approvals';
 import { OPENCODE_ACP_DIALECT } from '../src/acp/dialects';
 import { HarnessRegistry, type LaunchResolution } from '../src/acp/registry';
 import { isAmbiguousTerminalArgv } from '../src/acp/worktree-broker';
+import { AgentHookRunner } from '../src/orchestrator/agent-hook-runner';
 
 const tempDirs: string[] = [];
 
@@ -70,6 +71,33 @@ function adapterWith(approvals: ApprovalPolicyEngine, root: string): AcpAdapter 
     approvals,
   });
 }
+
+describe('legacy allowedTools migration keeps alias meaning', () => {
+  test('allowedTools: [Read] still allows read_file in the runner; unlisted canonical tools stay denied', () => {
+    const profile = subagentProfileSchema.parse({
+      id: 'legacy-reader',
+      name: 'Legacy Reader',
+      role: 'Reads',
+      harnessId: 'inherit',
+      providerId: 'openrouter',
+      modelId: 'default',
+      reasoningEffort: 'low',
+      workspaceMode: 'read_only',
+      allowedTools: ['Read', 'MultiEdit'],
+      maxTurns: 4,
+    });
+    expect(profile.toolPolicies?.read_file).toBe('allow');
+    expect(profile.toolPolicies?.edit_file).toBe('allow');
+    expect(profile.toolPolicies?.write_file).toBe('deny');
+    const runner = new AgentHookRunner({ profile, cwd: tmpdir() });
+    expect(runner.toolPolicyFor(['fs/read_text_file', 'Read'])).toBe('allow');
+    expect(runner.toolPolicyFor(['run_command'])).toBe('deny');
+    // Already-canonical lists are unchanged.
+    expect(strictToolPolicies(['read_file'])).toEqual(
+      strictToolPolicies(['read_file', 'read_file']),
+    );
+  });
+});
 
 describe('isAmbiguousTerminalArgv', () => {
   test('flags executables and plain-program arguments whose boundaries joining loses', () => {
