@@ -132,6 +132,18 @@ describe('extractOutlineFallback span safety', () => {
         endIndex: src.trimEnd().length,
       });
     }
+    // A class header continued on the next line (`extends` / `implements`) keeps its span.
+    const continued = 'class A\n  extends Base\n  implements I {\n  f() {}\n}\n';
+    expect(extractOutlineFallback('x.ts', continued)[0]).toMatchObject({
+      name: 'A',
+      startIndex: 0,
+      endIndex: continued.trimEnd().length,
+    });
+    // A body-bearing declaration whose header line is followed by something else is never
+    // "ended": its extent is unknown.
+    const odd = extractOutlineFallback('x.ts', 'class A\n  oops\n{\n}\n')[0];
+    expect(odd?.endIndex).toBeUndefined();
+    expect(odd?.extentUnknown).toBe(true);
     // An indented next declaration still ends a brace-less one.
     const braceless = 'const f = () => 1\n  function g() { return 2; }\n';
     expect(extractOutlineFallback('x.ts', braceless)[0]?.endIndex).toBeUndefined();

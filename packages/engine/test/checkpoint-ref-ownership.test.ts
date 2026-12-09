@@ -552,6 +552,27 @@ describe('PR #53: fallback symbol rewind with an enclosing span of unknown exten
     expect(readFileSync(mod, 'utf8')).toBe(withOwner('B', 2));
   });
 
+  test('a class header continued on the next line keeps its owner span (no cross-owner rewind)', async () => {
+    const root = tempDir('usagii-pr53-class-');
+    const mod = join(root, 'mod.kt');
+    const src = (owner: string, ret: number): string =>
+      `class ${owner}\n  extends Base {\n  f() {\n    return ${ret};\n  }\n}\n`;
+    writeFileSync(mod, src('A', 1));
+    const store = createCheckpointStore(freshDb());
+    const manager = managerOver(asAsyncCheckpointStore(store));
+    await manager.capturePreEdit({
+      threadId: THREAD,
+      turnId: T1,
+      worktreeRoot: root,
+      filePath: mod,
+    });
+    writeFileSync(mod, src('B', 2));
+    expect(await manager.rewindSymbol(THREAD, T1, 'mod.kt', 'f')).toMatchObject({
+      reverted: false,
+    });
+    expect(readFileSync(mod, 'utf8')).toBe(src('B', 2));
+  });
+
   test('a declaration that provably ended without a body does not block a later rewind', async () => {
     const root = tempDir('usagii-pr53-ended-');
     const mod = join(root, 'mod.kt');
