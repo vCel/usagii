@@ -6656,6 +6656,16 @@ export class DurableChatService implements ContextChatDelegate {
                         break;
                       }
                     } else if (ev.status === 'completed') {
+                      const decision = await ctx.hooks.beforeToolCall(name, {
+                        callId: ev.toolCallId,
+                        phase: 'observed',
+                        toolTitle: ev.title,
+                      });
+                      if (!decision.allowed) {
+                        hookRefusal = decision.reason ?? 'Blocked by a hook rule';
+                        void childAdapter.requestStop().catch(() => undefined);
+                        break;
+                      }
                       completedTools += 1;
                       recordMutation(name, ev.paths ?? []);
                       ctx.tracker.recordTurnProgress(
@@ -8140,18 +8150,20 @@ export class DurableChatService implements ContextChatDelegate {
           }
           for (const op of patch.patches) {
             if (op.path === '/state/openuiSource' && (op.op === 'add' || op.op === 'replace')) {
-              const existingIdx = accum.patches.findIndex(
-                (prev) => prev.path === '/state/openuiSource',
-              );
-              const compactOp: JsonPatchOp = {
-                op: 'add',
-                path: '/state/openuiSource',
-                value: op.value,
-              };
-              if (existingIdx >= 0) {
-                accum.patches[existingIdx] = compactOp;
+              const lastIdx = accum.patches.length - 1;
+              const lastOp = lastIdx >= 0 ? accum.patches[lastIdx] : undefined;
+              if (
+                lastOp &&
+                lastOp.path === '/state/openuiSource' &&
+                (lastOp.op === 'add' || lastOp.op === 'replace')
+              ) {
+                accum.patches[lastIdx] = {
+                  op: lastOp.op,
+                  path: '/state/openuiSource',
+                  value: op.value,
+                };
               } else {
-                accum.patches.push(compactOp);
+                accum.patches.push(op);
               }
             } else {
               accum.patches.push(op);

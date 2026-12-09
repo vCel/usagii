@@ -35,8 +35,10 @@ const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[
 export function sanitizeMediaSrc(raw: string | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  if (!trimmed || /[\t\r\n]/.test(trimmed)) return null;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+    return trimmed;
+  }
   if (
     trimmed.startsWith('asset://') ||
     trimmed.startsWith('https://asset.localhost/') ||

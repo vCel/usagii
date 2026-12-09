@@ -34,6 +34,7 @@ import {
   type PassageAnchor,
   passageContentRevision,
 } from '../../lib/passage-anchor';
+import { sendSubagentPrompt } from '../../lib/subagent-prompt';
 import type { WorkspaceSession } from '../../lib/workspace-session';
 import { SmartScrollArea } from '../../primitives/controls/SmartScrollArea';
 import type { CommitGraphItem } from '../../primitives/display';
@@ -725,26 +726,28 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                                   ? (req) => setActiveQuoteRequest(req)
                                                   : undefined,
                                                 onContinueConversation: async (message) => {
-                                                  if (
-                                                    turns().some((entry) => entry.status === 'open')
-                                                  ) {
-                                                    await props.session.sendMidStream(
-                                                      'queue',
-                                                      message,
-                                                    );
-                                                    return;
-                                                  }
-                                                  props.session.updateCurrentDraft((prev) => ({
-                                                    ...prev,
-                                                    parts: [
-                                                      {
-                                                        kind: 'text',
-                                                        id: `genui-cont-${Date.now()}`,
-                                                        text: message,
-                                                      },
-                                                    ],
-                                                  }));
-                                                  await props.session.sendCurrentDraft();
+                                                  await sendSubagentPrompt(
+                                                    {
+                                                      activeThreadId: props.session.activeThreadId,
+                                                      isTurnRunning: () =>
+                                                        turns().some(
+                                                          (entry) => entry.status === 'open',
+                                                        ),
+                                                      currentDraft: props.session.currentDraft,
+                                                      updateCurrentDraft:
+                                                        props.session.updateCurrentDraft,
+                                                      updateDraftForThread:
+                                                        props.session.updateDraftForThread,
+                                                      sendCurrentDraft:
+                                                        props.session.sendCurrentDraft,
+                                                      sendMidStream: (_mode, prompt) =>
+                                                        props.session.sendMidStream(
+                                                          'queue',
+                                                          prompt,
+                                                        ),
+                                                    },
+                                                    message,
+                                                  );
                                                 },
                                               }}
                                             />

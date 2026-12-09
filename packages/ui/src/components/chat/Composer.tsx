@@ -99,6 +99,8 @@ export interface ComposerProps {
   readonly quotedReferences?: readonly GenUiQuotedReference[];
   readonly onRemoveQuotedReference?: (id: string) => void;
   readonly onClearQuotedReferences?: () => void;
+  /** Called with the exact reference IDs serialized into a send once that send is accepted. */
+  readonly onConsumeQuotedReferences?: (ids: readonly string[]) => void;
 }
 
 /** Picker row for "let the harness use its own default"; sent as no modelId. */
@@ -459,35 +461,53 @@ export function Composer(props: ComposerProps): JSX.Element {
     if (refs.length === 0) {
       return props.session.sendCurrentDraft(effortDisabled() ? 'default' : undefined);
     }
+    const sentIds = refs.map((ref) => ref.id);
     const previousDraft = props.session.currentDraft();
     const preamble = formatQuotedReferencesForPrompt(refs);
+    let preparedDraft: OrderedDraftState | undefined;
     props.session.updateCurrentDraft((prev) => {
       const firstTextIdx = prev.parts.findIndex((p) => p.kind === 'text');
-      if (firstTextIdx >= 0) {
-        const nextParts = prev.parts.map((part, idx) =>
-          idx === firstTextIdx && part.kind === 'text'
-            ? { ...part, text: `${preamble}${part.text}` }
-            : part,
-        );
-        return { ...prev, parts: nextParts };
-      }
-      return {
-        ...prev,
-        parts: [
-          { kind: 'text', id: `quote-preamble-${Date.now()}`, text: preamble },
-          ...prev.parts,
-        ],
-      };
+      const next: OrderedDraftState =
+        firstTextIdx >= 0
+          ? {
+              ...prev,
+              parts: prev.parts.map((part, idx) =>
+                idx === firstTextIdx && part.kind === 'text'
+                  ? { ...part, text: `${preamble}${part.text}` }
+                  : part,
+              ),
+            }
+          : {
+              ...prev,
+              parts: [
+                { kind: 'text', id: `quote-preamble-${Date.now()}`, text: preamble },
+                ...prev.parts,
+              ],
+            };
+      preparedDraft = next;
+      return next;
     });
     await props.session.sendCurrentDraft(effortDisabled() ? 'default' : undefined);
-    const afterDraft = props.session.currentDraft();
-    const draftAccepted =
-      afterDraft.parts.length === 0 ||
-      afterDraft.parts.every((p) => p.kind === 'text' && p.text.trim().length === 0);
-    if (draftAccepted) {
-      props.onClearQuotedReferences?.();
+    let accepted = false;
+    const reconcileOriginatingDraft = (current: OrderedDraftState): OrderedDraftState => {
+      const isCleared =
+        current.parts.length === 0 ||
+        current.parts.every((p) => p.kind === 'text' && p.text.trim().length === 0);
+      if (isCleared) {
+        accepted = true;
+        return current;
+      }
+      // Restore `previousDraft` only when the send did not clear the draft AND nothing else
+      // (user typing, refresh, or hydration) modified `preparedDraft` in the meantime.
+      return current === preparedDraft ? previousDraft : current;
+    };
+    if (props.session.updateDraftForThread) {
+      props.session.updateDraftForThread(activeThreadId, reconcileOriginatingDraft);
     } else if (props.session.activeThreadId() === activeThreadId) {
-      props.session.updateCurrentDraft(() => previousDraft);
+      props.session.updateCurrentDraft(reconcileOriginatingDraft);
+    }
+    if (accepted) {
+      props.onConsumeQuotedReferences?.(sentIds);
     }
   };
   const pickerModels = createMemo(() => {

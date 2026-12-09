@@ -335,6 +335,10 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
                 ),
               );
             }}
+            onConsumeQuotedReferences={(ids) => {
+              const consumed = new Set(ids);
+              setQuotedGenUiRefs((prev) => prev.filter((item) => !consumed.has(item.id)));
+            }}
           />
         </div>
       </div>

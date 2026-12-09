@@ -170,6 +170,10 @@ describe('Slice 4 GenUI components', () => {
     cleanup();
 
     expect(sanitizeMediaSrc('https://evil.example/tracker.png')).toBeNull();
+    expect(sanitizeMediaSrc('//evil.example/tracker.png')).toBeNull();
+    expect(sanitizeMediaSrc('/\\evil.example/tracker.png')).toBeNull();
+    expect(sanitizeMediaSrc('/assets/preview\t1.png')).toBeNull();
+    expect(sanitizeMediaSrc('/assets/preview\n1.png')).toBeNull();
     expect(sanitizeMediaSrc('javascript:alert(1)')).toBeNull();
     expect(sanitizeMediaSrc('/assets/preview.png')).toBe('/assets/preview.png');
     expect(sanitizeMediaSrc('asset://localhost/thumb.webp')).toBe('asset://localhost/thumb.webp');
