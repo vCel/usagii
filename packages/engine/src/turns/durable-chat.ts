@@ -4445,8 +4445,14 @@ export class DurableChatService implements ContextChatDelegate {
           // The admitted rewrite is what the journal recorded, so that is what launches. The hooks
           // still run again for their current authorization decision: one that now blocks or fails
           // closed refuses the retry (the turn stays open and retained), never a stale allow.
-          await this.applyPromptHooks(msg.payload.prompt);
-          hooked = retainedForReplay.hooked;
+          const current = await this.applyPromptHooks(msg.payload.prompt);
+          // Extension context was never part of the journaled text: send the current hooks'
+          // context (or none) after the admitted text, never the context captured at admission.
+          const currentContext = current.effective.slice(current.persisted.length);
+          hooked = {
+            persisted: retainedForReplay.hooked.persisted,
+            effective: `${retainedForReplay.hooked.persisted}${currentContext}`,
+          };
         } else {
           hooked = await this.applyPromptHooks(msg.payload.prompt);
         }

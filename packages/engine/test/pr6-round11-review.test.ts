@@ -342,6 +342,44 @@ describe('PR #53: a retransmitted send is matched on its pre-hook input', () => 
     expect(hookRuns).toBe(2);
   });
 
+  test('a retry launches the journaled text with the current hook context, not the stale one', async () => {
+    const root = tempDir('usagii-pr53-setup-context-');
+    let starts = 0;
+    let failPersist = true;
+    const w = worker({
+      turn: async (m) => {
+        if (m !== 'startTurn') return null;
+        starts += 1;
+        return starts === 1
+          ? { turnId: T1, receipt: RECEIPT }
+          : { turnId: T1, receipt: RECEIPT, replayed: true, open: true };
+      },
+    });
+    const threadOp = w.threadOp.bind(w);
+    w.threadOp = async (method: string, input: unknown) => {
+      if (method === 'upsertSearchDoc' && failPersist) {
+        failPersist = false;
+        throw new Error('disk full');
+      }
+      return threadOp(method, input);
+    };
+    const { chat, priv } = makeChat(root, w);
+    const prompts: string[] = [];
+    priv.launchTurnExecution = (input) => {
+      prompts.push((input as unknown as { prompt: string }).prompt);
+    };
+    let hookRuns = 0;
+    (chat as unknown as { applyPromptHooks: (p: string) => Promise<unknown> }).applyPromptHooks =
+      async (prompt: string) => {
+        hookRuns += 1;
+        const text = `${prompt} #${hookRuns}`;
+        return { persisted: text, effective: `${text}\n\n[ctx ${hookRuns}]` };
+      };
+    expect(await send(chat, 'cmd-1')).toMatchObject({ type: 'error' });
+    expect(await send(chat, 'cmd-1')).toMatchObject({ type: 'thread.accepted' });
+    expect(prompts).toEqual(['hi #1\n\n[ctx 2]']);
+  });
+
   test('a retry re-checks the hooks: one that now blocks never launches the cached prompt', async () => {
     const root = tempDir('usagii-pr53-setup-reauth-');
     const startPrompts: string[] = [];
