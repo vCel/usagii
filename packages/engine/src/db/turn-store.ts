@@ -3,7 +3,7 @@ import type { PermissionLevel, ReasoningEffort, UiRenderMode } from '@usagii/sha
 import { DbError } from './errors';
 import { isCanonicalCursor, SqliteEventJournal } from './event-journal';
 import { detectAutoPin, estimateEventTokens, hasEventMetadataColumns } from './event-metadata';
-import { projectTextRangeByteEnd } from './turn-byte-end';
+import { projectTextRangeByteEnd, textRangeByteEnd } from './turn-byte-end';
 
 /**
  * Durable turn store (S2.15). All state changes are appended as strict,
@@ -341,10 +341,15 @@ export function createTurnStore(
       )
       .all(threadId, turnId);
     for (const { payloadJson } of texts) {
-      const p = JSON.parse(payloadJson) as { startByte?: unknown; text?: unknown };
-      if (typeof p.startByte === 'number' && typeof p.text === 'string') {
-        end = Math.max(end, p.startByte + utf8Length(p.text));
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(payloadJson);
+      } catch {
+        continue;
       }
+      // Malformed rows (e.g. a fractional `startByte`) are skipped, as the projection skips them.
+      const rowEnd = textRangeByteEnd(parsed);
+      if (rowEnd !== null) end = Math.max(end, rowEnd);
     }
     return end;
   }

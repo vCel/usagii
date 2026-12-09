@@ -186,6 +186,18 @@ describe('startTurn replay classification', () => {
           commandId: 'c-thread',
         });
         const t = await start(store, threadId, 'c-turn');
+        const append = (commandId: string, startByte: number) =>
+          store.appendText({
+            principalId: principal,
+            threadId,
+            turnId: t.turnId,
+            commandId,
+            startByte,
+            text: 'd',
+          });
+        // Prime the store's cached path: after this, appendText reads only the projection (no
+        // journal scan repairs it), so the assertions below depend on the batch projecting.
+        await append('c-first', 0);
         await new SqliteEventJournal(db, () => (time += 1)).appendBatch(
           {
             commandId: 'c-batch',
@@ -197,24 +209,64 @@ describe('startTurn replay classification', () => {
                 eventId: 'batch-text',
                 turnId: t.turnId,
                 idempotencyKey: 'batch-text-key',
-                payload: { startByte: 0, text: 'abc' },
+                payload: { startByte: 1, text: 'abc' },
               },
             ],
           },
           principal,
         );
-        const append = (commandId: string, startByte: number) =>
-          store.appendText({
-            principalId: principal,
+        // An overlapping offset is refused; the true end (4) is accepted.
+        await expect(append('c-overlap', 1)).rejects.toBeDefined();
+        await append('c-next', 4);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a text.range with a fractional offset is a projection no-op, also for reconciliation (R8)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'usagii-turn-byte-frac-'));
+    try {
+      const { db } = openProfileDb(join(dir, 'profile.db'));
+      try {
+        let time = 1_700_000_000_000;
+        const store = createTurnStore(db, () => (time += 1));
+        const { threadId } = await store.createThread({
+          principalId: principal,
+          title: 'frac',
+          commandId: 'c-thread',
+        });
+        const t = await start(store, threadId, 'c-turn');
+        const journal = new SqliteEventJournal(db, () => (time += 1));
+        // Accepted without the batch parser; must not roll back on the STRICT INTEGER column.
+        expect(() =>
+          journal.appendEvent({
+            eventId: 'frac-text',
             threadId,
             turnId: t.turnId,
-            commandId,
-            startByte,
-            text: 'd',
-          });
-        // An overlapping offset is refused; the true end (3) is accepted.
-        await expect(append('c-overlap', 0)).rejects.toBeDefined();
-        await append('c-next', 3);
+            kind: 'text.range',
+            actorId: principal,
+            idempotencyKey: 'frac-text-key',
+            payload: { startByte: 0.5, text: 'x' },
+          }),
+        ).not.toThrow();
+        const end = db
+          .query<{ end: number }, [string]>(
+            'SELECT committed_byte_end AS end FROM turn WHERE turn_id = ?1',
+          )
+          .get(t.turnId);
+        expect(end?.end).toBe(0);
+        // The reconciliation scan skips the malformed row: the next append starts at 0.
+        await store.appendText({
+          principalId: principal,
+          threadId,
+          turnId: t.turnId,
+          commandId: 'c-text',
+          startByte: 0,
+          text: 'a',
+        });
       } finally {
         db.close();
       }
