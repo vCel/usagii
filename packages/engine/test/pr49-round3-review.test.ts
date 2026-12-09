@@ -233,6 +233,48 @@ describe('WorktreeBroker WSL terminal teardown (R3)', () => {
   });
 });
 
+describe('ApprovalPolicyEngine lifecycle notifications (R4)', () => {
+  test('a request cancelled from onRequested is never announced as pending', async () => {
+    const events: string[] = [];
+    const approvals = new ApprovalPolicyEngine({
+      defaultMode: 'ask',
+      observer: {
+        onPending: (r) => events.push(`pending:${r.requestId}`),
+        onSettled: (r) => events.push(`settled:${r.requestId}`),
+      },
+    });
+    const res = await approvals.requestApproval(
+      {
+        requestId: 'req-1',
+        threadId: 't',
+        turnId: 'u',
+        sessionId: 's',
+        toolCallId: 'c',
+        toolKey: 'terminal/create',
+        title: 'x',
+        toolKind: 'execute',
+      },
+      { onRequested: (r) => approvals.cancelRequest(r.requestId, 'stop') },
+    );
+    expect(res.decision).toBe('reject_once');
+    expect(events).toEqual(['settled:req-1']);
+    // A request still awaiting a decision is announced.
+    const pending = approvals.requestApproval({
+      requestId: 'req-2',
+      threadId: 't',
+      turnId: 'u',
+      sessionId: 's',
+      toolCallId: 'c2',
+      toolKey: 'terminal/create',
+      title: 'y',
+      toolKind: 'execute',
+    });
+    expect(events).toContain('pending:req-2');
+    approvals.cancelRequest('req-2');
+    await pending;
+  });
+});
+
 describe('AcpAdapter terminal/create: a shell basename is no longer an exemption', () => {
   test('a scoped allow never authorises `sh -c <script> <positional…>`', async () => {
     const root = tempDir('usagii-r3-term-positional-');
