@@ -16,7 +16,7 @@ import type { CheckpointRecord } from '../src/db/checkpoint-store';
 import type { SqliteWorkerClient } from '../src/db/worker-client';
 import type { CheckpointManager } from '../src/git/checkpoint-manager';
 import type { TurnQueue } from '../src/orchestrator/turn-queue';
-import { DurableChatService } from '../src/turns/durable-chat';
+import { DurableChatError, DurableChatService } from '../src/turns/durable-chat';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -270,6 +270,107 @@ describe('round 11: queued follow-up recovery through the service', () => {
         .map(([m]) => m),
     ).toEqual(['deleteQueuedFollowup']);
     expect(second.priv.turnQueue.list(THREAD).queue).toEqual([]);
+  });
+});
+
+describe('PR #53: a queued send retried after a busy launch resumes its admitted turn', () => {
+  test('the retry reuses the first attempt’s hooked prompt, so a drifting hook never conflicts', async () => {
+    const root = tempDir('usagii-pr53-queue-retry-');
+    const startPrompts: string[] = [];
+    let commandId: string | null = null;
+    const { chat, priv, launched } = makeChat(
+      root,
+      worker({
+        turn: async (m, input) => {
+          if (m !== 'startTurn') return null;
+          const i = input as { commandId: string; prompt: string };
+          startPrompts.push(i.prompt);
+          if (commandId === null) {
+            commandId = i.commandId;
+            return { turnId: T1, receipt: RECEIPT };
+          }
+          // The journal replays the same command only with the same `turn.started` payload.
+          if (i.commandId !== commandId || i.prompt !== startPrompts[0]) {
+            throw Object.assign(new Error('journal conflict'), { code: 'journal_conflict' });
+          }
+          return { turnId: T1, receipt: RECEIPT, replayed: true, open: true };
+        },
+      }),
+    );
+    // A prompt hook whose rewrite differs on every run (e.g. it stamps the time).
+    let hookRuns = 0;
+    (chat as unknown as { applyPromptHooks: (p: string) => Promise<unknown> }).applyPromptHooks =
+      async (prompt: string) => {
+        hookRuns += 1;
+        return { persisted: `${prompt} #${hookRuns}`, effective: `${prompt} #${hookRuns}` };
+      };
+    // The first launch finds the thread busy; the queue retries the same command.
+    let busy = true;
+    priv.launchTurnExecution = (input) => {
+      if (busy) {
+        busy = false;
+        throw new DurableChatError('thread_busy');
+      }
+      launched.push(input.turnId);
+    };
+    const payload = { threadId: THREAD, presetId: 'builder', route: 'fake', prompt: 'next' };
+    priv.turnQueue.enqueue({
+      id: 'q1',
+      threadId: THREAD,
+      prompt: 'next',
+      mode: 'queue',
+      createdAt: 1,
+      metadata: { payload },
+    });
+    priv.dispatchNextQueuedTurn(THREAD);
+    for (let i = 0; i < 50 && launched.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(startPrompts).toEqual(['next #1', 'next #1']);
+    expect(launched).toEqual([T1]);
+    expect(priv.turnQueue.list(THREAD).queue).toEqual([]);
+  });
+
+  test('a retry that fails for good retires the retained open turn instead of stranding it', async () => {
+    const root = tempDir('usagii-pr53-queue-retire-');
+    const finished: Array<Record<string, unknown>> = [];
+    let starts = 0;
+    const { priv, launched } = makeChat(
+      root,
+      worker({
+        turn: async (m, input) => {
+          if (m === 'finishTurn') {
+            finished.push(input as Record<string, unknown>);
+            return null;
+          }
+          if (m !== 'startTurn') return null;
+          starts += 1;
+          if (starts === 1) return { turnId: T1, receipt: RECEIPT };
+          throw Object.assign(new Error('worker down'), { code: 'worker_failed' });
+        },
+      }),
+    );
+    priv.launchTurnExecution = () => {
+      throw new DurableChatError('thread_busy');
+    };
+    const payload = { threadId: THREAD, presetId: 'builder', route: 'fake', prompt: 'next' };
+    priv.turnQueue.enqueue({
+      id: 'q1',
+      threadId: THREAD,
+      prompt: 'next',
+      mode: 'queue',
+      createdAt: 1,
+      metadata: { payload },
+    });
+    priv.dispatchNextQueuedTurn(THREAD);
+    for (let i = 0; i < 50 && finished.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(starts).toBe(2);
+    expect(launched).toEqual([]);
+    expect(finished).toHaveLength(1);
+    expect(finished[0]).toMatchObject({ turnId: T1, status: 'stopped', reason: 'interrupted' });
+    expect(priv.turnQueue.list(THREAD).queue).toEqual([]);
   });
 });
 

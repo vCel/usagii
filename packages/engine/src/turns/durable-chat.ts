@@ -1347,10 +1347,19 @@ export class DurableChatService implements ContextChatDelegate {
   private readonly queuedSendCommandIds = new Set<string>();
   /** Queued send command IDs that returned a no-launch replay and need immediate queue continuation. */
   private readonly replayedNoLaunchCommandIds = new Set<string>();
-  /** Unlaunched open turns retained for same-command queue replay, keyed by queued send command ID. */
+  /**
+   * Unlaunched open turns retained for same-command queue replay, keyed by queued send command ID,
+   * with the prompt-hook result they were admitted with: the replay reuses it instead of re-running
+   * the hooks, so a hook whose rewrite changes between runs cannot make the journal refuse the
+   * replay of the admitted turn.
+   */
   private readonly retainedQueuedTurns = new Map<
     string,
-    { readonly threadId: string; readonly turnId: string }
+    {
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly hooked: { readonly persisted: string; readonly effective: string };
+    }
   >();
   /** Threads whose next queued follow-up waits for a rewind to release its reservation. */
   private readonly deferredQueueThreads = new Set<string>();
@@ -2184,6 +2193,8 @@ export class DurableChatService implements ContextChatDelegate {
         if (reply.type !== 'error' || reply.payload.code !== 'thread_busy') {
           // Admitted (or failed for good): its cap slot is free now.
           this.turnQueue.settleQueuedTurn(threadId, queued);
+          // Failed for good: a turn a busy launch left open for this replay will never launch.
+          if (reply.type === 'error') this.retireRetainedQueuedTurn(cmdId, threadId);
           // When `thread.send` returned a no-launch replay (e.g. a recovered queue item whose turn
           // was already admitted before a restart) or a non-busy error (e.g. `prompt_blocked`), no
           // execution completion handler will run to drain the next queued item: continue while idle.
@@ -2199,7 +2210,10 @@ export class DurableChatService implements ContextChatDelegate {
         }
         // Back at the front in its own slot (no extra reservation). Dropped when its reservation
         // is gone (the queue was cleared by a stop meanwhile): a cancelled prompt never returns.
-        if (!this.turnQueue.unshiftQueuedTurn(queued)) return;
+        if (!this.turnQueue.unshiftQueuedTurn(queued)) {
+          this.retireRetainedQueuedTurn(cmdId, threadId);
+          return;
+        }
         this.deferredQueueThreads.add(threadId);
         // Scope the durable check to this thread and its bound/default root so an unfinished
         // rewind in an unrelated checkout does not stall this thread, while failing closed if the
@@ -2232,7 +2246,10 @@ export class DurableChatService implements ContextChatDelegate {
           this.resumeDeferredQueues();
         }
       })
-      .catch(() => this.turnQueue.settleQueuedTurn(threadId, queued));
+      .catch(() => {
+        this.turnQueue.settleQueuedTurn(threadId, queued);
+        this.retireRetainedQueuedTurn(cmdId, threadId);
+      });
   }
 
   /** Re-dispatches follow-ups deferred by a rewind on threads that are idle again. */
@@ -4008,25 +4025,32 @@ export class DurableChatService implements ContextChatDelegate {
   cancelQueuedTurn(threadId: string, itemId: string): boolean {
     const cancelled = this.turnQueue.cancel(threadId, itemId);
     if (cancelled) {
-      const cmdId = DurableChatService.queuedSendCommandId(itemId);
-      const retained = this.retainedQueuedTurns.get(cmdId);
-      if (retained && retained.threadId === threadId) {
-        this.retainedQueuedTurns.delete(cmdId);
-        void this.worker
-          .turn('finishTurn', {
-            principalId: this.principalId,
-            threadId,
-            turnId: retained.turnId,
-            commandId: `${cmdId}:cancel`.slice(0, 64),
-            status: 'stopped',
-            needsReview: false,
-            reason: 'interrupted',
-            usage: null,
-          })
-          .catch(() => undefined);
-      }
+      this.retireRetainedQueuedTurn(DurableChatService.queuedSendCommandId(itemId), threadId);
     }
     return cancelled;
+  }
+
+  /**
+   * Closes (`stopped`, `interrupted`) the admitted-but-unlaunched turn retained for queued send
+   * `cmdId`, if any: once its delivery is cancelled or settled without a launch, no replay will
+   * ever launch it, so it must not stay open. Idempotent.
+   */
+  private retireRetainedQueuedTurn(cmdId: string, threadId: string): void {
+    const retained = this.retainedQueuedTurns.get(cmdId);
+    if (!retained || retained.threadId !== threadId) return;
+    this.retainedQueuedTurns.delete(cmdId);
+    void this.worker
+      .turn('finishTurn', {
+        principalId: this.principalId,
+        threadId,
+        turnId: retained.turnId,
+        commandId: `${cmdId}:cancel`.slice(0, 64),
+        status: 'stopped',
+        needsReview: false,
+        reason: 'interrupted',
+        usage: null,
+      })
+      .catch(() => undefined);
   }
 
   /** Lists pending buffered `'steer'` and `'queue'` follow-ups for `threadId`. */
@@ -4409,8 +4433,15 @@ export class DurableChatService implements ContextChatDelegate {
           renderMode: msg.payload.renderMode ?? null,
         };
         // `input.receive` hooks: persist the rewritten text, send it plus extension context.
-        // (Already run when a steer note fell through because its turn just ended.)
-        const hooked = preHooked ?? (await this.applyPromptHooks(msg.payload.prompt));
+        // (Already run when a steer note fell through because its turn just ended.) A queued send
+        // replaying its admitted-but-unlaunched turn reuses that turn's hook result.
+        const retainedForReplay = this.queuedSendCommandIds.has(msg.id)
+          ? this.retainedQueuedTurns.get(msg.id)
+          : undefined;
+        const hooked =
+          preHooked ??
+          (retainedForReplay?.threadId === threadId ? retainedForReplay.hooked : undefined) ??
+          (await this.applyPromptHooks(msg.payload.prompt));
         const prompt = hooked.persisted;
         const prepared = await this.prepareTurnLaunch({
           threadId,
@@ -4541,7 +4572,7 @@ export class DurableChatService implements ContextChatDelegate {
               launchErr instanceof DurableChatError &&
               launchErr.code === 'thread_busy';
             if (keepOpenForQueueReplay) {
-              this.retainedQueuedTurns.set(msg.id, { threadId, turnId: started.turnId });
+              this.retainedQueuedTurns.set(msg.id, { threadId, turnId: started.turnId, hooked });
             } else {
               await this.worker
                 .turn('finishTurn', {
