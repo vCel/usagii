@@ -3,7 +3,10 @@ import { UiActionResultSchema, UiSpecPatchSchema } from '@usagii/shared';
 import { AstWorkingSetLedger } from '../src/context/ast-ledger';
 import { HandoffCompiler } from '../src/context/handoff-compiler';
 import { TokenCounter } from '../src/context/tokenizer';
-import { GenUiInteractionCoordinator } from '../src/genui/interaction-coordinator';
+import {
+  GenUiInteractionCoordinator,
+  redactSecretSubmission,
+} from '../src/genui/interaction-coordinator';
 import {
   GENUI_SEMANTIC_TOOL_NAMES,
   GenUiToolBridge,
@@ -476,5 +479,62 @@ describe('GenUiToolBridge, GenUiInteractionCoordinator, and HandoffCompiler pref
         interaction: { kind: 'submit', value: { choiceId: 'prod' } },
       }),
     ).toMatchObject({ status: 'rejected', code: 'stale_action' });
+
+    // 5. Independent child settlement via componentKey (e.g. Stack([Choice, Choice]))
+    coordinator.registerKnownBlock(threadId, turnId, 'blk-stack-choices');
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-stack-choices',
+        actionId: 'act-stack-1',
+        interaction: { kind: 'submit', value: { componentKey: 'c1', choiceId: 'a' } },
+      }),
+    ).toMatchObject({ status: 'ok' });
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-stack-choices',
+        actionId: 'act-stack-1-dup',
+        interaction: { kind: 'submit', value: { componentKey: 'c1', choiceId: 'b' } },
+      }),
+    ).toMatchObject({ status: 'rejected', code: 'stale_action' });
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-stack-choices',
+        actionId: 'act-stack-2',
+        interaction: { kind: 'submit', value: { componentKey: 'c2', choiceId: 'x' } },
+      }),
+    ).toMatchObject({ status: 'ok' });
+
+    // 6. Streamed SecretInput stays in ephemeral channel and redactSecretSubmission strips raw value
+    coordinator.registerKnownBlock(threadId, turnId, 'blk-secret-stream');
+    const secretPayload = {
+      componentKey: 'sec1',
+      ephemeralValue: 'sk-live-secret-1234',
+      maskedPreview: '••••••••••••1234',
+      envVar: 'API_KEY',
+    };
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-secret-stream',
+        actionId: 'act-secret-1',
+        interaction: { kind: 'submit', value: secretPayload },
+      }),
+    ).toMatchObject({ status: 'ok' });
+    const ephemeral = coordinator.takeEphemeralSecret(threadId, 'blk-secret-stream', 'sec1');
+    expect(ephemeral?.value).toBe('sk-live-secret-1234');
+    expect(ephemeral?.envVar).toBe('API_KEY');
+    expect(coordinator.takeEphemeralSecret(threadId, 'blk-secret-stream', 'sec1')).toBeUndefined();
+
+    const redacted = redactSecretSubmission(secretPayload) as Record<string, unknown>;
+    expect(redacted.ephemeralValue).toBeUndefined();
+    expect(redacted.redacted).toBe(true);
+    expect(redacted.maskedPreview).toBe('••••••••••••1234');
   });
 });

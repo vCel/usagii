@@ -41,13 +41,75 @@ const CODE_FENCE_OPEN_RE = /^\s*```/;
 const FENCE_CLOSE_RE = /^\s*```\s*$/;
 const ELEMENT_PATH_RE = /^\/elements\/([^/]+)$/;
 
-/** `\s[^<>]*` (not `\s+[^<>]*`): same language, but no overlapping quantifiers to backtrack. */
-const RAW_HTML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/g;
-
 /** Full strip passes before the linear fallback. */
 const MAX_STRIP_PASSES = 3;
 /** Consumes each whole run, including runs that do not precede a tag starter. */
 const TAG_OPENER_RUN_RE = /<+([A-Za-z/!?])?/g;
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameChar(code: number): boolean {
+  return isAsciiAlpha(code) || (code >= 48 && code <= 57) || code === 45;
+}
+
+function isWhitespaceCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
+}
+
+/**
+ * Linear-time scanner matching `/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/g` without regex
+ * replacement so both CodeQL and worst-case inputs see deterministic O(N) behaviour.
+ */
+function stripRawHtmlTags(text: string): string {
+  const len = text.length;
+  let emitCursor = 0;
+  let scanCursor = 0;
+  let kept: string[] | null = null;
+  while (scanCursor < len) {
+    const lt = text.indexOf('<', scanCursor);
+    if (lt === -1) break;
+    let i = lt + 1;
+    if (i < len && text.charCodeAt(i) === 47) i += 1; // optional '/'
+    if (i >= len || !isAsciiAlpha(text.charCodeAt(i))) {
+      scanCursor = lt + 1;
+      continue;
+    }
+    i += 1;
+    while (i < len && isTagNameChar(text.charCodeAt(i))) i += 1;
+
+    let closeIdx = -1;
+    if (i < len && text.charCodeAt(i) === 62) {
+      closeIdx = i;
+    } else if (i + 1 < len && text.charCodeAt(i) === 47 && text.charCodeAt(i + 1) === 62) {
+      closeIdx = i + 1;
+    } else if (i < len && isWhitespaceCode(text.charCodeAt(i))) {
+      i += 1;
+      while (i < len) {
+        const ch = text.charCodeAt(i);
+        if (ch === 60) break; // '<' aborts tag match
+        if (ch === 62) {
+          closeIdx = i;
+          break;
+        }
+        i += 1;
+      }
+    }
+
+    if (closeIdx !== -1) {
+      if (kept === null) kept = [text.slice(0, lt)];
+      else kept.push(text.slice(emitCursor, lt));
+      emitCursor = closeIdx + 1;
+      scanCursor = closeIdx + 1;
+    } else {
+      scanCursor = lt + 1;
+    }
+  }
+  if (kept === null) return text;
+  if (emitCursor < len) kept.push(text.slice(emitCursor));
+  return kept.join('');
+}
 
 function stripDangerousBlocks(text: string): string {
   const opening = /<(?:script|style|iframe|object|embed)\b/gi;
@@ -95,7 +157,7 @@ function stripDangerousBlocks(text: string): string {
 function stripHtmlFromPlainSegment(segment: string): string {
   let current = segment;
   for (let pass = 0; pass < MAX_STRIP_PASSES; pass += 1) {
-    const next = stripDangerousBlocks(current).replace(RAW_HTML_TAG_RE, '');
+    const next = stripRawHtmlTags(stripDangerousBlocks(current));
     // Stable: no complete tag remains, and plain prose such as `a<b` is left untouched.
     if (next === current) return next;
     current = next;
@@ -256,6 +318,11 @@ function parseAndSanitizeSpecLine(
   }
 }
 
+/** Minimum interval between live OpenUI snapshot emissions while streaming. */
+const OPENUI_LIVE_SNAPSHOT_INTERVAL_MS = 50;
+/** Hard UTF-8 byte cap for a single streamed OpenUI block (matches SafeJsonSchema MAX_JSON_BYTES). */
+const MAX_OPENUI_SOURCE_BYTES = 65_536;
+
 export class GenerativeUiStreamTransformer {
   private readonly turnId: string;
   private readonly sourceTier: UiCapabilityTier;
@@ -269,8 +336,11 @@ export class GenerativeUiStreamTransformer {
   private activeElementCounter = 0;
   private activeCompiler = createSpecStreamCompiler<Record<string, unknown>>();
   private activeOpenUiParser: OpenUiStreamParser | null = null;
-  private activeOpenUiSource = '';
+  private activeOpenUiLines: string[] = [];
+  private activeOpenUiByteEstimate = 0;
   private activeOpenUiEmitted = false;
+  private activeOpenUiDirty = false;
+  private activeOpenUiLastEmitAt = 0;
   private activeOpenUiOverflow = false;
   private hiddenHtmlTag: string | null = null;
 
@@ -366,35 +436,26 @@ export class GenerativeUiStreamTransformer {
         return;
       }
       if (!this.activeBlockId || this.activeOpenUiOverflow) return;
-      if (this.activeOpenUiSource.length === 0 && line.trim().length === 0) return;
+      if (this.activeOpenUiLines.length === 0 && line.trim().length === 0) return;
 
-      const nextSource =
-        this.activeOpenUiSource.length === 0 ? line : `${this.activeOpenUiSource}\n${line}`;
-      const patchOpParsed = JsonPatchOpSchema.safeParse({
-        op: this.activeOpenUiEmitted ? 'replace' : 'add',
-        path: '/state/openuiSource',
-        value: nextSource,
-      });
-      if (!patchOpParsed.success) {
+      const addedBytes =
+        Buffer.byteLength(line, 'utf8') + (this.activeOpenUiLines.length > 0 ? 1 : 0);
+      if (this.activeOpenUiByteEstimate + addedBytes > MAX_OPENUI_SOURCE_BYTES) {
         this.activeOpenUiOverflow = true;
         return;
       }
-      const eventParsed = UiSpecPatchSchema.safeParse({
-        type: 'ui_spec_patch',
-        turnId: this.turnId,
-        blockId: this.activeBlockId,
-        sourceTier: this.sourceTier,
-        patches: [patchOpParsed.data],
-        isComplete: false,
-      });
-      if (!eventParsed.success) {
-        this.activeOpenUiOverflow = true;
-        return;
+      this.activeOpenUiLines.push(line);
+      this.activeOpenUiByteEstimate += addedBytes;
+      this.activeOpenUiDirty = true;
+
+      const now = Date.now();
+      if (
+        !this.activeOpenUiEmitted ||
+        now - this.activeOpenUiLastEmitAt >= OPENUI_LIVE_SNAPSHOT_INTERVAL_MS
+      ) {
+        this.emitOpenUiSnapshot(false);
+        this.activeOpenUiLastEmitAt = now;
       }
-      this.activeOpenUiSource = nextSource;
-      this.activeOpenUiParser?.set(nextSource, false);
-      this.activeOpenUiEmitted = true;
-      this.onPatch(eventParsed.data);
       return;
     }
 
@@ -429,13 +490,51 @@ export class GenerativeUiStreamTransformer {
     this.mode = 'openui-fence';
     this.blockCounter += 1;
     this.activeBlockId = `genui-${this.turnId}-${this.blockCounter}`;
-    this.activeOpenUiSource = '';
+    this.activeOpenUiLines = [];
+    this.activeOpenUiByteEstimate = 0;
     this.activeOpenUiEmitted = false;
+    this.activeOpenUiDirty = false;
+    this.activeOpenUiLastEmitAt = 0;
     this.activeOpenUiOverflow = false;
     this.activeOpenUiParser = createStreamingParser(structuredClone(OPENUI_GENUI_JSON_SCHEMA));
   }
 
+  private emitOpenUiSnapshot(isFinal: boolean): void {
+    if (!this.activeBlockId || this.activeOpenUiLines.length === 0) return;
+    const source = this.activeOpenUiLines.join('\n');
+    const patchOpParsed = JsonPatchOpSchema.safeParse({
+      op: this.activeOpenUiEmitted ? 'replace' : 'add',
+      path: '/state/openuiSource',
+      value: source,
+    });
+    if (!patchOpParsed.success) {
+      this.activeOpenUiOverflow = true;
+      this.activeOpenUiDirty = false;
+      return;
+    }
+    const eventParsed = UiSpecPatchSchema.safeParse({
+      type: 'ui_spec_patch',
+      turnId: this.turnId,
+      blockId: this.activeBlockId,
+      sourceTier: this.sourceTier,
+      patches: [patchOpParsed.data],
+      isComplete: false,
+    });
+    if (!eventParsed.success) {
+      this.activeOpenUiOverflow = true;
+      this.activeOpenUiDirty = false;
+      return;
+    }
+    this.activeOpenUiParser?.set(source, isFinal);
+    this.activeOpenUiEmitted = true;
+    this.activeOpenUiDirty = false;
+    this.onPatch(eventParsed.data);
+  }
+
   private closeOpenUiBlock(): void {
+    if (this.activeOpenUiDirty) {
+      this.emitOpenUiSnapshot(true);
+    }
     this.activeOpenUiParser?.getResult(true);
     if (this.activeBlockId) {
       const event = UiSpecPatchSchema.parse({
@@ -450,8 +549,11 @@ export class GenerativeUiStreamTransformer {
     }
     this.mode = 'prose';
     this.activeBlockId = null;
-    this.activeOpenUiSource = '';
+    this.activeOpenUiLines = [];
+    this.activeOpenUiByteEstimate = 0;
     this.activeOpenUiEmitted = false;
+    this.activeOpenUiDirty = false;
+    this.activeOpenUiLastEmitAt = 0;
     this.activeOpenUiOverflow = false;
     this.activeOpenUiParser = null;
   }

@@ -262,12 +262,49 @@ function validateInteractiveAnswer(
   return { ok: true, answer: { values: normalized, ...(note ? { note } : {}) } };
 }
 
+export interface EphemeralSecretEntry {
+  readonly envVar?: string;
+  readonly value: string;
+  readonly receivedAt: number;
+}
+
+export interface HandleInteractionOutcome {
+  readonly result: UiActionResult;
+  readonly deliveredToWaiter: boolean;
+}
+
+/**
+ * Strips raw ephemeral credentials (`ephemeralValue`) from a submission payload before durable
+ * persistence so secrets never enter SQLite `event_log` or thread context.
+ */
+export function redactSecretSubmission(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return value;
+  }
+  const rec = value as Record<string, unknown>;
+  if (!Object.hasOwn(rec, 'ephemeralValue')) {
+    return value;
+  }
+  const copy: Record<string, unknown> = { ...rec, redacted: true };
+  delete copy.ephemeralValue;
+  return copy;
+}
+
+function extractComponentKey(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const raw = (value as Record<string, unknown>).componentKey;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : null;
+}
+
 export class GenUiInteractionCoordinator {
   private readonly onActionResult?: (threadId: string, result: UiActionResult) => void;
   private readonly pendingByBlock = new Map<string, PendingEntry>();
   private readonly settledBlocks = new Set<string>();
   private readonly settledLocalActions = new Set<string>();
   private readonly knownBlocksByTurn = new Map<string, Set<string>>();
+  private readonly ephemeralSecrets = new Map<string, EphemeralSecretEntry>();
 
   constructor(options: GenUiInteractionCoordinatorOptions = {}) {
     this.onActionResult = options.onActionResult;
@@ -351,26 +388,54 @@ export class GenUiInteractionCoordinator {
       cancelled += 1;
     }
     trimOldest(this.settledBlocks, 4096);
+    for (const key of this.ephemeralSecrets.keys()) {
+      if (key.startsWith(`${threadId}:`)) {
+        this.ephemeralSecrets.delete(key);
+      }
+    }
     return cancelled;
+  }
+
+  /** Consumes and deletes an in-memory ephemeral secret submitted for a streamed `SecretInput`. */
+  takeEphemeralSecret(
+    threadId: string,
+    blockId: string,
+    componentKey?: string | null,
+  ): EphemeralSecretEntry | undefined {
+    const key = componentKey ? `${threadId}:${blockId}:${componentKey}` : `${threadId}:${blockId}`;
+    const entry = this.ephemeralSecrets.get(key);
+    if (entry) {
+      this.ephemeralSecrets.delete(key);
+    }
+    return entry;
   }
 
   /**
    * Handles an inbound client `ui_interaction_submit` frame.
    * - `local` interactions are single-use, must target a known block of that turn, may only patch
    *   `/state`, and settle `ok` without triggering a turn.
-   * - `submit` interactions resolve the single-use matching `Choice`/`Form` awaiter once.
+   * - `submit` interactions resolve the single-use matching `Choice`/`Form` awaiter once, or settle
+   *   an interactive child of a known streamed block scoped by optional `componentKey`.
    */
   handleInteraction(rawSubmit: UiInteractionSubmit): UiActionResult {
+    return this.handleInteractionDetailed(rawSubmit).result;
+  }
+
+  /** Like `handleInteraction`, also reporting whether a blocking tool waiter received the answer. */
+  handleInteractionDetailed(rawSubmit: UiInteractionSubmit): HandleInteractionOutcome {
     const parsed = UiInteractionSubmitSchema.safeParse(rawSubmit);
     if (!parsed.success) {
-      return this.emitResult(rawSubmit.threadId, {
-        type: 'ui_action_result',
-        turnId: rawSubmit.turnId,
-        blockId: rawSubmit.blockId,
-        actionId: rawSubmit.actionId,
-        status: 'rejected',
-        code: 'invalid_value',
-      });
+      return {
+        deliveredToWaiter: false,
+        result: this.emitResult(rawSubmit.threadId, {
+          type: 'ui_action_result',
+          turnId: rawSubmit.turnId,
+          blockId: rawSubmit.blockId,
+          actionId: rawSubmit.actionId,
+          status: 'rejected',
+          code: 'invalid_value',
+        }),
+      };
     }
 
     const submit = parsed.data;
@@ -381,71 +446,101 @@ export class GenUiInteractionCoordinator {
       const known = this.knownBlocksByTurn.get(`${submit.threadId}:${submit.turnId}`);
       const pending = this.pendingByBlock.get(blockKey);
       if (pending && pending.turnId !== submit.turnId) {
-        return this.reject(submit, 'wrong_turn');
+        return { deliveredToWaiter: false, result: this.reject(submit, 'wrong_turn') };
       }
       // A local action must target a block this turn actually produced: unknown turns/blocks are
       // `not_found`, including turns that produced no patches at all.
       if (!pending && !known?.has(submit.blockId)) {
-        return this.reject(submit, 'not_found');
+        return { deliveredToWaiter: false, result: this.reject(submit, 'not_found') };
       }
       const localKey = `${submit.threadId}:${submit.turnId}:${submit.blockId}:${submit.actionId}`;
       if (this.settledLocalActions.has(localKey)) {
-        return this.reject(submit, 'stale_action');
+        return { deliveredToWaiter: false, result: this.reject(submit, 'stale_action') };
       }
       if (!submit.interaction.patches.every((op) => isLocalStatePatch(op))) {
-        return this.reject(submit, 'invalid_value');
+        return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
       }
       this.settledLocalActions.add(localKey);
       trimOldest(this.settledLocalActions, 2048);
-      return this.emitResult(submit.threadId, {
-        type: 'ui_action_result',
-        turnId: submit.turnId,
-        blockId: submit.blockId,
-        actionId: submit.actionId,
-        status: 'ok',
-      });
-    }
-
-    const entry = this.pendingByBlock.get(blockKey);
-    if (!entry) {
-      if (this.settledBlocks.has(blockKey)) {
-        return this.reject(submit, 'stale_action');
-      }
-      const known = this.knownBlocksByTurn.get(`${submit.threadId}:${submit.turnId}`);
-      if (known?.has(submit.blockId)) {
-        if (submit.interaction.value === undefined || submit.interaction.value === null) {
-          return this.reject(submit, 'invalid_value');
-        }
-        this.settledBlocks.add(blockKey);
-        trimOldest(this.settledBlocks, 4096);
-        return this.emitResult(submit.threadId, {
+      return {
+        deliveredToWaiter: false,
+        result: this.emitResult(submit.threadId, {
           type: 'ui_action_result',
           turnId: submit.turnId,
           blockId: submit.blockId,
           actionId: submit.actionId,
           status: 'ok',
-        });
+        }),
+      };
+    }
+
+    const entry = this.pendingByBlock.get(blockKey);
+    if (!entry) {
+      const componentKey = extractComponentKey(submit.interaction.value);
+      const settlementKey = componentKey ? `${blockKey}:${componentKey}` : blockKey;
+      if (
+        this.settledBlocks.has(settlementKey) ||
+        (!componentKey && this.settledBlocks.has(blockKey))
+      ) {
+        return { deliveredToWaiter: false, result: this.reject(submit, 'stale_action') };
+      }
+      const known = this.knownBlocksByTurn.get(`${submit.threadId}:${submit.turnId}`);
+      if (known?.has(submit.blockId)) {
+        if (submit.interaction.value === undefined || submit.interaction.value === null) {
+          return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
+        }
+        // Keep SecretInput credentials strictly in the in-memory ephemeral channel.
+        if (
+          typeof submit.interaction.value === 'object' &&
+          !Array.isArray(submit.interaction.value) &&
+          Object.hasOwn(submit.interaction.value, 'ephemeralValue')
+        ) {
+          const rec = submit.interaction.value as Record<string, unknown>;
+          if (typeof rec.ephemeralValue !== 'string' || rec.ephemeralValue.trim().length === 0) {
+            return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
+          }
+          this.ephemeralSecrets.set(settlementKey, {
+            ...(typeof rec.envVar === 'string' && rec.envVar.trim().length > 0
+              ? { envVar: rec.envVar.trim() }
+              : {}),
+            value: rec.ephemeralValue,
+            receivedAt: Date.now(),
+          });
+          trimOldest(this.ephemeralSecrets, 128);
+        }
+        this.settledBlocks.add(settlementKey);
+        trimOldest(this.settledBlocks, 4096);
+        return {
+          deliveredToWaiter: false,
+          result: this.emitResult(submit.threadId, {
+            type: 'ui_action_result',
+            turnId: submit.turnId,
+            blockId: submit.blockId,
+            actionId: submit.actionId,
+            status: 'ok',
+          }),
+        };
       }
       for (const [turnKey, blockIds] of this.knownBlocksByTurn) {
         if (turnKey.startsWith(`${submit.threadId}:`) && blockIds.has(submit.blockId)) {
-          return this.reject(submit, 'wrong_turn');
+          return { deliveredToWaiter: false, result: this.reject(submit, 'wrong_turn') };
         }
       }
-      return this.reject(submit, 'not_found');
+      return { deliveredToWaiter: false, result: this.reject(submit, 'not_found') };
     }
     if (entry.turnId !== submit.turnId) {
-      return this.reject(submit, 'wrong_turn');
+      return { deliveredToWaiter: false, result: this.reject(submit, 'wrong_turn') };
     }
     if (entry.settled) {
-      return this.reject(submit, 'stale_action');
+      return { deliveredToWaiter: false, result: this.reject(submit, 'stale_action') };
     }
 
     const validated = validateInteractiveAnswer(entry.macro, submit.interaction.value);
     if (!validated.ok) {
-      return this.reject(submit, 'invalid_value');
+      return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
     }
     if (entry.validate && !entry.validate(validated.answer)) {
-      return this.reject(submit, 'invalid_value');
+      return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
     }
 
     entry.settled = true;
@@ -455,13 +550,16 @@ export class GenUiInteractionCoordinator {
     entry.cleanup();
     entry.resolve(validated.answer);
 
-    return this.emitResult(submit.threadId, {
-      type: 'ui_action_result',
-      turnId: submit.turnId,
-      blockId: submit.blockId,
-      actionId: submit.actionId,
-      status: 'ok',
-    });
+    return {
+      deliveredToWaiter: true,
+      result: this.emitResult(submit.threadId, {
+        type: 'ui_action_result',
+        turnId: submit.turnId,
+        blockId: submit.blockId,
+        actionId: submit.actionId,
+        status: 'ok',
+      }),
+    };
   }
 
   private reject(submit: UiInteractionSubmit, code: UiActionRejectionCode): UiActionResult {

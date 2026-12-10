@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { projectRecordSchema } from '@usagii/shared';
 import { runMigrations } from '../src/db/migrations';
 import { MIGRATIONS } from '../src/db/migrations/index';
 import { createProjectStore } from '../src/db/project-store';
@@ -190,6 +191,46 @@ describe('ProjectImporter (~/.claude & ~/.codex -> bun:sqlite WAL)', () => {
     expect(summary.projectsImported).toBe(2);
     expect(summary.threadsImported).toBe(2);
     expect(summary.turnsImported).toBe(2);
+    db.close();
+  });
+
+  test('clamps imported project names to 128 UTF-8 bytes so project.list protocol accepts them', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'usagii-import-utf8-'));
+    tempDirs.push(root);
+    const claudeDir = join(root, '.claude');
+    const claudeProj = join(claudeDir, 'projects', 'cjk-proj');
+    mkdirSync(claudeProj, { recursive: true });
+
+    const longCjkDir = `C:\\work\\${'界'.repeat(60)}`;
+    writeFileSync(
+      join(claudeProj, 'sess.jsonl'),
+      JSON.stringify({
+        role: 'user',
+        cwd: longCjkDir,
+        sessionId: 'cjk-sess-1',
+        content: 'hello',
+      }),
+      'utf8',
+    );
+
+    const db = new Database(':memory:');
+    runMigrations(db, MIGRATIONS);
+
+    const summary = await importExternalProjects({
+      db,
+      principalId: 'principal-test',
+      claudeDir,
+      codexDir: join(root, '.codex-empty'),
+      now: () => 1_700_000_000_000,
+    });
+
+    expect(summary.projectsImported).toBe(1);
+    const projects = createProjectStore(db, () => 1_700_000_000_000).listProjects();
+    expect(projects).toHaveLength(1);
+    const first = projects[0];
+    expect(first).toBeDefined();
+    expect(Buffer.byteLength(first?.name ?? '', 'utf8')).toBeLessThanOrEqual(128);
+    expect(projectRecordSchema.safeParse(first).success).toBe(true);
     db.close();
   });
 });

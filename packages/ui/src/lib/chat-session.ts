@@ -47,6 +47,8 @@ import {
   applyLocalPatchesToBlock,
   applyUiActionResultToBlock,
   applyUiSpecPatchToBlock,
+  applyUiTransportErrorToBlock,
+  extractSubmittedComponentKey,
   type GenUiBlockState,
   mergeGenUiBlocks,
 } from './genui-store';
@@ -2192,15 +2194,35 @@ export function createChatSession(
     const threadId = activeThreadId();
     if (!threadId) return null;
     const actionId = `act-${Date.now().toString(36)}-${++genUiActionSeq}`;
-    updateLiveGenUiBlock(input.turnId, input.blockId, (existing) => ({
-      ...existing,
-      status: 'submitting',
-      rejectionCode: undefined,
-    }));
+    const componentKey = extractSubmittedComponentKey(input.value);
+    updateLiveGenUiBlock(input.turnId, input.blockId, (existing) => {
+      if (componentKey) {
+        return {
+          ...existing,
+          childSubmissions: {
+            ...(existing.childSubmissions ?? {}),
+            [componentKey]: {
+              status: 'submitting',
+              rejectionCode: undefined,
+              transportError: undefined,
+            },
+          },
+        };
+      }
+      return {
+        ...existing,
+        status: 'submitting',
+        rejectionCode: undefined,
+        transportError: undefined,
+      };
+    });
 
-    const blockKey = `${input.turnId}:${input.blockId}`;
+    const blockKey = componentKey
+      ? `${input.turnId}:${input.blockId}:${componentKey}`
+      : `${input.turnId}:${input.blockId}`;
     latestUiActionByBlock.set(blockKey, actionId);
 
+    let transportFailed = false;
     const result: PayloadOf<'ui_action_result'> = ipc.submitUiInteraction
       ? await ipc
           .submitUiInteraction({
@@ -2210,14 +2232,17 @@ export function createChatSession(
             actionId,
             interaction: { kind: 'submit', value: input.value },
           })
-          .catch(() => ({
-            threadId,
-            turnId: input.turnId,
-            blockId: input.blockId,
-            actionId,
-            status: 'rejected' as const,
-            code: 'stale_action' as const,
-          }))
+          .catch(() => {
+            transportFailed = true;
+            return {
+              threadId,
+              turnId: input.turnId,
+              blockId: input.blockId,
+              actionId,
+              status: 'rejected' as const,
+              code: 'invalid_value' as const,
+            };
+          })
       : {
           threadId,
           turnId: input.turnId,
@@ -2227,11 +2252,20 @@ export function createChatSession(
         };
 
     if (!disposed && latestUiActionByBlock.get(blockKey) === actionId) {
-      updateLiveGenUiBlock(input.turnId, input.blockId, (existing) =>
-        applyUiActionResultToBlock(existing, result, input.value),
-      );
-      if (result.status === 'ok') {
+      if (transportFailed) {
+        // Distinguish uncertain IPC transport failure from a confirmed `stale_action`:
+        // keep the card retryable and reconcile with the engine via hydrateThread.
+        updateLiveGenUiBlock(input.turnId, input.blockId, (existing) =>
+          applyUiTransportErrorToBlock(existing, componentKey),
+        );
         void hydrateThread(threadId).catch(() => undefined);
+      } else {
+        updateLiveGenUiBlock(input.turnId, input.blockId, (existing) =>
+          applyUiActionResultToBlock(existing, result, input.value, componentKey),
+        );
+        if (result.status === 'ok') {
+          void hydrateThread(threadId).catch(() => undefined);
+        }
       }
     }
     return result;
@@ -2250,9 +2284,10 @@ export function createChatSession(
           op.from.startsWith('/state/')),
     );
     if (safePatches.length === 0) return;
-    updateLiveGenUiBlock(input.turnId, input.blockId, (existing) =>
-      applyLocalPatchesToBlock(existing, safePatches),
-    );
+    updateLiveGenUiBlock(input.turnId, input.blockId, (existing) => ({
+      ...applyLocalPatchesToBlock(existing, safePatches),
+      localSaveError: undefined,
+    }));
     const threadId = activeThreadId();
     if (!threadId || !ipc.submitUiInteraction) return;
     const actionId = `loc-${Date.now().toString(36)}-${++genUiActionSeq}`;
@@ -2264,7 +2299,22 @@ export function createChatSession(
         actionId,
         interaction: { kind: 'local', patches: safePatches },
       })
-      .catch(() => undefined);
+      .then((res) => {
+        if (disposed) return;
+        if (res.status === 'rejected') {
+          updateLiveGenUiBlock(input.turnId, input.blockId, (existing) => ({
+            ...existing,
+            localSaveError: true,
+          }));
+        }
+      })
+      .catch(() => {
+        if (disposed) return;
+        updateLiveGenUiBlock(input.turnId, input.blockId, (existing) => ({
+          ...existing,
+          localSaveError: true,
+        }));
+      });
   };
 
   const unsubscribeGenUi = ipc.subscribeGenUi?.((payload, frameId) => {

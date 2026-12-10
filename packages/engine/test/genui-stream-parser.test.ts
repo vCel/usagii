@@ -351,4 +351,31 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
     const completed = patches.filter((p) => p.isComplete);
     expect(completed.length).toBe(1);
   });
+
+  test('processes a 4,000-line ```openui block in bounded time while preserving final source', () => {
+    const patches: ReturnType<typeof UiSpecPatchSchema.parse>[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-4k-openui',
+      sourceTier: 'frontier-spec',
+      onProse: () => undefined,
+      onPatch: (patch) => patches.push(UiSpecPatchSchema.parse(patch)),
+    });
+
+    const lines = Array.from({ length: 4_000 }, () => '$a=1');
+    const started = performance.now();
+    transformer.push('```openui\n');
+    for (const line of lines) {
+      transformer.push(`${line}\n`);
+    }
+    transformer.push('```\n');
+    transformer.flush();
+    const elapsed = performance.now() - started;
+
+    expect(elapsed).toBeLessThan(2_000);
+    const completed = patches.filter((p) => p.isComplete);
+    expect(completed.length).toBe(1);
+    const lastContent = patches[patches.length - 2];
+    const finalOp = lastContent?.patches[0];
+    expect(finalOp && 'value' in finalOp ? finalOp.value : '').toBe(lines.join('\n'));
+  });
 });
