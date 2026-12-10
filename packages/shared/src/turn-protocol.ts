@@ -33,6 +33,7 @@ import {
   subagentRunStateSchema,
 } from './subagents';
 import { usageRailSettingsSchema } from './usage';
+import { hasWorktreeRelativeShape } from './worktree-path';
 
 /** Mirrors PROTOCOL_VERSION from protocol.ts; kept local to avoid an import cycle. */
 const WIRE_VERSION = 1;
@@ -627,7 +628,7 @@ export const REWIND_FILE_LIST_CAP = 512;
 /**
  * @primitive isRelativeWorktreePath (shared durable v1 predicate)
  * @invariants Exactly the `relativeWorktreePath` wire rules (1–1024 UTF-8 bytes, non-blank, no
- * leading `/` or `\`, no drive prefix, no `..` segment); lets producers drop invalid paths before
+ * NUL, no leading `/` or `\`, no drive prefix, no `..` segment); lets producers drop invalid paths before
  * encoding instead of failing a reply after a side effect already happened.
  * @consumers `DurableChatService` (`turn.rewind` handler), `packages/shared/test/protocol.test.ts`
  */
@@ -635,16 +636,8 @@ export function isRelativeWorktreePath(p: string): boolean {
   return relativeWorktreePath.safeParse(p).success;
 }
 
-/** Worktree-relative path only; rejects leading `/` / `\`, drive prefixes (`C:`), and `..` segments. */
-const relativeWorktreePath = utf8Bytes(1, 1024).refine(
-  (p) =>
-    nonWhitespace(p) &&
-    !p.startsWith('/') &&
-    !p.startsWith('\\') &&
-    !/^[A-Za-z]:/.test(p) &&
-    !p.split(/[\\/]/).includes('..'),
-  REFINE_MSG,
-);
+/** Worktree-relative path only; rejects NUL, leading `/` / `\`, drive prefixes (`C:`), and `..` segments. */
+const relativeWorktreePath = utf8Bytes(1, 1024).refine(hasWorktreeRelativeShape, REFINE_MSG);
 
 /**
  * @primitive Rewind & mid-stream queue durable frames (`turn.rewind`, `turn.rewind.result`,

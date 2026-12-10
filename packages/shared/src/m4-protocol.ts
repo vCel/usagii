@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasWorktreeRelativeShape } from './worktree-path';
 
 const WIRE_VERSION = 1;
 const IDENT_RE = /^[A-Za-z0-9._:+-]{1,64}$/;
@@ -22,7 +23,12 @@ function m4Envelope<T extends string, P extends z.ZodType>(type: T, payload: P) 
 }
 
 const pathText = utf8Bytes(1, 1024).refine(nonWhitespace, REFINE_MSG);
-const relPathOpt = utf8Bytes(0, 1024).optional();
+/** Worktree-relative path; see `hasWorktreeRelativeShape`. */
+const relPath = utf8Bytes(1, 1024).refine(hasWorktreeRelativeShape, REFINE_MSG);
+/** Optional worktree-relative path; `''` (or absent) names the worktree root itself. */
+const relPathOpt = utf8Bytes(0, 1024)
+  .refine((p) => p === '' || hasWorktreeRelativeShape(p), REFINE_MSG)
+  .optional();
 const distroOpt = z.string().min(1).max(64).optional();
 const hexDigest = z.string().regex(/^[0-9a-f]{64}$/);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -196,7 +202,7 @@ const explorerRead = m4Envelope(
   'explorer.read',
   z.strictObject({
     rootPath: pathText,
-    relPath: pathText,
+    relPath,
   }),
 );
 
@@ -265,7 +271,7 @@ const gitHunkApply = m4Envelope(
   z.strictObject({
     repoPath: pathText,
     mode: z.enum(['stage_hunk', 'unstage_hunk', 'stage_file', 'unstage_file', 'revert_hunk']),
-    filePath: pathText,
+    filePath: relPath,
     hunkPatch: z.string().max(262_144).optional(),
     expectedIndexVersion: hexDigest,
     distro: distroOpt,
@@ -315,7 +321,7 @@ const gitBlame = m4Envelope(
   'git.blame',
   z.strictObject({
     repoPath: pathText,
-    filePath: pathText,
+    filePath: relPath,
     distro: distroOpt,
   }),
 );

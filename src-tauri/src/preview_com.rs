@@ -1583,7 +1583,10 @@ pub fn open_external(
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err("invalid_url".to_string());
     }
-    shell_open(url)
+    // Hand the shell the parser's serialization, never the raw input: it has stray whitespace and
+    // control characters stripped and `"` / spaces percent-encoded, so nothing in the URL can
+    // split or re-quote the opener's command line.
+    shell_open(parsed.as_str())
 }
 
 /// Tracks the active tab's broker target and attach nonce across switches so

@@ -53,10 +53,54 @@ impl PromptPort for NativePromptPort {
 }
 
 /// Zeroizes an owned secret buffer. Kept separate so every path can call it.
+///
+/// Volatile stores plus a compiler fence: a plain `*byte = 0` loop on a buffer that is dropped
+/// right after is a dead store the optimizer may delete, leaving the key in freed memory.
 pub fn zeroize(secret: &mut [u8]) {
     for byte in secret.iter_mut() {
-        *byte = 0;
+        // SAFETY: `byte` is a valid, aligned, exclusive reference into `secret`.
+        unsafe { std::ptr::write_volatile(byte, 0) };
     }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Decodes a NUL-terminated UTF-16 secret into trimmed UTF-8 bytes without an intermediate
+/// `String`: the output is sized up front (at most 3 UTF-8 bytes per UTF-16 unit) so it never
+/// reallocates and leaves a stale copy behind, and every scratch buffer is zeroized. Returns
+/// `Err("utf16_invalid")` on an unpaired surrogate. The caller still owns and wipes `units`.
+pub fn decode_utf16_secret(units: &[u16]) -> Result<Vec<u8>, &'static str> {
+    let end = units.iter().position(|u| *u == 0).unwrap_or(units.len());
+    let mut out: Vec<u8> = Vec::with_capacity(end.saturating_mul(3));
+    let mut scratch = [0u8; 4];
+    for decoded in char::decode_utf16(units[..end].iter().copied()) {
+        match decoded {
+            Ok(ch) => {
+                let n = ch.encode_utf8(&mut scratch).len();
+                out.extend_from_slice(&scratch[..n]);
+            }
+            Err(_) => {
+                zeroize(&mut scratch);
+                zeroize(&mut out);
+                return Err("utf16_invalid");
+            }
+        }
+    }
+    zeroize(&mut scratch);
+    // `out` holds valid UTF-8 built from `char`s; trim exactly as `str::trim` does, in place.
+    let (start, len) = match std::str::from_utf8(&out) {
+        Ok(text) => {
+            let trimmed = text.trim();
+            (
+                trimmed.as_ptr() as usize - text.as_ptr() as usize,
+                trimmed.len(),
+            )
+        }
+        Err(_) => (0, out.len()),
+    };
+    out.copy_within(start..start + len, 0);
+    zeroize(&mut out[len..]);
+    out.truncate(len);
+    Ok(out)
 }
 
 /// Fixed safe failure text, never containing a key or provider metadata.
@@ -90,8 +134,10 @@ pub fn encode_private_frame(secret: &[u8]) -> Result<Vec<u8>, &'static str> {
 #[cfg(windows)]
 fn zeroize_u16(buf: &mut [u16]) {
     for unit in buf.iter_mut() {
-        *unit = 0;
+        // SAFETY: `unit` is a valid, aligned, exclusive reference into `buf`.
+        unsafe { std::ptr::write_volatile(unit, 0) };
     }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(windows)]
@@ -220,13 +266,7 @@ fn prompt_windows_credential_masked(
         return Err("unpack_failed");
     }
 
-    let nul_pos = pass_buf
-        .iter()
-        .position(|u| *u == 0)
-        .unwrap_or(pass_buf.len());
-    let result = String::from_utf16(&pass_buf[..nul_pos])
-        .map(|s| s.trim().as_bytes().to_vec())
-        .map_err(|_| "utf16_invalid");
+    let result = decode_utf16_secret(&pass_buf);
     zeroize_u16(&mut pass_buf);
 
     match result {
@@ -461,6 +501,45 @@ mod tests {
             1,
             "clear does not reset the call counter"
         );
+    }
+
+    fn utf16(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    #[test]
+    fn decode_utf16_secret_trims_and_stops_at_nul() {
+        assert_eq!(
+            decode_utf16_secret(&utf16("  sk-or-v1-abc\t")).as_deref(),
+            Ok(&b"sk-or-v1-abc"[..])
+        );
+        let mut with_tail = utf16("key");
+        with_tail.extend_from_slice(&[0x41, 0x42, 0]);
+        assert_eq!(decode_utf16_secret(&with_tail).as_deref(), Ok(&b"key"[..]));
+        assert_eq!(
+            decode_utf16_secret(&utf16(" \u{3000} ")).as_deref(),
+            Ok(&b""[..])
+        );
+        assert_eq!(
+            decode_utf16_secret(&utf16("ké")).as_deref(),
+            Ok("ké".as_bytes())
+        );
+    }
+
+    #[test]
+    fn decode_utf16_secret_rejects_unpaired_surrogates() {
+        assert_eq!(
+            decode_utf16_secret(&[0x61, 0xd800, 0x62, 0]),
+            Err("utf16_invalid")
+        );
+    }
+
+    #[test]
+    fn decode_utf16_secret_never_reallocates() {
+        let units = utf16("\u{10ffff}\u{ffff}abc");
+        let out = decode_utf16_secret(&units).expect("valid");
+        assert!(out.capacity() >= (units.len() - 1) * 3);
+        assert_eq!(out, "\u{10ffff}\u{ffff}abc".as_bytes());
     }
 
     #[test]
