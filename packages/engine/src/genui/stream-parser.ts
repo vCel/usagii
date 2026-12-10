@@ -41,61 +41,46 @@ const CODE_FENCE_OPEN_RE = /^\s*```/;
 const FENCE_CLOSE_RE = /^\s*```\s*$/;
 const ELEMENT_PATH_RE = /^\/elements\/([^/]+)$/;
 
-/** Opening `<name` of an element whose whole block (content included) is removed. */
-const DANGEROUS_OPEN_RE = /<(script|style|iframe|object|embed)\b/gi;
-/** Closing tag of a dangerous element; matches never overlap (each holds exactly one `<`). */
-const DANGEROUS_CLOSE_RE = /<\/(script|style|iframe|object|embed)\s*>/gi;
 /** `\s[^<>]*` (not `\s+[^<>]*`): same language, but no overlapping quantifiers to backtrack. */
 const RAW_HTML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/g;
 
-/**
- * Removes `<name …>…</name>` blocks (nearest matching close tag) and, when no close tag
- * follows, the lone opening tag, for `script|style|iframe|object|embed`. Equivalent to the
- * global replace of `/<(n)\b[^>]*>[\s\S]*?<\/\1\s*>|<(n)\b[^>]*\/?>/gi`, but in linear time:
- * that regex rescans to the end of the text for every unclosed opener, so `'<object>'.repeat(n)`
- * cost O(n²). Here close tags are indexed once, and the next `>` and the next close tag of each
- * name are found with cursors that only move forward.
- */
-function removeDangerousBlocks(text: string): string {
-  DANGEROUS_OPEN_RE.lastIndex = 0;
-  if (!DANGEROUS_OPEN_RE.test(text)) return text;
-  const closes = new Map<string, Array<{ start: number; end: number }>>();
-  for (const m of text.matchAll(DANGEROUS_CLOSE_RE)) {
-    const name = (m[1] ?? '').toLowerCase();
-    const list = closes.get(name) ?? [];
-    list.push({ start: m.index, end: m.index + m[0].length });
-    closes.set(name, list);
-  }
-  const closeCursor = new Map<string, number>();
-  let gtAt = -1;
-  let out = '';
-  let kept = 0;
-  DANGEROUS_OPEN_RE.lastIndex = 0;
-  for (let m = DANGEROUS_OPEN_RE.exec(text); m; m = DANGEROUS_OPEN_RE.exec(text)) {
-    const start = m.index;
-    const afterName = start + m[0].length;
-    if (gtAt !== -2 && gtAt < afterName) {
-      const found = text.indexOf('>', afterName);
-      gtAt = found === -1 ? -2 : found;
-    }
-    if (gtAt === -2) break; // No `>` remains, so no later opener can complete either.
-    const name = (m[1] ?? '').toLowerCase();
-    const list = closes.get(name) ?? [];
-    let i = closeCursor.get(name) ?? 0;
-    while (i < list.length && (list[i]?.start ?? 0) <= gtAt) i += 1;
-    closeCursor.set(name, i);
-    const end = i < list.length ? (list[i]?.end ?? gtAt + 1) : gtAt + 1;
-    out += text.slice(kept, start);
-    kept = end;
-    DANGEROUS_OPEN_RE.lastIndex = end;
-  }
-  return out + text.slice(kept);
-}
-
-/** Full strip passes before the linear fallback; each pass is one linear scan per regex. */
+/** Full strip passes before the linear fallback. */
 const MAX_STRIP_PASSES = 3;
-/** A run of `<` directly before a character that can start a tag, comment or declaration. */
-const TAG_OPENER_RUN_RE = /(?<!<)<+(?=[A-Za-z/!?])/g;
+/** Consumes each whole run, including runs that do not precede a tag starter. */
+const TAG_OPENER_RUN_RE = /<+([A-Za-z/!?])?/g;
+
+function stripDangerousBlocks(text: string): string {
+  const opening = /<(?:script|style|iframe|object|embed)\b/gi;
+  const closingByName = new Map<string, RegExp | null>();
+  const kept: string[] = [];
+  let cursor = 0;
+  for (let match = opening.exec(text); match; match = opening.exec(text)) {
+    const end = text.indexOf('>', opening.lastIndex);
+    if (end === -1) break;
+
+    const name = match[0].slice(1).toLowerCase();
+    let closing = closingByName.get(name);
+    if (closing === undefined) {
+      closing = new RegExp(`</${name}\\s*>`, 'gi');
+      closingByName.set(name, closing);
+    }
+    kept.push(text.slice(cursor, match.index));
+    cursor = end + 1;
+    if (closing) {
+      closing.lastIndex = cursor;
+      if (closing.test(text)) {
+        // Successful searches consume the inspected range.
+        cursor = closing.lastIndex;
+      } else {
+        // At most one unsuccessful suffix scan per name in this pass.
+        closingByName.set(name, null);
+      }
+    }
+    opening.lastIndex = cursor;
+  }
+  kept.push(text.slice(cursor));
+  return kept.join('');
+}
 
 /**
  * Removes dangerous blocks and raw tags in bounded, linear work. A single pass is bypassable:
@@ -110,13 +95,13 @@ const TAG_OPENER_RUN_RE = /(?<!<)<+(?=[A-Za-z/!?])/g;
 function stripHtmlFromPlainSegment(segment: string): string {
   let current = segment;
   for (let pass = 0; pass < MAX_STRIP_PASSES; pass += 1) {
-    const next = removeDangerousBlocks(current).replace(RAW_HTML_TAG_RE, '');
+    const next = stripDangerousBlocks(current).replace(RAW_HTML_TAG_RE, '');
     // Stable: no complete tag remains, and plain prose such as `a<b` is left untouched.
     if (next === current) return next;
     current = next;
   }
   // Nesting deeper than the pass budget: drop tag-opening `<` runs so no tag can survive.
-  return current.replace(TAG_OPENER_RUN_RE, '');
+  return current.replace(TAG_OPENER_RUN_RE, (run, starter: string | undefined) => starter ?? run);
 }
 
 /** Strips raw HTML tags outside inline backtick code spans while preserving prose and code. */
@@ -508,8 +493,8 @@ export class GenerativeUiStreamTransformer {
       this.hiddenHtmlTag = null;
     }
     // Check if an unclosed <script>/<style>/<iframe> starts on this line.
-    const openMatch = /<(script|style|iframe)\b[^>]*>/i.exec(working);
-    if (openMatch?.[1]) {
+    const openMatch = /<(script|style|iframe)\b/i.exec(working);
+    if (openMatch?.[1] && working.indexOf('>', openMatch.index + openMatch[0].length) !== -1) {
       const tag = openMatch[1].toLowerCase();
       const closeRe = new RegExp(`</${tag}\\s*>`, 'i');
       if (!closeRe.test(working.slice(openMatch.index))) {

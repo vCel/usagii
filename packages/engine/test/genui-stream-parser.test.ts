@@ -262,6 +262,24 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
     expect(out).toContain('a  b');
   });
 
+  test('strips unmatched block openers in bounded time while preserving prose', () => {
+    const prose: string[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-unmatched-tags',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: () => undefined,
+    });
+
+    const line = `start ${'<embed>keep '.repeat(50_000)}<ScRiPt>remove</SCRIPT >end\n`;
+    const started = performance.now();
+    transformer.push(line);
+    transformer.flush();
+
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(prose.join('')).toBe(`start ${'keep '.repeat(50_000)}end\n`);
+  });
+
   test('normalizes SEP-1865 MCP _meta.ui.resourceUri into a sandboxed descriptor without executing HTML', () => {
     const descriptor = extractMcpUiResource({
       _meta: { ui: { resourceUri: 'ui://github/pr-diff', html: '<script>evil()</script>' } },
