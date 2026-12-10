@@ -6,7 +6,7 @@ import {
   type SubagentOrchestrationSettings,
   type SubagentProfile,
 } from '@usagii/shared';
-import { createEffect, onCleanup } from 'solid-js';
+import { createTrackedEffect, onCleanup } from 'solid-js';
 import type { ToastTone } from '../components/primitives/shared';
 import type { CatalogKey, CatalogParams } from '../i18n/types';
 import type { SlashCommandGroup, SlashCommandRegistry } from '../registries/slashCommandRegistry';
@@ -108,7 +108,7 @@ function roleGlyph(profile: SubagentProfile): string {
  */
 export function bindSpawnSlashCommands(options: SpawnSlashCommandOptions): void {
   const group = spawnSlashGroup(options.t);
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!options.hydrated()) return;
     const settings = options.settings();
     const dispose = settings.enableSubagents

@@ -1,9 +1,10 @@
+import type { JSX } from '@solidjs/web';
 import {
   DIFF_COMMENT_BATCH_CAP,
   type DiffLineComment,
   diffLineCommentBatchSchema,
 } from '@usagii/shared';
-import { createEffect, type JSX, onCleanup } from 'solid-js';
+import { createTrackedEffect, onCleanup } from 'solid-js';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { PillButton } from '../../primitives/controls/PillButton';
 import { StickyActionBar } from '../../primitives/form/StickyActionBar';
@@ -45,7 +46,7 @@ export function DiffCommentBar(props: DiffCommentBarProps): JSX.Element {
     props.onSend(parsed.data);
   };
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (count() === 0 || typeof window === 'undefined') return;
     const onKeyDown = (event: KeyboardEvent): void => {
       // Enter that commits an IME composition must never send the batch.

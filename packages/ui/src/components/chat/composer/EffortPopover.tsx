@@ -1,4 +1,5 @@
-import { For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { For, Show } from 'solid-js';
 import { usePrimitiveTranslate } from '../../primitives/shared';
 import { ComposerPopover } from './ComposerPopover';
 import { EffortSlider, type EffortSliderProps } from './EffortSlider';
@@ -58,7 +59,7 @@ export function EffortPopover(props: EffortPopoverProps): JSX.Element {
               class="ura-effort-tick"
               style={{ '--ura-effort-dot': index() / EFFORT_MAX_INDEX }}
               aria-label={t(level.labelKey)}
-              aria-current={index() === clampEffortIndex(props.value)}
+              aria-current={index() === clampEffortIndex(props.value) ? 'true' : 'false'}
               onClick={() => props.onChange(index())}
             >
               {t(level.tickKey)}

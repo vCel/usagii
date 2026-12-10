@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { ComputerUseCapability, McpTransport } from '@usagii/shared';
-import { createSignal, For, type JSX, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import { Badge, Button, Input, SegmentedControl } from '../components/primitives';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
 import type { SupportedLocale } from '../i18n/types';

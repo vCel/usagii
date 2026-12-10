@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { QueuedFollowUpItem } from '@usagii/shared';
-import { createMemo, For, type JSX, Show } from 'solid-js';
+import { createMemo, For, Show } from 'solid-js';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { PillButton } from '../../primitives/controls/PillButton';
 import { ArrowUp, CornerDownLeft, PencilLine, Trash2 } from '../../primitives/icon';

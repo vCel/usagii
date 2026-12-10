@@ -1,4 +1,5 @@
-import { ErrorBoundary, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Errored, Show } from 'solid-js';
 import { ErrorIcon } from '../../components/primitives/shared';
 import { PillButton } from './PillButton';
 
@@ -23,13 +24,13 @@ function formatErrorMessage(err: unknown): string {
 /**
  * @primitive ErrorBoundaryCard
  * @invariants
- * - Isolates runtime rendering errors in plugins, mods, inline blocks, or pane views using SolidJS `<ErrorBoundary>`.
+ * - Isolates runtime rendering errors in plugins, mods, inline blocks, or pane views using Solid 2.0 `<Errored>`.
  * - Uses locked `--ura-safety-error-*` tokens and pill retry action so failures never crash the workspace shell.
  * @consumers `<PaneContainer />`, `<BottomDrawerHost />`, `<SecondaryDrawerHost />`, `<ModalHost />`, `<InlineBlockHost />`, plugin/mod mounts
  */
 export function ErrorBoundaryCard(props: ErrorBoundaryCardProps): JSX.Element {
   return (
-    <ErrorBoundary
+    <Errored
       fallback={(err, reset) => (
         <div
           role="alert"
@@ -43,7 +44,7 @@ export function ErrorBoundaryCard(props: ErrorBoundaryCardProps): JSX.Element {
                 {props.title ?? 'Surface failed to render'}
               </span>
               <span class="text-caption font-code text-fg-secondary break-words">
-                {formatErrorMessage(err)}
+                {formatErrorMessage(err())}
               </span>
             </div>
           </div>
@@ -64,6 +65,6 @@ export function ErrorBoundaryCard(props: ErrorBoundaryCardProps): JSX.Element {
       )}
     >
       {props.children}
-    </ErrorBoundary>
+    </Errored>
   );
 }

@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { SubagentProfile, SubagentRunState } from '@usagii/shared';
-import { type JSX, Show } from 'solid-js';
+import { Show } from 'solid-js';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { ChatSession } from '../../lib/chat-session';
 import type { WorkspaceSession } from '../../lib/workspace-session';

@@ -1,5 +1,5 @@
+import type { JSX } from '@solidjs/web';
 import type { SubagentProfile, SubagentRunState } from '@usagii/shared';
-import type { JSX } from 'solid-js';
 import type { ChatSession } from '../../lib/chat-session';
 import type { WorkspaceSession } from '../../lib/workspace-session';
 import { ProjectDetailsCard } from './ProjectDetailsCard';

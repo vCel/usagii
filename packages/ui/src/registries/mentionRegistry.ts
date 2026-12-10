@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSignal, flush } from 'solid-js';
 
 /** Built-in and extensible composer `@`-mention triggers. */
 export type MentionTrigger =
@@ -57,9 +57,10 @@ export interface MentionProviderRegistry {
 export function createMentionProviderRegistry(
   initialEntries: readonly MentionProviderRegistration[] = [],
 ): MentionProviderRegistry {
-  const [entries, setEntries] = createSignal<
+  const [entries, rawSetEntries] = createSignal<
     ReadonlyMap<MentionTrigger, MentionProviderRegistration>
   >(new Map(initialEntries.map((entry) => [entry.trigger, entry])));
+  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
 
   return {
     register(entry) {

@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import {
   createContext,
   createEffect,
@@ -5,8 +6,6 @@ import {
   createSignal,
   createUniqueId,
   For,
-  type JSX,
-  on,
   onCleanup,
   Show,
   useContext,
@@ -87,7 +86,7 @@ export interface IndexSubpage {
   readonly onBack: () => void;
 }
 
-const IndexSubpageContext = createContext<(page: IndexSubpage | null) => void>();
+const IndexSubpageContext = createContext<((page: IndexSubpage | null) => void) | null>(null);
 
 /**
  * Lets a section inside {@link IndexTabsHost} announce (or clear, with `null`) a nested sub-page. The section owns
@@ -103,7 +102,7 @@ interface LeaveGuardEntry {
   readonly isBlocked?: () => boolean;
 }
 
-const IndexLeaveGuardContext = createContext<(entry: LeaveGuardEntry) => () => void>();
+const IndexLeaveGuardContext = createContext<((entry: LeaveGuardEntry) => () => void) | null>(null);
 
 /**
  * Lets a form inside {@link IndexTabsHost} report unsaved edits. While `isBlocked()` is true (e.g. a save
@@ -117,7 +116,7 @@ export function useLeaveGuard(
   isBlocked?: () => boolean,
 ): void {
   const register = useContext(IndexLeaveGuardContext);
-  if (register === undefined) return;
+  if (!register) return;
   onCleanup(register({ isDirty, onSave, isBlocked }));
 }
 
@@ -228,23 +227,26 @@ export function IndexTabsHost<TId extends string = string>(
       }),
   });
   // A sub-page belongs to its section: switching sections drops it.
+  let initializedSection = false;
   createEffect(
-    on(
-      () => props.value,
-      () => setSubpage(null),
-      { defer: true },
-    ),
+    () => props.value,
+    () => {
+      if (!initializedSection) {
+        initializedSection = true;
+        return;
+      }
+      setSubpage(null);
+    },
   );
   // Each page change starts at the top of the body.
-  createEffect(
-    on(
-      subpage,
-      () => {
-        bodyEl?.scrollTo?.({ top: 0 });
-      },
-      { defer: true },
-    ),
-  );
+  let initializedSubpage = false;
+  createEffect(subpage, () => {
+    if (!initializedSubpage) {
+      initializedSubpage = true;
+      return;
+    }
+    bodyEl?.scrollTo?.({ top: 0 });
+  });
 
   const activeIndex = createMemo(() => props.tabs.findIndex((tab) => tab.id === props.value));
   const active = createMemo(() => props.tabs[activeIndex()] ?? props.tabs[0]);
@@ -337,7 +339,7 @@ export function IndexTabsHost<TId extends string = string>(
                   aria-label={search().label}
                   placeholder={search().placeholder ?? search().label}
                   value={query()}
-                  spellcheck={false}
+                  spellcheck="false"
                   autocomplete="off"
                   onInput={(event) => setQuery(event.currentTarget.value)}
                   onKeyDown={(event) => {
@@ -483,7 +485,7 @@ export function IndexTabsHost<TId extends string = string>(
           }}
         >
           <header class="ura-index-sheet-head">
-            <h2 ref={headingEl} class="ura-index-sheet-title" tabIndex={-1}>
+            <h2 ref={headingEl} class="ura-index-sheet-title" tabindex={-1}>
               <Show when={subpage()} fallback={active()?.label}>
                 {(page) => (
                   <>
@@ -519,11 +521,11 @@ export function IndexTabsHost<TId extends string = string>(
               onScroll();
             }}
           >
-            <IndexSubpageContext.Provider value={setSubpage}>
-              <IndexLeaveGuardContext.Provider value={registerGuard}>
+            <IndexSubpageContext value={setSubpage}>
+              <IndexLeaveGuardContext value={registerGuard}>
                 {props.children}
-              </IndexLeaveGuardContext.Provider>
-            </IndexSubpageContext.Provider>
+              </IndexLeaveGuardContext>
+            </IndexSubpageContext>
           </SmartScrollArea>
         </section>
       </div>

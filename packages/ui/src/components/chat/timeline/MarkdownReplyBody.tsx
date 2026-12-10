@@ -1,4 +1,4 @@
-import type { JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { renderSafeMarkdown } from '../../../lib/markdown';
 import { isInstantMotion } from '../../../primitives/motion/animate';
 
@@ -18,7 +18,7 @@ export function MarkdownReplyBody(props: MarkdownReplyBodyProps): JSX.Element {
         ref={props.ref}
         data-passage-turn={props.turnId}
         data-passage-message={props.turnId}
-        tabIndex={-1}
+        tabindex={-1}
         class="ura-markdown ura-chat-markdown select-text break-words"
         innerHTML={renderSafeMarkdown(props.text)}
         onClick={(event) => {

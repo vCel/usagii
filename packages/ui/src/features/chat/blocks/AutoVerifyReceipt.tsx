@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { AutoVerifyStatus } from '@usagii/shared';
-import { type JSX, Match, Show, Switch } from 'solid-js';
+import { Match, Show, Switch } from 'solid-js';
 import { usePrimitiveTranslate } from '../../../components/primitives/shared';
 import { Check, ShieldAlert, ShieldCheck, X } from '../../../primitives/icon';
 import { OrbitalIconSpinner } from '../../../primitives/motion/OrbitalIconSpinner';

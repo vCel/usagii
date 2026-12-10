@@ -16,7 +16,7 @@ import type {
   StateField,
 } from '@openuidev/lang-core';
 import type { ActionConfig } from '@openuidev/lang-core/runtime';
-import type { JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import type { z } from 'zod';
 
 /** Structured action dispatched by interactive components rendered via `<OpenUiRenderer />`. */

@@ -1,5 +1,7 @@
+import type { JSX } from '@solidjs/web';
 import type { ThreadListItem, ThreadReviewStatus } from '@usagii/shared';
-import { type JSX, Show } from 'solid-js';
+import { Show } from 'solid-js';
+import { cn } from '../../../lib/cn';
 import { Archive, Copy, Ellipsis, GitBranch, Pencil, Pin } from '../../../primitives/icon';
 import { GlassPopover } from '../../../primitives/overlay';
 import { UNIVERSAL_BARE_INPUT_CLASS, usePrimitiveTranslate } from '../../primitives/shared';
@@ -52,10 +54,9 @@ export function ThreadRow(props: ThreadRowProps): JSX.Element {
     <li
       data-status={props.status}
       data-menu-open={props.menuOpen ? 'true' : undefined}
-      class="ura-thread-row"
-      classList={{
+      class={cn('ura-thread-row', {
         'is-selected': props.selected,
-      }}
+      })}
     >
       <Show
         when={props.renaming}
@@ -68,11 +69,10 @@ export function ThreadRow(props: ThreadRowProps): JSX.Element {
           >
             <span class="flex min-w-0 items-center gap-1.5">
               <span
-                class="ura-thread-row-title truncate"
-                classList={{
+                class={cn('ura-thread-row-title truncate', {
                   'text-fg-primary font-heading': props.selected,
                   'text-fg-secondary font-label': !props.selected,
-                }}
+                })}
               >
                 {props.title}
               </span>
@@ -141,7 +141,7 @@ export function ThreadRow(props: ThreadRowProps): JSX.Element {
             type="button"
             aria-label={t('chat.threads.more')}
             aria-haspopup="menu"
-            aria-expanded={props.menuOpen}
+            aria-expanded={props.menuOpen ? 'true' : 'false'}
             data-icon-size="14"
             onClick={(ev) => {
               ev.stopPropagation();

@@ -1,4 +1,5 @@
-import { createSignal, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, For, Show } from 'solid-js';
 import { POPOVER_ITEM_BASE_CLASS } from '../../components/primitives/shared';
 import { cn } from '../../lib/cn';
 import { ChevronDown, Columns2, Plus, Rows2, X } from '../icon';
@@ -138,7 +139,7 @@ export function PaneTabBar(props: PaneTabBarProps): JSX.Element {
                         'ura-strip-tab flex min-w-control-height max-w-sidebar shrink-0 items-center',
                         isActive() ? 'text-fg-primary' : 'text-fg-secondary hover:text-fg-primary',
                       )}
-                      on:auxclick={(event) => {
+                      onAuxClick={(event) => {
                         if (event.button !== 1 || !closable()) return;
                         event.preventDefault();
                         props.onCloseTab(tab.id);

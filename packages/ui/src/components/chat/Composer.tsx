@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import type {
   ModelRouteRecord,
   PermissionLevel,
@@ -5,13 +6,11 @@ import type {
   SendQueueMode,
 } from '@usagii/shared';
 import {
-  batch,
   createEffect,
   createMemo,
   createSignal,
-  type JSX,
+  createTrackedEffect,
   onCleanup,
-  onMount,
   Show,
 } from 'solid-js';
 import {
@@ -187,7 +186,7 @@ export function Composer(props: ComposerProps): JSX.Element {
     props.session.route() === 'acp' && selectedAvailableHarness() === null;
   const canSendCurrent = () => canSendDraft(draft()) && !isAcpUnavailable();
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     const ctx = props.contextSession;
     if (!ctx) return;
     const thread = props.session.activeThread();
@@ -271,7 +270,7 @@ export function Composer(props: ComposerProps): JSX.Element {
 
   // ---- `/` command menu (registry-driven; `/rewind` is the built-in entry) ----
   const slashRegistry = (): SlashCommandRegistry => props.slashCommands ?? slashCommandRegistry;
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!props.onRewindTurn) return;
     const dispose = slashRegistry().register({
       id: 'rewind',
@@ -291,7 +290,7 @@ export function Composer(props: ComposerProps): JSX.Element {
   const [slashDismissedFor, setSlashDismissedFor] = createSignal<string | null>(null);
   const slashMenuOpen = (): boolean =>
     slashMatches().length > 0 && slashDismissedFor() !== rawDraftText();
-  createEffect(() => {
+  createTrackedEffect(() => {
     // Typing re-ranks the list: start from the top again.
     slashMatches();
     setSlashIndex(0);
@@ -530,28 +529,27 @@ export function Composer(props: ComposerProps): JSX.Element {
     const tab = tabById(tabId);
     if (!tab?.available) return;
     // Picking a model on another tab switches the route / harness for the next turn (R4g).
-    batch(() => {
-      const normalizedModelId = modelId === HARNESS_DEFAULT_MODEL ? null : modelId;
-      if (tab.route !== props.session.route()) props.session.setRoute(tab.route);
-      if (tab.route === 'acp' && tab.harnessId) props.session.setSelectedHarnessId(tab.harnessId);
-      props.session.setModelSelection(
-        { modelId: normalizedModelId, providerId },
-        {
-          route: tab.route,
-          harnessId: tab.harnessId ?? null,
-        },
-      );
-      props.session.setDefaultNewSession?.({
+    const normalizedModelId = modelId === HARNESS_DEFAULT_MODEL ? null : modelId;
+    if (tab.route !== props.session.route()) props.session.setRoute(tab.route);
+    if (tab.route === 'acp' && tab.harnessId) props.session.setSelectedHarnessId(tab.harnessId);
+    props.session.setModelSelection(
+      { modelId: normalizedModelId, providerId },
+      {
         route: tab.route,
-        harnessId: tab.route === 'acp' ? (tab.harnessId ?? null) : null,
-        modelId: normalizedModelId,
-        providerId: providerId ?? null,
-      });
+        harnessId: tab.harnessId ?? null,
+      },
+    );
+    props.session.setDefaultNewSession?.({
+      route: tab.route,
+      harnessId: tab.route === 'acp' ? (tab.harnessId ?? null) : null,
+      modelId: normalizedModelId,
+      providerId: providerId ?? null,
     });
+
     setPickerOpen(false);
   };
   // Follow the current endpoint if its binding changes in Settings.
-  createEffect(() => {
+  createTrackedEffect(() => {
     const provider = providers().find((entry) => entry.providerId === props.session.providerId());
     const modelId = props.session.modelId();
     if (
@@ -647,47 +645,50 @@ export function Composer(props: ComposerProps): JSX.Element {
   ];
 
   // Ctrl+T opens the effort popover, and steps to the next level while it is open (spec Q4).
-  onMount(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (isIMECompositionEvent(event)) return;
-      const mod = event.ctrlKey || event.metaKey;
-      if (!mod || event.shiftKey || event.altKey || event.key.toLowerCase() !== 't') return;
-      if (focusInBrowserPane(event.target)) return;
-      if (effortDisabled()) return;
-      event.preventDefault();
-      if (effortOpen()) {
-        props.session.setEffort(nextEffortLevel(props.session.effort()));
-      } else {
-        setPickerOpen(false);
-        setEffortOpen(true);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    const onCtrlDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Control' || event.key === 'Meta') setCtrlHeld(true);
-    };
-    const onCtrlUp = (event: KeyboardEvent): void => {
-      if (event.key === 'Control' || event.key === 'Meta') setCtrlHeld(false);
-    };
-    // A keyup that lands after the window lost focus (Alt+Tab) never arrives: reset on blur.
-    const resetCtrl = (): void => {
-      setCtrlHeld(false);
-    };
-    const onVisibility = (): void => {
-      if (document.visibilityState !== 'visible') setCtrlHeld(false);
-    };
-    window.addEventListener('keydown', onCtrlDown);
-    window.addEventListener('keyup', onCtrlUp);
-    window.addEventListener('blur', resetCtrl);
-    document.addEventListener('visibilitychange', onVisibility);
-    onCleanup(() => {
-      document.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keydown', onCtrlDown);
-      window.removeEventListener('keyup', onCtrlUp);
-      window.removeEventListener('blur', resetCtrl);
-      document.removeEventListener('visibilitychange', onVisibility);
-    });
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      const onKeyDown = (event: KeyboardEvent): void => {
+        if (isIMECompositionEvent(event)) return;
+        const mod = event.ctrlKey || event.metaKey;
+        if (!mod || event.shiftKey || event.altKey || event.key.toLowerCase() !== 't') return;
+        if (focusInBrowserPane(event.target)) return;
+        if (effortDisabled()) return;
+        event.preventDefault();
+        if (effortOpen()) {
+          props.session.setEffort(nextEffortLevel(props.session.effort()));
+        } else {
+          setPickerOpen(false);
+          setEffortOpen(true);
+        }
+      };
+      document.addEventListener('keydown', onKeyDown);
+      const onCtrlDown = (event: KeyboardEvent): void => {
+        if (event.key === 'Control' || event.key === 'Meta') setCtrlHeld(true);
+      };
+      const onCtrlUp = (event: KeyboardEvent): void => {
+        if (event.key === 'Control' || event.key === 'Meta') setCtrlHeld(false);
+      };
+      // A keyup that lands after the window lost focus (Alt+Tab) never arrives: reset on blur.
+      const resetCtrl = (): void => {
+        setCtrlHeld(false);
+      };
+      const onVisibility = (): void => {
+        if (document.visibilityState !== 'visible') setCtrlHeld(false);
+      };
+      window.addEventListener('keydown', onCtrlDown);
+      window.addEventListener('keyup', onCtrlUp);
+      window.addEventListener('blur', resetCtrl);
+      document.addEventListener('visibilitychange', onVisibility);
+      onCleanup(() => {
+        document.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keydown', onCtrlDown);
+        window.removeEventListener('keyup', onCtrlUp);
+        window.removeEventListener('blur', resetCtrl);
+        document.removeEventListener('visibilitychange', onVisibility);
+      });
+    },
+  );
 
   // ---- Dictation (R8): final transcripts go in at the caret, else at the end of the draft ----
   const dictation = useDictation((transcript) => {
@@ -1013,12 +1014,13 @@ export function Composer(props: ComposerProps): JSX.Element {
         <div class="ura-chat-composer-toolbar">
           {/* Left: pill dock (attach, permissions, colored agent mode). */}
           <div class="ura-chat-composer-actions ura-cmp-dock">
+            {/* biome-ignore lint/a11y/noAriaHiddenOnFocusable: Solid 2.0 uses lowercase tabindex={-1} */}
             <input
               ref={fileInputRef}
               type="file"
               multiple
               class="sr-only"
-              tabIndex={-1}
+              tabindex={-1}
               aria-hidden="true"
               onChange={(ev) => {
                 const files = ev.currentTarget.files;

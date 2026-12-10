@@ -2,11 +2,11 @@ import './setup-dom';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render, waitFor } from '@solidjs/testing-library';
 import type { UiCapabilityTier } from '@usagii/shared';
-import { createSignal } from 'solid-js';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
 import { type GenUiBlockPayload, registerGenUiInlineBlocks } from '../src/features/genui';
 import { createI18n } from '../src/i18n/catalog';
 import type { GenUiBlockState } from '../src/lib/genui-store';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { InlineBlockHost, sanitizeMediaSrc } from '../src/primitives';
 import { createInlineBlockRegistry } from '../src/registries/inlineBlockRegistry';
 

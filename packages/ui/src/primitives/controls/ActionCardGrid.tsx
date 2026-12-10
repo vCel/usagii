@@ -1,4 +1,5 @@
-import { For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
 import type { ChoiceCardBadge } from './ChoiceCardGrid';
 

@@ -14,7 +14,6 @@ import {
   type ThreadFilter,
   type ThreadListItem,
 } from '@usagii/shared';
-import { createSignal } from 'solid-js';
 import {
   AppShell,
   createNoopChatIpc,
@@ -37,6 +36,7 @@ import {
   type ProviderSessionIpc,
 } from '../src/lib/engine-ipc';
 import { toPlainPrompt } from '../src/lib/ordered-draft';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { usageMeterRegistry } from '../src/registries';
 import type { MediaQueryListLike, MediaQueryPort } from '../src/theme/media-queries';
 

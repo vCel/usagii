@@ -1,4 +1,4 @@
-import type { JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { Button, type ButtonProps, type ButtonVariant } from '../../components/primitives/Button';
 
 export type PillButtonVariant = ButtonVariant;

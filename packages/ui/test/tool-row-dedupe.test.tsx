@@ -1,13 +1,13 @@
 import './setup-dom';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
 import { Timeline } from '../src/components/chat/Timeline';
 import { ThinkingBlock } from '../src/components/chat/thinking/ThinkingBlock';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
 import { registerDefaultChatInlineBlocks } from '../src/features/chat/ChatInlineBlocks';
 import { createI18n } from '../src/i18n/catalog';
 import type { ChatSession, HydratedActivity, HydratedTurn } from '../src/lib/chat-session';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import type { WorkspaceSession } from '../src/lib/workspace-session';
 import { createInlineBlockRegistry } from '../src/registries/inlineBlockRegistry';
 

@@ -1,4 +1,5 @@
-import { createMemo, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, For, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { createFlipList } from '../../primitives/motion';
 import { createPrimitiveId, PrimitiveErrorNote, PrimitiveStatusNote } from './shared';
@@ -150,7 +151,7 @@ export function Tabs<T extends string = string>(props: TabsProps<T>): JSX.Elemen
                 aria-controls={panelId(tab.id)}
                 disabled={isDisabled()}
                 aria-disabled={isDisabled() ? 'true' : undefined}
-                tabIndex={isSelected() && !isDisabled() ? 0 : -1}
+                tabindex={isSelected() && !isDisabled() ? 0 : -1}
                 class={isCompact() ? 'ura-tabs-compact-tab' : TAB_CLASS}
                 onClick={() => {
                   if (!isDisabled()) {

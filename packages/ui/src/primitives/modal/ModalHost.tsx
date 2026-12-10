@@ -1,12 +1,12 @@
+import type { JSX } from '@solidjs/web';
 import {
-  createComputed,
   createEffect,
   createMemo,
+  createRenderEffect,
   createSignal,
+  createTrackedEffect,
   For,
-  type JSX,
   onCleanup,
-  onMount,
   Show,
   untrack,
 } from 'solid-js';
@@ -55,8 +55,7 @@ export function ModalHost(props: ModalHostProps): JSX.Element {
   const lastEntries = new Map<string, ActiveModalEntry>();
   const [renderedIds, setRenderedIds] = createSignal<readonly string[]>([]);
 
-  createComputed(() => {
-    const current = live();
+  createRenderEffect(live, (current) => {
     for (const [id, entry] of current) lastEntries.set(id, entry);
     const prev = untrack(renderedIds);
     const added = [...current.keys()].filter((id) => !prev.includes(id));
@@ -69,15 +68,18 @@ export function ModalHost(props: ModalHostProps): JSX.Element {
     setRenderedIds((ids) => ids.filter((candidate) => candidate !== id));
   };
 
-  onMount(() => {
-    const callback = props.onModalOverlayActiveChange;
-    if (!callback) return;
-    const unsubscribe = subscribeModalOverlayActive(callback);
-    if (isModalOverlayActive()) {
-      callback(true);
-    }
-    onCleanup(unsubscribe);
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      const callback = props.onModalOverlayActiveChange;
+      if (!callback) return;
+      const unsubscribe = subscribeModalOverlayActive(callback);
+      if (isModalOverlayActive()) {
+        callback(true);
+      }
+      onCleanup(unsubscribe);
+    },
+  );
 
   return (
     <div ref={setPortalMountEl} data-modal-host="true">
@@ -92,7 +94,7 @@ export function ModalHost(props: ModalHostProps): JSX.Element {
                 const current = entry();
                 return current ? props.registry.get(current.modalId) : undefined;
               };
-              createEffect(() => {
+              createTrackedEffect(() => {
                 if (!open() && !registration()) release(id);
               });
               return (

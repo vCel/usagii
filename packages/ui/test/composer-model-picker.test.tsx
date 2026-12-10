@@ -1,12 +1,12 @@
 import { expect, mock, test } from 'bun:test';
 import { fireEvent, render } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
 import { ModelEffortCapsule } from '../src/components/chat/composer/ModelEffortCapsule';
 import {
   getHarnessOverflow,
   ModelPicker,
   type ModelPickerProps,
 } from '../src/components/chat/composer/ModelPicker';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 
 function picker(overrides: Partial<ModelPickerProps> = {}) {
   const [harness, setHarness] = createSignal('codex');

@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { SendQueueMode } from '@usagii/shared';
-import { type JSX, Show } from 'solid-js';
+import { Show } from 'solid-js';
 import { ArrowUp, CornerDownLeft, Square } from '../../../primitives/icon';
 import { usePrimitiveTranslate } from '../../primitives/shared';
 
@@ -71,7 +72,7 @@ export function ComposerSendButton(props: ComposerSendButtonProps): JSX.Element 
                 : t('chat.composer.queueTooltip')
             }
             disabled={props.midStreamSending}
-            aria-busy={props.midStreamSending}
+            aria-busy={props.midStreamSending ? 'true' : 'false'}
             onClick={() => props.onSendMidStream(props.effectiveMidStreamMode)}
             class="ura-chat-send ura-btn-kinetic ura-btn-shine w-8 h-8 shrink-0 rounded-pill border-0 bg-accent-solid hover:bg-accent-solid-hover text-accent-on-solid inline-flex items-center justify-center cursor-pointer transition-colors duration-fast ease-motion focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring"
           >

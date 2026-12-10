@@ -1,4 +1,4 @@
-import { onCleanup, onMount } from 'solid-js';
+import { createEffect, onCleanup } from 'solid-js';
 import { canAnimate, currentTranslate, motionAnimate } from './animate';
 import type { SpringPresetName } from './springs';
 
@@ -149,32 +149,35 @@ export function createFlipList(options: FlipListOptions = {}): (el: HTMLElement)
       }
     };
 
-    onMount(() => {
-      snapshot();
-      if (typeof MutationObserver === 'undefined') return;
-      const observer = new MutationObserver((records) => {
-        const relevant = records.filter(
-          (r) =>
-            !(r.target instanceof HTMLElement && r.target.closest('[data-motion-ghost]')) &&
-            !onlyGhosts(r.addedNodes) &&
-            !onlyGhosts(r.removedNodes),
-        );
-        if (relevant.length > 0) onMutations(relevant);
-      });
-      observer.observe(container, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: ['class', 'aria-selected', 'data-active'],
-      });
-      const resize =
-        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => snapshot()) : null;
-      resize?.observe(container);
-      onCleanup(() => {
-        observer.disconnect();
-        resize?.disconnect();
-      });
-    });
+    createEffect(
+      () => undefined,
+      () => {
+        snapshot();
+        if (typeof MutationObserver === 'undefined') return;
+        const observer = new MutationObserver((records) => {
+          const relevant = records.filter(
+            (r) =>
+              !(r.target instanceof HTMLElement && r.target.closest('[data-motion-ghost]')) &&
+              !onlyGhosts(r.addedNodes) &&
+              !onlyGhosts(r.removedNodes),
+          );
+          if (relevant.length > 0) onMutations(relevant);
+        });
+        observer.observe(container, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['class', 'aria-selected', 'data-active'],
+        });
+        const resize =
+          typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => snapshot()) : null;
+        resize?.observe(container);
+        onCleanup(() => {
+          observer.disconnect();
+          resize?.disconnect();
+        });
+      },
+    );
   };
 }

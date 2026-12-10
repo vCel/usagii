@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { JsonPatchOp } from '@usagii/shared';
-import { createMemo, createSignal, type JSX } from 'solid-js';
+import { createMemo, createSignal } from 'solid-js';
 import { Tabs } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { renderSafeMarkdown } from '../../lib/markdown';

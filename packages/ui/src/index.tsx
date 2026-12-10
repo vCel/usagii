@@ -1,7 +1,7 @@
+import { render } from '@solidjs/web';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { lazy, Suspense } from 'solid-js';
-import { render } from 'solid-js/web';
+import { Loading, lazy } from 'solid-js';
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
@@ -59,9 +59,9 @@ const LazyComponentKitShowcase = isComponentKitFixture
 const dispose = render(
   () =>
     LazyComponentKitShowcase ? (
-      <Suspense fallback={null}>
+      <Loading fallback={null}>
         <LazyComponentKitShowcase />
-      </Suspense>
+      </Loading>
     ) : (
       <AppShell
         showDiagnostics={showDiagnostics}

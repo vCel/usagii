@@ -48,8 +48,11 @@ const BOUND_WINDOW_METHODS = [
 const UI_JSX_FILE_RE = /[\\/]packages[\\/]ui[\\/].*\.[tj]sx$/;
 const ICON_URLS_FILE_RE =
   /[\\/]packages[\\/]ui[\\/]src[\\/]assets[\\/]provider-icons[\\/]urls\.ts$/;
-const SOLID_SERVER_FILE_RE =
-  /[\\/]node_modules[\\/]solid-js[\\/](?:(?:web|store)[\\/])?dist[\\/]server\.js$/;
+const SOLID_SERVER_FILE_RE = /[\\/]node_modules[\\/]solid-js[\\/]dist[\\/]server(?:\.dev)?\.js$/;
+const SOLID_WEB_SERVER_FILE_RE =
+  /[\\/]node_modules[\\/]@solidjs[\\/]web[\\/]dist[\\/]server(?:\.dev)?\.js$/;
+const SOLID_TESTING_LIBRARY_RE =
+  /[\\/]node_modules[\\/]@solidjs[\\/]testing-library[\\/]dist[\\/]index\.js$/;
 
 function installDomGlobals(): void {
   const domWindow = new Window();
@@ -101,16 +104,47 @@ function installDomGlobals(): void {
 function registerSolidPlugin(): void {
   const uiRequire = createRequire(import.meta.url);
   const presetTypescript = uiRequire.resolve('@babel/preset-typescript');
-  const presetSolid = uiRequire.resolve('babel-preset-solid');
+  const solidPlugin = uiRequire.resolve('@solidjs/babel-plugin');
 
   Bun.plugin({
     name: 'usagii-solid-dom-test',
     setup(build) {
       // Bun 1.4 skips onResolve for Solid's exports and test conditions still select SSR.
       build.onLoad({ filter: SOLID_SERVER_FILE_RE }, () => ({
-        contents: 'export * from "./dev.js";',
+        contents: 'export * from "./solid.js";',
         loader: 'js',
       }));
+      build.onLoad({ filter: SOLID_WEB_SERVER_FILE_RE }, () => ({
+        contents: 'export * from "./web.js";',
+        loader: 'js',
+      }));
+      // Solid 2.0 batches signal updates asynchronously; flush after fireEvent like RTL's act().
+      build.onLoad({ filter: SOLID_TESTING_LIBRARY_RE }, async (args) => {
+        const source = await Bun.file(args.path).text();
+        const patched = source.replace(
+          'export * from "@testing-library/dom";',
+          `export * from "@testing-library/dom";
+import { fireEvent as _rawFireEvent } from "@testing-library/dom";
+const fireEvent = new Proxy(_rawFireEvent, {
+  apply(target, thisArg, argList) {
+    const res = Reflect.apply(target, thisArg, argList);
+    flush();
+    return res;
+  },
+  get(target, prop, receiver) {
+    const val = Reflect.get(target, prop, receiver);
+    if (typeof val !== "function") return val;
+    return (...args) => {
+      const res = val.apply(target, args);
+      flush();
+      return res;
+    };
+  },
+});
+export { fireEvent };`,
+        );
+        return { contents: patched, loader: 'js' };
+      });
 
       // Bun has no Vite `import.meta.glob`: serve the icon URL map as `file://` URLs of the same
       // directory, matching what the former per-file `new URL(..., import.meta.url)` map gave tests.
@@ -131,7 +165,8 @@ function registerSolidPlugin(): void {
         const source = await Bun.file(args.path).text();
         const transformed = transformSync(source, {
           filename: args.path,
-          presets: [presetTypescript, [presetSolid, { generate: 'dom', hydratable: false }]],
+          presets: [presetTypescript],
+          plugins: [[solidPlugin, { generate: 'dom', hydratable: false }]],
           sourceMaps: 'inline',
           babelrc: false,
           configFile: false,

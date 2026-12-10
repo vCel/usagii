@@ -1,7 +1,7 @@
 import './setup-dom';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { ListDetailHost, type ListDetailItem } from '../src/primitives/list-detail';
 
 const ITEMS = ['alpha', 'beta', 'gamma'] as const;

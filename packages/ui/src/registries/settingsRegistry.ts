@@ -1,4 +1,5 @@
-import { type Component, createSignal, type JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { type Component, createSignal, flush } from 'solid-js';
 
 /** One of the seven themed tints of the retired binder layout; accepted but no longer drawn. */
 export type SettingsSectionTint = 1 | 2 | 3 | 4 | 5 | 6 | 7;
@@ -66,8 +67,9 @@ const normalize = (value: string): string => value.toLocaleLowerCase().trim();
 export function createSettingsRegistry<TId extends string = string>(
   initialEntries: readonly SettingsSectionRegistration<TId>[] = [],
 ): SettingsRegistry<TId> {
-  const [entries, setEntries] =
+  const [entries, rawSetEntries] =
     createSignal<readonly SettingsSectionRegistration<TId>[]>(initialEntries);
+  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
 
   return {
     register(entry) {

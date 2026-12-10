@@ -1,9 +1,10 @@
+import type { JSX } from '@solidjs/web';
 import {
-  createEffect,
   createSignal,
+  createTrackedEffect,
   createUniqueId,
   For,
-  type JSX,
+  flush,
   onCleanup,
   Show,
 } from 'solid-js';
@@ -12,6 +13,7 @@ import {
   POPOVER_SECTION_LABEL_CLASS,
   POPOVER_SURFACE_CLASS,
 } from '../../components/primitives/shared';
+import { cn } from '../../lib/cn';
 import type { createPreviewTabSession } from '../../lib/preview-tab-session';
 import { UnstyledButton } from '../../primitives/controls/UnstyledButton';
 import {
@@ -90,7 +92,7 @@ export function BrowserOverflowMenu(props: {
   }
 
   function openMenu(focusTarget: 'none' | 'first' | 'last'): void {
-    setOpen(true);
+    flush(() => setOpen(true));
     const target = items().at(focusTarget === 'last' ? -1 : 0);
     setActiveItem(target);
     if (focusTarget !== 'none') target?.focus();
@@ -149,7 +151,7 @@ export function BrowserOverflowMenu(props: {
     target?.focus();
   }
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!bloom.present()) {
       setMenuEl(undefined);
       return;
@@ -165,7 +167,7 @@ export function BrowserOverflowMenu(props: {
     }
   });
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!isOpen()) return;
     const handlePointerDown = (event: PointerEvent): void => {
       if (
@@ -221,11 +223,10 @@ export function BrowserOverflowMenu(props: {
         <Show when={item.icon}>
           <span
             aria-hidden="true"
-            class="inline-flex shrink-0"
-            classList={{
+            class={cn('inline-flex shrink-0', {
               'text-fg-secondary': !item.danger,
               'text-safety-error-fg': Boolean(item.danger),
-            }}
+            })}
           >
             {item.icon}
           </span>
@@ -235,18 +236,18 @@ export function BrowserOverflowMenu(props: {
     );
 
     const buttonProps = {
-      get tabIndex() {
+      get tabindex() {
         return button === activeItem() && button !== undefined ? 0 : -1;
       },
       'aria-label': item.label,
       disabled: item.disabled,
-      get classList() {
-        return {
+      get class() {
+        return cn({
           'text-fg-primary': !item.danger,
           'ura-danger-item text-safety-error-fg': Boolean(item.danger),
           'bg-element-fill-selected': item.checked === true,
           'bg-transparent': item.checked !== true,
-        };
+        });
       },
       onFocus: (event) => {
         if (isOpen()) setActiveItem(event.currentTarget);
@@ -270,7 +271,7 @@ export function BrowserOverflowMenu(props: {
             }}
             type="button"
             role="menuitemradio"
-            aria-checked={item.checked}
+            aria-checked={item.checked ? 'true' : 'false'}
             variant="cascade-menu-item"
             {...buttonProps}
           >
@@ -313,7 +314,7 @@ export function BrowserOverflowMenu(props: {
         aria-label={props.labels.menu}
         title={props.labels.menu}
         aria-haspopup="menu"
-        aria-expanded={isOpen()}
+        aria-expanded={isOpen() ? 'true' : 'false'}
         aria-controls={isOpen() ? menuId : undefined}
         variant="toolbar-menu-trigger"
         onClick={() => (isOpen() ? closeMenu(false) : openMenu('none'))}

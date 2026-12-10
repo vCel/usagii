@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { ThreadListItem } from '@usagii/shared';
-import { createSignal, createUniqueId, For, type JSX, Show } from 'solid-js';
+import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import { CirclePlus, File, GitPullRequest, Info, MessageSquare } from '../../../primitives/icon';
 import { usePrimitiveTranslate } from '../../primitives/shared';
 import { ComposerPopover } from './ComposerPopover';
@@ -35,7 +36,7 @@ export function ComposerAttachMenu(props: ComposerAttachMenuProps): JSX.Element 
         aria-label={t('chat.composer.attachMenu')}
         title={t('chat.composer.attachMenu')}
         aria-haspopup="menu"
-        aria-expanded={open()}
+        aria-expanded={open() ? 'true' : 'false'}
         aria-controls={open() ? menuId : undefined}
         onClick={() => {
           const next = !open();

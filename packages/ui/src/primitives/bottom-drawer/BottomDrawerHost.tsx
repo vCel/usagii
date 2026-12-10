@@ -1,4 +1,5 @@
-import { createMemo, type JSX, onCleanup, onMount, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, onCleanup, Show } from 'solid-js';
 import { Splitter } from '../../components/primitives/Splitter';
 import { isIMECompositionEvent } from '../../lib/ime';
 import type { BottomPaneKind, BottomPaneRegistry } from '../../registries/bottomPaneRegistry';
@@ -121,25 +122,28 @@ export function BottomDrawerHost(props: BottomDrawerHostProps): JSX.Element {
     return current ? props.registry.get(current.kind) : undefined;
   });
 
-  onMount(() => {
-    if (typeof document === 'undefined' || !props.onToggleShortcut) return;
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (isIMECompositionEvent(event)) return;
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key === '`'
-      ) {
-        event.preventDefault();
-        props.onToggleShortcut?.();
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    onCleanup(() => {
-      document.removeEventListener('keydown', handleKeyDown);
-    });
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      if (typeof document === 'undefined' || !props.onToggleShortcut) return;
+      const handleKeyDown = (event: KeyboardEvent): void => {
+        if (isIMECompositionEvent(event)) return;
+        if (
+          (event.ctrlKey || event.metaKey) &&
+          !event.altKey &&
+          !event.shiftKey &&
+          event.key === '`'
+        ) {
+          event.preventDefault();
+          props.onToggleShortcut?.();
+        }
+      };
+      document.addEventListener('keydown', handleKeyDown);
+      onCleanup(() => {
+        document.removeEventListener('keydown', handleKeyDown);
+      });
+    },
+  );
 
   return (
     <Show when={isVisible()}>

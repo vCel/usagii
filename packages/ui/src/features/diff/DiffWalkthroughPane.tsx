@@ -4,6 +4,7 @@ import {
   parsePatchFiles,
   type SelectedLineRange,
 } from '@pierre/diffs';
+import type { JSX } from '@solidjs/web';
 import {
   DIFF_COMMENT_BATCH_CAP,
   type DiffLineComment,
@@ -15,9 +16,8 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   For,
-  type JSX,
-  on,
   onCleanup,
   Show,
 } from 'solid-js';
@@ -188,7 +188,7 @@ function PierreFileDiffHost(props: PierreFileDiffHostProps): JSX.Element {
     return patches[0]?.files[0] ?? null;
   });
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     const container = hostEl;
     const fileDiff = parsedFileDiff();
     if (!container || !fileDiff) return;
@@ -312,15 +312,17 @@ export function DiffWalkthroughPane(props: DiffWalkthroughPaneProps): JSX.Elemen
     setDraftError(null);
   };
 
+  let initializedThread = false;
   createEffect(
-    on(
-      () => props.activeThreadId ?? null,
-      (threadId) => {
-        commentsThreadId = threadId;
-        resetComments();
-      },
-      { defer: true },
-    ),
+    () => props.activeThreadId ?? null,
+    (threadId) => {
+      if (!initializedThread) {
+        initializedThread = true;
+        return;
+      }
+      commentsThreadId = threadId;
+      resetComments();
+    },
   );
 
   const totalAdded = createMemo(() => props.files.reduce((sum, file) => sum + file.addedCount, 0));

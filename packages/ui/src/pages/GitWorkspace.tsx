@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { GitDiffFile, GitDiffHunk, GitDiffLine } from '@usagii/shared';
-import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import { createMemo, createSignal, createTrackedEffect, For, onCleanup, Show } from 'solid-js';
 import { Badge, Button, Input, SegmentedControl, Select } from '../components/primitives';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
 import { DiffHunkActions } from '../features/diff/DiffHunkActions';
@@ -115,7 +116,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
   const [sentinelEl, setSentinelEl] = createSignal<HTMLDivElement>();
 
   // Reset pagination when switching repo/worktree or staged/unstaged mode.
-  createEffect(() => {
+  createTrackedEffect(() => {
     void props.session.activeWorktreePath();
     void props.session.diffStaged();
     setFileLimit(INITIAL_FILE_BATCH);
@@ -124,7 +125,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
   });
 
   // Auto-load next lazy batch of diff files when sentinel scrolls into view.
-  createEffect(() => {
+  createTrackedEffect(() => {
     const el = sentinelEl();
     if (!el || typeof IntersectionObserver !== 'function') return;
     const total = props.session.diffFiles().length;
@@ -144,7 +145,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
   });
 
   // Ensure commit history is loaded when viewing the History & Blame section.
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (section() !== 'history') return;
     const path = props.session.activeWorktreePath();
     if (!path) return;
@@ -518,7 +519,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                             <div class="ura-git-diff-head">
                               <button
                                 type="button"
-                                aria-expanded={expanded()}
+                                aria-expanded={expanded() ? 'true' : 'false'}
                                 onClick={() => toggleFileExpanded(file, index())}
                                 class="ura-git-diff-toggle"
                               >

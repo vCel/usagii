@@ -1,4 +1,5 @@
-import { createEffect, createSignal, type JSX, onCleanup } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, createTrackedEffect, onCleanup } from 'solid-js';
 import { clampFloatingPopover, POPOVER_SURFACE_CLASS } from '../../components/primitives/shared';
 import { cn } from '../../lib/cn';
 import {
@@ -65,7 +66,7 @@ export function GlassPopover(props: GlassPopoverProps): JSX.Element {
   // Registration outlives `open` through the exit bloom so native views keep their cutout until it ends.
   const present = (): boolean => (jsBloom() ? bloom.present() : props.open);
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!present()) {
       setPanelEl(undefined);
       return;
@@ -87,7 +88,7 @@ export function GlassPopover(props: GlassPopoverProps): JSX.Element {
     });
   });
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!props.open) return;
     if (typeof document === 'undefined') return;
 

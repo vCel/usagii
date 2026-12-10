@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import {
   type CustomProviderUpsert,
   type EndpointModel,
@@ -12,9 +13,9 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   For,
-  type JSX,
-  on,
+  flush,
   onCleanup,
   Show,
   untrack,
@@ -160,7 +161,7 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
     props.session.providers().find((provider) => provider.providerId === id);
 
   // Honor a cross-section jump (e.g. clicking a provider pill inside Harnesses).
-  createEffect(() => {
+  createTrackedEffect(() => {
     const targetId = props.initialProviderId;
     if (targetId && providerById(targetId)) {
       setView({ kind: 'provider', id: targetId });
@@ -169,38 +170,34 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
   });
 
   // A deleted provider has no page to stay on.
-  createEffect(() => {
+  createTrackedEffect(() => {
     const current = view();
     if (current.kind === 'provider' && providerById(current.id) === undefined)
       setView({ kind: 'grid' });
   });
 
   const announceSubpage = useIndexSubpage();
-  createEffect(
-    on(view, (current) =>
-      untrack(() => {
-        const back = () => setView({ kind: 'grid' });
-        if (current.kind === 'add') {
-          announceSubpage({ title: t('providers.custom.add'), onBack: back });
-        } else if (current.kind === 'custom') {
-          announceSubpage({
-            title: current.template
-              ? t('providers.detail.duplicate')
-              : t('providers.catalog.custom'),
-            onBack: back,
-          });
-        } else if (current.kind === 'provider') {
-          const provider = providerById(current.id);
-          announceSubpage(
-            provider
-              ? { title: provider.displayName, description: accessLabel(provider), onBack: back }
-              : null,
-          );
-        } else {
-          announceSubpage(null);
-        }
-      }),
-    ),
+  createEffect(view, (current) =>
+    untrack(() => {
+      const back = () => setView({ kind: 'grid' });
+      if (current.kind === 'add') {
+        announceSubpage({ title: t('providers.custom.add'), onBack: back });
+      } else if (current.kind === 'custom') {
+        announceSubpage({
+          title: current.template ? t('providers.detail.duplicate') : t('providers.catalog.custom'),
+          onBack: back,
+        });
+      } else if (current.kind === 'provider') {
+        const provider = providerById(current.id);
+        announceSubpage(
+          provider
+            ? { title: provider.displayName, description: accessLabel(provider), onBack: back }
+            : null,
+        );
+      } else {
+        announceSubpage(null);
+      }
+    }),
   );
   onCleanup(() => announceSubpage(null));
 
@@ -827,7 +824,7 @@ function ProviderDetail(
       setSaveError(undefined);
       return true;
     } finally {
-      setSaving(false);
+      flush(() => setSaving(false));
     }
   }
 

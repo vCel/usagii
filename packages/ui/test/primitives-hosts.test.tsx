@@ -3,8 +3,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fireEvent, render, waitFor } from '@solidjs/testing-library';
 import { DEFAULT_APPEARANCE_SETTINGS } from '@usagii/shared';
-import { createSignal, onCleanup } from 'solid-js';
+import { onCleanup } from 'solid-js';
 import { AppShell } from '../src/AppShell';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { createMemoryLayoutStorage } from '../src/lib/workspace-layout';
 import {
   ActivityRail,

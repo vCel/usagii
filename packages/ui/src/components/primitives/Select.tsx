@@ -1,4 +1,5 @@
-import { batch, createEffect, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, createTrackedEffect, For, onCleanup, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -154,10 +155,8 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
     if (!open() || !option || option.disabled) {
       return;
     }
-    batch(() => {
-      props.onChange(option.value);
-      closeListbox(true);
-    });
+    props.onChange(option.value);
+    closeListbox(true);
   };
 
   const toggleListbox = (): void => {
@@ -225,7 +224,7 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
     }
   };
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!bloom.present()) {
       setListboxEl(undefined);
       return;
@@ -247,7 +246,7 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
     });
   });
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!open()) {
       return;
     }
@@ -393,10 +392,11 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
                         {option.group}
                       </div>
                     </Show>
+                    {/* biome-ignore lint/a11y/useFocusableInteractive: Solid 2.0 uses lowercase tabindex */}
                     <div
                       id={optionId(index())}
                       role="option"
-                      tabIndex={-1}
+                      tabindex={-1}
                       aria-selected={isSelected() ? 'true' : 'false'}
                       aria-disabled={option.disabled ? 'true' : undefined}
                       class={cn(

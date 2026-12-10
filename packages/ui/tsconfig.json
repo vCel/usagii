@@ -5,7 +5,7 @@
     "outDir": ".tsbuild",
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "jsx": "preserve",
-    "jsxImportSource": "solid-js",
+    "jsxImportSource": "@solidjs/web",
     "types": ["vite/client", "bun"]
   },
   "include": ["src", "test", "vite.config.ts"],

@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSignal, flush } from 'solid-js';
 import {
   notifyOverlayBoundsChanged,
   registerOverlayBounds,
@@ -9,9 +9,15 @@ let currentCount = 0;
 let popoverCount = 0;
 const popoverElements = new Map<HTMLElement, () => void>();
 let unregisterGlobalModalOverlay: (() => void) | null = null;
-const [activeOverlayCount, setActiveOverlayCount] = createSignal(0);
-const [activePopoverCount, setActivePopoverCount] = createSignal(0);
-const [popoverGeometryVersion, setPopoverGeometryVersion] = createSignal(0);
+const [activeOverlayCount, rawSetActiveOverlayCount] = createSignal(0);
+const [activePopoverCount, rawSetActivePopoverCount] = createSignal(0);
+const [popoverGeometryVersion, rawSetPopoverGeometryVersion] = createSignal(0);
+const setActiveOverlayCount: typeof rawSetActiveOverlayCount = (next) =>
+  flush(() => rawSetActiveOverlayCount(next));
+const setActivePopoverCount: typeof rawSetActivePopoverCount = (next) =>
+  flush(() => rawSetActivePopoverCount(next));
+const setPopoverGeometryVersion: typeof rawSetPopoverGeometryVersion = (next) =>
+  flush(() => rawSetPopoverGeometryVersion(next));
 const listeners = new Set<(active: boolean) => void>();
 
 export interface PopoverCutoutRect {

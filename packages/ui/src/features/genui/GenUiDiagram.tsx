@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import { render as renderPele } from 'pele';
-import { createMemo, createSignal, type JSX, Show } from 'solid-js';
+import { createMemo, createSignal, Show } from 'solid-js';
 import { Badge, Button } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { SmartScrollArea } from '../../primitives/controls/SmartScrollArea';

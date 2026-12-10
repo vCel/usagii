@@ -1,4 +1,5 @@
-import { For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { For, Show } from 'solid-js';
 import { Badge, Button } from '../../components/primitives';
 import { X } from '../../primitives/icon';
 import type { GenUiQuotedReference } from './GenUiQuotePopover';

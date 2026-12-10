@@ -1,4 +1,5 @@
-import { createEffect, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createTrackedEffect, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -43,7 +44,7 @@ export function Checkbox(props: CheckboxProps): JSX.Element {
   const isBlocked = (): boolean => Boolean(props.disabled || props.loading);
   const hasError = (): boolean => props.error !== undefined && props.error.length > 0;
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (inputEl !== undefined) {
       inputEl.indeterminate = Boolean(props.indeterminate);
     }

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { createEffect, createRoot, createSignal } from 'solid-js';
+import { createRoot, createTrackedEffect, flush } from 'solid-js';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import {
   createUsageMeterRegistry,
   type ProviderUsageMeterEntry,
@@ -91,11 +92,12 @@ describe('usageMeterRegistry', () => {
 
     const snapshots: Array<string | null> = [];
     const dispose = createRoot((rootDispose) => {
-      createEffect(() => {
+      createTrackedEffect(() => {
         snapshots.push(registry.get('codex-quota')?.meter()?.label ?? null);
       });
       return rootDispose;
     });
+    flush();
 
     try {
       expect(registry.has('codex-quota')).toBe(true);
@@ -116,11 +118,12 @@ describe('usageMeterRegistry', () => {
     const observed: string[][] = [];
 
     const disposeRoot = createRoot((rootDispose) => {
-      createEffect(() => {
+      createTrackedEffect(() => {
         observed.push(registry.list().map((entry) => entry.id));
       });
       return rootDispose;
     });
+    flush();
 
     try {
       const disposeA = registry.register({

@@ -1,6 +1,8 @@
-import { createMemo, For, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, For, onCleanup, Show } from 'solid-js';
 import { SpinnerIcon } from '../../components/primitives/shared';
 import { browserTabTitle } from '../../lib/browser-tab-title';
+import { cn } from '../../lib/cn';
 import type { createPreviewTabSession } from '../../lib/preview-tab-session';
 import { UnstyledButton } from '../../primitives/controls/UnstyledButton';
 import { Globe, Plus, X } from '../../primitives/icon';
@@ -93,15 +95,17 @@ export function BrowserTabStrip(props: {
                 data-flip-item
                 data-active={selected() ? 'true' : 'false'}
                 role="presentation"
-                class="ura-strip-tab flex min-w-control-height max-w-sidebar shrink-0 items-center"
-                on:auxclick={(event) => {
+                class={cn(
+                  'ura-strip-tab flex min-w-control-height max-w-sidebar shrink-0 items-center',
+                  {
+                    'text-fg-primary': selected(),
+                    'text-fg-secondary hover:text-fg-primary': !selected(),
+                  },
+                )}
+                onAuxClick={(event) => {
                   if (event.button !== 1) return;
                   event.preventDefault();
                   void props.session.closeTab(tabId);
-                }}
-                classList={{
-                  'text-fg-primary': selected(),
-                  'text-fg-secondary hover:text-fg-primary': !selected(),
                 }}
               >
                 <UnstyledButton
@@ -113,7 +117,7 @@ export function BrowserTabStrip(props: {
                   role="tab"
                   aria-selected={selected() ? 'true' : 'false'}
                   aria-label={title()}
-                  tabIndex={selected() ? 0 : -1}
+                  tabindex={selected() ? 0 : -1}
                   variant="strip-tab"
                   onClick={() => activate(tabId)}
                   onKeyDown={(event) => handleKeyDown(event, tabId, index())}

@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import {
   type CustomAcpHarness,
   customAcpHarnessSchema,
@@ -5,7 +6,7 @@ import {
   type ProviderRecord,
   providerBindingsOf,
 } from '@usagii/shared';
-import { createMemo, createSignal, createUniqueId, For, type JSX, onCleanup, Show } from 'solid-js';
+import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import { Button, Input } from '../components/primitives';
 import { Switch } from '../components/primitives/Switch';
 import { usePrimitiveTranslate } from '../components/primitives/shared';

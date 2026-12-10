@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSignal, flush } from 'solid-js';
 
 /** A heading in the composer `/` menu; entries of one group render together, groups by `order`. */
 export interface SlashCommandGroup {
@@ -90,9 +90,10 @@ const INVOKE_RE = /^\/(\S+)(?:\s+([\s\S]*))?$/;
 export function createSlashCommandRegistry(
   initialEntries: readonly SlashCommandRegistration[] = [],
 ): SlashCommandRegistry {
-  const [entries, setEntries] = createSignal<ReadonlyMap<string, SlashCommandRegistration>>(
+  const [entries, rawSetEntries] = createSignal<ReadonlyMap<string, SlashCommandRegistration>>(
     new Map(initialEntries.map((e) => [e.id, e])),
   );
+  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
 
   const ordered = (): SlashCommandRegistration[] => {
     const list = [...entries().values()];

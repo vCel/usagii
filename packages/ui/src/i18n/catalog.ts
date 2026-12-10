@@ -1,4 +1,4 @@
-import { type Accessor, createSignal } from 'solid-js';
+import { type Accessor, createSignal, flush } from 'solid-js';
 import { EN_CATALOG } from './locales/en';
 import { JA_CATALOG } from './locales/ja';
 import { ZH_HANS_CATALOG } from './locales/zh-Hans';
@@ -102,7 +102,7 @@ export function createI18n(initialLocale: SupportedLocale = 'en'): I18nInstance 
 
   const setLocale = (next: SupportedLocale | string): SupportedLocale => {
     const resolved = resolveLocale(next);
-    setLocaleSignal(resolved);
+    flush(() => setLocaleSignal(resolved));
     syncDocumentLang(resolved);
     return resolved;
   };

@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { SubagentProfile, SubagentRunState } from '@usagii/shared';
-import { createMemo, createSignal, For, type JSX, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import { Badge, Button } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { ChatSession } from '../../lib/chat-session';
@@ -56,7 +57,7 @@ export function SubagentsListCard(props: SubagentsListCardProps): JSX.Element {
   const subagentRunsById = createMemo(
     () => new Map(subagentRuns().map((run) => [run.runId, run] as const)),
   );
-  const subagentRunIds = createMemo(() => subagentRuns().map((run) => run.runId), undefined, {
+  const subagentRunIds = createMemo(() => subagentRuns().map((run) => run.runId), {
     equals: sameIdList,
   });
   const subagentProfilesById = createMemo(

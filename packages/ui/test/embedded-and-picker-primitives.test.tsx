@@ -25,9 +25,9 @@ describe('Slice 1–2 primitives: EmbeddedSection, ProgressBar, Pagination, Date
           quotedAnchor = el;
         }}
       >
-        <EmbeddedSectionContext.Provider value={true}>
+        <EmbeddedSectionContext value={true}>
           <EmbeddedSection title="Inner Block">Body</EmbeddedSection>
-        </EmbeddedSectionContext.Provider>
+        </EmbeddedSectionContext>
       </EmbeddedSection>
     ));
 

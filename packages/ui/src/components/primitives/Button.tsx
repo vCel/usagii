@@ -1,4 +1,5 @@
-import { type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import { createPrimitiveId, PrimitiveErrorNote, PrimitiveStatusNote, SpinnerIcon } from './shared';
@@ -183,9 +184,13 @@ export function Button(props: ButtonProps): JSX.Element {
         aria-label={props.ariaLabel}
         aria-describedby={describedBy()}
         aria-haspopup={props.ariaHasPopup}
-        aria-expanded={props.ariaExpanded}
+        aria-expanded={
+          props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? 'true' : 'false'
+        }
         aria-controls={props.ariaControls}
-        aria-pressed={props.ariaPressed}
+        aria-pressed={
+          props.ariaPressed === undefined ? undefined : props.ariaPressed ? 'true' : 'false'
+        }
         onClick={handleClick}
         onMouseDown={props.onMouseDown}
         onKeyDown={handleKeyDown}

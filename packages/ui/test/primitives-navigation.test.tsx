@@ -1,10 +1,11 @@
 import { beforeAll, describe, expect, mock, test } from 'bun:test';
 import { fireEvent, render } from '@solidjs/testing-library';
-import { createVirtualizer } from '@tanstack/solid-virtual';
-import { createSignal, type JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { PrimitiveI18nProvider } from '../src/components/primitives/shared';
 import { CATALOGS, createI18n } from '../src/i18n/catalog';
 import type { SupportedLocale } from '../src/i18n/types';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
+import { createVirtualizer } from '../src/primitives/virtual';
 
 const LIST_MODULE = '../src/components/primitives/List';
 const VIRTUAL_LIST_MODULE = '../src/components/primitives/VirtualList';

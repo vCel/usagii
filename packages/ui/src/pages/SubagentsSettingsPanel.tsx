@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import {
   AGENT_HOOK_DEFAULT_TIMEOUT_MS,
   AGENT_HOOK_MAX_RULES,
@@ -32,10 +33,9 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   For,
-  type JSX,
   onCleanup,
-  onMount,
   Show,
 } from 'solid-js';
 import { effortIdAt, effortIndexOf } from '../components/chat/composer/effort-levels';
@@ -346,9 +346,12 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
     return storeError ? STORE_ERROR[storeError] : null;
   };
 
-  onMount(() => {
-    if (!props.store.hydrated()) void props.store.syncFromEngine();
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      if (!props.store.hydrated()) void props.store.syncFromEngine();
+    },
+  );
 
   const profilesById = createMemo(() => {
     const map = new Map<string, SubagentProfile>();
@@ -786,15 +789,15 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   const [instEditing, setInstEditing] = createSignal(false);
 
   // Sync drafts when profile changes externally (e.g. hydration or Restore defaults).
-  createEffect(() => {
+  createTrackedEffect(() => {
     const incoming = props.profile.name;
     if (!nameEditing()) setNameDraft(incoming);
   });
-  createEffect(() => {
+  createTrackedEffect(() => {
     const incoming = props.profile.role;
     if (!descEditing()) setDescDraft(incoming);
   });
-  createEffect(() => {
+  createTrackedEffect(() => {
     const incoming = props.profile.instructions ?? '';
     if (!instEditing()) setInstructionsDraft(incoming);
   });
@@ -930,7 +933,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   const [fallbackSlotIds, setFallbackSlotIds] = createSignal<readonly string[]>(
     fallbacks().map(() => makeSlotId()),
   );
-  createEffect(() => {
+  createTrackedEffect(() => {
     const targetLen = fallbacks().length;
     setFallbackSlotIds((prev) => {
       if (prev.length === targetLen) return prev;
@@ -1070,7 +1073,7 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   };
 
   // Cancel open edit draft if the target rule disappears (e.g. Restore defaults or deleting the edited rule).
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (hookFormMode() !== 'edit') return;
     if (findTargetHookIndex(hooks(), editingHookTarget()) < 0) {
       resetHookForm();

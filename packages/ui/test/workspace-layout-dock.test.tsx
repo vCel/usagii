@@ -5,6 +5,7 @@ import {
   type PreviewTabSnapshot,
   type ProjectRecord,
 } from '@usagii/shared';
+import { flush } from 'solid-js';
 import {
   AppShell,
   type AppShellProps,
@@ -198,6 +199,7 @@ test('the narrow sheet covers all preview tabs without changing the stored ratio
   const resize = (width: number) => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
     window.dispatchEvent(new Event('resize'));
+    flush();
   };
 
   try {

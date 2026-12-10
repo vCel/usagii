@@ -29,19 +29,20 @@ import {
   type StreamParser,
 } from '@openuidev/lang-core';
 import type { ActionConfig } from '@openuidev/lang-core/runtime';
+import type { JSX } from '@solidjs/web';
+import { Dynamic } from '@solidjs/web';
 import { cn } from 'cn';
 import {
   createEffect,
   createMemo,
   createSignal,
+  createStore,
   For,
-  type JSX,
   onCleanup,
+  reconcile,
   Show,
   untrack,
 } from 'solid-js';
-import { createStore, reconcile } from 'solid-js/store';
-import { Dynamic } from 'solid-js/web';
 import type { OpenUiRendererProps, SolidLibrary } from './types';
 
 function normalizeVarName(name: string): string {
@@ -231,12 +232,26 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
     return streamParser;
   };
 
+  const applyEvaluatedTree = (
+    nextVars: Record<string, unknown>,
+    evaluated: ReturnType<typeof evaluateParsedTree>,
+  ): void => {
+    setTreeStore((draft) => {
+      reconcile(nextVars, null)(draft.vars);
+      if (draft.root !== null && evaluated !== null) {
+        reconcile(evaluated, null)(draft.root);
+      } else {
+        draft.root = evaluated;
+      }
+    });
+  };
+
   const reevaluateAfterStateChange = (): void => {
-    setTreeStore('vars', reconcile(langStore.getSnapshot(), { merge: true }));
-    setStateRevision((n) => n + 1);
+    const nextVars = langStore.getSnapshot();
     const evaluated = evaluateParsedTree(lastParseResult, props.library, langStore);
-    setTreeStore('root', reconcile(evaluated, { merge: true }));
-    props.onStateChange?.({ ...langStore.getSnapshot() });
+    applyEvaluatedTree(nextVars, evaluated);
+    setStateRevision((n) => n + 1);
+    props.onStateChange?.({ ...nextVars });
   };
 
   const syncStoreAndEvaluate = (result: ParseResult | null, library: SolidLibrary): void => {
@@ -244,41 +259,39 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
     const defaults = normalizeRecordKeys(result?.stateDeclarations);
     const initial = normalizeRecordKeys(props.initialState);
     langStore.initialize(defaults, initial);
-    setTreeStore('vars', reconcile(langStore.getSnapshot(), { merge: true }));
-    setStateRevision((n) => n + 1);
-
+    const nextVars = langStore.getSnapshot();
     const evaluated = evaluateParsedTree(result, library, langStore);
-    setTreeStore('root', reconcile(evaluated, { merge: true }));
+    applyEvaluatedTree(nextVars, evaluated);
+    setStateRevision((n) => n + 1);
   };
 
   onCleanup(() => {
     langStore.dispose();
   });
 
-  createEffect(() => {
-    const library = props.library;
-    const externalResult = props.parseResult;
-    const text = props.streamText ?? '';
-    const streaming = Boolean(props.isStreaming);
-    // Track initialState changes reactively so restored state propagates.
-    const _initial = props.initialState;
-    void _initial;
+  createEffect(
+    () => ({
+      library: props.library,
+      externalResult: props.parseResult,
+      text: props.streamText ?? '',
+      streaming: Boolean(props.isStreaming),
+      initialState: props.initialState,
+    }),
+    ({ library, externalResult, text, streaming }) => {
+      let parsed: ParseResult | null;
+      if (externalResult !== undefined) {
+        parsed = externalResult;
+      } else if (text.trim().length === 0) {
+        parsed = null;
+      } else {
+        const parser = ensureParser(library);
+        parsed = parser.set(text, !streaming);
+      }
 
-    let parsed: ParseResult | null;
-    if (externalResult !== undefined) {
-      parsed = externalResult;
-    } else if (text.trim().length === 0) {
-      parsed = null;
-    } else {
-      const parser = ensureParser(library);
-      parsed = parser.set(text, !streaming);
-    }
-
-    untrack(() => {
       syncStoreAndEvaluate(parsed, library);
       props.onParseResult?.(parsed);
-    });
-  });
+    },
+  );
 
   const getState = (name: string): unknown => {
     const key = normalizeVarName(name);
@@ -304,7 +317,9 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
       evalCtx,
       (fieldName) => treeStore.fields[fieldName],
       (fieldName, nextVal) => {
-        setTreeStore('fields', fieldName, nextVal);
+        setTreeStore((draft) => {
+          draft.fields[fieldName] = nextVal;
+        });
       },
     );
     return {

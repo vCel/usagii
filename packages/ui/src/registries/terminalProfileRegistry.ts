@@ -1,4 +1,5 @@
-import { createSignal, type JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, flush } from 'solid-js';
 
 /**
  * A shell profile id as reported by the engine (`terminal.profiles`). Kept as a string here so plugins and
@@ -34,9 +35,10 @@ export interface TerminalProfileRegistry {
 export function createTerminalProfileRegistry(
   initialEntries: readonly TerminalProfileRegistration[] = [],
 ): TerminalProfileRegistry {
-  const [entries, setEntries] = createSignal<
+  const [entries, rawSetEntries] = createSignal<
     ReadonlyMap<TerminalProfileKey, TerminalProfileRegistration>
   >(new Map(initialEntries.map((entry) => [entry.id, entry])));
+  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
 
   return {
     register(entry) {

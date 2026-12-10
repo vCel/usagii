@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { AnnotationSendPreview } from '@usagii/shared';
-import { type JSX, Show } from 'solid-js';
+import { Show } from 'solid-js';
 import { Button, Dialog } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { CatalogKey, SupportedLocale } from '../../i18n/types';

@@ -1,9 +1,11 @@
+import type { JSX } from '@solidjs/web';
 import type { PendingApprovalItem, ToolOutputRef } from '@usagii/shared';
-import { createMemo, For, type JSX, Show } from 'solid-js';
+import { createMemo, For, Show } from 'solid-js';
 import { ThinkingBlock } from '../../components/chat/thinking/ThinkingBlock';
 import { Badge, Button } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { HydratedActivity, HydratedPlanEntry } from '../../lib/chat-session';
+import { cn } from '../../lib/cn';
 import { ActionRow } from '../../primitives/controls/ActionRow';
 import { CommitGraph, type CommitGraphItem } from '../../primitives/display';
 import { Check, GitCommitHorizontal, ListChecks, ShieldAlert } from '../../primitives/icon';
@@ -411,11 +413,10 @@ export function ChecklistBlock(
                 <Check class="ura-ctx-task-check stroke-icon shrink-0" aria-hidden="true" />
               </Show>
               <span
-                class="ura-ctx-task-text"
-                classList={{
+                class={cn('ura-ctx-task-text', {
                   'is-done': entry.status === 'completed',
                   'is-active': entry.status === 'in_progress',
-                }}
+                })}
               >
                 {entry.content}
               </span>
@@ -445,10 +446,9 @@ export function ChecklistBlock(
                   <Check class="ura-ctx-task-check stroke-icon shrink-0" aria-hidden="true" />
                 </Show>
                 <span
-                  class="ura-ctx-task-text"
-                  classList={{
+                  class={cn('ura-ctx-task-text', {
                     'is-done': item()?.checked,
-                  }}
+                  })}
                 >
                   {item()?.label}
                 </span>

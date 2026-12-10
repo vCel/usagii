@@ -1,4 +1,6 @@
-import { createUniqueId, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createUniqueId, For, Show } from 'solid-js';
+import { cn } from '../../../lib/cn';
 import { ChevronDown, Star } from '../../../primitives/icon';
 import { usePrimitiveTranslate } from '../../primitives/shared';
 
@@ -70,7 +72,7 @@ export function ModelPickerGroup(props: ModelPickerGroupProps): JSX.Element {
         type="button"
         class="ura-cmp-group-head"
         data-favorites={props.favorite}
-        aria-expanded={!props.collapsed}
+        aria-expanded={!props.collapsed ? 'true' : 'false'}
         aria-controls={!props.collapsed ? id : undefined}
         onClick={() => props.onCollapse()}
       >
@@ -87,8 +89,7 @@ export function ModelPickerGroup(props: ModelPickerGroupProps): JSX.Element {
             {(model, index) => (
               <div
                 role="presentation"
-                class="ura-cmp-model-row"
-                classList={cascade(index()).classList}
+                class={cn('ura-cmp-model-row', cascade(index()).classList)}
                 style={cascade(index()).style}
               >
                 <button
@@ -109,7 +110,7 @@ export function ModelPickerGroup(props: ModelPickerGroupProps): JSX.Element {
                       .filter(Boolean)
                       .join(' · ') || undefined
                   }
-                  aria-selected={selected(model)}
+                  aria-selected={selected(model) ? 'true' : 'false'}
                   onClick={() => props.onSelect(model)}
                   onKeyDown={props.onRowKey}
                 >
@@ -130,7 +131,7 @@ export function ModelPickerGroup(props: ModelPickerGroupProps): JSX.Element {
                 <button
                   type="button"
                   class="ura-cmp-star"
-                  aria-pressed={Boolean(model.favorite)}
+                  aria-pressed={model.favorite ? 'true' : 'false'}
                   aria-label={t(
                     model.favorite
                       ? 'chat.composer.model.removeFavorite'

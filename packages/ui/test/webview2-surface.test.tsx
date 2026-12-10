@@ -140,7 +140,7 @@ describe('OverlayBoundsRegistry, PopoverPortal & WebView2Surface', () => {
     expect(dialogs[0]?.className).toContain('pointer-events-auto');
     expect(dialogs[0]?.className).toContain('ura-popover-portal-surface');
     const layer = dialogs[0]?.closest('[data-popover-portal-layer="true"]');
-    expect(layer?.parentElement?.parentElement === container).toBe(true);
+    expect(layer?.parentElement === container).toBe(true);
 
     const appRoot = document.createElement('div');
     appRoot.id = 'root';
@@ -156,7 +156,7 @@ describe('OverlayBoundsRegistry, PopoverPortal & WebView2Surface', () => {
       );
       const bodyLayer = Array.from(
         document.body.querySelectorAll('[data-popover-portal-layer="true"]'),
-      ).find((el) => el.parentElement?.parentElement === document.body);
+      ).find((el) => el.parentElement === document.body);
       expect(bodyLayer).toBeTruthy();
       expect(bodyLayer?.textContent).toContain('Item Root');
       rootRender.unmount();

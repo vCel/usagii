@@ -1,11 +1,11 @@
+import type { JSX } from '@solidjs/web';
 import {
   createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   createUniqueId,
-  type JSX,
   onCleanup,
-  onMount,
   Show,
   untrack,
 } from 'solid-js';
@@ -20,6 +20,7 @@ import { AnnotationOverlay } from '../features/preview/AnnotationOverlay';
 import { AnnotationSendPreviewDialog } from '../features/preview/AnnotationSendPreviewDialog';
 import { previewErrorKey } from '../i18n/preview-error';
 import type { CatalogKey, SupportedLocale } from '../i18n/types';
+import { cn } from '../lib/cn';
 import type { createPreviewHistory } from '../lib/preview-history';
 import {
   computePreviewFitScale,
@@ -160,15 +161,18 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
     chromeRef?.querySelector<HTMLInputElement>('input[role="combobox"]')?.focus();
   };
 
-  onMount(() => {
-    props.chrome?.onReady?.({ focusAddress });
-    if (!chromeRef || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      setNarrow((chromeRef?.getBoundingClientRect().width ?? 0) < NARROW_CHROME_PX);
-    });
-    observer.observe(chromeRef);
-    onCleanup(() => observer.disconnect());
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      props.chrome?.onReady?.({ focusAddress });
+      if (!chromeRef || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => {
+        setNarrow((chromeRef?.getBoundingClientRect().width ?? 0) < NARROW_CHROME_PX);
+      });
+      observer.observe(chromeRef);
+      onCleanup(() => observer.disconnect());
+    },
+  );
 
   // While a motion primitive slides this panel in, its content is pinned at full size inside a clipping box.
   // Native webviews can't be clipped, so hide (snapshot) it whenever the slot sticks out of that box.
@@ -312,84 +316,87 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
     else props.session.setCoveredByOverlay(true);
   });
 
-  onMount(() => {
-    flushBounds();
-    const canvasEl =
-      slotRef?.closest('[data-workspace-canvas]') ?? slotRef?.closest('[data-workspace-shell]');
-    const groupEl = slotRef?.closest('[data-right-pane-group="true"]');
-    const observer =
-      typeof ResizeObserver !== 'undefined' && slotRef
-        ? new ResizeObserver(() => scheduleSyncBounds())
-        : null;
-    if (observer && slotRef) {
-      observer.observe(slotRef);
-      if (canvasEl instanceof Element) {
-        observer.observe(canvasEl);
-      }
-      if (groupEl instanceof Element) {
-        observer.observe(groupEl);
-      }
-    }
-    const onResize = (): void => scheduleSyncBounds();
-    let rafId: number | undefined;
-    let activeTransitions = 0;
-    const stopTransitionLoop = (): void => {
-      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId);
-      }
-      rafId = undefined;
-    };
-    const pumpTransitionBounds = (): void => {
+  createEffect(
+    () => undefined,
+    () => {
       flushBounds();
-      if (activeTransitions > 0 && typeof requestAnimationFrame === 'function') {
-        rafId = requestAnimationFrame(pumpTransitionBounds);
-      } else {
+      const canvasEl =
+        slotRef?.closest('[data-workspace-canvas]') ?? slotRef?.closest('[data-workspace-shell]');
+      const groupEl = slotRef?.closest('[data-right-pane-group="true"]');
+      const observer =
+        typeof ResizeObserver !== 'undefined' && slotRef
+          ? new ResizeObserver(() => scheduleSyncBounds())
+          : null;
+      if (observer && slotRef) {
+        observer.observe(slotRef);
+        if (canvasEl instanceof Element) {
+          observer.observe(canvasEl);
+        }
+        if (groupEl instanceof Element) {
+          observer.observe(groupEl);
+        }
+      }
+      const onResize = (): void => scheduleSyncBounds();
+      let rafId: number | undefined;
+      let activeTransitions = 0;
+      const stopTransitionLoop = (): void => {
+        if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
         rafId = undefined;
-      }
-    };
-    const onTransitionRun = (): void => {
-      activeTransitions += 1;
-      if (rafId === undefined && typeof requestAnimationFrame === 'function') {
-        rafId = requestAnimationFrame(pumpTransitionBounds);
-      }
-    };
-    const onTransitionEnd = (): void => {
-      activeTransitions = Math.max(0, activeTransitions - 1);
-      scheduleSyncBounds();
-      if (activeTransitions === 0) {
-        stopTransitionLoop();
-      }
-    };
-    if (typeof window !== 'undefined') {
-      window.addEventListener('resize', onResize);
-    }
-    if (typeof document !== 'undefined') {
-      document.addEventListener('transitionrun', onTransitionRun);
-      document.addEventListener('transitionend', onTransitionEnd);
-      document.addEventListener('transitioncancel', onTransitionEnd);
-      // primitives/motion springs (WAAPI) don't fire transition events; sync once on layout motion end.
-      document.addEventListener(LAYOUT_MOTION_START_EVENT, stopTransitionLoop);
-      document.addEventListener(LAYOUT_MOTION_END_EVENT, scheduleSyncBounds);
-    }
-    onCleanup(() => {
-      if (scheduledBoundsRaf !== undefined && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(scheduledBoundsRaf);
-        scheduledBoundsRaf = undefined;
-      }
-      stopTransitionLoop();
-      observer?.disconnect();
+      };
+      const pumpTransitionBounds = (): void => {
+        flushBounds();
+        if (activeTransitions > 0 && typeof requestAnimationFrame === 'function') {
+          rafId = requestAnimationFrame(pumpTransitionBounds);
+        } else {
+          rafId = undefined;
+        }
+      };
+      const onTransitionRun = (): void => {
+        activeTransitions += 1;
+        if (rafId === undefined && typeof requestAnimationFrame === 'function') {
+          rafId = requestAnimationFrame(pumpTransitionBounds);
+        }
+      };
+      const onTransitionEnd = (): void => {
+        activeTransitions = Math.max(0, activeTransitions - 1);
+        scheduleSyncBounds();
+        if (activeTransitions === 0) {
+          stopTransitionLoop();
+        }
+      };
       if (typeof window !== 'undefined') {
-        window.removeEventListener('resize', onResize);
+        window.addEventListener('resize', onResize);
       }
       if (typeof document !== 'undefined') {
-        document.removeEventListener('transitionrun', onTransitionRun);
-        document.removeEventListener('transitionend', onTransitionEnd);
-        document.removeEventListener('transitioncancel', onTransitionEnd);
-        document.removeEventListener(LAYOUT_MOTION_START_EVENT, stopTransitionLoop);
-        document.removeEventListener(LAYOUT_MOTION_END_EVENT, scheduleSyncBounds);
+        document.addEventListener('transitionrun', onTransitionRun);
+        document.addEventListener('transitionend', onTransitionEnd);
+        document.addEventListener('transitioncancel', onTransitionEnd);
+        // primitives/motion springs (WAAPI) don't fire transition events; sync once on layout motion end.
+        document.addEventListener(LAYOUT_MOTION_START_EVENT, stopTransitionLoop);
+        document.addEventListener(LAYOUT_MOTION_END_EVENT, scheduleSyncBounds);
       }
-    });
-  });
+      onCleanup(() => {
+        if (scheduledBoundsRaf !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(scheduledBoundsRaf);
+          scheduledBoundsRaf = undefined;
+        }
+        stopTransitionLoop();
+        observer?.disconnect();
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('resize', onResize);
+        }
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('transitionrun', onTransitionRun);
+          document.removeEventListener('transitionend', onTransitionEnd);
+          document.removeEventListener('transitioncancel', onTransitionEnd);
+          document.removeEventListener(LAYOUT_MOTION_START_EVENT, stopTransitionLoop);
+          document.removeEventListener(LAYOUT_MOTION_END_EVENT, scheduleSyncBounds);
+        }
+      });
+    },
+  );
 
   const isBlocked = () => props.session.status().isolationVerdict === 'blocked';
   const hasChrome = () => Boolean(props.chrome);
@@ -408,9 +415,9 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
   const isNativeHidden = () =>
     props.chrome
       ? isTabCovered() || !props.chrome.session.activeTabId()
-      : !props.session.nativeVisible();
+      : isCovered() || !props.session.nativeVisible();
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     const _key = props.layoutSyncKey;
     const _covered = isTabCovered();
     const _emul = emulationOpen();
@@ -422,7 +429,7 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
     scheduleSyncBounds();
   });
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     const tabs = props.chrome?.session;
     const tabId = tabs?.activeTabId();
     if (!tabs || !tabId || isBlocked()) return;
@@ -462,7 +469,7 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
     untrack(() => tabs.setDeviceMetrics(tabId, metrics));
   });
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (props.chrome) props.chrome.session.setCovered(isTabCovered());
     else props.session.setCoveredByOverlay(isCovered());
   });
@@ -478,11 +485,10 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
   return (
     <section
       aria-label={t(key('preview.title'))}
-      class="h-full flex flex-col bg-bg-surface font-ui text-fg-primary overflow-hidden"
-      classList={{
+      class={cn('h-full flex flex-col bg-bg-surface font-ui text-fg-primary overflow-hidden', {
         'gap-0 p-0': hasChrome(),
         'gap-3 p-3': !hasChrome(),
-      }}
+      })}
     >
       <Show when={!hasChrome()}>
         <header class="flex flex-wrap items-center justify-between gap-3">
@@ -536,7 +542,7 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
                     aria-label={t('preview.device.label')}
                     title={t('preview.device.label')}
                     aria-controls={emulationOpen() ? emulationId : undefined}
-                    aria-pressed={emulationOpen()}
+                    aria-pressed={emulationOpen() ? 'true' : 'false'}
                     disabled={isBlocked()}
                     onClick={() => setEmulationOpen((open) => !open)}
                     class={`${CHROME_ICON_BUTTON} ura-emulation-toggle`}
@@ -559,13 +565,12 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
                           : 'preview.freeze.start',
                       ),
                     )}
-                    aria-pressed={Boolean(props.session.frozenFrame())}
+                    aria-pressed={props.session.frozenFrame() ? 'true' : 'false'}
                     disabled={isBlocked()}
                     onClick={() => void props.session.toggleFreeze()}
-                    class={CHROME_ICON_BUTTON}
-                    classList={{
+                    class={cn(CHROME_ICON_BUTTON, {
                       'bg-accent-subtle text-accent-fg': Boolean(props.session.frozenFrame()),
-                    }}
+                    })}
                   >
                     <PenLine aria-hidden="true" class="size-4 shrink-0 stroke-icon" />
                   </button>
@@ -575,7 +580,7 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
                     title={t(
                       key(isBlocked() ? 'preview.status.blocked' : 'preview.status.isolated'),
                     )}
-                    aria-pressed={inspectorOpen()}
+                    aria-pressed={inspectorOpen() ? 'true' : 'false'}
                     onClick={() => setInspectorOpen(true)}
                     class={CHROME_ICON_BUTTON}
                   >

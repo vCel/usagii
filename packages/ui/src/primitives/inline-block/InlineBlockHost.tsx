@@ -1,4 +1,5 @@
-import { createMemo, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, Show } from 'solid-js';
 import type { InlineBlockKind, InlineBlockRegistry } from '../../registries/inlineBlockRegistry';
 import { ErrorBoundaryCard } from '../controls/ErrorBoundaryCard';
 

@@ -1,4 +1,4 @@
-import { batch, createSignal } from 'solid-js';
+import { createSignal, flush } from 'solid-js';
 
 export type LeftPanelId = 'threads' | 'explorer' | 'parallel' | 'git' | 'extensions' | 'automation';
 export type SplitPanelId =
@@ -388,6 +388,7 @@ export function createWorkspaceLayout(
   };
 
   const persist = (fields?: Omit<WorkspaceLayoutOverride, 'updatedAt'>): void => {
+    flush();
     if (fields) {
       const id = activeWorkspaceId();
       if (id === null) {
@@ -397,6 +398,7 @@ export function createWorkspaceLayout(
         const overrides = byWorkspace();
         const previous = Object.hasOwn(overrides, id) ? overrides[id] : undefined;
         recordWorkspaceOverride(id, { ...(previous ?? workspaceFields()), ...fields });
+        flush();
       }
     }
     storage.save(buildSnapshot());
@@ -428,14 +430,13 @@ export function createWorkspaceLayout(
     },
 
     openLeftPanel(panel) {
-      batch(() => {
-        if (leftOpen() && leftPanel() === panel) {
-          setLeftOpenSignal(false);
-        } else {
-          setLeftPanelSignal(panel);
-          setLeftOpenSignal(true);
-        }
-      });
+      if (leftOpen() && leftPanel() === panel) {
+        setLeftOpenSignal(false);
+      } else {
+        setLeftPanelSignal(panel);
+        setLeftOpenSignal(true);
+      }
+      flush();
       persist({ leftPanel: leftPanel() });
     },
 
@@ -448,6 +449,8 @@ export function createWorkspaceLayout(
       setLeftWidthSignal(clampLeftWidth(px));
       if (commit) {
         persist();
+      } else {
+        flush();
       }
     },
 
@@ -457,12 +460,10 @@ export function createWorkspaceLayout(
     },
 
     openSplit(tab) {
-      batch(() => {
-        if (tab) {
-          setSplitTabSignal(tab);
-        }
-        setSplitOpenSignal(true);
-      });
+      if (tab) {
+        setSplitTabSignal(tab);
+      }
+      setSplitOpenSignal(true);
       persist({ splitOpen: true, ...(tab && { splitTab: tab }) });
     },
 
@@ -472,50 +473,48 @@ export function createWorkspaceLayout(
     },
 
     toggleSplit(tab) {
-      batch(() => {
-        if (tab !== undefined) {
-          if (splitOpen() && splitTab() === tab) {
-            setSplitOpenSignal(false);
-          } else {
-            setSplitTabSignal(tab);
-            setSplitOpenSignal(true);
-          }
+      if (tab !== undefined) {
+        if (splitOpen() && splitTab() === tab) {
+          setSplitOpenSignal(false);
         } else {
-          setSplitOpenSignal((prev) => !prev);
+          setSplitTabSignal(tab);
+          setSplitOpenSignal(true);
         }
-      });
+      } else {
+        setSplitOpenSignal((prev) => !prev);
+      }
+      flush();
       persist({ splitOpen: splitOpen(), ...(tab && { splitTab: splitTab() }) });
     },
 
     setSplitRatio(ratio, commit = true) {
-      setSplitRatioSignal(clampSplitRatio(ratio));
+      const clamped = clampSplitRatio(ratio);
+      setSplitRatioSignal(clamped);
       if (commit) {
-        persist({ splitRatio: splitRatio() });
+        persist({ splitRatio: clamped });
+      } else {
+        flush();
       }
     },
 
     resetSplitRatio() {
       setSplitRatioSignal(SPLIT_RATIO_DEFAULT);
-      persist({ splitRatio: splitRatio() });
+      persist({ splitRatio: SPLIT_RATIO_DEFAULT });
     },
 
     promoteLeftToSplit(panel) {
-      batch(() => {
-        setSplitTabSignal(panel);
-        setSplitOpenSignal(true);
-        setLeftPanelSignal('threads');
-      });
+      setSplitTabSignal(panel);
+      setSplitOpenSignal(true);
+      setLeftPanelSignal('threads');
       persist({ splitOpen: true, splitTab: panel, leftPanel: 'threads' });
     },
 
     dockSplitToLeft(panel) {
       const target = panel ?? splitTab();
       if (target !== 'git' && target !== 'parallel') return;
-      batch(() => {
-        setLeftPanelSignal(target);
-        setLeftOpenSignal(true);
-        setSplitOpenSignal(false);
-      });
+      setLeftPanelSignal(target);
+      setLeftOpenSignal(true);
+      setSplitOpenSignal(false);
       persist({ splitOpen: false, leftPanel: target });
     },
 
@@ -543,6 +542,8 @@ export function createWorkspaceLayout(
       setTerminalHeightSignal(clampTerminalHeight(px));
       if (commit) {
         persist();
+      } else {
+        flush();
       }
     },
 
@@ -562,7 +563,7 @@ export function createWorkspaceLayout(
       const next = { ...globalLayout, ...fields };
       const firstHydration = !hydratedSinceLaunch;
       hydratedSinceLaunch = true;
-      batch(() => {
+      flush(() => {
         setActiveWorkspaceIdSignal(cleanId);
         setLeftPanelSignal(next.leftPanel);
         // At launch, keep whatever the user has now (closed unless they opened it before hydration).
@@ -570,8 +571,9 @@ export function createWorkspaceLayout(
         setSplitTabSignal(next.splitTab);
         setSplitRatioSignal(next.splitRatio);
       });
+
       if (cleanId && fields) {
-        recordWorkspaceOverride(cleanId, fields);
+        flush(() => recordWorkspaceOverride(cleanId, fields));
         storage.save(buildSnapshot());
       }
       if (cleanId) {

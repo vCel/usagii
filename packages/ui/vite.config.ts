@@ -1,6 +1,6 @@
+import solid from '@solidjs/vite-plugin';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
-import solid from 'vite-plugin-solid';
 
 // Tauri expects a fixed port (devUrl in src-tauri/tauri.conf.json), optionally overridden
 // via VITE_PORT for side-by-side isolated dev instances.

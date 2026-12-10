@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render, within } from '@solidjs/testing-library';
-import { createSignal, type JSX, onMount } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect } from 'solid-js';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { ActionCardGrid } from '../src/primitives/controls';
 import {
   type IndexLeaveGuardApi,
@@ -21,12 +23,15 @@ function DraftPage(props: { readonly withSubpage?: boolean }): JSX.Element {
   const [inSubpage, setInSubpage] = createSignal(false);
   useLeaveGuard(() => draft().length > 0);
   const announce = useIndexSubpage();
-  onMount(() => {
-    if (props.withSubpage) {
-      setInSubpage(true);
-      announce({ title: 'Detail', onBack: () => setInSubpage(false) });
-    }
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      if (props.withSubpage) {
+        setInSubpage(true);
+        announce({ title: 'Detail', onBack: () => setInSubpage(false) });
+      }
+    },
+  );
   return (
     <div>
       <input aria-label="Draft" value={draft()} onInput={(e) => setDraft(e.currentTarget.value)} />

@@ -13,8 +13,10 @@
  *   active harness.
  * @consumers `<GenUiBlock />`, `packages/ui/test/openui-solid.test.tsx`
  */
+
+import type { JSX } from '@solidjs/web';
 import type { JsonPatchOp, UiActionRejectionCode } from '@usagii/shared';
-import { createContext, type JSX, Show, useContext } from 'solid-js';
+import { createContext, Show, useContext } from 'solid-js';
 import { z } from 'zod';
 import { Button, Switch } from '../../components/primitives';
 import { cn } from '../../lib/cn';

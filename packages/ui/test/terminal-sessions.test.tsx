@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { fireEvent, render, waitFor } from '@solidjs/testing-library';
-import { createRoot, createSignal } from 'solid-js';
+import { createRoot } from 'solid-js';
 import type { TerminalScreen } from '../src/features/terminal/screen';
 import {
   TerminalHeaderActions,
@@ -12,6 +12,7 @@ import {
   keySequence,
 } from '../src/features/terminal/terminalSessions';
 import type { PayloadOf } from '../src/lib/engine-ipc';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { PaneAside } from '../src/primitives/split-pane/PaneAside';
 import { VerticalTabList } from '../src/primitives/tabs/VerticalTabList';
 import {

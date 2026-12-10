@@ -1,4 +1,5 @@
-import { createEffect, createSignal, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, createTrackedEffect, Show } from 'solid-js';
 import {
   UNIVERSAL_BARE_INPUT_CLASS,
   UNIVERSAL_PILL_FIELD_CLASS,
@@ -30,7 +31,7 @@ export function FindBar(props: {
   const unavailable = () => props.session.errorCode() === 'find_unsupported';
   let inputEl: HTMLInputElement | undefined;
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (props.open) inputEl?.focus();
   });
 
@@ -98,7 +99,7 @@ export function FindBar(props: {
           type="button"
           variant="compact-action"
           classList={{ 'bg-element-fill-selected': matchCase() }}
-          aria-pressed={matchCase()}
+          aria-pressed={matchCase() ? 'true' : 'false'}
           onClick={() => setMatchCase((current) => !current)}
           onKeyDown={handleEscape}
         >

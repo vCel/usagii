@@ -16,10 +16,10 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { cleanup, fireEvent, render, waitFor, within } from '@solidjs/testing-library';
 import type { PreviewTabSnapshot } from '@usagii/shared';
-import { createSignal } from 'solid-js';
 import { BrowserOverflowMenu } from '../src/features/browser/BrowserOverflowMenu';
 import { FindBar } from '../src/features/browser/FindBar';
 import { createPreviewTabSession } from '../src/lib/preview-tab-session';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { createRecordingPreviewTabIpc } from './fixtures/preview-ipc-tabs';
 
 const labels = {

@@ -1,4 +1,4 @@
-import { type Component, createSignal } from 'solid-js';
+import { type Component, createSignal, flush } from 'solid-js';
 import type { ModalShellLayout, ModalShellSize } from '../primitives/modal/ModalShell';
 
 /**
@@ -58,9 +58,10 @@ export interface ModalRegistry {
 export function createModalRegistry(
   initialEntries: readonly ModalRegistration[] = [],
 ): ModalRegistry {
-  const [entries, setEntries] = createSignal<ReadonlyMap<ModalId, ModalRegistration>>(
+  const [entries, rawSetEntries] = createSignal<ReadonlyMap<ModalId, ModalRegistration>>(
     new Map(initialEntries.map((entry) => [entry.id, entry])),
   );
+  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
 
   return {
     register<TPayload = unknown>(entry: ModalRegistration<TPayload>) {

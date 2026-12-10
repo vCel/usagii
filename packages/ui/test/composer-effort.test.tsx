@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test';
 import { fireEvent, render } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
 import { EffortPopover } from '../src/components/chat/composer/EffortPopover';
 import { EffortSlider } from '../src/components/chat/composer/EffortSlider';
 import {
@@ -8,6 +7,7 @@ import {
   MAGNET_MAX_TUG,
   MAGNET_MAX_WIDTH_RATIO,
 } from '../src/components/chat/composer/effort-levels';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 
 test('the thumb tugs before breakaway and snaps after 56% of a step', () => {
   const before = computeMagneticDrag(2, 0.511);

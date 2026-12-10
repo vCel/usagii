@@ -29,7 +29,7 @@ import {
   UiCapabilityTierSchema,
   UiSpecPatchWirePayloadSchema,
 } from '@usagii/shared';
-import { type Accessor, batch, createSignal } from 'solid-js';
+import type { Accessor } from 'solid-js';
 import type { AhpClient, AhpDispatchResult } from './ahp-client';
 import {
   type ComposerPreferences,
@@ -61,6 +61,7 @@ import {
   toWireParts,
 } from './ordered-draft';
 import { formatAnchoredPassageQuote, type PassageAnchor } from './passage-anchor';
+import { createSyncedSignal } from './sync-signal';
 
 export interface HydratedToolCall {
   readonly toolCallId: string;
@@ -879,20 +880,20 @@ export function createChatSession(
 ): ChatSession {
   const pollIntervalMs = options.pollIntervalMs ?? 50;
 
-  const [threads, setThreads] = createSignal<readonly ThreadListItem[]>([]);
-  const [filter, setFilterSignal] = createSignal<ThreadFilter>('active');
-  const [activeThreadId, setActiveThreadId] = createSignal<string | null>(null);
-  const [activeThread, setActiveThread] = createSignal<HydratedThread | null>(null);
-  const [streamingTextByTurn, setStreamingTextByTurn] = createSignal<
+  const [threads, setThreads] = createSyncedSignal<readonly ThreadListItem[]>([]);
+  const [filter, setFilterSignal] = createSyncedSignal<ThreadFilter>('active');
+  const [activeThreadId, setActiveThreadId] = createSyncedSignal<string | null>(null);
+  const [activeThread, setActiveThread] = createSyncedSignal<HydratedThread | null>(null);
+  const [streamingTextByTurn, setStreamingTextByTurn] = createSyncedSignal<
     Readonly<Record<string, string>>
   >({});
-  const [streamingReasoningByTurn, setStreamingReasoningByTurn] = createSignal<
+  const [streamingReasoningByTurn, setStreamingReasoningByTurn] = createSyncedSignal<
     Readonly<Record<string, string>>
   >({});
-  const [liveGenUiByTurn, setLiveGenUiByTurn] = createSignal<
+  const [liveGenUiByTurn, setLiveGenUiByTurn] = createSyncedSignal<
     Readonly<Record<string, readonly GenUiBlockState[]>>
   >({});
-  const [queuedByThread, setQueuedByThread] = createSignal<
+  const [queuedByThread, setQueuedByThread] = createSyncedSignal<
     Readonly<Record<string, readonly QueuedFollowUpItem[]>>
   >({});
   // Per-thread queue version, bumped by every `queue.updated` push. A request/reply snapshot
@@ -917,41 +918,44 @@ export function createChatSession(
     return tid ? (queuedByThread()[tid] ?? []) : [];
   };
   let genUiActionSeq = 0;
-  const [searchQuery, setSearchQuery] = createSignal('');
-  const [searchHits, setSearchHits] = createSignal<readonly SearchHitItem[]>([]);
-  const [preset, setPreset] = createSignal<'builder' | 'reviewer'>('builder');
+  const [searchQuery, setSearchQuery] = createSyncedSignal('');
+  const [searchHits, setSearchHits] = createSyncedSignal<readonly SearchHitItem[]>([]);
+  const [preset, setPreset] = createSyncedSignal<'builder' | 'reviewer'>('builder');
   const composerStorage = options.composerStorage ?? createLocalStorageComposerPort();
   const initialComposer = readComposerPreferences(composerStorage);
-  const [composer, setComposer] = createSignal(initialComposer);
+  const [composer, setComposer] = createSyncedSignal(initialComposer);
   // readComposerPreferences turns a saved legacy `openrouter` target into `acp` with no harness,
   // and applyHarnesses() then auto-selects the first available harness.
-  const [route, setRouteSignal] = createSignal<ComposerRoute>(
+  const [route, setRouteSignal] = createSyncedSignal<ComposerRoute>(
     initialComposer.lastTarget?.route ?? 'fake',
   );
-  const [harnesses, setHarnesses] = createSignal<readonly HarnessSummary[]>([]);
-  const [selectedHarnessId, setSelectedHarnessIdSignal] = createSignal<string | null>(
+  const [harnesses, setHarnesses] = createSyncedSignal<readonly HarnessSummary[]>([]);
+  const [selectedHarnessId, setSelectedHarnessIdSignal] = createSyncedSignal<string | null>(
     initialComposer.lastTarget?.harnessId ?? null,
   );
-  const [pendingApprovals, setPendingApprovals] = createSignal<readonly PendingApprovalItem[]>([]);
-  const [lastHandoff, setLastHandoff] = createSignal<PayloadOf<'harness.switched'> | null>(null);
-  const [switchReplayOverride, setSwitchReplayOverride] = createSignal<SwitchReplayMode | null>(
+  const [pendingApprovals, setPendingApprovals] = createSyncedSignal<
+    readonly PendingApprovalItem[]
+  >([]);
+  const [lastHandoff, setLastHandoff] = createSyncedSignal<PayloadOf<'harness.switched'> | null>(
     null,
   );
-  const [checklistTurnId, setChecklistTurnId] = createSignal<string | null>(null);
-  const [checklistItems, setChecklistItems] = createSignal<readonly ChecklistItem[]>([]);
-  const [checklistStale, setChecklistStale] = createSignal(false);
-  const [attachments, setAttachments] = createSignal<
+  const [switchReplayOverride, setSwitchReplayOverride] =
+    createSyncedSignal<SwitchReplayMode | null>(null);
+  const [checklistTurnId, setChecklistTurnId] = createSyncedSignal<string | null>(null);
+  const [checklistItems, setChecklistItems] = createSyncedSignal<readonly ChecklistItem[]>([]);
+  const [checklistStale, setChecklistStale] = createSyncedSignal(false);
+  const [attachments, setAttachments] = createSyncedSignal<
     Readonly<Record<string, PayloadOf<'attachment.result'>>>
   >({});
-  const [notes, setNotes] = createSignal<readonly SavedNote[]>([]);
-  const [highlightedAnchor, setHighlightedAnchor] = createSignal<PassageAnchor | null>(null);
-  const [thumbsUp, setThumbsUp] = createSignal<Readonly<Record<string, boolean>>>({});
-  const [sideChat, setSideChat] = createSignal<SideChatState>({
+  const [notes, setNotes] = createSyncedSignal<readonly SavedNote[]>([]);
+  const [highlightedAnchor, setHighlightedAnchor] = createSyncedSignal<PassageAnchor | null>(null);
+  const [thumbsUp, setThumbsUp] = createSyncedSignal<Readonly<Record<string, boolean>>>({});
+  const [sideChat, setSideChat] = createSyncedSignal<SideChatState>({
     open: false,
     anchor: null,
     entries: [],
   });
-  const [errorCode, setErrorCode] = createSignal<string | null>(null);
+  const [errorCode, setErrorCode] = createSyncedSignal<string | null>(null);
 
   const currentTarget = (): ComposerTarget => ({ route: route(), harnessId: selectedHarnessId() });
   const modelId = () => composer().models[composerTargetKey(currentTarget())] ?? null;
@@ -1046,7 +1050,7 @@ export function createChatSession(
   };
 
   const drafts = new Map<string, OrderedDraftState>();
-  const [draftVersion, setDraftVersion] = createSignal(0);
+  const [draftVersion, setDraftVersion] = createSyncedSignal(0);
   const displayBytes = new Map<string, number>();
   const thoughtDisplayBytes = new Map<string, number>();
 
@@ -1214,38 +1218,36 @@ export function createChatSession(
     if (disposed) return;
 
     const encoder = new TextEncoder();
-    batch(() => {
-      setActiveThreadId(threadId);
-      setActiveThread({ threadId, title, archived, pinned, turns });
-      setChecklistTurnId(nextChecklistTurnId);
-      setChecklistItems(checklist);
-      setChecklistStale(false);
-      setPendingApprovals(approvals);
-      for (const turn of turns) {
-        if (turn.status === 'open') {
-          const currentLive = streamingTextByTurn()[turn.turnId] ?? turn.assistantText;
-          if (encoder.encode(currentLive).length < turn.byteEnd) {
-            setStreamingTextByTurn((prev) => ({ ...prev, [turn.turnId]: turn.assistantText }));
-            displayBytes.set(turn.turnId, turn.byteEnd);
-          }
-          const thoughtByteEnd = encoder.encode(turn.thoughtText).length;
-          const currentLiveThought = streamingReasoningByTurn()[turn.turnId] ?? turn.thoughtText;
-          if (encoder.encode(currentLiveThought).length < thoughtByteEnd) {
-            setStreamingReasoningByTurn((prev) => ({ ...prev, [turn.turnId]: turn.thoughtText }));
-            thoughtDisplayBytes.set(turn.turnId, thoughtByteEnd);
-          }
-        } else {
-          if (turn.turnId in streamingReasoningByTurn()) {
-            setStreamingReasoningByTurn((prev) => {
-              const next = { ...prev };
-              delete next[turn.turnId];
-              return next;
-            });
-          }
-          thoughtDisplayBytes.delete(turn.turnId);
+    setActiveThreadId(threadId);
+    setActiveThread({ threadId, title, archived, pinned, turns });
+    setChecklistTurnId(nextChecklistTurnId);
+    setChecklistItems(checklist);
+    setChecklistStale(false);
+    setPendingApprovals(approvals);
+    for (const turn of turns) {
+      if (turn.status === 'open') {
+        const currentLive = streamingTextByTurn()[turn.turnId] ?? turn.assistantText;
+        if (encoder.encode(currentLive).length < turn.byteEnd) {
+          setStreamingTextByTurn((prev) => ({ ...prev, [turn.turnId]: turn.assistantText }));
+          displayBytes.set(turn.turnId, turn.byteEnd);
         }
+        const thoughtByteEnd = encoder.encode(turn.thoughtText).length;
+        const currentLiveThought = streamingReasoningByTurn()[turn.turnId] ?? turn.thoughtText;
+        if (encoder.encode(currentLiveThought).length < thoughtByteEnd) {
+          setStreamingReasoningByTurn((prev) => ({ ...prev, [turn.turnId]: turn.thoughtText }));
+          thoughtDisplayBytes.set(turn.turnId, thoughtByteEnd);
+        }
+      } else {
+        if (turn.turnId in streamingReasoningByTurn()) {
+          setStreamingReasoningByTurn((prev) => {
+            const next = { ...prev };
+            delete next[turn.turnId];
+            return next;
+          });
+        }
+        thoughtDisplayBytes.delete(turn.turnId);
       }
-    });
+    }
 
     await hydrateAttachmentsForThread(threadId);
     const hasOpenTurn = turns.some((t) => t.status === 'open');
@@ -1509,11 +1511,10 @@ export function createChatSession(
         ipc.listHarnesses().catch(() => []),
       ]);
       if (disposed) return;
-      batch(() => {
-        setFilterSignal(currentFilter);
-        setThreads(list.items);
-        applyHarnesses(harnessList);
-      });
+      setFilterSignal(currentFilter);
+      setThreads(list.items);
+      applyHarnesses(harnessList);
+
       const firstId = list.items[0]?.threadId;
       if (firstId && !activeThreadId()) {
         await hydrateThread(firstId);
@@ -1974,10 +1975,8 @@ export function createChatSession(
     try {
       const items = await ipc.getChecklist(threadId, turnId);
       if (!disposed) {
-        batch(() => {
-          setChecklistItems(items);
-          setChecklistStale(false);
-        });
+        setChecklistItems(items);
+        setChecklistStale(false);
       }
     } catch (err) {
       captureError(err);

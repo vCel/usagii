@@ -1,4 +1,5 @@
-import { createEffect, createSignal, type JSX, onCleanup, onMount } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, createTrackedEffect, onCleanup } from 'solid-js';
 
 /** Overlay for a native vertical scroller; scrolling by wheel, touch and keyboard stays native. */
 export function FloatingScrollbar(props: {
@@ -29,26 +30,29 @@ export function FloatingScrollbar(props: {
     thumb.style.transform = `translateY(${(viewport.scrollTop / maxScroll) * travel}px)`;
   };
 
-  onMount(() => {
-    const viewport = props.viewport();
-    if (!viewport) return;
-    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : undefined;
-    resize?.observe(viewport);
-    if (viewport.firstElementChild) resize?.observe(viewport.firstElementChild);
-    viewport.addEventListener('scroll', sync, { passive: true });
-    viewport.addEventListener('input', sync);
-    const mutation = new MutationObserver(sync);
-    mutation.observe(viewport, { childList: true, characterData: true, subtree: true });
-    sync();
-    onCleanup(() => {
-      resize?.disconnect();
-      mutation.disconnect();
-      viewport.removeEventListener('scroll', sync);
-      viewport.removeEventListener('input', sync);
-    });
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      const viewport = props.viewport();
+      if (!viewport) return;
+      const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : undefined;
+      resize?.observe(viewport);
+      if (viewport.firstElementChild) resize?.observe(viewport.firstElementChild);
+      viewport.addEventListener('scroll', sync, { passive: true });
+      viewport.addEventListener('input', sync);
+      const mutation = new MutationObserver(sync);
+      mutation.observe(viewport, { childList: true, characterData: true, subtree: true });
+      sync();
+      onCleanup(() => {
+        resize?.disconnect();
+        mutation.disconnect();
+        viewport.removeEventListener('scroll', sync);
+        viewport.removeEventListener('input', sync);
+      });
+    },
+  );
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!props.watch) return;
     props.watch();
     sync();
@@ -64,8 +68,8 @@ export function FloatingScrollbar(props: {
       ref={track}
       aria-hidden="true"
       class="ura-scrollbar-track"
-      data-overflow={overflowing()}
-      data-dragging={dragging()}
+      data-overflow={overflowing() ? 'true' : 'false'}
+      data-dragging={dragging() ? 'true' : 'false'}
     >
       <div
         ref={thumb}

@@ -1,4 +1,5 @@
-import { createEffect, createSignal, type JSX, onCleanup, onMount } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, createTrackedEffect, onCleanup } from 'solid-js';
 import type { ChatSession } from '../../lib/chat-session';
 import {
   capturePassageAnchorFromSelection,
@@ -107,44 +108,47 @@ export function PassageToolbar(props: {
     );
   };
 
-  onMount(() => {
-    const reposition = () => {
-      if (anchor()) refresh();
-    };
-    const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !toolbar?.contains(event.target)) dismiss();
-    };
-    const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !anchor()) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        if (toolbar?.contains(document.activeElement)) body?.focus({ preventScroll: true });
-        dismiss(true);
-      } else if (
-        event.key === 'Tab' &&
-        !event.shiftKey &&
-        (document.activeElement === document.body || body?.contains(document.activeElement))
-      ) {
-        event.preventDefault();
-        toolbar?.querySelector('button')?.focus({ preventScroll: true });
-      }
-    };
-    const viewport = props.viewport();
-    document.addEventListener('selectionchange', refresh);
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', keydown);
-    viewport?.addEventListener('scroll', reposition, { passive: true });
-    window.addEventListener('resize', reposition);
-    onCleanup(() => {
-      document.removeEventListener('selectionchange', refresh);
-      document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('keydown', keydown);
-      viewport?.removeEventListener('scroll', reposition);
-      window.removeEventListener('resize', reposition);
-    });
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      const reposition = () => {
+        if (anchor()) refresh();
+      };
+      const outside = (event: PointerEvent) => {
+        if (event.target instanceof Node && !toolbar?.contains(event.target)) dismiss();
+      };
+      const keydown = (event: KeyboardEvent) => {
+        if (event.defaultPrevented || !anchor()) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          if (toolbar?.contains(document.activeElement)) body?.focus({ preventScroll: true });
+          dismiss(true);
+        } else if (
+          event.key === 'Tab' &&
+          !event.shiftKey &&
+          (document.activeElement === document.body || body?.contains(document.activeElement))
+        ) {
+          event.preventDefault();
+          toolbar?.querySelector('button')?.focus({ preventScroll: true });
+        }
+      };
+      const viewport = props.viewport();
+      document.addEventListener('selectionchange', refresh);
+      document.addEventListener('pointerdown', outside);
+      document.addEventListener('keydown', keydown);
+      viewport?.addEventListener('scroll', reposition, { passive: true });
+      window.addEventListener('resize', reposition);
+      onCleanup(() => {
+        document.removeEventListener('selectionchange', refresh);
+        document.removeEventListener('pointerdown', outside);
+        document.removeEventListener('keydown', keydown);
+        viewport?.removeEventListener('scroll', reposition);
+        window.removeEventListener('resize', reposition);
+      });
+    },
+  );
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!anchor() || !toolbar) return;
     const dispose = registerOverlayBounds({ kind: 'popover', element: toolbar });
     onCleanup(dispose);
@@ -205,7 +209,7 @@ export function PassageToolbar(props: {
           class="ura-chat-quiet-action ura-passage-action"
           aria-pressed={(() => {
             const p = anchor();
-            return p ? Boolean(props.session.thumbsUp()[p.messageId]) : false;
+            return p && props.session.thumbsUp()[p.messageId] ? 'true' : 'false';
           })()}
           onClick={() => {
             const passage = anchor();

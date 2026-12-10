@@ -1,4 +1,5 @@
-import { createEffect, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, createTrackedEffect, For, flush, onCleanup, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -143,8 +144,10 @@ export function Menu(props: MenuProps): JSX.Element {
       focusTarget === 'last'
         ? findLastEnabledIndex(props.items)
         : findFirstEnabledIndex(props.items);
-    setActiveIndex(targetIndex);
-    setOpen(true);
+    flush(() => {
+      setActiveIndex(targetIndex);
+      setOpen(true);
+    });
     if (focusTarget !== 'none' && targetIndex >= 0) {
       itemEls[targetIndex]?.focus();
     }
@@ -228,7 +231,7 @@ export function Menu(props: MenuProps): JSX.Element {
     }
   };
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!present()) {
       setMenuEl(undefined);
       itemEls.length = 0;
@@ -251,7 +254,7 @@ export function Menu(props: MenuProps): JSX.Element {
     });
   });
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!isOpen()) {
       return;
     }
@@ -346,7 +349,7 @@ export function Menu(props: MenuProps): JSX.Element {
                   role="menuitem"
                   disabled={item.disabled}
                   aria-disabled={item.disabled ? 'true' : undefined}
-                  tabIndex={isOpen() && index() === activeIndex() && !item.disabled ? 0 : -1}
+                  tabindex={isOpen() && index() === activeIndex() && !item.disabled ? 0 : -1}
                   class={cn(
                     'ura-cascade-row',
                     POPOVER_ITEM_BASE_CLASS,

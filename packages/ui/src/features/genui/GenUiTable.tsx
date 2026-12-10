@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { JsonPatchOp } from '@usagii/shared';
-import { createMemo, createSignal, type JSX, Show } from 'solid-js';
+import { createMemo, createSignal, Show } from 'solid-js';
 import { Badge } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { Pagination } from '../../primitives/controls/Pagination';

@@ -1,4 +1,5 @@
-import { type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Show } from 'solid-js';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { IconButton } from '../../primitives/controls/IconButton';
 import { PillButton } from '../../primitives/controls/PillButton';

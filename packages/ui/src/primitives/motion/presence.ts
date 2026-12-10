@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount } from 'solid-js';
+import { createEffect, createSignal, onCleanup } from 'solid-js';
 import {
   canAnimate,
   isInstantMotion,
@@ -136,16 +136,19 @@ export function createPresence(options: PresenceOptions): (el: HTMLElement) => v
     if (entering) options.willEnter?.(el);
     let enterHandle: MotionHandle | undefined;
 
-    onMount(() => {
-      const interruptedRect = killGhost();
-      if (!entering || !options.enter) {
-        didEnter();
-        return;
-      }
-      enterHandle = canAnimate(el) ? options.enter(el, { interruptedRect }) : undefined;
-      if (!enterHandle) didEnter();
-      else void enterHandle.finished.then(didEnter);
-    });
+    createEffect(
+      () => undefined,
+      () => {
+        const interruptedRect = killGhost();
+        if (!entering || !options.enter) {
+          didEnter();
+          return;
+        }
+        enterHandle = canAnimate(el) ? options.enter(el, { interruptedRect }) : undefined;
+        if (!enterHandle) didEnter();
+        else void enterHandle.finished.then(didEnter);
+      },
+    );
 
     // Last painted box: the exit starts from what the user saw, even if siblings already reflowed this update.
     let paintedRect: DOMRect | null = null;
@@ -464,19 +467,22 @@ export function createDeferredAfterLayoutMotion(fallbackMs = PANE_OPEN_DURATION_
     }
   };
 
-  onMount(() => {
-    queueMicrotask(() => {
-      if (disposed) return;
-      if (layoutMotionCount() === 0) {
-        finishImmediate();
-        return;
-      }
-      setWasDeferred(true);
-      listener = () => finishAfterPaint();
-      document.addEventListener(LAYOUT_MOTION_END_EVENT, listener, { once: true });
-      timer = setTimeout(finishAfterPaint, fallbackMs);
-    });
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      queueMicrotask(() => {
+        if (disposed) return;
+        if (layoutMotionCount() === 0) {
+          finishImmediate();
+          return;
+        }
+        setWasDeferred(true);
+        listener = () => finishAfterPaint();
+        document.addEventListener(LAYOUT_MOTION_END_EVENT, listener, { once: true });
+        timer = setTimeout(finishAfterPaint, fallbackMs);
+      });
+    },
+  );
 
   onCleanup(() => {
     disposed = true;

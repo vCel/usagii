@@ -1,4 +1,4 @@
-import type { JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { Button } from '../../components/primitives/Button';
 import { cn } from '../../lib/cn';
 

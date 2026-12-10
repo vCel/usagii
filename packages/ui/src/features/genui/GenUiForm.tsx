@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { UiActionRejectionCode } from '@usagii/shared';
-import { createEffect, createSignal, For, type JSX, Match, Show, Switch } from 'solid-js';
+import { createSignal, createTrackedEffect, For, Match, Show, Switch } from 'solid-js';
 import {
   Badge,
   Checkbox,
@@ -118,7 +119,7 @@ export function GenUiForm(props: GenUiFormProps): JSX.Element {
   const [fieldErrors, setFieldErrors] = createSignal<Record<string, string>>({});
   let pendingNote: string | undefined;
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     const settled = extractSubmittedRecord(props.submittedValue);
     const fields = props.fields;
     setDrafts((prev) => {

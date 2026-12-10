@@ -109,9 +109,8 @@ import {
   ZoomInAreaIcon,
   ZoomOutAreaIcon,
 } from '@hugeicons/core-free-icons';
-import type { IconSvgElement } from '@hugeicons/solid-js';
-import type { JSX } from 'solid-js';
-import { Icon, type IconOpticalOffset, type IconProps } from './Icon';
+import type { JSX } from '@solidjs/web';
+import { Icon, type IconOpticalOffset, type IconProps, type IconSvgElement } from './Icon';
 
 export type SemanticIconProps = Omit<IconProps, 'icon'>;
 

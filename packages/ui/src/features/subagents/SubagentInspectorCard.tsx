@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import {
   isSubagentInheritHarnessId,
   type PendingApprovalItem,
@@ -8,12 +9,11 @@ import {
   type SubagentStepStatus,
 } from '@usagii/shared';
 import {
-  createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   createUniqueId,
-  Index,
-  type JSX,
+  For,
   onCleanup,
   Show,
 } from 'solid-js';
@@ -243,7 +243,7 @@ type PopoverTarget =
  * - Renders inside the 300px Inspector `.ura-ctx-card` `Subagents` container (expanded worker card + collapsible compact tile) matching the local-only (untracked) `docs/design/mocks/subagent-card-mockup.html`.
  * - Header displays role icon, profile name, clean model subtitle only (never `in-process` / `sub-01`), status pill, `PanelRight` side-chat button, and `Minimize` collapse button.
  * - Proportional `5px` segmented progress bar has zero layout/height shift on hover; hovering a segment, step row, or compact `+N` overflow chip blooms a left-anchored `<GlassPopover role="tooltip" placement="left" />` linked through the anchor's `aria-describedby`.
- * - The tooltip stores the step's `index` (never the object) and re-reads it from `props.run`; steps render through `<Index>` so live `subagent.update` frames patch the DOM in place. Every collapse/expand closes the tooltip and cancels its close timer.
+ * - The tooltip stores the step's `index` (never the object) and re-reads it from `props.run`; steps render through `<For keyed={false}>` so live `subagent.update` frames patch the DOM in place. Every collapse/expand closes the tooltip and cancels its close timer.
  * - Pending segments (`data-interactive="false"`) are native-disabled: unfocusable, unclickable, no tooltip, no side chat.
  * - Collapsed compact tile caps tool-call chips at `MAX_COMPACT_CHIPS = 4` (`[ic][ic][ic][+N]` with right-aligned `+N` pill matching chip height).
  * - Composes strictly from `<Button />`, `<IconButton />`, `<GlassPopover />`, and `<Icon />` primitives with zero raw interactive tags or hardcoded literals.
@@ -258,14 +258,14 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
   const tooltipId = `ura-sa-tooltip-${createUniqueId()}`;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     const target = popoverTarget();
     if (target) setDisplayedTarget(target);
   });
 
   const isRunning = (): boolean => props.run.status === 'running' || props.run.status === 'pending';
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!isRunning()) return;
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     onCleanup(() => clearInterval(id));
@@ -491,7 +491,7 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
             </div>
 
             <div class="ura-sa-chip-strip" data-subagent-compact-chips={props.run.runId}>
-              <Index each={compactChips().visible}>
+              <For keyed={false} each={compactChips().visible}>
                 {(step) => {
                   const kind = () =>
                     inferSubagentStepToolKind(step().label, undefined, step().status);
@@ -524,7 +524,7 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
                     </span>
                   );
                 }}
-              </Index>
+              </For>
               <Show when={compactChips().folded.length > 0}>
                 {(() => {
                   let overflowRef: HTMLSpanElement | undefined;
@@ -663,13 +663,13 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
             class="ura-sa-seg-track"
             aria-label={t('subagents.card.roadmapAria', { name: roleName() })}
           >
-            <Index each={props.run.steps}>
+            <For keyed={false} each={props.run.steps}>
               {(step) => {
                 const state = () => segmentVisualState(step());
                 // Pending segments are inert: unfocusable, unclickable, and never open the tooltip.
                 const interactive = () => state() !== 'pending';
                 let segRef: HTMLDivElement | undefined;
-                createEffect(() => {
+                createTrackedEffect(() => {
                   if (!interactive() && segRef && popoverTarget()?.anchor === segRef) {
                     closePopoverNow();
                   }
@@ -709,19 +709,19 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
                   </div>
                 );
               }}
-            </Index>
+            </For>
           </section>
 
           {/* Flush-left Completed / Recent Step Rows */}
           <Show when={recentFinishedSteps().length > 0}>
             <ol class="ura-sa-steps-list">
-              <Index each={recentFinishedSteps()}>
+              <For keyed={false} each={recentFinishedSteps()}>
                 {(step, idx) => {
                   const kind = () =>
                     inferSubagentStepToolKind(step().label, undefined, step().status);
                   let rowRef: HTMLLIElement | undefined;
                   // Keep the hovered step tooltip synced if `recentFinishedSteps` shifts under this row.
-                  createEffect(() => {
+                  createTrackedEffect(() => {
                     const currentStepIndex = step().index;
                     const target = popoverTarget();
                     if (
@@ -772,7 +772,7 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
                     </li>
                   );
                 }}
-              </Index>
+              </For>
             </ol>
           </Show>
 
@@ -879,7 +879,7 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
                     </span>
                   </div>
                   <div class="ura-sa-pop-overflow-list">
-                    <Index each={compactChips().folded}>
+                    <For keyed={false} each={compactChips().folded}>
                       {(step) => (
                         <div class="ura-sa-pop-overflow-row">
                           <span class="ura-sa-pop-overflow-left">
@@ -894,7 +894,7 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
                           </span>
                         </div>
                       )}
-                    </Index>
+                    </For>
                   </div>
                 </div>
               </Show>

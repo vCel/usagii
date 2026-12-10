@@ -1,4 +1,5 @@
-import { createEffect, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createTrackedEffect, onCleanup, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -54,7 +55,7 @@ export function Sheet(props: SheetProps): JSX.Element {
     restoreTarget?.focus();
   };
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     const openNow = props.open;
     if (openNow && !wasOpen) {
       previousActive =

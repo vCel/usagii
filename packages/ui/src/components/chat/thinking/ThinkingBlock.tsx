@@ -1,13 +1,13 @@
+import type { JSX } from '@solidjs/web';
 import type { PendingApprovalItem, ToolOutputRef } from '@usagii/shared';
 import {
   createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   createUniqueId,
   For,
-  type JSX,
   Match,
-  on,
   onCleanup,
   Show,
   Switch,
@@ -176,10 +176,14 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
     finishLayoutMotion();
   });
 
-  createEffect(
-    on(
-      toolsExpanded,
-      (open) => {
+  (() => {
+    let _ran = false;
+    createEffect(toolsExpanded, (v) => {
+      if (!_ran) {
+        _ran = true;
+        return;
+      }
+      ((open) => {
         const card = cardRef;
         if (!card) {
           setCardCompact(!open);
@@ -239,10 +243,9 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
               finishLayoutMotion();
             }
           });
-      },
-      { defer: true },
-    ),
-  );
+      })(v);
+    });
+  })();
 
   // A brand-new pending approval must reveal the approval controls even when the
   // user had manually collapsed the tool card. Remember which approvals we have
@@ -250,7 +253,7 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
   // against the user's choice, and prune IDs for approvals that have resolved so
   // future approvals (including a reused ID) behave cleanly.
   const seenApprovalIds = new Set<string>();
-  createEffect(() => {
+  createTrackedEffect(() => {
     const currentIds = new Set(pendingApprovals().map((item) => item.requestId));
     for (const id of seenApprovalIds) {
       if (!currentIds.has(id)) seenApprovalIds.delete(id);
@@ -267,7 +270,7 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
 
   const start = () =>
     props.startedAt ?? effectiveActivity().find((item) => item.createdAt !== undefined)?.createdAt;
-  createEffect(() => {
+  createTrackedEffect(() => {
     const started = start();
     if (!props.live || started === undefined) return;
     const sample = () => {
@@ -327,11 +330,11 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
     >
       {/* 1. Expressive Borderless Thinking Disclosure */}
       <Show when={hasThought() || !hasTools()}>
-        <div class="ura-thinking" data-live={thoughtActive()}>
+        <div class="ura-thinking" data-live={thoughtActive() ? 'true' : 'false'}>
           <button
             type="button"
             class="ura-thinking-header"
-            aria-expanded={expanded()}
+            aria-expanded={expanded() ? 'true' : 'false'}
             aria-controls={id}
             onClick={() => setOverride(!expanded())}
           >
@@ -368,7 +371,7 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
                   <button
                     type="button"
                     class="ura-thinking-quiet ura-thinking-trail-toggle"
-                    aria-expanded={showFullTrail()}
+                    aria-expanded={showFullTrail() ? 'true' : 'false'}
                     onClick={() => setShowFullTrail((prev) => !prev)}
                   >
                     {t(showFullTrail() ? 'chat.thinking.hideRaw' : 'chat.thinking.showRaw')}
@@ -392,7 +395,7 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
             ref={hdrRef}
             type="button"
             class="ura-tools-hdr"
-            aria-expanded={toolsExpanded()}
+            aria-expanded={toolsExpanded() ? 'true' : 'false'}
             aria-controls={toolsId}
             onClick={() => setToolsOverride(!toolsExpanded())}
           >
@@ -595,7 +598,7 @@ function FullOutputBlock(props: {
   // Reset the revealed/cache state whenever the step identity or blob refs
   // change (a new inline output supersedes the previous refs and vice versa).
   let lastResetKey: string | undefined;
-  createEffect(() => {
+  createTrackedEffect(() => {
     const key = JSON.stringify([props.step.id, refs().map((ref) => ref.digest)]);
     if (lastResetKey === key) return;
     lastResetKey = key;
@@ -786,7 +789,7 @@ function BorderlessToolRow(props: {
         type="button"
         class="ura-tool-row-btn"
         data-expandable={hasDetail() ? 'true' : 'false'}
-        aria-expanded={hasDetail() ? open() : undefined}
+        aria-expanded={hasDetail() ? (open() ? 'true' : 'false') : undefined}
         onClick={() => {
           if (hasDetail()) setOpen((prev) => !prev);
         }}
@@ -941,7 +944,7 @@ function BorderlessToolRow(props: {
                   <button
                     type="button"
                     class="ura-thinking-quiet"
-                    aria-expanded={allChips()}
+                    aria-expanded={allChips() ? 'true' : 'false'}
                     onClick={() => setAllChips(!allChips())}
                   >
                     {allChips()
@@ -974,7 +977,7 @@ function BorderlessToolRow(props: {
               <button
                 type="button"
                 class="ura-thinking-quiet"
-                aria-expanded={allChips()}
+                aria-expanded={allChips() ? 'true' : 'false'}
                 onClick={() => setAllChips(!allChips())}
               >
                 {allChips()

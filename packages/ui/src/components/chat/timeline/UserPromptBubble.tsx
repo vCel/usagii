@@ -1,6 +1,8 @@
+import type { JSX } from '@solidjs/web';
 import type { HydratedMessagePart } from '@usagii/shared';
-import { createMemo, For, type JSX, Show } from 'solid-js';
+import { createMemo, For, Show } from 'solid-js';
 import type { HydratedTurn } from '../../../lib/chat-session';
+import { cn } from '../../../lib/cn';
 import { usePrimitiveTranslate } from '../../primitives/shared';
 
 const LONG_PROMPT_CHAR_LIMIT = 240;
@@ -52,17 +54,16 @@ export function UserPromptBubble(props: UserPromptBubbleProps): JSX.Element {
   };
 
   return (
-    <div class="ura-chat-user" classList={{ 'ura-chat-user-sticky': props.stickyHeader }}>
+    <div class={cn('ura-chat-user', { 'ura-chat-user-sticky': props.stickyHeader })}>
       <span class="sr-only">{t('chat.timeline.userRole')}</span>
-      <div data-passage-message={props.turn.turnId} tabIndex={-1} class="ura-chat-user-bubble">
+      <div data-passage-message={props.turn.turnId} tabindex={-1} class="ura-chat-user-bubble">
         <div
-          class="break-words"
-          classList={{
+          class={cn('break-words', {
             'whitespace-pre-wrap': props.turn.parts.length === 0,
             // The line clamp needs inline content, not flex items.
             'flex flex-wrap items-center gap-2': props.turn.parts.length > 0 && !isCollapsed(),
             'ura-chat-user-collapsed': isCollapsed(),
-          }}
+          })}
         >
           <Show when={props.turn.parts.length > 0} fallback={props.turn.prompt}>
             <For each={props.turn.parts}>{(part) => renderUserPart(part)}</For>
@@ -72,7 +73,7 @@ export function UserPromptBubble(props: UserPromptBubbleProps): JSX.Element {
           <button
             type="button"
             class="ura-chat-user-more"
-            aria-expanded={props.expanded}
+            aria-expanded={props.expanded ? 'true' : 'false'}
             onClick={() => props.onToggleExpanded()}
           >
             {props.expanded ? t('chat.timeline.showLess') : t('chat.timeline.showMore')}
@@ -84,7 +85,7 @@ export function UserPromptBubble(props: UserPromptBubbleProps): JSX.Element {
         keyed
       >
         {(startedAt) => (
-          <time class="ura-chat-user-time" dateTime={startedAt.toISOString()}>
+          <time class="ura-chat-user-time" datetime={startedAt.toISOString()}>
             {startedAt.toLocaleTimeString(document.documentElement.lang || undefined, {
               hour: '2-digit',
               minute: '2-digit',

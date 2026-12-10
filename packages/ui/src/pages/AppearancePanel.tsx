@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import {
   type AppearanceSettings,
   BUILTIN_THEMES,
@@ -7,7 +8,7 @@ import {
   type ThemeSlotKind,
   type ThemeSnapshot,
 } from '@usagii/shared';
-import { createEffect, createMemo, createSignal, type JSX, onCleanup, Show } from 'solid-js';
+import { createMemo, createSignal, createTrackedEffect, onCleanup, Show } from 'solid-js';
 import {
   Badge,
   Button,
@@ -108,7 +109,7 @@ export function AppearancePanel(props: AppearancePanelProps): JSX.Element {
   // 'themes' is the Color Themes sub-page; the settings host draws its "Appearance / Color Themes" header.
   const [view, setView] = createSignal<'main' | 'themes'>('main');
   const announceSubpage = useIndexSubpage();
-  createEffect(() => {
+  createTrackedEffect(() => {
     announceSubpage(
       view() === 'themes'
         ? {

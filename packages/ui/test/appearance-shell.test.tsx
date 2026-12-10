@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { cleanup, fireEvent, render, waitFor, within } from '@solidjs/testing-library';
+import type { JSX } from '@solidjs/web';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import {
   type AppearanceSettings,
@@ -24,7 +25,7 @@ import {
   type ThemeSnapshot,
   themeSnapshotSchema,
 } from '@usagii/shared';
-import type { JSX } from 'solid-js';
+import { flush as solidFlush } from 'solid-js';
 import { translate } from '../src/i18n/catalog';
 import type { AppearanceSessionIpc } from '../src/lib/appearance-session';
 import type { PreviewIpcPort } from '../src/lib/preview-ipc';
@@ -667,11 +668,13 @@ describe('AppShell live theme', () => {
     expect(before.length).toBeGreaterThan(0);
 
     port.setMatch(QUERY_FORCED_COLORS, true);
+    solidFlush();
     expect(themeRoot.getAttribute('data-forced-colors')).toBe('true');
     expect(setVars(themeRoot)).toEqual([]);
     expect(document.body.textContent).toContain(FORCED_COLORS_LABEL);
 
     port.setMatch(QUERY_FORCED_COLORS, false);
+    solidFlush();
     expect(themeRoot.getAttribute('data-forced-colors')).toBe('false');
     expect(setVars(themeRoot)).toEqual(before);
   });

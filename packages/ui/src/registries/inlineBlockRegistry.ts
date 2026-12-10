@@ -1,4 +1,4 @@
-import { type Component, createSignal } from 'solid-js';
+import { type Component, createSignal, flush } from 'solid-js';
 
 /** Stream-embedded inline card block kinds (including SEP-1865 `ui://` MCP App resources). */
 export type InlineBlockKind =
@@ -52,9 +52,10 @@ export interface InlineBlockRegistry {
 export function createInlineBlockRegistry(
   initialEntries: readonly InlineBlockRegistration[] = [],
 ): InlineBlockRegistry {
-  const [entries, setEntries] = createSignal<ReadonlyMap<InlineBlockKind, InlineBlockRegistration>>(
-    new Map(initialEntries.map((entry) => [entry.kind, entry])),
-  );
+  const [entries, rawSetEntries] = createSignal<
+    ReadonlyMap<InlineBlockKind, InlineBlockRegistration>
+  >(new Map(initialEntries.map((entry) => [entry.kind, entry])));
+  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
 
   return {
     register<TPayload = unknown>(entry: InlineBlockRegistration<TPayload>) {

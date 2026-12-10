@@ -1,4 +1,5 @@
-import { For, type JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { For } from 'solid-js';
 import type { HydratedTurn } from '../../../lib/chat-session';
 import { SmartScrollArea } from '../../../primitives/controls/SmartScrollArea';
 import { usePrimitiveTranslate } from '../../primitives/shared';

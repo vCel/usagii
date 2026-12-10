@@ -1,11 +1,10 @@
 import { Dialog } from '@kobalte/core/dialog';
+import type { JSX } from '@solidjs/web';
 import {
   createEffect,
   createSignal,
-  type JSX,
-  on,
+  createTrackedEffect,
   onCleanup,
-  onMount,
   Show,
   untrack,
 } from 'solid-js';
@@ -34,7 +33,7 @@ export interface ModalShellProps {
   readonly layout?: ModalShellLayout;
   readonly dismissible?: boolean;
   readonly modal?: boolean;
-  readonly portalMount?: Node;
+  readonly portalMount?: Element | ShadowRoot;
   readonly closeLabel?: string;
   readonly onClose: () => void;
   /** Trigger the modal blooms out of. Prefer an Element: its rect is read when each bloom starts, so an exit aims where the trigger is now; a BloomRect is a fixed snapshot. */
@@ -76,12 +75,13 @@ export function ModalShell(props: ModalShellProps): JSX.Element {
   const isSplit = (): boolean => props.layout === 'split';
 
   const [retained, setRetained] = createSignal(untrack(() => props.open));
+  const [exitingState, setExitingState] = createSignal(false);
   let backdropEl: HTMLElement | undefined;
   let frameEl: HTMLElement | undefined;
   let generation = 0;
   let releaseInert: (() => void) | undefined;
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!retained()) return;
     setModalOverlayActive(true);
     onCleanup(() => {
@@ -90,6 +90,7 @@ export function ModalShell(props: ModalShellProps): JSX.Element {
   });
 
   const setExiting = (exiting: boolean): void => {
+    setExitingState(exiting);
     releaseInert?.();
     releaseInert = undefined;
     if (!exiting) return;
@@ -142,32 +143,37 @@ export function ModalShell(props: ModalShellProps): JSX.Element {
     });
   };
 
+  let hasInitialized = false;
   createEffect(
-    on(
-      () => props.open,
-      (open) => {
-        generation += 1;
-        if (!open) {
-          if (retained()) runExit();
-          return;
-        }
-        if (!untrack(retained)) {
-          setRetained(true);
-          return;
-        }
-        setExiting(false);
-        if (backdropEl) enterBackdrop(backdropEl);
-        if (frameEl) enterFrame(frameEl);
-      },
-      { defer: true },
-    ),
+    () => props.open,
+    (open) => {
+      if (!hasInitialized) {
+        hasInitialized = true;
+        return;
+      }
+      generation += 1;
+      if (!open) {
+        if (retained()) runExit();
+        return;
+      }
+      if (!untrack(retained)) {
+        setRetained(true);
+        return;
+      }
+      setExiting(false);
+      if (backdropEl) enterBackdrop(backdropEl);
+      if (frameEl) enterFrame(frameEl);
+    },
   );
 
   const bindBackdrop = (el: HTMLElement): void => {
     backdropEl = el;
-    onMount(() => {
-      if (props.open) enterBackdrop(el);
-    });
+    createEffect(
+      () => undefined,
+      () => {
+        if (props.open) enterBackdrop(el);
+      },
+    );
     onCleanup(() => {
       stopMotion(el);
       if (backdropEl === el) backdropEl = undefined;
@@ -176,9 +182,12 @@ export function ModalShell(props: ModalShellProps): JSX.Element {
 
   const bindFrame = (el: HTMLElement): void => {
     frameEl = el;
-    onMount(() => {
-      if (props.open) enterFrame(el);
-    });
+    createEffect(
+      () => undefined,
+      () => {
+        if (props.open) enterFrame(el);
+      },
+    );
     onCleanup(() => {
       stopMotion(el);
       if (frameEl === el) frameEl = undefined;
@@ -243,7 +252,13 @@ export function ModalShell(props: ModalShellProps): JSX.Element {
             data-modal-shell="true"
             data-size={size()}
             data-layout={isSplit() ? 'split' : 'default'}
-            style={isSplit() ? SPLIT_FRAME_STYLE : undefined}
+            style={
+              exitingState()
+                ? { ...(isSplit() ? SPLIT_FRAME_STYLE : {}), 'pointer-events': 'none' }
+                : isSplit()
+                  ? SPLIT_FRAME_STYLE
+                  : undefined
+            }
             // An exiting frame stays Kobalte's top dismissable layer until it unmounts; it must never re-close.
             onEscapeKeyDown={(event) => {
               if (!props.open || !dismissible()) {

@@ -6,7 +6,8 @@ import {
   type Message,
   type ThemeSnapshot,
 } from '@usagii/shared';
-import { type Accessor, createSignal } from 'solid-js';
+import type { Accessor } from 'solid-js';
+import { createSyncedSignal } from './sync-signal';
 
 type ScanEntries = Extract<Message, { type: 'theme.scan.result' }>['payload']['entries'];
 export type ThemeScanEntry = ScanEntries[number];
@@ -70,15 +71,15 @@ function validated(state: AppearanceState): AppearanceState {
 }
 
 export function createAppearanceSession(ipc: AppearanceSessionIpc): AppearanceSession {
-  const [state, setState] = createSignal<AppearanceState>({
+  const [state, setState] = createSyncedSignal<AppearanceState>({
     settings: { ...DEFAULT_APPEARANCE_SETTINGS },
     themes: [],
   });
-  const [discoveries, setDiscoveries] = createSignal<readonly ThemeScanEntry[]>([]);
-  const [busy, setBusy] = createSignal<AppearanceOperation | null>(null);
-  const [ready, setReady] = createSignal(false);
-  const [errorCode, setErrorCode] = createSignal<string | null>(null);
-  const [errorOperation, setErrorOperation] = createSignal<AppearanceOperation | null>(null);
+  const [discoveries, setDiscoveries] = createSyncedSignal<readonly ThemeScanEntry[]>([]);
+  const [busy, setBusy] = createSyncedSignal<AppearanceOperation | null>(null);
+  const [ready, setReady] = createSyncedSignal(false);
+  const [errorCode, setErrorCode] = createSyncedSignal<string | null>(null);
+  const [errorOperation, setErrorOperation] = createSyncedSignal<AppearanceOperation | null>(null);
   let disposed = false;
 
   async function run(

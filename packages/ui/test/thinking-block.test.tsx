@@ -1,10 +1,10 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { cleanup, fireEvent, render } from '@solidjs/testing-library';
 import type { PendingApprovalItem, ToolOutputRef } from '@usagii/shared';
-import { createSignal } from 'solid-js';
 import { ThinkingBlock } from '../src/components/chat/thinking/ThinkingBlock';
 import { ReasoningPillBlock } from '../src/features/chat/ChatInlineBlocks';
 import type { HydratedActivity } from '../src/lib/chat-session';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 
 afterEach(cleanup);
 

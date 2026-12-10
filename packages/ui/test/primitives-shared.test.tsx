@@ -1,8 +1,10 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { render } from '@solidjs/testing-library';
-import { type Accessor, createSignal, type JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import type { Accessor } from 'solid-js';
 import { CATALOGS, createI18n, type I18nInstance } from '../src/i18n/catalog';
 import type { CatalogKey, CatalogParams, SupportedLocale } from '../src/i18n/types';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 
 const SHARED_MODULE = '../src/components/primitives/shared';
 

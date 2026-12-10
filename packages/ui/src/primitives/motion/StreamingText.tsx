@@ -1,9 +1,10 @@
+import type { JSX } from '@solidjs/web';
 import {
-  createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   For,
-  type JSX,
+  flush,
   onCleanup,
   Show,
   untrack,
@@ -66,7 +67,7 @@ export function StreamingText(props: StreamingTextProps): JSX.Element {
 
   onCleanup(stopLoop);
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     const total = tokens().length;
     if (!shouldAnimate()) {
       stopLoop();
@@ -93,19 +94,19 @@ export function StreamingText(props: StreamingTextProps): JSX.Element {
       const backlog = target - shown;
       if (backlog <= 0 || !untrack(shouldAnimate)) {
         rafId = undefined;
-        if (!untrack(shouldAnimate)) setRevealedCount(target);
+        if (!untrack(shouldAnimate)) flush(() => setRevealedCount(target));
         return;
       }
 
       if (backlog <= 6) {
         if (lastWordTime === 0 || now - lastWordTime >= CALM_WORD_INTERVAL_MS) {
           lastWordTime = now;
-          setRevealedCount(shown + 1);
+          flush(() => setRevealedCount(shown + 1));
         }
       } else {
         lastWordTime = now;
         const advance = Math.max(1, Math.ceil(backlog / 6));
-        setRevealedCount(Math.min(target, shown + advance));
+        flush(() => setRevealedCount(Math.min(target, shown + advance)));
       }
 
       if (untrack(revealedCount) < target) {

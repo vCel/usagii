@@ -1,17 +1,16 @@
-import { createVirtualizer } from '@tanstack/solid-virtual';
+import type { JSX } from '@solidjs/web';
 import type { QueuedFollowUpItem, TimeFormat } from '@usagii/shared';
 import {
-  createEffect,
   createMemo,
   createRenderEffect,
   createSignal,
+  createStore,
+  createTrackedEffect,
   For,
-  Index,
-  type JSX,
   onCleanup,
+  reconcile,
   Show,
 } from 'solid-js';
-import { createStore, reconcile } from 'solid-js/store';
 import {
   type ApprovalGatePayload,
   type AutoVerifyReceiptPayload,
@@ -52,6 +51,7 @@ import { InlineBlockHost } from '../../primitives/inline-block/InlineBlockHost';
 import { canAnimate, isInstantMotion } from '../../primitives/motion/animate';
 import { motionTimeScale } from '../../primitives/motion/springs';
 import { GlassMenu } from '../../primitives/overlay/GlassMenu';
+import { createVirtualizer } from '../../primitives/virtual';
 import {
   type InlineBlockRegistry,
   inlineBlockRegistry,
@@ -180,7 +180,12 @@ export function Timeline(props: TimelineProps): JSX.Element {
   };
   const [rendered, setRendered] = createStore<{ turns: readonly HydratedTurn[] }>({ turns: [] });
   // Hydration refreshes snapshots during streaming. Keep each turn's DOM and disclosure state.
-  createRenderEffect(() => setRendered('turns', reconcile(turns(), { key: 'turnId' })));
+  createRenderEffect(
+    () => turns(),
+    (nextTurns) => {
+      setRendered(reconcile({ turns: nextTurns }, 'turnId'));
+    },
+  );
   const toolTurnIds = createMemo(
     () =>
       new Set(
@@ -301,7 +306,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
   };
 
   let lastThreadId: string | null = null;
-  createEffect(() => {
+  createTrackedEffect(() => {
     const threadId = props.session.activeThread()?.threadId ?? null;
     if (threadId !== lastThreadId) {
       lastThreadId = threadId;
@@ -325,7 +330,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
     }
   };
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     const list = turns();
     const live = props.session.streamingTextByTurn();
     const totalSize = virtualizer.getTotalSize();
@@ -698,7 +703,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                 <Show when={(currentTurn.autoVerify?.length ?? 0) > 0}>
                                   <div class="flex flex-col gap-1">
                                     {/* `Index`: a receipt updating running → passed keeps its pill mounted. */}
-                                    <Index each={currentTurn.autoVerify}>
+                                    <For keyed={false} each={currentTurn.autoVerify}>
                                       {(receipt) => (
                                         <InlineBlockHost<AutoVerifyReceiptPayload>
                                           id={`auto-verify-${currentTurn.turnId}-${receipt().attempt}`}
@@ -707,7 +712,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                           payload={receipt()}
                                         />
                                       )}
-                                    </Index>
+                                    </For>
                                   </div>
                                 </Show>
 

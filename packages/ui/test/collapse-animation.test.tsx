@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
 import { createNoopChatIpc } from '../src/AppShell';
 import { Timeline } from '../src/components/chat/Timeline';
 import { ThinkingBlock } from '../src/components/chat/thinking/ThinkingBlock';
 import { createChatSession, type HydratedTurn } from '../src/lib/chat-session';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { Collapse } from '../src/primitives/motion/Collapse';
 
 interface RecordedAnimation {

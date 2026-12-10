@@ -9,7 +9,11 @@ test('updates ARIA state and conditional content on click', () => {
 
     return (
       <>
-        <button type="button" aria-pressed={pressed()} onClick={() => setPressed((p) => !p)}>
+        <button
+          type="button"
+          aria-pressed={pressed() ? 'true' : 'false'}
+          onClick={() => setPressed((p) => !p)}
+        >
           Toggle
         </button>
         <Show when={pressed()}>

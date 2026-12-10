@@ -1,4 +1,5 @@
-import { createEffect, createSignal, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, createTrackedEffect, Show } from 'solid-js';
 import { Badge, Button, Textarea } from '../../components/primitives';
 import { X } from '../../primitives/icon';
 import { GlassPopover } from '../../primitives/overlay/GlassPopover';
@@ -40,7 +41,7 @@ let nextQuoteSeq = 1;
 export function GenUiQuotePopover(props: GenUiQuotePopoverProps): JSX.Element {
   const [comment, setComment] = createSignal('');
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (props.request) {
       setComment('');
     }

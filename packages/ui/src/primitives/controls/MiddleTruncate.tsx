@@ -1,4 +1,5 @@
-import { createEffect, createSignal, type JSX, onCleanup, onMount } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, createTrackedEffect, onCleanup } from 'solid-js';
 import { cn } from '../../lib/cn';
 
 /** Props for {@link MiddleTruncate}. */
@@ -77,19 +78,22 @@ export function MiddleTruncate(props: MiddleTruncateProps): JSX.Element {
     setDisplay(best);
   };
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     // Track text changes synchronously.
     void props.text;
     recompute();
   });
 
-  onMount(() => {
-    recompute();
-    if (typeof ResizeObserver === 'undefined' || !hostEl) return;
-    const ro = new ResizeObserver(() => recompute());
-    ro.observe(hostEl);
-    onCleanup(() => ro.disconnect());
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      recompute();
+      if (typeof ResizeObserver === 'undefined' || !hostEl) return;
+      const ro = new ResizeObserver(() => recompute());
+      ro.observe(hostEl);
+      onCleanup(() => ro.disconnect());
+    },
+  );
 
   return (
     <span

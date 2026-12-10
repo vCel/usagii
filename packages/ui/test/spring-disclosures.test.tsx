@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render, within } from '@solidjs/testing-library';
 import type { GitDiffFile, ThreadListItem } from '@usagii/shared';
-import { createSignal } from 'solid-js';
 import { createNoopChatIpc, createNoopWorkspaceIpc } from '../src/AppShell';
 import { ThreadSidebar } from '../src/components/chat/ThreadSidebar';
 import { Inspector } from '../src/features/inspector';
 import { createChatSession } from '../src/lib/chat-session';
 import type { PayloadOf } from '../src/lib/engine-ipc';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { createWorkspaceSession } from '../src/lib/workspace-session';
 import { CollapsibleCard } from '../src/primitives/inline-block';
 import { Collapse } from '../src/primitives/motion/Collapse';

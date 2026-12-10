@@ -1,4 +1,6 @@
-import { createEffect, createSignal, type JSX, onCleanup, Show, untrack } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, createTrackedEffect, onCleanup, Show, untrack } from 'solid-js';
+import { cn } from '../../../lib/cn';
 import {
   createPopoverBloom,
   type PopoverBloom,
@@ -38,7 +40,7 @@ export function ComposerPopover(props: ComposerPopoverProps): JSX.Element {
 
 function PopoverSurface(props: ComposerPopoverProps & { bloom: PopoverBloom }): JSX.Element {
   const [panel, setPanel] = createSignal<HTMLDivElement>();
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!props.open) return;
     const surface = panel();
     if (!surface) return;
@@ -77,12 +79,11 @@ function PopoverSurface(props: ComposerPopoverProps & { bloom: PopoverBloom }): 
     get id() {
       return props.id;
     },
-    class:
-      'ura-cmp-glass ura-popover-portal-surface rounded-floating bg-glass-floating-bg shadow-floating backdrop-blur-glass-floating backdrop-saturate-glass-floating',
-    get classList() {
-      return {
-        [props.class]: true,
-      };
+    get class() {
+      return cn(
+        'ura-cmp-glass ura-popover-portal-surface rounded-floating bg-glass-floating-bg shadow-floating backdrop-blur-glass-floating backdrop-saturate-glass-floating',
+        props.class,
+      );
     },
     'data-popover-surface': 'true',
   };

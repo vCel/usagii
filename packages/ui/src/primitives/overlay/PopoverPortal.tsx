@@ -1,18 +1,16 @@
+import type { JSX } from '@solidjs/web';
+import { Portal } from '@solidjs/web';
 import {
   type Accessor,
-  createComputed,
   createEffect,
   createMemo,
   createRenderEffect,
   createSignal,
-  type JSX,
-  on,
+  createTrackedEffect,
   onCleanup,
-  onMount,
   Show,
   untrack,
 } from 'solid-js';
-import { Portal } from 'solid-js/web';
 import { animateOriginBloom, canAnimate, stopMotion } from '../motion';
 import { MOTION_BLOOM_ATTR, notifyOverlayBoundsChanged } from './OverlayBoundsRegistry';
 
@@ -47,16 +45,15 @@ const bloomDrivers = new WeakMap<PopoverBloom, PopoverBloomDriver>();
 export function createPopoverBloom(open: Accessor<boolean>): PopoverBloom {
   const [present, setPresent] = createSignal(untrack(open));
   let token = 0;
-  createComputed(
-    on(
-      open,
-      (isOpen) => {
-        token += 1;
-        if (isOpen) setPresent(true);
-      },
-      { defer: true },
-    ),
-  );
+  let initialized = false;
+  createRenderEffect(open, (isOpen) => {
+    if (!initialized) {
+      initialized = true;
+      return;
+    }
+    token += 1;
+    if (isOpen) setPresent(true);
+  });
   const bloom: PopoverBloom = { present, exiting: () => present() && !open() };
   bloomDrivers.set(bloom, {
     beginExit: () => token,
@@ -70,7 +67,7 @@ export function createPopoverBloom(open: Accessor<boolean>): PopoverBloom {
 /** Props for {@link PopoverPortal}. */
 export interface PopoverPortalProps {
   readonly open: boolean;
-  readonly mount?: Node;
+  readonly mount?: Element | ShadowRoot;
   readonly anchorEl?: () => HTMLElement | undefined;
   readonly panelEl?: () => HTMLElement | undefined;
   /**
@@ -278,9 +275,12 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
   const [resolvedMount, setResolvedMount] = createSignal<Node>();
   let markerEl: HTMLSpanElement | undefined;
 
-  onMount(() => {
-    setResolvedMount(resolvePortalMount(props.mount, props.anchorEl?.() ?? markerEl));
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      setResolvedMount(resolvePortalMount(props.mount, props.anchorEl?.() ?? markerEl));
+    },
+  );
 
   const shown = (): boolean => Boolean(props.open) || (props.bloom?.present() ?? false);
 
@@ -290,27 +290,26 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
   });
 
   // Native overlay registration can sample the panel before user effects run.
-  createRenderEffect(() => {
-    const panel = markedPanel();
+  createRenderEffect(markedPanel, (panel) => {
     if (!panel) return;
     const previous = panel.getAttribute(MOTION_BLOOM_ATTR);
     if (previous === 'true') return;
     panel.setAttribute(MOTION_BLOOM_ATTR, 'true');
-    onCleanup(() => {
+    return () => {
       if (panel.getAttribute(MOTION_BLOOM_ATTR) !== 'true') return;
       if (previous === null) panel.removeAttribute(MOTION_BLOOM_ATTR);
       else panel.setAttribute(MOTION_BLOOM_ATTR, previous);
-    });
+    };
   });
 
-  const mountNode = (): Node | undefined => {
+  const mountNode = (): Element | ShadowRoot | undefined => {
     if (!shown()) return undefined;
     if (props.mount) return props.mount;
     const liveOrigin = props.anchorEl?.() ?? markerEl;
     if (liveOrigin?.isConnected) {
-      return resolvePortalMount(undefined, liveOrigin);
+      return resolvePortalMount(undefined, liveOrigin) as Element | ShadowRoot;
     }
-    return resolvedMount();
+    return resolvedMount() as Element | ShadowRoot | undefined;
   };
 
   const syncPosition = (panel: HTMLElement): void => {
@@ -322,7 +321,7 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
     });
   };
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     if (!shown()) return;
     const panel = props.panelEl?.();
     const anchor = props.anchorEl?.();
@@ -383,7 +382,7 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
   let bloomPanel: HTMLElement | undefined;
   let bloomOpen: boolean | undefined;
 
-  createEffect(() => {
+  createTrackedEffect(() => {
     const driver = props.bloom ? bloomDrivers.get(props.bloom) : undefined;
     if (!driver) return;
     const open = Boolean(props.open);

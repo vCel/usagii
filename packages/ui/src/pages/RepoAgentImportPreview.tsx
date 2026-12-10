@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { RepoAgentImportCandidate, RepoAgentScanError, SubagentProfile } from '@usagii/shared';
-import { createMemo, createSignal, For, type JSX, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import { Badge, Checkbox, Switch } from '../components/primitives';
 import { PrimitiveErrorNote } from '../components/primitives/shared';
 import { translate } from '../i18n/catalog';

@@ -1,4 +1,5 @@
-import { type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -96,11 +97,13 @@ export function Input(props: InputProps): JSX.Element {
           id={inputId}
           type={props.type ?? 'text'}
           autocomplete={props.autocomplete}
-          spellcheck={props.spellcheck}
+          spellcheck={
+            props.spellcheck === undefined ? undefined : props.spellcheck ? 'true' : 'false'
+          }
           value={props.value}
           placeholder={props.placeholder}
           disabled={props.disabled}
-          readOnly={props.readOnly}
+          readonly={props.readOnly}
           required={props.required}
           aria-required={props.required ? 'true' : undefined}
           aria-busy={props.loading ? 'true' : undefined}

@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render, waitFor } from '@solidjs/testing-library';
 import type { FrozenFrameMetadata, PreviewTabSnapshot } from '@usagii/shared';
-import { type Component, createSignal } from 'solid-js';
+import type { Component } from 'solid-js';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
 import { GlobalGlassTooltip } from '../src/components/primitives/shared';
 import { createI18n } from '../src/i18n/catalog';
 import type { SupportedLocale } from '../src/i18n/types';
 import { createPreviewHistory } from '../src/lib/preview-history';
 import { createPreviewTabSession } from '../src/lib/preview-tab-session';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import {
   registerOverlayBounds,
   setSurfacePending,

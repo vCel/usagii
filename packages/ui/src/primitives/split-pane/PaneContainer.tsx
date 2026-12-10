@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, createSignal, createTrackedEffect, For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
 import type { RightPaneKind, RightPaneRegistry } from '../../registries/rightPaneRegistry';
 import { ErrorBoundaryCard } from '../controls/ErrorBoundaryCard';
@@ -100,7 +101,7 @@ export function PaneContainer(props: PaneContainerProps): JSX.Element {
   });
 
   const [aliveTabIds, setAliveTabIds] = createSignal<readonly string[]>([]);
-  createEffect(() => {
+  createTrackedEffect(() => {
     const ready = deferred.ready();
     const validIds = new Set(props.pane.tabs.map((tab) => tab.id));
     const current = activeTab();

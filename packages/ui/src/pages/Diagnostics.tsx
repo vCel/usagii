@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { type Accessor, createSignal, onMount } from 'solid-js';
+import { type Accessor, createEffect, createSignal } from 'solid-js';
 import type { AhpConnectionStatus } from '../lib/ahp-client';
 import { type AttachedInfo, createEngineIpc } from '../lib/engine-ipc';
 
@@ -91,9 +91,12 @@ export function Diagnostics(props: DiagnosticsProps) {
     }
   };
 
-  onMount(() => {
-    void attach();
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      void attach();
+    },
+  );
 
   return (
     <main>

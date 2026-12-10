@@ -1,4 +1,5 @@
-import { For, type JSX, Match, Show, Switch } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { For, Match, Show, Switch } from 'solid-js';
 import { Button } from '../../components/primitives/Button';
 import { cn } from '../../lib/cn';
 import { ArrowRight } from '../icon';

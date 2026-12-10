@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { JsonPatchOp } from '@usagii/shared';
-import { createMemo, type JSX, Match, Switch } from 'solid-js';
+import { createMemo, Match, Switch } from 'solid-js';
 import { Badge } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { type GenUiBlockState, resolveRootMacro } from '../../lib/genui-store';
@@ -142,7 +143,7 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
     <Switch fallback={null}>
       <Match when={openuiSource()}>
         {(source) => (
-          <GenUiOpenUiHostContext.Provider value={hostContext}>
+          <GenUiOpenUiHostContext value={hostContext}>
             <OpenUiRenderer
               library={usagiiOpenUiLibrary}
               streamText={source()}
@@ -171,7 +172,7 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
                 )
               }
             />
-          </GenUiOpenUiHostContext.Provider>
+          </GenUiOpenUiHostContext>
         )}
       </Match>
       <Match when={macro()?.type === 'Diagram' ? macro() : undefined} keyed>
