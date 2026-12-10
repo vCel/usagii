@@ -82,7 +82,7 @@ export function GenUiCodeSnippet(props: GenUiCodeSnippetProps): JSX.Element {
           </div>
         </SmartScrollArea>
         <Show when={hiddenLineCount() > 0}>
-          <div class="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-border-subtle text-caption text-fg-muted">
+          <div class="flex items-center justify-between gap-2 px-3 py-1.5 text-caption text-fg-muted">
             <span>
               {`Showing ${visibleLines().length} of ${allLines().length} lines (${hiddenLineCount()} hidden) — Copy copies the full snippet.`}
             </span>
