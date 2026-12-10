@@ -62,7 +62,9 @@ editors, file explorers and terminals) and `EXTERNAL_APP_CATEGORIES` (`ide` / `e
 { worktreeRoot, relPath?, appId?, distro? }` -> `workspace.openExternal.result { opened, appId | null }`.
 **Invariants:** the UI never assumes an app exists (only listed ids are offered); `appId` is validated against
 the closed enum by the engine's `decodeMessage`; the engine rejects NUL bytes in `worktreeRoot` and `relPath`
-(`resolveExternalTarget`) and malformed `distro` names (`assertDistroName`); the Rust `validate_durable_request`
+(`resolveExternalTarget`); the wire schema only bounds `distro` to 1–64 chars, and its syntax is checked
+(`assertDistroName`) only where it is used, when a Windows host maps a POSIX root to a `\\wsl.localhost` path
+(elsewhere a supplied `distro` is ignored); the Rust `validate_durable_request`
 mirror checks the same rules in contract tests only and is not on the shell's send path; `opened` means the OS created the app's process, not that a window appeared; path
 failures reply `error { code: 'invalid_worktree' }` with no raw path. Consumers: `WorkspaceService`,
 `ExternalAppCatalog`, File Preview `Open | v` split button (stack part 3).
