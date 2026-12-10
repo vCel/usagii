@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import { defaultGitExec, GitService, GitServiceError, patchTouchesOnly } from '../src/git/service';
+import {
+  ALLOWED_GIT_EXECUTABLES,
+  defaultGitExec,
+  GitService,
+  GitServiceError,
+  patchTouchesOnly,
+  runCappedProcess,
+} from '../src/git/service';
 
 describe('GitService hunk patch guard & exec hardening', () => {
   const ok = '--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,2 @@\n-old\n+new\n ctx\n';
@@ -90,22 +97,22 @@ describe('GitService hunk patch guard & exec hardening', () => {
     expect(opts.every((o) => Number.isFinite(o.maxOutputBytes))).toBe(true);
   });
 
-  test('defaultGitExec fails (not truncates) when stdout exceeds the cap, and settles on timeout', async () => {
+  test('runCappedProcess fails (not truncates) when stdout exceeds the cap, and settles on timeout', async () => {
     await expect(
-      defaultGitExec([process.execPath, '-e', 'process.stdout.write("x".repeat(5000))'], {
+      runCappedProcess([process.execPath, '-e', 'process.stdout.write("x".repeat(5000))'], {
         maxOutputBytes: 100,
       }),
     ).rejects.toBeInstanceOf(GitServiceError);
 
     const started = Date.now();
     await expect(
-      defaultGitExec([process.execPath, '-e', 'setTimeout(() => {}, 60000)'], { timeoutMs: 200 }),
+      runCappedProcess([process.execPath, '-e', 'setTimeout(() => {}, 60000)'], { timeoutMs: 200 }),
     ).rejects.toBeInstanceOf(GitServiceError);
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
-  test('defaultGitExec with truncateOverflow keeps the head, cut at a line boundary', async () => {
-    const res = await defaultGitExec(
+  test('runCappedProcess with truncateOverflow keeps the head, cut at a line boundary', async () => {
+    const res = await runCappedProcess(
       [
         process.execPath,
         '-e',
@@ -120,11 +127,28 @@ describe('GitService hunk patch guard & exec hardening', () => {
     expect(res.stdout.endsWith('\n')).toBe(true);
 
     // Output under the cap is untouched and not flagged.
-    const small = await defaultGitExec([process.execPath, '-e', 'process.stdout.write("ok\\n")'], {
-      maxOutputBytes: 100,
-      truncateOverflow: true,
-    });
+    const small = await runCappedProcess(
+      [process.execPath, '-e', 'process.stdout.write("ok\\n")'],
+      {
+        maxOutputBytes: 100,
+        truncateOverflow: true,
+      },
+    );
     expect(small.truncated).toBeUndefined();
     expect(small.stdout).toBe('ok\n');
+  });
+
+  test('defaultGitExec only starts git.exe, wsl.exe or git, never a caller-chosen program', async () => {
+    expect([...ALLOWED_GIT_EXECUTABLES].sort()).toEqual(['git', 'git.exe', 'wsl.exe']);
+    for (const argv of [
+      [process.execPath, '-e', 'process.exit(0)'],
+      ['cmd.exe', '/c', 'echo pwned'],
+      ['powershell.exe', '-c', 'echo pwned'],
+      ['C:\\Windows\\System32\\git.exe', 'status'],
+      ['--version'],
+      [],
+    ]) {
+      await expect(defaultGitExec(argv)).rejects.toBeInstanceOf(GitServiceError);
+    }
   });
 });

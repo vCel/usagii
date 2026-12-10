@@ -30,6 +30,7 @@ Usagii is designed around strict process, credential, and UI isolation boundarie
    - IPC messages are validated against strict Zod schemas in `packages/shared/` and mirrored in Rust (`src-tauri/src/protocol.rs`) before reaching the engine or host. Unknown protocol versions and unknown keys are rejected.
 4. **WebView2 & Content Security Policy:**
    - The Tauri main window enforces a strict CSP (`default-src 'self' ipc: http://ipc.localhost`) with locally bundled fonts (`@fontsource/inter`, `@fontsource/jetbrains-mono`) and icons.
+   - Preview broker attach nonces (`random_nonce` in `src-tauri/src/preview_tabs.rs`) are 128 bits from the OS CSPRNG (`getrandom`), never derived from the process id, a counter, the clock or hash seeds.
    - Embedded browser preview panes run in isolated WebView2 surfaces and coordinate with `<ModalHost />` and `<GlassPopover />` so untrusted web content cannot spoof or clickjack application dialogs.
 5. **Workspace Path Traversal Protection:**
    - Rewind, file explorer and preview (`explorer.list` / `explorer.read`), Git (`git.diff` / `git.log` / `git.blame` / `git.hunk.apply`), and external-app launch (`workspace.openExternal`) frames validate worktree-relative paths on both TypeScript (`hasWorktreeRelativeShape` in `packages/shared/src/worktree-path.ts`) and Rust (`is_relative_worktree_path` in `src-tauri/src/protocol.rs`) sides, rejecting absolute and UNC paths, drive prefixes, NUL bytes, and `..` traversal. The engine additionally contains every resolved path inside its worktree (`resolveContainedPath`).

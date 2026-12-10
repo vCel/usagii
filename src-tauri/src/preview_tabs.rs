@@ -481,7 +481,7 @@ pub fn tab_switch(
         return Err("forbidden_target".to_string());
     }
     registry.switch(tab_id)?;
-    let nonce = fresh_nonce(registry.generation());
+    let nonce = random_nonce("nonce-");
     rebind(tab_id, &nonce);
     Ok(())
 }
@@ -527,13 +527,20 @@ pub fn tab_visibility(
     }
 }
 
-fn fresh_nonce(generation: u64) -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = RandomState::new().build_hasher();
-    h.write_u64(generation);
-    h.write_u64(std::process::id() as u64);
-    format!("nonce-{:016x}{:016x}", generation, h.finish())
+/// `prefix` followed by 128 bits from the OS CSPRNG as 32 lowercase hex digits.
+///
+/// Preview attach nonces gate `PreviewBroker::attach`, so they must be unguessable: never derive
+/// them from the process id, a counter, the clock or `RandomState` hashes. Panics only if the OS
+/// random source is unavailable, in which case no secure nonce can exist.
+pub(crate) fn random_nonce(prefix: &str) -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS random source unavailable");
+    let mut out = String::with_capacity(prefix.len() + 32);
+    out.push_str(prefix);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
 }
 
 /// Windows/Tauri real per-tab webview manager. The pure `TabRegistry` above
@@ -804,6 +811,18 @@ pub(crate) fn apply_preview_corner_clip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn random_nonce_is_128_bit_lowercase_hex_and_unpredictable() {
+        let a = random_nonce("nonce-");
+        let b = random_nonce("nonce-");
+        assert_eq!(a.len(), "nonce-".len() + 32);
+        assert!(a.starts_with("nonce-"));
+        assert!(a["nonce-".len()..]
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+        assert_ne!(a, b, "two nonces must never repeat");
+    }
 
     #[test]
     fn label_validator_rejects_main_and_wildcard() {

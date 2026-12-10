@@ -790,24 +790,19 @@ struct PreviewRuntimeState {
 /// existing `preview_*` commands keep their exact behavior.
 struct TabRuntimeState {
     registry: std::sync::Mutex<preview_tabs::TabRegistry>,
-    nonce_seq: std::sync::atomic::AtomicU64,
 }
 
 impl Default for TabRuntimeState {
     fn default() -> Self {
         Self {
             registry: std::sync::Mutex::new(preview_tabs::TabRegistry::new()),
-            nonce_seq: std::sync::atomic::AtomicU64::new(1),
         }
     }
 }
 
 impl TabRuntimeState {
     fn fresh_nonce(&self) -> String {
-        let seq = self
-            .nonce_seq
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        format!("tab-nonce-{:016x}-{:016x}", std::process::id(), seq)
+        preview_tabs::random_nonce("tab-nonce-")
     }
 }
 
@@ -819,23 +814,8 @@ impl Default for PreviewRuntimeState {
 
 impl PreviewRuntimeState {
     fn new() -> Self {
-        use std::collections::hash_map::RandomState;
-        use std::hash::{BuildHasher, Hasher};
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let mut h1 = RandomState::new().build_hasher();
-        h1.write_u32(std::process::id());
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        h1.write_u128(nanos);
-        let p1 = h1.finish();
-        let mut h2 = RandomState::new().build_hasher();
-        h2.write_u64(p1 ^ 0x9e37_79b9_7f4a_7c15);
-        let p2 = h2.finish();
         Self {
-            attach_nonce: std::sync::Mutex::new(format!("nonce-{p1:016x}{p2:016x}")),
+            attach_nonce: std::sync::Mutex::new(preview_tabs::random_nonce("nonce-")),
             active_target: std::sync::Mutex::new(None),
             current_url: std::sync::Mutex::new("http://127.0.0.1:4173/".to_string()),
             navigation_generation: std::sync::atomic::AtomicU64::new(1),

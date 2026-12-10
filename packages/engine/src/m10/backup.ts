@@ -59,10 +59,6 @@ function verifySqliteIntegrity(filePath: string): boolean {
   }
 }
 
-function sqliteEscapePath(filePath: string): string {
-  return filePath.replace(/'/g, "''");
-}
-
 /**
  * Manages atomic SQLite snapshot backups (`VACUUM INTO`), SHA-256 manifests,
  * disk-full fail-closed guards, and downgrade-safe verified restores.
@@ -110,7 +106,8 @@ export class BackupManager {
 
     const db = new Database(this.dbPath, { readonly: true });
     try {
-      db.exec(`VACUUM INTO '${sqliteEscapePath(destPath)}'`);
+      // Bound parameter: the destination path never becomes SQL text.
+      db.run('VACUUM INTO ?', [destPath]);
     } catch {
       rmSync(destPath, { force: true });
       return {
