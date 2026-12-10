@@ -28,6 +28,9 @@ import { OPTIONAL_TOOLS_INBOUND_TYPES, type OptionalToolsInboundMessage } from '
 import { DURABLE_INBOUND_TYPES, type DurableInboundMessage } from './turns/durable-chat';
 import { WORKSPACE_INBOUND_TYPES, type WorkspaceInboundMessage } from './workspace/service';
 
+/** Upper bound for `engine.quit` drain waits; matches the `drainTimeoutMs` schema maximum. */
+const MAX_QUIT_DRAIN_MS = 30_000;
+
 /** Injectable appearance port accepted by {@link EnginePipeServer}. */
 export interface EnginePipeAppearancePort {
   readonly getState: () => Promise<AppearanceState>;
@@ -813,8 +816,18 @@ export class EnginePipeServer {
     }
     const activeDone = Promise.all([...this.streams.values()].map((e) => e.done));
     await this.abortAll();
-    if (drainTimeoutMs > 0) {
-      await Promise.race([activeDone, new Promise((r) => setTimeout(r, drainTimeoutMs))]);
+    // The schema already bounds this; clamp again where the timer is armed so a caller that
+    // bypasses decoding can never pin the engine open.
+    const drainMs = Math.min(Math.max(0, Math.trunc(drainTimeoutMs) || 0), MAX_QUIT_DRAIN_MS);
+    if (drainMs > 0) {
+      let drainTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        activeDone,
+        new Promise((r) => {
+          drainTimer = setTimeout(r, drainMs);
+        }),
+      ]);
+      clearTimeout(drainTimer);
     }
     await new Promise((r) => setTimeout(r, 20));
     await this.close();

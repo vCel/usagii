@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { ACP_CERTIFIABLE_HARNESS_IDS, type HarnessBlockerCode } from '@usagii/shared';
 import { resolveWindowsCliShim } from '../process/env-sanitizer';
+import { windowsCmdExe } from '../process/windows-cmd';
 import { compareSemver, type HarnessRegistry } from './registry';
 import { buildSafeChildEnv, terminateProcessTree } from './transport/process-tree';
 
@@ -50,7 +51,7 @@ async function runCliCommand(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const isCmdShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binaryPath);
-    const cmd = isCmdShim ? (safeEnv.ComSpec ?? 'cmd.exe') : binaryPath;
+    const cmd = isCmdShim ? windowsCmdExe() : binaryPath;
     const args = isCmdShim ? ['/d', '/c', binaryPath, ...cliArgs] : [...cliArgs];
     const proc = Bun.spawn([cmd, ...args], {
       env: safeEnv as Record<string, string>,

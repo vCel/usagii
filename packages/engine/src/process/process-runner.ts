@@ -19,6 +19,7 @@ import {
   type ProcessTreeGuard,
   terminateProcessTree,
 } from '../acp/transport/process-tree';
+import { windowsCmdExe } from './windows-cmd';
 
 /**
  * @primitive ProcessRunner
@@ -29,7 +30,7 @@ import {
  * - Persists `(pid, processStartTime)` records atomically via `ProcessLedgerStore` (single-writer
  *   engine daemon, unique per-write temp file + `fsync` before atomic rename) and verifies the
  *   kernel creation FILETIME before reaping orphans on daemon restart, preventing PID-reuse kills.
- * - Wraps `.cmd`/`.bat` shims via host `ComSpec` (`cmd.exe /d /s /c`) with `windowsVerbatimArguments`
+ * - Wraps `.cmd`/`.bat` shims via the system-directory `cmd.exe` (`windowsCmdExe`, never `ComSpec`; `/d /s /c`) with `windowsVerbatimArguments`
  *   and cmd metacharacter escaping (rejecting `\r`, `\n`, and `\0` to prevent command injection),
  *   and routes WSL worktrees through `wsl.exe -d <distro> --cd <linuxPath>`.
  * - `windowsVerbatimArguments: true` (Windows specs only) passes a caller-quoted command line
@@ -287,7 +288,7 @@ export class ProcessRunner {
 
     const isWinCmdShim =
       this.platform === 'win32' && spec.kind === 'windows' && /\.(cmd|bat)$/i.test(spec.command);
-    const command = isWinCmdShim ? process.env.ComSpec || 'cmd.exe' : spec.command;
+    const command = isWinCmdShim ? windowsCmdExe() : spec.command;
     const args = isWinCmdShim
       ? ['/d', '/s', '/c', buildCmdShimCommandLine(spec.command, spec.args)]
       : [...spec.args];

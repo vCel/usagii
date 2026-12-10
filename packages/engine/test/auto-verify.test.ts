@@ -10,6 +10,7 @@ import {
   MAX_DIAGNOSTIC_CHARS,
 } from '../src/orchestrator/auto-verify';
 import type { ProcessRunner, ProcessRunnerSpawnInput } from '../src/process/process-runner';
+import { windowsCmdExe } from '../src/process/windows-cmd';
 
 const CONFIG: AutoVerifyConfig = {
   enabled: true,
@@ -227,7 +228,8 @@ describe('createProcessRunnerExec', () => {
     });
     fake.proc.emit('close', 0);
     expect((await pending).exitCode).toBe(0);
-    expect(fake.spawns[0]?.command).toBe('C:\\Windows\\cmd.exe');
+    // Never `ComSpec`: the interpreter is the system-directory cmd.exe.
+    expect(fake.spawns[0]?.command).toBe(windowsCmdExe());
     expect(fake.spawns[0]?.args).toEqual(['/d', '/s', '/c', '"bun -e "process.exit(0)""']);
     expect(fake.spawns[0]?.windowsVerbatimArguments).toBe(true);
   });
