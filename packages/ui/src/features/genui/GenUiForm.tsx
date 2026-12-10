@@ -116,7 +116,6 @@ export function GenUiForm(props: GenUiFormProps): JSX.Element {
   const t = usePrimitiveTranslate();
   const [drafts, setDrafts] = createSignal<Record<string, string | boolean | number>>({});
   const [fieldErrors, setFieldErrors] = createSignal<Record<string, string>>({});
-  const [localDismissed, setLocalDismissed] = createSignal(false);
   let pendingNote: string | undefined;
 
   createEffect(() => {
@@ -143,11 +142,11 @@ export function GenUiForm(props: GenUiFormProps): JSX.Element {
     });
   });
 
-  const isDismissed = (): boolean => localDismissed() || isDismissedPayload(props.submittedValue);
+  const isDismissed = (): boolean =>
+    props.status === 'submitted' && isDismissedPayload(props.submittedValue);
   const isSettled = (): boolean =>
     props.status === 'submitted' ||
     props.status === 'aborted' ||
-    isDismissed() ||
     props.rejectionCode === 'stale_action' ||
     props.rejectionCode === 'wrong_turn' ||
     props.rejectionCode === 'not_found';
@@ -201,7 +200,7 @@ export function GenUiForm(props: GenUiFormProps): JSX.Element {
 
     setFieldErrors({});
     const note = pendingNote?.trim();
-    void props.onSubmit(note ? { ...payload, note } : payload);
+    void props.onSubmit(note ? { values: payload, note } : payload);
   };
 
   const errorMessage = (): string | undefined => {
@@ -372,7 +371,6 @@ export function GenUiForm(props: GenUiFormProps): JSX.Element {
             pendingNote = val;
           }}
           onDismiss={(note) => {
-            setLocalDismissed(true);
             void props.onSubmit({
               dismissed: true,
               ...(note ? { note } : {}),

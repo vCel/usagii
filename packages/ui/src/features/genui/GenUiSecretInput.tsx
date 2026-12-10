@@ -38,23 +38,17 @@ export function GenUiSecretInput(props: GenUiSecretInputProps): JSX.Element {
   const [revealed, setRevealed] = createSignal(false);
   const [localError, setLocalError] = createSignal<string | undefined>(undefined);
   const [localSubmittedMask, setLocalSubmittedMask] = createSignal<string | null>(null);
-  const [localDismissed, setLocalDismissed] = createSignal(false);
   let pendingNote: string | undefined;
 
   const isDismissed = (): boolean =>
-    localDismissed() ||
-    (typeof props.submittedValue === 'object' &&
-      props.submittedValue !== null &&
-      (props.submittedValue as Record<string, unknown>).dismissed === true);
+    props.status === 'submitted' &&
+    typeof props.submittedValue === 'object' &&
+    props.submittedValue !== null &&
+    (props.submittedValue as Record<string, unknown>).dismissed === true;
 
-  const isRejected = (): boolean =>
-    props.status === 'rejected' || props.rejectionCode !== undefined;
-
-  const isSubmitted = (): boolean =>
-    !isRejected() && (props.status === 'submitted' || localSubmittedMask() !== null);
+  const isSubmitted = (): boolean => props.status === 'submitted' && !isDismissed();
   const isSettled = (): boolean =>
-    isSubmitted() ||
-    isDismissed() ||
+    props.status === 'submitted' ||
     props.status === 'aborted' ||
     props.rejectionCode === 'stale_action' ||
     props.rejectionCode === 'wrong_turn' ||
@@ -77,6 +71,7 @@ export function GenUiSecretInput(props: GenUiSecretInputProps): JSX.Element {
     setDraft('');
     setRevealed(false);
     setLocalError(undefined);
+    setLocalSubmittedMask(masked);
     const note = pendingNote?.trim();
     void Promise.resolve(
       props.onSubmit({
@@ -85,15 +80,10 @@ export function GenUiSecretInput(props: GenUiSecretInputProps): JSX.Element {
         ...(props.envVar ? { envVar: props.envVar } : {}),
         ...(note ? { note } : {}),
       }),
-    )
-      .then(() => {
-        if (props.status !== 'rejected' && props.rejectionCode === undefined) {
-          setLocalSubmittedMask(masked);
-        }
-      })
-      .catch(() => {
-        setLocalError('Submission was rejected; the secret was scrubbed from this field.');
-      });
+    ).catch(() => {
+      setLocalSubmittedMask(null);
+      setLocalError('Submission was rejected; the secret was scrubbed from this field.');
+    });
   };
 
   const errorMessage = (): string | undefined => {
@@ -200,7 +190,6 @@ export function GenUiSecretInput(props: GenUiSecretInputProps): JSX.Element {
           onDismiss={(note) => {
             setDraft('');
             setRevealed(false);
-            setLocalDismissed(true);
             void props.onSubmit({
               dismissed: true,
               ...(note ? { note } : {}),

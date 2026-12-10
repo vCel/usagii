@@ -226,4 +226,30 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
       }),
     ).toBeNull();
   });
+
+  test('handles oversized ```openui blocks without throwing and still closes the block cleanly', () => {
+    const prose: string[] = [];
+    const patches: ReturnType<typeof UiSpecPatchSchema.parse>[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-big-openui',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: (patch) => patches.push(UiSpecPatchSchema.parse(patch)),
+    });
+
+    const bigLine = `row = Text("${'x'.repeat(20_000)}")`;
+    expect(() => {
+      transformer.push('Before.\n```openui\nroot = Stack([row])\n');
+      for (let i = 0; i < 5; i += 1) {
+        transformer.push(`${bigLine}\n`);
+      }
+      transformer.push('```\nAfter.\n');
+      transformer.flush();
+    }).not.toThrow();
+
+    expect(prose.join('')).toContain('Before.');
+    expect(prose.join('')).toContain('After.');
+    const completed = patches.filter((p) => p.isComplete);
+    expect(completed.length).toBe(1);
+  });
 });

@@ -243,14 +243,7 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
     lastParseResult = result;
     const defaults = normalizeRecordKeys(result?.stateDeclarations);
     const initial = normalizeRecordKeys(props.initialState);
-    const currentSnapshot = langStore.getSnapshot();
-    const persisted: Record<string, unknown> = { ...initial };
-    for (const [key, value] of Object.entries(currentSnapshot)) {
-      if (value !== undefined) {
-        persisted[normalizeVarName(key)] = value;
-      }
-    }
-    langStore.initialize(defaults, persisted);
+    langStore.initialize(defaults, initial);
     setTreeStore('vars', reconcile(langStore.getSnapshot(), { merge: true }));
     setStateRevision((n) => n + 1);
 

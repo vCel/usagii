@@ -6263,15 +6263,27 @@ export class DurableChatService implements ContextChatDelegate {
       blockId,
       macro: card.macro,
       signal: AbortSignal.any([ctx.turnSignal, requestSignal]),
-      validate: (candidate) => decodeCardAnswer(card, candidate) !== null,
+      validate: (candidate) =>
+        (typeof candidate === 'object' &&
+          candidate !== null &&
+          (candidate as { readonly dismissed?: unknown }).dismissed === true) ||
+        decodeCardAnswer(card, candidate) !== null,
     });
     const aborted =
       typeof answer === 'object' &&
       answer !== null &&
       (answer as { readonly aborted?: unknown }).aborted === true;
+    const dismissed =
+      typeof answer === 'object' &&
+      answer !== null &&
+      (answer as { readonly dismissed?: unknown }).dismissed === true;
     return elicitationResponseFor(
       card,
-      aborted ? { kind: 'aborted' } : { kind: 'answered', answer },
+      aborted
+        ? { kind: 'aborted' }
+        : dismissed
+          ? { kind: 'dismissed' }
+          : { kind: 'answered', answer },
     );
   }
 
@@ -6851,7 +6863,11 @@ export class DurableChatService implements ContextChatDelegate {
             // (child elicitations, spawning tools, GenUI/user-prompt tools, allowlist) and
             // the profile's `onBeforeToolCall` rules.
             (request) => {
-              if (request.toolKey.startsWith('elicitation:')) {
+              if (
+                request.toolKey.startsWith('elicitation:') ||
+                (request.toolKind === 'think' &&
+                  /please answer the following question/i.test(request.title))
+              ) {
                 return Promise.resolve({
                   allowed: false,
                   reason: `${request.toolKey} prompts the user directly; subagents must ask the parent agent instead`,
@@ -6902,6 +6918,7 @@ export class DurableChatService implements ContextChatDelegate {
                   baseEnv: this.acpBaseEnv,
                   distro: bridge.distro,
                   mcpServers: [],
+                  denyNativeQuestions: true,
                 });
           };
           const disposeChildAdapter = async (

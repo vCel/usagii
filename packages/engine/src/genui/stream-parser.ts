@@ -214,8 +214,9 @@ export class GenerativeUiStreamTransformer {
   private activeElementCounter = 0;
   private activeCompiler = createSpecStreamCompiler<Record<string, unknown>>();
   private activeOpenUiParser: OpenUiStreamParser | null = null;
-  private activeOpenUiLines: string[] = [];
+  private activeOpenUiSource = '';
   private activeOpenUiEmitted = false;
+  private activeOpenUiOverflow = false;
   private hiddenHtmlTag: string | null = null;
 
   constructor(options: GenerativeUiStreamTransformerOptions) {
@@ -309,28 +310,36 @@ export class GenerativeUiStreamTransformer {
         this.closeOpenUiBlock();
         return;
       }
-      if (!this.activeBlockId) return;
-      if (this.activeOpenUiLines.length === 0 && line.trim().length === 0) return;
+      if (!this.activeBlockId || this.activeOpenUiOverflow) return;
+      if (this.activeOpenUiSource.length === 0 && line.trim().length === 0) return;
 
-      this.activeOpenUiLines.push(line);
-      const accumulated = this.activeOpenUiLines.join('\n');
-      this.activeOpenUiParser?.set(accumulated, false);
-
-      const patchOp = JsonPatchOpSchema.parse({
+      const nextSource =
+        this.activeOpenUiSource.length === 0 ? line : `${this.activeOpenUiSource}\n${line}`;
+      const patchOpParsed = JsonPatchOpSchema.safeParse({
         op: this.activeOpenUiEmitted ? 'replace' : 'add',
         path: '/state/openuiSource',
-        value: accumulated,
+        value: nextSource,
       });
-      this.activeOpenUiEmitted = true;
-      const event = UiSpecPatchSchema.parse({
+      if (!patchOpParsed.success) {
+        this.activeOpenUiOverflow = true;
+        return;
+      }
+      const eventParsed = UiSpecPatchSchema.safeParse({
         type: 'ui_spec_patch',
         turnId: this.turnId,
         blockId: this.activeBlockId,
         sourceTier: this.sourceTier,
-        patches: [patchOp],
+        patches: [patchOpParsed.data],
         isComplete: false,
       });
-      this.onPatch(event);
+      if (!eventParsed.success) {
+        this.activeOpenUiOverflow = true;
+        return;
+      }
+      this.activeOpenUiSource = nextSource;
+      this.activeOpenUiParser?.set(nextSource, false);
+      this.activeOpenUiEmitted = true;
+      this.onPatch(eventParsed.data);
       return;
     }
 
@@ -365,9 +374,10 @@ export class GenerativeUiStreamTransformer {
     this.mode = 'openui-fence';
     this.blockCounter += 1;
     this.activeBlockId = `genui-${this.turnId}-${this.blockCounter}`;
-    this.activeOpenUiLines = [];
+    this.activeOpenUiSource = '';
     this.activeOpenUiEmitted = false;
-    this.activeOpenUiParser = createStreamingParser(OPENUI_GENUI_JSON_SCHEMA);
+    this.activeOpenUiOverflow = false;
+    this.activeOpenUiParser = createStreamingParser(structuredClone(OPENUI_GENUI_JSON_SCHEMA));
   }
 
   private closeOpenUiBlock(): void {
@@ -385,8 +395,9 @@ export class GenerativeUiStreamTransformer {
     }
     this.mode = 'prose';
     this.activeBlockId = null;
-    this.activeOpenUiLines = [];
+    this.activeOpenUiSource = '';
     this.activeOpenUiEmitted = false;
+    this.activeOpenUiOverflow = false;
     this.activeOpenUiParser = null;
   }
 

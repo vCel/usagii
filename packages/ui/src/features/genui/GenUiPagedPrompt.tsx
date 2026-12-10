@@ -36,20 +36,23 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
   const t = usePrimitiveTranslate();
   const [stepIndex, setStepIndex] = createSignal(0);
   const [answers, setAnswers] = createSignal<Record<string, string | readonly string[]>>({});
-  const [localSubmitted, setLocalSubmitted] = createSignal(false);
-  const [localDismissed, setLocalDismissed] = createSignal(false);
 
   const totalPages = (): number => Math.max(1, props.pages.length);
   const currentPage = (): GenUiPagedPromptPage | undefined => props.pages[stepIndex()];
   const isLastPage = (): boolean => stepIndex() >= totalPages() - 1;
 
   const isDismissed = (): boolean =>
-    localDismissed() ||
-    (typeof props.submittedValue === 'object' &&
-      props.submittedValue !== null &&
-      (props.submittedValue as Record<string, unknown>).dismissed === true);
-  const isSubmitted = (): boolean => props.status === 'submitted' || localSubmitted();
-  const isSettled = (): boolean => isSubmitted() || isDismissed() || props.status === 'aborted';
+    props.status === 'submitted' &&
+    typeof props.submittedValue === 'object' &&
+    props.submittedValue !== null &&
+    (props.submittedValue as Record<string, unknown>).dismissed === true;
+  const isSubmitted = (): boolean => props.status === 'submitted' && !isDismissed();
+  const isSettled = (): boolean =>
+    props.status === 'submitted' ||
+    props.status === 'aborted' ||
+    props.rejectionCode === 'stale_action' ||
+    props.rejectionCode === 'wrong_turn' ||
+    props.rejectionCode === 'not_found';
   const isBusy = (): boolean => props.status === 'submitting';
   const isDisabled = (): boolean =>
     isSettled() || isBusy() || (!props.turnActive && props.status !== 'ready');
@@ -80,12 +83,10 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
     }
     const payload = { answers: { ...answers() } };
     void props.onSubmit(payload);
-    setLocalSubmitted(true);
   };
 
   const handleDismiss = (): void => {
     if (isDisabled()) return;
-    setLocalDismissed(true);
     void props.onSubmit({ dismissed: true });
   };
 

@@ -123,13 +123,19 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
       void props.payload.onSubmit(action.context.value);
       return;
     }
-    void props.payload.onSubmit({
-      actionName: action.actionName,
-      ...(action.sourceComponentId !== undefined
-        ? { sourceComponentId: action.sourceComponentId }
-        : {}),
-      ...(action.context !== undefined ? { context: action.context } : {}),
-    });
+    // Ignore unknown or malformed OpenUI actions instead of consuming the block's single-use submit.
+  };
+
+  const persistedOpenUiVars = (): Readonly<Record<string, unknown>> | undefined => {
+    const raw = props.payload.block.state.openuiVars;
+    if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+      return raw as Readonly<Record<string, unknown>>;
+    }
+    return undefined;
+  };
+
+  const handleOpenUiStateChange = (nextState: Readonly<Record<string, unknown>>): void => {
+    props.payload.onLocalPatch([{ op: 'add', path: '/state/openuiVars', value: nextState }]);
   };
 
   return (
@@ -141,6 +147,8 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
               library={usagiiOpenUiLibrary}
               streamText={source()}
               isStreaming={!props.payload.block.isComplete}
+              initialState={persistedOpenUiVars()}
+              onStateChange={handleOpenUiStateChange}
               onAction={handleOpenUiAction}
               fallback={
                 !props.payload.block.isComplete ? (
@@ -151,7 +159,14 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
                   >
                     <div class="ura-genui-streaming-skeleton" />
                   </EmbeddedSection>
-                ) : null
+                ) : (
+                  <EmbeddedSection
+                    title="OpenUI Source"
+                    badge={<Badge tone="neutral">{props.payload.block.sourceTier}</Badge>}
+                  >
+                    <pre class="ura-genui-code-pre">{source()}</pre>
+                  </EmbeddedSection>
+                )
               }
             />
           </GenUiOpenUiHostContext.Provider>

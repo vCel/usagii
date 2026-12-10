@@ -572,7 +572,7 @@ describe('GenUI frontend macro components', () => {
     cleanup();
 
     const dismissed: unknown[] = [];
-    const dismissView = renderBlock(
+    const [dismissBlock, setDismissBlock] = createSignal(
       makeBlock({
         type: 'Choice',
         props: {
@@ -584,12 +584,32 @@ describe('GenUI frontend macro components', () => {
           ],
         },
       }),
-      {
-        onSubmit: async (value) => {
-          dismissed.push(value);
-        },
-      },
     );
+    const i18nDismiss = createI18n('en');
+    const registryDismiss = createInlineBlockRegistry();
+    registerGenUiInlineBlocks(registryDismiss);
+    const dismissView = render(() => (
+      <PrimitiveI18nProvider i18n={i18nDismiss}>
+        <InlineBlockHost<GenUiBlockPayload>
+          id="host-dismiss-choice"
+          kind="genui-block"
+          registry={registryDismiss}
+          payload={{
+            block: dismissBlock(),
+            turnActive: true,
+            onSubmit: async (value) => {
+              dismissed.push(value);
+              setDismissBlock((prev) => ({
+                ...prev,
+                status: 'submitted',
+                submittedValue: value,
+              }));
+            },
+            onLocalPatch: () => undefined,
+          }}
+        />
+      </PrimitiveI18nProvider>
+    ));
 
     fireEvent.click(dismissView.getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => {

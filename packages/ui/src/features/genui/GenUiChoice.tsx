@@ -73,7 +73,6 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
   const t = usePrimitiveTranslate();
   const [selected, setSelected] = createSignal<string | null>(null);
   const [multiSelected, setMultiSelected] = createSignal<readonly string[]>([]);
-  const [localDismissed, setLocalDismissed] = createSignal(false);
 
   createEffect(() => {
     const settledIds = extractSubmittedChoiceIds(props.submittedValue);
@@ -86,11 +85,11 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
     }
   });
 
-  const isDismissed = (): boolean => localDismissed() || isDismissedPayload(props.submittedValue);
+  const isDismissed = (): boolean =>
+    props.status === 'submitted' && isDismissedPayload(props.submittedValue);
   const isSettled = (): boolean =>
     props.status === 'submitted' ||
     props.status === 'aborted' ||
-    isDismissed() ||
     props.rejectionCode === 'stale_action' ||
     props.rejectionCode === 'wrong_turn' ||
     props.rejectionCode === 'not_found';
@@ -188,7 +187,6 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
             }
           }}
           onDismiss={(note) => {
-            setLocalDismissed(true);
             void props.onSubmit({
               dismissed: true,
               ...(note ? { note } : {}),

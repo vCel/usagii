@@ -2,6 +2,7 @@ import './setup-dom';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render, waitFor } from '@solidjs/testing-library';
 import type { UiCapabilityTier } from '@usagii/shared';
+import { createSignal } from 'solid-js';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
 import { type GenUiBlockPayload, registerGenUiInlineBlocks } from '../src/features/genui';
 import { createI18n } from '../src/i18n/catalog';
@@ -13,12 +14,13 @@ afterEach(cleanup);
 
 function renderBlock(
   macro: GenUiBlockState['elements'][string],
-  overrides: Partial<GenUiBlockPayload> = {},
+  overrides: Partial<GenUiBlockPayload> & { readonly autoAcceptSubmit?: boolean } = {},
 ) {
   const i18n = createI18n('en');
   const registry = createInlineBlockRegistry();
   registerGenUiInlineBlocks(registry);
-  const block: GenUiBlockState = {
+  const { autoAcceptSubmit, onSubmit, ...rest } = overrides;
+  const [block, setBlock] = createSignal<GenUiBlockState>({
     blockId: 'blk-s4',
     turnId: '22222222-2222-4222-8222-222222222222',
     threadId: '11111111-1111-4111-8111-111111111111',
@@ -28,24 +30,30 @@ function renderBlock(
     state: {},
     isComplete: true,
     status: 'ready',
-  };
+  });
 
-  return render(() => (
+  const view = render(() => (
     <PrimitiveI18nProvider i18n={i18n}>
       <InlineBlockHost<GenUiBlockPayload>
         id="test-s4"
         kind="genui-block"
         registry={registry}
         payload={{
-          block,
+          block: block(),
           turnActive: true,
-          onSubmit: async () => undefined,
+          onSubmit: async (val) => {
+            await onSubmit?.(val);
+            if (autoAcceptSubmit !== false) {
+              setBlock((prev) => ({ ...prev, status: 'submitted', submittedValue: val }));
+            }
+          },
           onLocalPatch: () => undefined,
-          ...overrides,
+          ...rest,
         }}
       />
     </PrimitiveI18nProvider>
   ));
+  return { ...view, setBlock };
 }
 
 describe('Slice 4 GenUI components', () => {
@@ -127,6 +135,43 @@ describe('Slice 4 GenUI components', () => {
       expect(submitted).toEqual([{ answers: { routing: 'callback', notes: 'Zero chart deps' } }]);
     });
     expect(view.getByText('Completed (2/2)')).toBeTruthy();
+  });
+
+  test('PagedPrompt stays open and retryable if engine rejects submission', async () => {
+    const view = renderBlock(
+      {
+        type: 'PagedPrompt',
+        props: {
+          title: 'Single Page',
+          pages: [
+            {
+              id: 'p1',
+              question: 'Pick one',
+              kind: 'choice',
+              opts: [{ id: 'a', label: 'Option A' }],
+            },
+          ],
+        },
+      },
+      {
+        autoAcceptSubmit: false,
+        onSubmit: async () => {
+          view.setBlock((prev) => ({
+            ...prev,
+            status: 'rejected',
+            rejectionCode: 'invalid_value',
+          }));
+        },
+      },
+    );
+
+    fireEvent.click(view.getByText('Option A'));
+    fireEvent.click(view.getByRole('button', { name: 'Submit all (1/1)' }));
+
+    await waitFor(() => {
+      expect(view.queryByText('Completed (1/1)')).toBeNull();
+    });
+    expect(view.getByRole('button', { name: 'Submit all (1/1)' })).toBeTruthy();
   });
 
   test('StatRow, Chart (bar/line/donut/radar), InfoCardGrid, MediaCards, and CodeSnippet render cleanly', () => {

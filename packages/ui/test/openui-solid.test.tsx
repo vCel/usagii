@@ -442,4 +442,28 @@ describe('openui-solid standalone SolidJS renderer', () => {
       { blockId: 'openui-blk-slice4', kind: 'StatRow', title: 'Q1 Metrics' },
     ]);
   });
+
+  test('updates streamed $variable defaults when a partial token finishes ($count = 1 -> $count = 12)', () => {
+    const Counter = defineComponent({
+      name: 'Counter',
+      description: 'Displays count',
+      props: z.object({ value: z.number() }),
+      component: (ctx) => <span data-testid="counter-val">{String(ctx.props.value)}</span>,
+    });
+    const lib = defineLibrary({ components: [Counter], root: 'Counter' });
+
+    const [text, setText] = createSignal('$count = 1\nroot = Counter($count)');
+    const [streaming, setStreaming] = createSignal(true);
+
+    const view = render(() => (
+      <OpenUiRenderer library={lib} streamText={text()} isStreaming={streaming()} />
+    ));
+
+    expect(view.getByTestId('counter-val').textContent).toBe('1');
+
+    setText('$count = 12\nroot = Counter($count)');
+    setStreaming(false);
+
+    expect(view.getByTestId('counter-val').textContent).toBe('12');
+  });
 });

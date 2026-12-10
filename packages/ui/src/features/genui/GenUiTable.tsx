@@ -55,12 +55,31 @@ export function GenUiTable(props: GenUiTableProps): JSX.Element {
     return Math.ceil(props.rows.length / size);
   });
 
+  const compareCell = (a: string, b: string): number => {
+    const na = Number(a.replaceAll(',', '').trim());
+    const nb = Number(b.replaceAll(',', '').trim());
+    if (a.trim() !== '' && b.trim() !== '' && Number.isFinite(na) && Number.isFinite(nb)) {
+      return na - nb;
+    }
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  };
+
+  const sortedRows = createMemo(() => {
+    const active = sort();
+    if (!active || !props.sortable) return props.rows;
+    const mul = active.direction === 'asc' ? 1 : -1;
+    return [...props.rows].sort(
+      (r1, r2) => mul * compareCell(r1[active.columnIndex] ?? '', r2[active.columnIndex] ?? ''),
+    );
+  });
+
   const visibleRows = createMemo(() => {
+    const rows = sortedRows();
     const size = props.pageSize;
-    if (!size || size <= 0 || props.rows.length <= size) return props.rows;
+    if (!size || size <= 0 || rows.length <= size) return rows;
     const clampedPage = Math.max(1, Math.min(totalPages(), page()));
     const start = (clampedPage - 1) * size;
-    return props.rows.slice(start, start + size);
+    return rows.slice(start, start + size);
   });
 
   return (

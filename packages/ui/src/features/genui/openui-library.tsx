@@ -185,6 +185,43 @@ export const OpenUiFormComponent = defineComponent({
   },
 });
 
+function openUiScopeKey(componentId?: string, statementId?: string): string | null {
+  const raw = componentId ?? statementId;
+  if (!raw) return null;
+  const safe = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return safe.length > 0 ? safe : null;
+}
+
+function scopedBlockState(
+  state: Readonly<Record<string, unknown>>,
+  scopeKey: string | null,
+): Readonly<Record<string, unknown>> {
+  if (!scopeKey) return state;
+  const prefix = `c_${scopeKey}_`;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(state)) {
+    if (k.startsWith(prefix)) {
+      out[k.slice(prefix.length)] = v;
+    }
+  }
+  return out;
+}
+
+function scopeLocalPatches(
+  patches: readonly JsonPatchOp[],
+  scopeKey: string | null,
+): readonly JsonPatchOp[] {
+  if (!scopeKey) return patches;
+  const prefix = `c_${scopeKey}_`;
+  return patches.map((op) => {
+    if (op.path.startsWith('/state/') && !op.path.startsWith(`/state/${prefix}`)) {
+      const rest = op.path.slice('/state/'.length);
+      return { ...op, path: `/state/${prefix}${rest}` };
+    }
+    return op;
+  });
+}
+
 export const OpenUiTableComponent = defineComponent({
   name: 'Table',
   description:
@@ -198,6 +235,7 @@ export const OpenUiTableComponent = defineComponent({
   }),
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
+    const scopeKey = openUiScopeKey(ctx.componentId, ctx.statementId);
     return (
       <GenUiTable
         title={ctx.props.title}
@@ -205,9 +243,12 @@ export const OpenUiTableComponent = defineComponent({
         rows={Array.isArray(ctx.props.rows) ? ctx.props.rows : []}
         sortable={ctx.props.sortable}
         pageSize={ctx.props.pageSize}
-        blockState={host.blockState()}
+        blockState={scopedBlockState(host.blockState(), scopeKey)}
         onLocalPatch={(patches: readonly JsonPatchOp[]) => {
-          ctx.dispatchAction('local_patch', { component: 'Table', patches });
+          ctx.dispatchAction('local_patch', {
+            component: 'Table',
+            patches: scopeLocalPatches(patches, scopeKey),
+          });
         }}
         onQuote={host.makeQuoteHandler?.('Table', ctx.props.title ?? 'Table')}
       />
@@ -223,13 +264,17 @@ export const OpenUiTabsComponent = defineComponent({
   }),
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
+    const scopeKey = openUiScopeKey(ctx.componentId, ctx.statementId);
     const items = () => (Array.isArray(ctx.props.items) ? ctx.props.items : []);
     return (
       <GenUiTabs
         items={items()}
-        blockState={host.blockState()}
+        blockState={scopedBlockState(host.blockState(), scopeKey)}
         onLocalPatch={(patches: readonly JsonPatchOp[]) => {
-          ctx.dispatchAction('local_patch', { component: 'Tabs', patches });
+          ctx.dispatchAction('local_patch', {
+            component: 'Tabs',
+            patches: scopeLocalPatches(patches, scopeKey),
+          });
         }}
         onQuote={host.makeQuoteHandler?.('Tabs', items()[0]?.label ?? 'Tabs')}
       />
