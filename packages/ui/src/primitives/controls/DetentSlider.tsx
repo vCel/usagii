@@ -1,4 +1,5 @@
-import { createRenderEffect, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createRenderEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { flatPillThumbStyle } from '../motion/flat-pill';
 
@@ -208,11 +209,12 @@ export function DetentSlider(props: DetentSliderProps): JSX.Element {
 
   const view = (
     <div class="flex flex-col gap-1">
+      {/* biome-ignore lint/a11y/useFocusableInteractive: Solid 2.0 uses lowercase tabindex */}
       <div
         ref={root}
         class="ura-effort-slider ura-detent-slider"
         role="slider"
-        tabIndex={props.disabled ? -1 : 0}
+        tabindex={props.disabled ? -1 : 0}
         aria-label={props.ariaLabel}
         aria-disabled={props.disabled ? 'true' : undefined}
         aria-valuemin={0}
@@ -221,7 +223,7 @@ export function DetentSlider(props: DetentSliderProps): JSX.Element {
         aria-valuetext={activeOption()?.label ?? String(index())}
         data-level={props.tone ?? 'default'}
         data-aurora={props.sparkles ? 'true' : 'false'}
-        data-dragging={Boolean(drag())}
+        data-dragging={drag() ? 'true' : 'false'}
         data-snapping={snapping() ? 'true' : undefined}
         onKeyDown={handleKeyDown}
         onClick={(event) => {
@@ -249,7 +251,7 @@ export function DetentSlider(props: DetentSliderProps): JSX.Element {
             {(_, i) => (
               <span
                 class="ura-effort-detent"
-                data-passed={i() <= index()}
+                data-passed={i() <= index() ? 'true' : 'false'}
                 style={{ '--ura-effort-dot': i() / maxIndex() }}
               />
             )}
@@ -277,11 +279,19 @@ export function DetentSlider(props: DetentSliderProps): JSX.Element {
   };
   const widthRatio = () => drag()?.widthRatio ?? 1;
 
-  createRenderEffect(() => {
-    root.style.setProperty(POSITION, String(position()));
-    root.style.setProperty(WIDTH_RATIO, String(widthRatio()));
+  createRenderEffect(
+    () => [position(), widthRatio()] as const,
+    ([pos, wr]) => {
+      root.style.setProperty(POSITION, String(pos));
+      root.style.setProperty(WIDTH_RATIO, String(wr));
+    },
+  );
+  // On unmount only cancel the timer: `snapping` dies with the component, and writing it during
+  // disposal is a dev-mode error.
+  onCleanup(() => {
+    if (snapTimer !== undefined) clearTimeout(snapTimer);
+    snapTimer = undefined;
   });
-  onCleanup(clearSnapLatch);
 
   return view;
 }

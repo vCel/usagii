@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { AutoVerifyConfig } from '@usagii/shared';
-import { createEffect, createSignal, type JSX, on, Show, untrack } from 'solid-js';
+import { createEffect, createSignal, Show, untrack } from 'solid-js';
 import { Button, Input, Switch } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { SupportedLocale } from '../../i18n/types';
@@ -70,28 +71,30 @@ export function AutoVerifySettings(props: {
   let inFlight: { readonly root: string | null; readonly draft: Draft } | null = null;
   let lastRoot: string | null = untrack(() => props.store.rootPath());
 
+  let hasInitialized = false;
   createEffect(
-    on(
-      [() => props.store.autoVerify(), () => props.store.rootPath()],
-      ([config, root]) => {
-        const rootChanged = root !== lastRoot;
-        lastRoot = root;
-        // Keep edits typed while a save was pending for the same project root: only reset a draft
-        // that still equals what was submitted (or any draft when the project itself changed).
-        if (
-          !rootChanged &&
-          inFlight &&
-          inFlight.root === root &&
-          !sameDraft(untrack(draft), inFlight.draft)
-        ) {
-          return;
-        }
-        setDraft(toDraft(config));
-        setSaveError(false);
-        setSubmitted(false);
-      },
-      { defer: true },
-    ),
+    () => [props.store.autoVerify(), props.store.rootPath()] as const,
+    ([config, root]) => {
+      if (!hasInitialized) {
+        hasInitialized = true;
+        return;
+      }
+      const rootChanged = root !== lastRoot;
+      lastRoot = root;
+      // Keep edits typed while a save was pending for the same project root: only reset a draft
+      // that still equals what was submitted (or any draft when the project itself changed).
+      if (
+        !rootChanged &&
+        inFlight &&
+        inFlight.root === root &&
+        !sameDraft(untrack(draft), inFlight.draft)
+      ) {
+        return;
+      }
+      setDraft(toDraft(config));
+      setSaveError(false);
+      setSubmitted(false);
+    },
   );
 
   const dirty = (): boolean => !sameDraft(draft(), toDraft(props.store.autoVerify()));
@@ -145,7 +148,7 @@ export function AutoVerifySettings(props: {
     >
       <form
         class="flex flex-col"
-        noValidate
+        novalidate
         onSubmit={(event) => {
           event.preventDefault();
           void save();

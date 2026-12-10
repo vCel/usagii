@@ -1,4 +1,5 @@
-import { createUniqueId, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createUniqueId, Show } from 'solid-js';
 import { ChevronDown, Gauge } from '../../../primitives/icon';
 import { usePrimitiveTranslate } from '../../primitives/shared';
 import { EffortPopover } from './EffortPopover';
@@ -76,7 +77,7 @@ export function ModelEffortCapsule(props: ModelEffortCapsuleProps): JSX.Element 
           data-half="model"
           disabled={props.disabled}
           aria-haspopup="dialog"
-          aria-expanded={props.pickerOpen}
+          aria-expanded={props.pickerOpen ? 'true' : 'false'}
           aria-controls={props.pickerOpen ? pickerId : undefined}
           aria-label={modelLabel()}
           title={modelTooltip()}
@@ -127,7 +128,7 @@ export function ModelEffortCapsule(props: ModelEffortCapsuleProps): JSX.Element 
           data-half="effort"
           disabled={effortOff()}
           aria-haspopup="dialog"
-          aria-expanded={openEffort()}
+          aria-expanded={openEffort() ? 'true' : 'false'}
           aria-controls={openEffort() ? effortId : undefined}
           aria-keyshortcuts={shortcut() ? 'Control+t' : undefined}
           aria-label={t('chat.composer.effort.trigger', { level: t(meta().labelKey) })}

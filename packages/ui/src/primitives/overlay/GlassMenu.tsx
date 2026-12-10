@@ -1,4 +1,4 @@
-import type { JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { Menu, type MenuItem, type MenuProps } from '../../components/primitives/Menu';
 
 export type GlassMenuItem = MenuItem;

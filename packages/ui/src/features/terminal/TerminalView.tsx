@@ -1,4 +1,6 @@
-import { createEffect, createMemo, For, type JSX, onCleanup, onMount, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, For, onCleanup, Show, untrack } from 'solid-js';
+import { cn } from '../../lib/cn';
 import { PillButton } from '../../primitives/controls/PillButton';
 import { LAYOUT_MOTION_END_EVENT, layoutMotionCount } from '../../primitives/motion/animate';
 import { PaneAside } from '../../primitives/split-pane/PaneAside';
@@ -20,20 +22,22 @@ function SessionHost(props: {
   readonly onAttached: () => void;
 }): JSX.Element {
   let el: HTMLDivElement | undefined;
-  onMount(() => {
-    if (!el) return;
-    props.session.screen.attach(el);
-    if (props.active) {
-      props.onAttached();
-      props.session.screen.focus();
-    }
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      if (!el) return;
+      props.session.screen.attach(el);
+      if (props.active) {
+        props.onAttached();
+        props.session.screen.focus();
+      }
+    },
+  );
   return (
     <div
       ref={el}
       data-terminal-session={props.session.id}
-      class="absolute inset-0"
-      classList={{ hidden: !props.active }}
+      class={cn('absolute inset-0', { hidden: !props.active })}
     />
   );
 }
@@ -113,46 +117,51 @@ export function TerminalView(props: TerminalViewProps): JSX.Element {
     resizeRaf = undefined;
   });
 
-  createEffect(() => {
-    const hidden = Boolean(props.hidden?.());
-    if (!hidden && layoutMotionCount() === 0) {
-      scheduleFit();
-    }
-  });
+  createEffect(
+    () => !props.hidden?.() && layoutMotionCount() === 0,
+    (ready) => {
+      if (ready) {
+        untrack(scheduleFit);
+      }
+    },
+  );
 
-  onMount(() => {
-    void s.refreshProfiles();
-    if (s.sessions().length === 0) void s.create(null);
-    else if (!props.hidden?.() && typeof requestAnimationFrame === 'function') {
-      focusRaf = requestAnimationFrame(() => {
-        focusRaf = undefined;
-        if (!disposed && !props.hidden?.()) s.active()?.screen.focus();
-      });
-    }
-    if (!stackEl || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      if (disposed || resizeRaf !== undefined || props.hidden?.() || layoutMotionCount() > 0) {
-        return;
+  createEffect(
+    () => undefined,
+    () => {
+      void s.refreshProfiles();
+      if (s.sessions().length === 0) void s.create(null);
+      else if (!props.hidden?.() && typeof requestAnimationFrame === 'function') {
+        focusRaf = requestAnimationFrame(() => {
+          focusRaf = undefined;
+          if (!disposed && !props.hidden?.()) s.active()?.screen.focus();
+        });
       }
-      resizeRaf = requestAnimationFrame(() => {
-        resizeRaf = undefined;
-        if (!disposed && !props.hidden?.() && layoutMotionCount() === 0) {
-          s.fitActive();
+      if (!stackEl || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => {
+        if (disposed || resizeRaf !== undefined || props.hidden?.() || layoutMotionCount() > 0) {
+          return;
         }
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = undefined;
+          if (!disposed && !props.hidden?.() && layoutMotionCount() === 0) {
+            s.fitActive();
+          }
+        });
       });
-    });
-    observer.observe(stackEl);
-    const onLayoutEnd = (): void => scheduleFit();
-    if (typeof document !== 'undefined') {
-      document.addEventListener(LAYOUT_MOTION_END_EVENT, onLayoutEnd);
-    }
-    onCleanup(() => {
-      observer.disconnect();
+      observer.observe(stackEl);
+      const onLayoutEnd = (): void => scheduleFit();
       if (typeof document !== 'undefined') {
-        document.removeEventListener(LAYOUT_MOTION_END_EVENT, onLayoutEnd);
+        document.addEventListener(LAYOUT_MOTION_END_EVENT, onLayoutEnd);
       }
-    });
-  });
+      return () => {
+        observer.disconnect();
+        if (typeof document !== 'undefined') {
+          document.removeEventListener(LAYOUT_MOTION_END_EVENT, onLayoutEnd);
+        }
+      };
+    },
+  );
 
   return (
     <div data-terminal-view="true" class="flex flex-1 min-h-0 flex-col bg-bg-surface">

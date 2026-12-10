@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { ThreadListItem } from '@usagii/shared';
-import { createSignal, createUniqueId, For, type JSX, Show } from 'solid-js';
+import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import { ChevronRight, Folder, GitBranch, Plus } from '../../../primitives/icon';
 import { Collapse } from '../../../primitives/motion';
 import { usePrimitiveTranslate } from '../../primitives/shared';
@@ -29,7 +30,7 @@ export function ProjectThreadGroup(props: ProjectThreadGroupProps): JSX.Element 
           <button
             type="button"
             aria-label={t('chat.threads.projectThreads', { project: props.projectName })}
-            aria-expanded={projectOpen()}
+            aria-expanded={projectOpen() ? 'true' : 'false'}
             aria-controls={projectGroupId}
             data-icon-size="14"
             onClick={() => setProjectOpen((prev) => !prev)}

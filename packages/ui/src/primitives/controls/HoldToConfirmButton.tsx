@@ -1,4 +1,5 @@
-import { createSignal, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, flush, onCleanup, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { Check } from '../icon';
 
@@ -86,15 +87,19 @@ export function HoldToConfirmButton(props: HoldToConfirmButtonProps): JSX.Elemen
       clearTimeout(resetTimer);
       resetTimer = undefined;
     }
-    setConfirmed(false);
-    setProgress(0);
+    flush(() => {
+      setConfirmed(false);
+      setProgress(0);
+    });
   };
 
   const complete = (): void => {
     stopLoop();
-    setProgress(1);
-    setHolding(false);
-    setConfirmed(true);
+    flush(() => {
+      setProgress(1);
+      setHolding(false);
+      setConfirmed(true);
+    });
     let result: unknown;
     try {
       result = props.onConfirm();
@@ -144,7 +149,7 @@ export function HoldToConfirmButton(props: HoldToConfirmButtonProps): JSX.Elemen
     if (holding() && !confirmed()) {
       const dur = durationMs();
       const next = dur <= 0 ? 1 : Math.min(1, progress() + dt / dur);
-      setProgress(next);
+      flush(() => setProgress(next));
       if (next >= 1) {
         complete();
         return;
@@ -155,7 +160,7 @@ export function HoldToConfirmButton(props: HoldToConfirmButtonProps): JSX.Elemen
 
     if (!confirmed() && progress() > 0) {
       const next = Math.max(0, progress() - dt / UNWIND_DURATION_MS);
-      setProgress(next);
+      flush(() => setProgress(next));
       if (next > 0) {
         rafId = requestAnimationFrame(tick);
         return;

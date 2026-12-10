@@ -1,13 +1,5 @@
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  type JSX,
-  on,
-  onCleanup,
-  Show,
-  untrack,
-} from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { canAnimate, motionAnimate } from '../motion/animate';
 import { anchorContent, leaseStyles, pinRemainder } from '../motion/presence';
@@ -104,10 +96,14 @@ function createSplitFocus(
   // Memo: react to the boolean actually flipping, not to every dependency of the accessor changing
   // (opening/closing panes re-evaluates it and would otherwise replay the un-focus push).
   const isFocusedMemo = createMemo(focused);
-  createEffect(
-    on(
-      isFocusedMemo,
-      (isFocused) => {
+  (() => {
+    let _ran = false;
+    createEffect(isFocusedMemo, (v) => {
+      if (!_ran) {
+        _ran = true;
+        return;
+      }
+      ((isFocused) => {
         const { canvas, drawer } = els();
         const interruptedAt = cleanup && canvas ? cssPx(canvas, PUSH_VAR, 0) : null;
         generation += 1;
@@ -143,10 +139,9 @@ function createSplitFocus(
           if (from <= 0) return;
           run(canvas, drawer, from, 0, () => {});
         });
-      },
-      { defer: true },
-    ),
-  );
+      })(v);
+    });
+  })();
   onCleanup(() => {
     generation += 1;
     cleanup?.();

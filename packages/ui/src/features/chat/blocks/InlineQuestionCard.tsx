@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { InlineQuestionOption } from '@usagii/shared';
-import { createSignal, For, type JSX, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import { Badge, Input } from '../../../components/primitives';
 import { usePrimitiveTranslate } from '../../../components/primitives/shared';
 import { PillButton } from '../../../primitives/controls/PillButton';

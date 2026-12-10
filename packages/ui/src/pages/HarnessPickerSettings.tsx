@@ -1,4 +1,5 @@
-import { createMemo, For, type JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, For } from 'solid-js';
 import { Badge, Button, Switch } from '../components/primitives';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
 import type { SupportedLocale } from '../i18n/types';

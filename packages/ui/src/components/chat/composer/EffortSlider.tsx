@@ -1,4 +1,4 @@
-import type { JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { Show } from 'solid-js';
 import { type DetentOption, DetentSlider } from '../../../primitives/controls/DetentSlider';
 import { usePrimitiveTranslate } from '../../primitives/shared';

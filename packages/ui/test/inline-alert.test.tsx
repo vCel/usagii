@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { fireEvent, render } from '@solidjs/testing-library';
-import type { JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { PrimitiveErrorNote } from '../src/components/primitives/shared';
 
 const INLINE_ALERT_MODULE = '../src/primitives/controls/InlineAlert';

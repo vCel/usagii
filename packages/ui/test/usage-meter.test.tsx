@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render, waitFor } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
 import { PrimitiveI18nProvider } from '../src/components/primitives/shared';
 import {
   type ProviderUsageMeterEntry,
   UsageLimitRings,
 } from '../src/features/usage/UsageLimitRings';
 import { createI18n } from '../src/i18n/catalog';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import {
   isUsageMeterOverflowActive,
   UsageMeter,

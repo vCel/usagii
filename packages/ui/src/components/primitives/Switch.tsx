@@ -1,4 +1,5 @@
-import { createRenderEffect, type JSX, onCleanup, Show, untrack } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createRenderEffect, onCleanup, Show, untrack } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import { currentTranslate, motionAnimate, stopMotion } from '../../primitives/motion/animate';
@@ -115,20 +116,22 @@ export function Switch(props: SwitchProps): JSX.Element {
     </div>
   );
 
-  createRenderEffect(() => {
-    const checked = String(props.checked);
-    if (button.getAttribute('aria-checked') === checked) return;
-    // Keep the read and ARIA write together so the flex alignment changes between measurements.
-    // Include any in-flight translation, but measure layout separately from the track's press scale.
-    const before = thumb.offsetLeft + currentTranslate(thumb).x;
-    button.setAttribute('aria-checked', checked);
-    const delta = before - thumb.offsetLeft;
-    motionAnimate(
-      thumb,
-      { transform: [`translateX(${delta}px)`, 'translateX(0px)'] },
-      { duration: 0.325, ease: [0.34, 1.56, 0.64, 1] },
-    );
-  });
+  createRenderEffect(
+    () => String(props.checked),
+    (checked) => {
+      if (button.getAttribute('aria-checked') === checked) return;
+      // Keep the read and ARIA write together so the flex alignment changes between measurements.
+      // Include any in-flight translation, but measure layout separately from the track's press scale.
+      const before = thumb.offsetLeft + currentTranslate(thumb).x;
+      button.setAttribute('aria-checked', checked);
+      const delta = before - thumb.offsetLeft;
+      motionAnimate(
+        thumb,
+        { transform: [`translateX(${delta}px)`, 'translateX(0px)'] },
+        { duration: 0.325, ease: [0.34, 1.56, 0.64, 1] },
+      );
+    },
+  );
   onCleanup(() => stopMotion(thumb));
 
   return view;

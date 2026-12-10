@@ -1,10 +1,11 @@
+import type { JSX } from '@solidjs/web';
 import type {
   PendingApprovalItem,
   SubagentProfile,
   SubagentRunState,
   SubagentStep,
 } from '@usagii/shared';
-import { createEffect, createMemo, createSignal, Index, type JSX, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Button, Input } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { SmartScrollArea } from '../../primitives/controls/SmartScrollArea';
@@ -37,7 +38,7 @@ export interface SubagentSideChatPaneProps {
  * - Domain view mounted strictly inside `rightPaneRegistry` (`'subagent-chat'`) hosted by `<RightSplitHost />` + `<PaneTabBar />`; owns zero split, tab, or resize chrome.
  * - Displays live worker status, clean model subtitle, zero-shift proportional step bar, full step-by-step roadmap, bounded return envelope, synchronized approval gate (`Decline`/`Allow`), and follow-up steer composer.
  * - Composes strictly from `<SmartScrollArea />`, `<Button />`, `<Input />`, and `<Icon />` primitives with zero raw interactive tags or hardcoded literals.
- * - Live `subagent.update` frames patch the mounted pane in place (non-keyed `<Show>`, `<Index>` step lists), so scroll position, the follow-up input and its focus survive updates.
+ * - Live `subagent.update` frames patch the mounted pane in place (non-keyed `<Show>`, `<For keyed={false}>` step lists), so scroll position, the follow-up input and its focus survive updates.
  * - `activeRunId` set but absent from `runs` renders the empty state (never a different run); with no selection the latest run shows.
  * - The run switcher is a `<fieldset>` (implicit `role="group"`) of `aria-pressed` toggle buttons labelled by the Subagents heading.
  * @consumers `AppShell.tsx` (`shellRightPaneRegistry` `'subagent-chat'`), `packages/ui/test/subagent-inspector-card.test.tsx`
@@ -87,11 +88,14 @@ export function SubagentSideChatPane(props: SubagentSideChatPaneProps): JSX.Elem
     return status === 'running' || status === 'pending';
   };
 
-  createEffect(() => {
-    if (!isRunning()) return;
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
-    onCleanup(() => clearInterval(id));
-  });
+  createEffect(
+    () => isRunning(),
+    (running) => {
+      if (!running) return;
+      const id = setInterval(() => setNowMs(Date.now()), 1000);
+      return () => clearInterval(id);
+    },
+  );
 
   const displayStatus = createMemo((): SubagentDisplayStatus => {
     if (pendingApproval()) return 'needs_you';
@@ -173,7 +177,7 @@ export function SubagentSideChatPane(props: SubagentSideChatPaneProps): JSX.Elem
                   class="ura-sa-sidechat-switcher"
                   aria-label={t('chat.inspector.subagentsHeading')}
                 >
-                  <Index each={props.runs}>
+                  <For keyed={false} each={props.runs}>
                     {(candidate) => {
                       const selected = () => candidate().runId === run().runId;
                       return (
@@ -187,7 +191,7 @@ export function SubagentSideChatPane(props: SubagentSideChatPaneProps): JSX.Elem
                         </Button>
                       );
                     }}
-                  </Index>
+                  </For>
                 </fieldset>
               </Show>
 
@@ -243,7 +247,7 @@ export function SubagentSideChatPane(props: SubagentSideChatPaneProps): JSX.Elem
 
               <div class="ura-sa-sidechat-progress">
                 <div class="ura-sa-seg-track">
-                  <Index each={run().steps}>
+                  <For keyed={false} each={run().steps}>
                     {(step) => {
                       const state = () => segmentVisualState(run(), step());
                       return (
@@ -261,7 +265,7 @@ export function SubagentSideChatPane(props: SubagentSideChatPaneProps): JSX.Elem
                         </div>
                       );
                     }}
-                  </Index>
+                  </For>
                 </div>
               </div>
 
@@ -320,7 +324,7 @@ export function SubagentSideChatPane(props: SubagentSideChatPaneProps): JSX.Elem
                     class="ura-sa-sc-events"
                     aria-label={t('subagents.card.roadmapAria', { name: roleName() })}
                   >
-                    <Index each={run().steps}>
+                    <For keyed={false} each={run().steps}>
                       {(step) => {
                         const kind = () =>
                           inferSubagentStepToolKind(step().label, undefined, step().status);
@@ -355,7 +359,7 @@ export function SubagentSideChatPane(props: SubagentSideChatPaneProps): JSX.Elem
                           </li>
                         );
                       }}
-                    </Index>
+                    </For>
                   </ol>
 
                   <Show when={run().returnEnvelope?.trim()}>

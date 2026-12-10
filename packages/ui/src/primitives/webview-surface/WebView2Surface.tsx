@@ -1,13 +1,5 @@
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  type JSX,
-  on,
-  onCleanup,
-  onMount,
-  untrack,
-} from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, createSignal, untrack } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { LAYOUT_MOTION_END_EVENT, layoutMotionCount } from '../motion/animate';
 import {
@@ -588,105 +580,108 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     });
   };
 
-  onMount(() => {
-    measureSlot();
-    const unregisterSurface = registerSurfaceBounds(props.surfaceId, () =>
-      slotRef ? slotRef.getBoundingClientRect() : null,
-    );
-    const observer =
-      typeof ResizeObserver !== 'undefined' && slotRef
-        ? new ResizeObserver(() => scheduleMeasureSlot())
-        : null;
-    if (observer && slotRef) {
-      observer.observe(slotRef);
-    }
-    const themeObserver =
-      typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
-        ? new MutationObserver(() => syncBackgroundColor(props.targetLabel))
-        : null;
-    if (themeObserver && typeof document !== 'undefined') {
-      themeObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ['data-mode', 'style', 'class'],
-      });
-    }
-    const onResize = (): void => {
-      scheduleMeasureSlot();
-    };
-    const onLayoutMotionEnd = (): void => {
-      if (!pendingAfterLayout) return;
-      pendingAfterLayout = false;
-      scheduleMeasureSlot();
-    };
-    if (typeof window !== 'undefined') {
-      window.addEventListener('resize', onResize, { passive: true });
-    }
-    if (typeof document !== 'undefined') {
-      document.addEventListener(LAYOUT_MOTION_END_EVENT, onLayoutMotionEnd);
-    }
-    onCleanup(() => {
-      sessionSeq += 1;
-      pendingAfterLayout = false;
-      if (measureRaf !== undefined && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(measureRaf);
-        measureRaf = undefined;
+  createEffect(
+    () => undefined,
+    () => {
+      measureSlot();
+      const unregisterSurface = registerSurfaceBounds(props.surfaceId, () =>
+        slotRef ? slotRef.getBoundingClientRect() : null,
+      );
+      const observer =
+        typeof ResizeObserver !== 'undefined' && slotRef
+          ? new ResizeObserver(() => scheduleMeasureSlot())
+          : null;
+      if (observer && slotRef) {
+        observer.observe(slotRef);
+      }
+      const themeObserver =
+        typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
+          ? new MutationObserver(() => syncBackgroundColor(props.targetLabel))
+          : null;
+      if (themeObserver && typeof document !== 'undefined') {
+        themeObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['data-mode', 'style', 'class'],
+        });
+      }
+      const onResize = (): void => {
+        scheduleMeasureSlot();
+      };
+      const onLayoutMotionEnd = (): void => {
+        if (!pendingAfterLayout) return;
+        pendingAfterLayout = false;
+        scheduleMeasureSlot();
+      };
+      if (typeof window !== 'undefined') {
+        window.addEventListener('resize', onResize, { passive: true });
       }
       if (typeof document !== 'undefined') {
-        document.removeEventListener(LAYOUT_MOTION_END_EVENT, onLayoutMotionEnd);
+        document.addEventListener(LAYOUT_MOTION_END_EVENT, onLayoutMotionEnd);
       }
-      clearPendingFlag();
-      if (activeSession) {
-        const leftover = activeSession;
-        activeSession = null;
-        if (
-          (leftover.hidNative || leftover.appliedCutouts || leftover.startedScreencast) &&
-          isTauriRuntime()
-        ) {
-          void import('@tauri-apps/api/core')
-            .then(async ({ invoke }) => {
-              if (leftover.appliedCutouts) {
-                await invoke('webview2_bridge_set_cutouts', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: leftover.targetLabel,
-                  cutouts: [],
-                  generation: leftover.generation,
-                }).catch(() => undefined);
-              }
-              if (leftover.hidNative) {
-                await invoke('webview2_bridge_set_visible', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: leftover.targetLabel,
-                  visible: true,
-                  generation: leftover.generation,
-                }).catch(() => undefined);
-              }
-              if (leftover.startedScreencast) {
-                await invoke('webview2_bridge_stop_screencast', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: leftover.targetLabel,
-                  generation: leftover.generation,
-                }).catch(() => undefined);
-              }
-            })
-            .catch(() => undefined);
+      return () => {
+        sessionSeq += 1;
+        pendingAfterLayout = false;
+        if (measureRaf !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(measureRaf);
+          measureRaf = undefined;
         }
-        disposeSessionResources(leftover);
-      }
-      unregisterSurface();
-      observer?.disconnect();
-      themeObserver?.disconnect();
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('resize', onResize);
-      }
-    });
-  });
+        if (typeof document !== 'undefined') {
+          document.removeEventListener(LAYOUT_MOTION_END_EVENT, onLayoutMotionEnd);
+        }
+        clearPendingFlag();
+        if (activeSession) {
+          const leftover = activeSession;
+          activeSession = null;
+          if (
+            (leftover.hidNative || leftover.appliedCutouts || leftover.startedScreencast) &&
+            isTauriRuntime()
+          ) {
+            void import('@tauri-apps/api/core')
+              .then(async ({ invoke }) => {
+                if (leftover.appliedCutouts) {
+                  await invoke('webview2_bridge_set_cutouts', {
+                    surfaceId: props.surfaceId,
+                    targetLabel: leftover.targetLabel,
+                    cutouts: [],
+                    generation: leftover.generation,
+                  }).catch(() => undefined);
+                }
+                if (leftover.hidNative) {
+                  await invoke('webview2_bridge_set_visible', {
+                    surfaceId: props.surfaceId,
+                    targetLabel: leftover.targetLabel,
+                    visible: true,
+                    generation: leftover.generation,
+                  }).catch(() => undefined);
+                }
+                if (leftover.startedScreencast) {
+                  await invoke('webview2_bridge_stop_screencast', {
+                    surfaceId: props.surfaceId,
+                    targetLabel: leftover.targetLabel,
+                    generation: leftover.generation,
+                  }).catch(() => undefined);
+                }
+              })
+              .catch(() => undefined);
+          }
+          disposeSessionResources(leftover);
+        }
+        unregisterSurface();
+        observer?.disconnect();
+        themeObserver?.disconnect();
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('resize', onResize);
+        }
+      };
+    },
+  );
 
-  createEffect(() => {
-    syncBackgroundColor(props.targetLabel);
-  });
+  createEffect(
+    () => props.targetLabel,
+    (target) => syncBackgroundColor(target),
+  );
 
-  createEffect(() => {
-    const state = intersection();
+  createEffect(intersection, (state) => {
     props.onIntersectionChange?.({ active: state.active, mode: state.mode });
   });
 
@@ -727,202 +722,213 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
 
   // Start/stop Chromium-native handoff only on intersection lifecycle/mode transitions.
   createEffect(
-    on(
-      [() => props.active, () => props.targetLabel, activeMode],
-      ([isActive, targetLabel, mode]) => {
-        const myToken = ++sessionSeq;
-        const measured = untrack(slotRect) ?? measureSlot();
+    () => [(() => props.active)(), (() => props.targetLabel)(), activeMode()] as const,
+    ([isActive, targetLabel, mode]) => {
+      const myToken = ++sessionSeq;
+      const measured = untrack(slotRect) ?? measureSlot();
 
-        if (!isActive || !targetLabel || !mode || !isTauriRuntime()) {
-          clearPendingFlag();
-          lastScreencastConfig = null;
-          const prevSess = activeSession;
-          activeSession = null;
+      if (!isActive || !targetLabel || !mode || !isTauriRuntime()) {
+        clearPendingFlag();
+        lastScreencastConfig = null;
+        const prevSess = activeSession;
+        activeSession = null;
 
-          if (!prevSess) {
-            updateSwapped(false);
-            return;
-          }
-
-          prevSess.unlistenScreencast?.();
-          prevSess.unlistenScreencast = undefined;
-
-          if (
-            (prevSess.hidNative || prevSess.appliedCutouts || prevSess.startedScreencast) &&
-            isTauriRuntime()
-          ) {
-            void import('@tauri-apps/api/core')
-              .then(async ({ invoke }) => {
-                if (prevSess.appliedCutouts) {
-                  await invoke('webview2_bridge_set_cutouts', {
-                    surfaceId: props.surfaceId,
-                    targetLabel: prevSess.targetLabel,
-                    cutouts: [],
-                    generation: prevSess.generation,
-                  }).catch(() => undefined);
-                }
-                if (prevSess.hidNative) {
-                  await invoke('webview2_bridge_set_visible', {
-                    surfaceId: props.surfaceId,
-                    targetLabel: prevSess.targetLabel,
-                    visible: true,
-                    generation: prevSess.generation,
-                  }).catch(() => undefined);
-                }
-                await waitNextFrame();
-                if (prevSess.startedScreencast) {
-                  await invoke('webview2_bridge_stop_screencast', {
-                    surfaceId: props.surfaceId,
-                    targetLabel: prevSess.targetLabel,
-                    generation: prevSess.generation,
-                  }).catch(() => undefined);
-                }
-              })
-              .catch(() => undefined)
-              .finally(() => {
-                disposeSessionResources(prevSess);
-                if (sessionSeq === myToken) {
-                  updateSwapped(false);
-                }
-              });
-          } else {
-            disposeSessionResources(prevSess);
-            updateSwapped(false);
-          }
-          return;
-        }
-
-        if (!measured || measured.width <= 1 || measured.height <= 1) {
-          clearPendingFlag();
+        if (!prevSess) {
           updateSwapped(false);
           return;
         }
 
-        if (activeSession) {
-          const prior = activeSession;
-          activeSession = null;
-          prior.unlistenScreencast?.();
-          prior.unlistenScreencast = undefined;
-          if (
-            (prior.hidNative || prior.appliedCutouts || prior.startedScreencast) &&
-            isTauriRuntime()
-          ) {
-            void import('@tauri-apps/api/core')
-              .then(async ({ invoke }) => {
-                if (prior.appliedCutouts) {
-                  await invoke('webview2_bridge_set_cutouts', {
-                    surfaceId: props.surfaceId,
-                    targetLabel: prior.targetLabel,
-                    cutouts: [],
-                    generation: prior.generation,
-                  }).catch(() => undefined);
-                }
-                if (prior.hidNative) {
-                  await invoke('webview2_bridge_set_visible', {
-                    surfaceId: props.surfaceId,
-                    targetLabel: prior.targetLabel,
-                    visible: true,
-                    generation: prior.generation,
-                  }).catch(() => undefined);
-                }
-                if (prior.startedScreencast) {
-                  await invoke('webview2_bridge_stop_screencast', {
-                    surfaceId: props.surfaceId,
-                    targetLabel: prior.targetLabel,
-                    generation: prior.generation,
-                  }).catch(() => undefined);
-                }
-              })
-              .catch(() => undefined);
-          }
-          disposeSessionResources(prior);
+        prevSess.unlistenScreencast?.();
+        prevSess.unlistenScreencast = undefined;
+
+        if (
+          (prevSess.hidNative || prevSess.appliedCutouts || prevSess.startedScreencast) &&
+          isTauriRuntime()
+        ) {
+          void import('@tauri-apps/api/core')
+            .then(async ({ invoke }) => {
+              if (prevSess.appliedCutouts) {
+                await invoke('webview2_bridge_set_cutouts', {
+                  surfaceId: props.surfaceId,
+                  targetLabel: prevSess.targetLabel,
+                  cutouts: [],
+                  generation: prevSess.generation,
+                }).catch(() => undefined);
+              }
+              if (prevSess.hidNative) {
+                await invoke('webview2_bridge_set_visible', {
+                  surfaceId: props.surfaceId,
+                  targetLabel: prevSess.targetLabel,
+                  visible: true,
+                  generation: prevSess.generation,
+                }).catch(() => undefined);
+              }
+              await waitNextFrame();
+              if (prevSess.startedScreencast) {
+                await invoke('webview2_bridge_stop_screencast', {
+                  surfaceId: props.surfaceId,
+                  targetLabel: prevSess.targetLabel,
+                  generation: prevSess.generation,
+                }).catch(() => undefined);
+              }
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              disposeSessionResources(prevSess);
+              if (sessionSeq === myToken) {
+                updateSwapped(false);
+              }
+            });
+        } else {
+          disposeSessionResources(prevSess);
+          updateSwapped(false);
         }
+        return;
+      }
 
-        let cancelled = false;
-        const session: ActiveSessionState = {
-          generation: myToken,
-          targetLabel,
-          mode,
-          presenter: null,
-          hidNative: false,
-          appliedCutouts: false,
-          lastCutoutKey: '',
-          startedScreencast: false,
-        };
-        activeSession = session;
-        lastScreencastConfig = null;
-        armPendingFlag();
+      if (!measured || measured.width <= 1 || measured.height <= 1) {
+        clearPendingFlag();
+        updateSwapped(false);
+        return;
+      }
 
-        const inset = props.viewportInset;
-        const logicalWidth = Math.max(1, Math.round(inset?.width ?? measured.width));
-        const logicalHeight = Math.max(1, Math.round(inset?.height ?? measured.height));
+      if (activeSession) {
+        const prior = activeSession;
+        activeSession = null;
+        prior.unlistenScreencast?.();
+        prior.unlistenScreencast = undefined;
+        if (
+          (prior.hidNative || prior.appliedCutouts || prior.startedScreencast) &&
+          isTauriRuntime()
+        ) {
+          void import('@tauri-apps/api/core')
+            .then(async ({ invoke }) => {
+              if (prior.appliedCutouts) {
+                await invoke('webview2_bridge_set_cutouts', {
+                  surfaceId: props.surfaceId,
+                  targetLabel: prior.targetLabel,
+                  cutouts: [],
+                  generation: prior.generation,
+                }).catch(() => undefined);
+              }
+              if (prior.hidNative) {
+                await invoke('webview2_bridge_set_visible', {
+                  surfaceId: props.surfaceId,
+                  targetLabel: prior.targetLabel,
+                  visible: true,
+                  generation: prior.generation,
+                }).catch(() => undefined);
+              }
+              if (prior.startedScreencast) {
+                await invoke('webview2_bridge_stop_screencast', {
+                  surfaceId: props.surfaceId,
+                  targetLabel: prior.targetLabel,
+                  generation: prior.generation,
+                }).catch(() => undefined);
+              }
+            })
+            .catch(() => undefined);
+        }
+        disposeSessionResources(prior);
+      }
 
-        void (async () => {
-          try {
-            const [{ invoke }, { listen }] = await Promise.all([
-              import('@tauri-apps/api/core'),
-              import('@tauri-apps/api/event'),
-            ]);
-            if (cancelled || sessionSeq !== myToken) return;
+      let cancelled = false;
+      const session: ActiveSessionState = {
+        generation: myToken,
+        targetLabel,
+        mode,
+        presenter: null,
+        hidNative: false,
+        appliedCutouts: false,
+        lastCutoutKey: '',
+        startedScreencast: false,
+      };
+      activeSession = session;
+      lastScreencastConfig = null;
+      armPendingFlag();
 
-            session.unlistenScreencast = await listen<ScreencastFrameNotice>(
-              'webview2-surface:screencast-frame',
-              (event) => {
-                const payload = event.payload;
-                if (
-                  cancelled ||
-                  sessionSeq !== myToken ||
-                  payload.surfaceId !== props.surfaceId ||
-                  payload.generation !== myToken
-                ) {
-                  return;
-                }
-                const bytes = decodeBase64ToBytes(payload.data);
-                if (!bytes) return;
-                void paintBytesOntoCanvas(
-                  session,
-                  bytes,
-                  payload.mime || 'image/jpeg',
-                  myToken,
-                ).then((ok) => {
+      const inset = props.viewportInset;
+      const logicalWidth = Math.max(1, Math.round(inset?.width ?? measured.width));
+      const logicalHeight = Math.max(1, Math.round(inset?.height ?? measured.height));
+
+      void (async () => {
+        try {
+          const [{ invoke }, { listen }] = await Promise.all([
+            import('@tauri-apps/api/core'),
+            import('@tauri-apps/api/event'),
+          ]);
+          if (cancelled || sessionSeq !== myToken) return;
+
+          session.unlistenScreencast = await listen<ScreencastFrameNotice>(
+            'webview2-surface:screencast-frame',
+            (event) => {
+              const payload = event.payload;
+              if (
+                cancelled ||
+                sessionSeq !== myToken ||
+                payload.surfaceId !== props.surfaceId ||
+                payload.generation !== myToken
+              ) {
+                return;
+              }
+              const bytes = decodeBase64ToBytes(payload.data);
+              if (!bytes) return;
+              void paintBytesOntoCanvas(session, bytes, payload.mime || 'image/jpeg', myToken).then(
+                (ok) => {
                   if (ok && !cancelled && sessionSeq === myToken) {
                     setHasFrame(true);
                     updateSwapped(true);
                   }
-                });
-              },
-            );
-            if (cancelled || sessionSeq !== myToken) {
-              disposeSessionResources(session);
-              return;
-            }
+                },
+              );
+            },
+          );
+          if (cancelled || sessionSeq !== myToken) {
+            disposeSessionResources(session);
+            return;
+          }
 
-            // 1. Simultaneously start CDP Page.startScreencast (live updates) and fast 50ms-capped CapturePreview.
-            lastScreencastConfig = {
-              generation: myToken,
+          // 1. Simultaneously start CDP Page.startScreencast (live updates) and fast 50ms-capped CapturePreview.
+          lastScreencastConfig = {
+            generation: myToken,
+            mode,
+            logicalWidth,
+            logicalHeight,
+          };
+          session.startedScreencast = true;
+          void invoke('webview2_bridge_start_screencast', {
+            request: {
+              surfaceId: props.surfaceId,
+              targetLabel,
               mode,
               logicalWidth,
               logicalHeight,
-            };
-            session.startedScreencast = true;
-            void invoke('webview2_bridge_start_screencast', {
-              request: {
+              generation: myToken,
+            },
+          }).catch(() => undefined);
+
+          const capturePromise = invoke<unknown>('webview2_bridge_capture_frame', {
+            targetLabel,
+          }).catch(() => null);
+          const rawFrame = await Promise.race([
+            capturePromise,
+            delayValue<unknown>(CAPTURE_FALLBACK_TIMEOUT_MS, null),
+          ]);
+          if (cancelled || sessionSeq !== myToken) {
+            if (session.startedScreencast) {
+              void invoke('webview2_bridge_stop_screencast', {
                 surfaceId: props.surfaceId,
                 targetLabel,
-                mode,
-                logicalWidth,
-                logicalHeight,
                 generation: myToken,
-              },
-            }).catch(() => undefined);
+              }).catch(() => undefined);
+            }
+            disposeSessionResources(session);
+            return;
+          }
 
-            const capturePromise = invoke<unknown>('webview2_bridge_capture_frame', {
-              targetLabel,
-            }).catch(() => null);
-            const rawFrame = await Promise.race([
-              capturePromise,
-              delayValue<unknown>(CAPTURE_FALLBACK_TIMEOUT_MS, null),
-            ]);
+          const pngBytes = toBlobPart(rawFrame);
+          if (pngBytes && pngBytes.byteLength > 0) {
+            await paintBytesOntoCanvas(session, pngBytes, 'image/png', myToken);
             if (cancelled || sessionSeq !== myToken) {
               if (session.startedScreencast) {
                 void invoke('webview2_bridge_stop_screencast', {
@@ -934,108 +940,48 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
               disposeSessionResources(session);
               return;
             }
-
-            const pngBytes = toBlobPart(rawFrame);
-            if (pngBytes && pngBytes.byteLength > 0) {
-              await paintBytesOntoCanvas(session, pngBytes, 'image/png', myToken);
-              if (cancelled || sessionSeq !== myToken) {
-                if (session.startedScreencast) {
-                  void invoke('webview2_bridge_stop_screencast', {
-                    surfaceId: props.surfaceId,
-                    targetLabel,
-                    generation: myToken,
-                  }).catch(() => undefined);
-                }
-                disposeSessionResources(session);
-                return;
-              }
-              setHasFrame(true);
-              updateSwapped(true);
-              await waitNextFrame();
-            } else {
-              updateSwapped(true);
-            }
-            if (cancelled || sessionSeq !== myToken) {
-              if (session.startedScreencast) {
-                void invoke('webview2_bridge_stop_screencast', {
-                  surfaceId: props.surfaceId,
-                  targetLabel,
-                  generation: myToken,
-                }).catch(() => undefined);
-              }
-              disposeSessionResources(session);
-              return;
-            }
-
-            // 2. Popovers punch an exact rounded-rect cutout strictly behind each dropdown so the rest
-            // of the side pane remains live native WebView2; full-screen modals park offscreen.
-            if (mode === 'popover') {
-              const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-              const liveRect = untrack(slotRect) ?? measureSlot();
-              const initialCutouts = untrack(intersection).cutouts.map(liveBloomCutout);
-              const physCutouts = computePhysicalCutouts(
-                initialCutouts,
-                liveRect,
-                props.viewportInset,
-                dpr,
-              );
-              const applied = await invoke<boolean>('webview2_bridge_set_cutouts', {
+            setHasFrame(true);
+            updateSwapped(true);
+            await waitNextFrame();
+          } else {
+            updateSwapped(true);
+          }
+          if (cancelled || sessionSeq !== myToken) {
+            if (session.startedScreencast) {
+              void invoke('webview2_bridge_stop_screencast', {
                 surfaceId: props.surfaceId,
                 targetLabel,
-                cutouts: physCutouts,
                 generation: myToken,
-              });
-              if (cancelled || sessionSeq !== myToken) {
-                if (applied) {
-                  void invoke('webview2_bridge_set_cutouts', {
-                    surfaceId: props.surfaceId,
-                    targetLabel,
-                    cutouts: [],
-                    generation: myToken,
-                  }).catch(() => undefined);
-                }
-                if (session.startedScreencast) {
-                  void invoke('webview2_bridge_stop_screencast', {
-                    surfaceId: props.surfaceId,
-                    targetLabel,
-                    generation: myToken,
-                  }).catch(() => undefined);
-                }
-                disposeSessionResources(session);
-                return;
-              }
-              if (!applied) {
-                clearPendingFlag();
-                if (activeSession === session) activeSession = null;
-                if (session.startedScreencast) {
-                  void invoke('webview2_bridge_stop_screencast', {
-                    surfaceId: props.surfaceId,
-                    targetLabel,
-                    generation: myToken,
-                  }).catch(() => undefined);
-                }
-                disposeSessionResources(session);
-                updateSwapped(false);
-                return;
-              }
-              session.appliedCutouts = true;
-              session.lastCutoutKey = serializeCutouts(physCutouts);
-              clearPendingFlag();
-              return;
+              }).catch(() => undefined);
             }
+            disposeSessionResources(session);
+            return;
+          }
 
-            const hidden = await invoke<boolean>('webview2_bridge_set_visible', {
+          // 2. Popovers punch an exact rounded-rect cutout strictly behind each dropdown so the rest
+          // of the side pane remains live native WebView2; full-screen modals park offscreen.
+          if (mode === 'popover') {
+            const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+            const liveRect = untrack(slotRect) ?? measureSlot();
+            const initialCutouts = untrack(intersection).cutouts.map(liveBloomCutout);
+            const physCutouts = computePhysicalCutouts(
+              initialCutouts,
+              liveRect,
+              props.viewportInset,
+              dpr,
+            );
+            const applied = await invoke<boolean>('webview2_bridge_set_cutouts', {
               surfaceId: props.surfaceId,
               targetLabel,
-              visible: false,
+              cutouts: physCutouts,
               generation: myToken,
             });
             if (cancelled || sessionSeq !== myToken) {
-              if (hidden) {
-                void invoke('webview2_bridge_set_visible', {
+              if (applied) {
+                void invoke('webview2_bridge_set_cutouts', {
                   surfaceId: props.surfaceId,
                   targetLabel,
-                  visible: true,
+                  cutouts: [],
                   generation: myToken,
                 }).catch(() => undefined);
               }
@@ -1049,8 +995,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
               disposeSessionResources(session);
               return;
             }
-
-            if (!hidden) {
+            if (!applied) {
               clearPendingFlag();
               if (activeSession === session) activeSession = null;
               if (session.startedScreencast) {
@@ -1064,64 +1009,113 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
               updateSwapped(false);
               return;
             }
-
-            session.hidNative = true;
+            session.appliedCutouts = true;
+            session.lastCutoutKey = serializeCutouts(physCutouts);
             clearPendingFlag();
-          } catch {
-            clearPendingFlag();
-            if (session.appliedCutouts || session.hidNative || session.startedScreencast) {
-              void import('@tauri-apps/api/core')
-                .then(async ({ invoke }) => {
-                  if (session.appliedCutouts) {
-                    await invoke('webview2_bridge_set_cutouts', {
-                      surfaceId: props.surfaceId,
-                      targetLabel,
-                      cutouts: [],
-                      generation: myToken,
-                    }).catch(() => undefined);
-                  }
-                  if (session.hidNative) {
-                    await invoke('webview2_bridge_set_visible', {
-                      surfaceId: props.surfaceId,
-                      targetLabel,
-                      visible: true,
-                      generation: myToken,
-                    }).catch(() => undefined);
-                  }
-                  if (session.startedScreencast) {
-                    await invoke('webview2_bridge_stop_screencast', {
-                      surfaceId: props.surfaceId,
-                      targetLabel,
-                      generation: myToken,
-                    }).catch(() => undefined);
-                  }
-                })
-                .catch(() => undefined);
-            }
-            if (!cancelled && sessionSeq === myToken) {
-              if (activeSession === session) {
-                activeSession = null;
-              }
-              disposeSessionResources(session);
-              updateSwapped(false);
-            }
+            return;
           }
-        })();
 
-        onCleanup(() => {
-          cancelled = true;
-        });
-      },
-    ),
+          const hidden = await invoke<boolean>('webview2_bridge_set_visible', {
+            surfaceId: props.surfaceId,
+            targetLabel,
+            visible: false,
+            generation: myToken,
+          });
+          if (cancelled || sessionSeq !== myToken) {
+            if (hidden) {
+              void invoke('webview2_bridge_set_visible', {
+                surfaceId: props.surfaceId,
+                targetLabel,
+                visible: true,
+                generation: myToken,
+              }).catch(() => undefined);
+            }
+            if (session.startedScreencast) {
+              void invoke('webview2_bridge_stop_screencast', {
+                surfaceId: props.surfaceId,
+                targetLabel,
+                generation: myToken,
+              }).catch(() => undefined);
+            }
+            disposeSessionResources(session);
+            return;
+          }
+
+          if (!hidden) {
+            clearPendingFlag();
+            if (activeSession === session) activeSession = null;
+            if (session.startedScreencast) {
+              void invoke('webview2_bridge_stop_screencast', {
+                surfaceId: props.surfaceId,
+                targetLabel,
+                generation: myToken,
+              }).catch(() => undefined);
+            }
+            disposeSessionResources(session);
+            updateSwapped(false);
+            return;
+          }
+
+          session.hidNative = true;
+          clearPendingFlag();
+        } catch {
+          clearPendingFlag();
+          if (session.appliedCutouts || session.hidNative || session.startedScreencast) {
+            void import('@tauri-apps/api/core')
+              .then(async ({ invoke }) => {
+                if (session.appliedCutouts) {
+                  await invoke('webview2_bridge_set_cutouts', {
+                    surfaceId: props.surfaceId,
+                    targetLabel,
+                    cutouts: [],
+                    generation: myToken,
+                  }).catch(() => undefined);
+                }
+                if (session.hidNative) {
+                  await invoke('webview2_bridge_set_visible', {
+                    surfaceId: props.surfaceId,
+                    targetLabel,
+                    visible: true,
+                    generation: myToken,
+                  }).catch(() => undefined);
+                }
+                if (session.startedScreencast) {
+                  await invoke('webview2_bridge_stop_screencast', {
+                    surfaceId: props.surfaceId,
+                    targetLabel,
+                    generation: myToken,
+                  }).catch(() => undefined);
+                }
+              })
+              .catch(() => undefined);
+          }
+          if (!cancelled && sessionSeq === myToken) {
+            if (activeSession === session) {
+              activeSession = null;
+            }
+            disposeSessionResources(session);
+            updateSwapped(false);
+          }
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+      };
+    },
   );
+
+  // Shared compute for the cutout/screencast effects below: a fresh object, so each re-runs on every change.
+  const trackedCutoutInputs = () => ({
+    isSwapped: swapped(),
+    state: intersection(),
+    rect: slotRect(),
+    inset: props.viewportInset,
+  });
 
   // Sync native SetWindowRgn cutouts per-frame while any JS origin bloom overlay is actively animating,
   // then settle once onto the resting rect so native WebView2 stays crisp outside the menu.
-  createEffect(() => {
-    const isSwapped = swapped();
-    const state = intersection();
-    const rect = slotRect();
-    const inset = props.viewportInset;
+  createEffect(trackedCutoutInputs, ({ isSwapped, state, rect, inset }) => {
     const sess = activeSession;
     if (
       !isSwapped ||
@@ -1169,15 +1163,11 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
         }
       },
     );
-    onCleanup(pump.dispose);
+    return pump.dispose;
   });
 
   // Keep per-popover cutout region synced if popover bounds, slot rect, or mobile inset change while open.
-  createEffect(() => {
-    const isSwapped = swapped();
-    const state = intersection();
-    const rect = slotRect();
-    const inset = props.viewportInset;
+  createEffect(trackedCutoutInputs, ({ isSwapped, state, rect, inset }) => {
     const sess = activeSession;
     if (
       !isSwapped ||
@@ -1207,11 +1197,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
   });
 
   // Update CDP screencast scale/dimensions if overlay mode flips, inset changes, or container resizes while active.
-  createEffect(() => {
-    const isSwapped = swapped();
-    const state = intersection();
-    const rect = slotRect();
-    const inset = props.viewportInset;
+  createEffect(trackedCutoutInputs, ({ isSwapped, state, rect, inset }) => {
     const sess = activeSession;
     if (
       !isSwapped ||
@@ -1387,8 +1373,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
   });
 
   let mirrorPump: BloomFramePump | undefined;
-  createEffect(() => {
-    const source = bloomSource();
+  createEffect(bloomSource, (source) => {
     const wrapper = cutoutRef;
     if (!source || !wrapper) return;
     const mirror = (): void => {
@@ -1411,7 +1396,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     // exit/reopen attribute flips and registry bumps (effect below) wake it, so a static open popover costs nothing.
     const pump = startBloomFramePump([source], () => mirror());
     mirrorPump = pump;
-    onCleanup(() => {
+    return () => {
       pump.dispose();
       if (mirrorPump === pump) mirrorPump = undefined;
       wrapper.style.removeProperty('transform');
@@ -1419,19 +1404,18 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       // A following non-bloom box already had its origin written by the style binding.
       const next = untrack(cutoutWrapperBox);
       if (!next || next.bloomSource) wrapper.style.removeProperty('transform-origin');
-    });
+    };
   });
 
   // Registry bumps (open-time positioning, bounds changes) restart a parked mirror pump.
-  createEffect(
-    on(
-      intersection,
-      () => {
-        mirrorPump?.wake();
-      },
-      { defer: true },
-    ),
-  );
+  let initializedIntersection = false;
+  createEffect(intersection, () => {
+    if (!initializedIntersection) {
+      initializedIntersection = true;
+      return;
+    }
+    mirrorPump?.wake();
+  });
 
   return (
     <div

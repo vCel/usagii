@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import type {
   QueuedFollowUpItem,
   SendQueueMode,
@@ -5,7 +6,7 @@ import type {
   SubagentRunState,
   TimeFormat,
 } from '@usagii/shared';
-import { createMemo, createSignal, type JSX, Show } from 'solid-js';
+import { createMemo, createSignal, Show } from 'solid-js';
 import { Composer, type ComposerModelSource } from '../components/chat/Composer';
 import { SideChatDrawer } from '../components/chat/SideChatDrawer';
 import { Timeline } from '../components/chat/Timeline';

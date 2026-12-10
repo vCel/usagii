@@ -1,17 +1,14 @@
-import { createVirtualizer } from '@tanstack/solid-virtual';
+import type { JSX } from '@solidjs/web';
 import type { QueuedFollowUpItem, TimeFormat } from '@usagii/shared';
 import {
   createEffect,
   createMemo,
-  createRenderEffect,
+  createProjection,
   createSignal,
   For,
-  Index,
-  type JSX,
   onCleanup,
   Show,
 } from 'solid-js';
-import { createStore, reconcile } from 'solid-js/store';
 import {
   type ApprovalGatePayload,
   type AutoVerifyReceiptPayload,
@@ -52,6 +49,7 @@ import { InlineBlockHost } from '../../primitives/inline-block/InlineBlockHost';
 import { canAnimate, isInstantMotion } from '../../primitives/motion/animate';
 import { motionTimeScale } from '../../primitives/motion/springs';
 import { GlassMenu } from '../../primitives/overlay/GlassMenu';
+import { createVirtualizer } from '../../primitives/virtual';
 import {
   type InlineBlockRegistry,
   inlineBlockRegistry,
@@ -178,9 +176,13 @@ export function Timeline(props: TimelineProps): JSX.Element {
     continuationChain = run;
     return run;
   };
-  const [rendered, setRendered] = createStore<{ turns: readonly HydratedTurn[] }>({ turns: [] });
-  // Hydration refreshes snapshots during streaming. Keep each turn's DOM and disclosure state.
-  createRenderEffect(() => setRendered('turns', reconcile(turns(), { key: 'turnId' })));
+  // Hydration refreshes snapshots during streaming. A projection reconciles each answer by `turnId`,
+  // so every turn keeps its DOM and disclosure state, without writing a store from a render effect.
+  const rendered = createProjection<{ turns: readonly HydratedTurn[] }>(
+    () => ({ turns: turns() }),
+    null,
+    { key: 'turnId' },
+  );
   const toolTurnIds = createMemo(
     () =>
       new Set(
@@ -245,7 +247,18 @@ export function Timeline(props: TimelineProps): JSX.Element {
   );
 
   let cancelSmoothScroll: (() => void) | undefined;
+  const rowResizeObserver =
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const target = entry.target as HTMLElement;
+            if (target.isConnected) virtualizer.measureElement(target);
+          }
+        })
+      : null;
+
   onCleanup(() => {
+    rowResizeObserver?.disconnect();
     cancelSmoothScroll?.();
     cancelSmoothScroll = undefined;
   });
@@ -301,14 +314,16 @@ export function Timeline(props: TimelineProps): JSX.Element {
   };
 
   let lastThreadId: string | null = null;
-  createEffect(() => {
-    const threadId = props.session.activeThread()?.threadId ?? null;
-    if (threadId !== lastThreadId) {
-      lastThreadId = threadId;
-      wasAtTail = true;
-      setShowJumpToNew(false);
-    }
-  });
+  createEffect(
+    () => props.session.activeThread()?.threadId ?? null,
+    (threadId) => {
+      if (threadId !== lastThreadId) {
+        lastThreadId = threadId;
+        wasAtTail = true;
+        setShowJumpToNew(false);
+      }
+    },
+  );
 
   const handleScroll = (): void => {
     if (!scrollEl) return;
@@ -325,41 +340,48 @@ export function Timeline(props: TimelineProps): JSX.Element {
     }
   };
 
-  createEffect(() => {
-    const list = turns();
-    const live = props.session.streamingTextByTurn();
-    const totalSize = virtualizer.getTotalSize();
-    const open = list.find((item) => item.status === 'open');
-    const length = open ? (live[open.turnId] ?? open.assistantText).length : 0;
-    if (open && length > 0) {
-      setLiveStatusAnnouncement(t('chat.timeline.liveStatus'));
-      const now = performance.now();
-      if (!sample || sample.turnId !== open.turnId || sample.length > length) {
-        sample = { turnId: open.turnId, length, at: now };
+  createEffect(
+    // Fresh object: re-run on every stream/layout pulse, even when the derived values are equal.
+    () => ({
+      list: turns(),
+      live: props.session.streamingTextByTurn(),
+      totalSize: virtualizer.getTotalSize(),
+      follow: shouldFollowStreaming(),
+      liveStatus: t('chat.timeline.liveStatus'),
+    }),
+    ({ list, live, totalSize, follow, liveStatus }) => {
+      const open = list.find((item) => item.status === 'open');
+      const length = open ? (live[open.turnId] ?? open.assistantText).length : 0;
+      if (open && length > 0) {
+        setLiveStatusAnnouncement(liveStatus);
+        const now = performance.now();
+        if (!sample || sample.turnId !== open.turnId || sample.length > length) {
+          sample = { turnId: open.turnId, length, at: now };
+          setThroughput(undefined);
+        } else if (length > sample.length && now > sample.at) {
+          // Display deltas are text, not tokenizer output; estimate from observed growth.
+          setThroughput(
+            Math.max(1, Math.round(((length - sample.length) * 250) / (now - sample.at))),
+          );
+          sample = { turnId: open.turnId, length, at: now };
+        }
+      } else {
+        sample = undefined;
         setThroughput(undefined);
-      } else if (length > sample.length && now > sample.at) {
-        // Display deltas are text, not tokenizer output; estimate from observed growth.
-        setThroughput(
-          Math.max(1, Math.round(((length - sample.length) * 250) / (now - sample.at))),
-        );
-        sample = { turnId: open.turnId, length, at: now };
       }
-    } else {
-      sample = undefined;
-      setThroughput(undefined);
-    }
-    if (!scrollEl) return;
-    void totalSize;
-    const canScroll = scrollEl.scrollHeight > scrollEl.clientHeight + 24;
-    if (wasAtTail && shouldFollowStreaming()) {
-      scrollToTail();
-      setShowJumpToNew(false);
-    } else if (list.length > 0 && canScroll && (!wasAtTail || Boolean(open))) {
-      setShowJumpToNew(true);
-    } else if (!canScroll) {
-      setShowJumpToNew(false);
-    }
-  });
+      if (!scrollEl) return;
+      void totalSize;
+      const canScroll = scrollEl.scrollHeight > scrollEl.clientHeight + 24;
+      if (wasAtTail && follow) {
+        scrollToTail();
+        setShowJumpToNew(false);
+      } else if (list.length > 0 && canScroll && (!wasAtTail || Boolean(open))) {
+        setShowJumpToNew(true);
+      } else if (!canScroll) {
+        setShowJumpToNew(false);
+      }
+    },
+  );
 
   const effectiveReplyText = (turn: HydratedTurn): string => {
     if (turn.status === 'open') {
@@ -542,21 +564,20 @@ export function Timeline(props: TimelineProps): JSX.Element {
                           if (anchor) action(anchor);
                         };
 
+                        let rowEl: HTMLDivElement | undefined;
+                        onCleanup(() => {
+                          if (rowEl) rowResizeObserver?.unobserve(rowEl);
+                        });
                         return (
                           <div
                             data-index={virtualRow.index}
                             style={buildVirtualRowStyle(virtualRow.start)}
                             ref={(el) => {
+                              rowEl = el;
                               queueMicrotask(() => {
                                 if (el.isConnected) virtualizer.measureElement(el);
                               });
-                              if (typeof ResizeObserver === 'function') {
-                                const ro = new ResizeObserver(() => {
-                                  if (el.isConnected) virtualizer.measureElement(el);
-                                });
-                                ro.observe(el);
-                                onCleanup(() => ro.disconnect());
-                              }
+                              rowResizeObserver?.observe(el);
                             }}
                           >
                             <article
@@ -698,7 +719,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                 <Show when={(currentTurn.autoVerify?.length ?? 0) > 0}>
                                   <div class="flex flex-col gap-1">
                                     {/* `Index`: a receipt updating running → passed keeps its pill mounted. */}
-                                    <Index each={currentTurn.autoVerify}>
+                                    <For keyed={false} each={currentTurn.autoVerify}>
                                       {(receipt) => (
                                         <InlineBlockHost<AutoVerifyReceiptPayload>
                                           id={`auto-verify-${currentTurn.turnId}-${receipt().attempt}`}
@@ -707,7 +728,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                           payload={receipt()}
                                         />
                                       )}
-                                    </Index>
+                                    </For>
                                   </div>
                                 </Show>
 

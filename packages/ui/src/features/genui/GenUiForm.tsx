@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { UiActionRejectionCode } from '@usagii/shared';
-import { createEffect, createSignal, For, type JSX, Match, Show, Switch } from 'solid-js';
+import { createEffect, createSignal, For, Match, Show, Switch } from 'solid-js';
 import {
   Badge,
   Checkbox,
@@ -118,29 +119,30 @@ export function GenUiForm(props: GenUiFormProps): JSX.Element {
   const [fieldErrors, setFieldErrors] = createSignal<Record<string, string>>({});
   let pendingNote: string | undefined;
 
-  createEffect(() => {
-    const settled = extractSubmittedRecord(props.submittedValue);
-    const fields = props.fields;
-    setDrafts((prev) => {
-      const next: Record<string, string | boolean | number> = {};
-      for (const field of fields) {
-        if (settled && Object.hasOwn(settled, field.name)) {
-          const val = settled[field.name];
-          if (field.type === 'boolean' || field.type === 'checkbox') {
-            next[field.name] = Boolean(val);
-          } else if (field.type === 'stepper' || field.type === 'range') {
-            next[field.name] =
-              typeof val === 'number' && Number.isFinite(val) ? val : (field.min ?? 0);
+  createEffect(
+    () => ({ settled: extractSubmittedRecord(props.submittedValue), fields: props.fields }),
+    ({ settled, fields }) => {
+      setDrafts((prev) => {
+        const next: Record<string, string | boolean | number> = {};
+        for (const field of fields) {
+          if (settled && Object.hasOwn(settled, field.name)) {
+            const val = settled[field.name];
+            if (field.type === 'boolean' || field.type === 'checkbox') {
+              next[field.name] = Boolean(val);
+            } else if (field.type === 'stepper' || field.type === 'range') {
+              next[field.name] =
+                typeof val === 'number' && Number.isFinite(val) ? val : (field.min ?? 0);
+            } else {
+              next[field.name] = val === undefined ? '' : String(val);
+            }
           } else {
-            next[field.name] = val === undefined ? '' : String(val);
+            next[field.name] = prev[field.name] ?? initialFieldValue(field);
           }
-        } else {
-          next[field.name] = prev[field.name] ?? initialFieldValue(field);
         }
-      }
-      return next;
-    });
-  });
+        return next;
+      });
+    },
+  );
 
   const isDismissed = (): boolean =>
     props.status === 'submitted' && isDismissedPayload(props.submittedValue);

@@ -1,4 +1,5 @@
-import { type Accessor, createMemo, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { type Accessor, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Button } from '../../components/primitives/Button';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import {
@@ -136,6 +137,14 @@ export function UsageLimitRings(props: UsageLimitRingsProps): JSX.Element {
     });
   });
 
+  const activePrimaryLimit = createMemo<UsageMeterWindowSpec | undefined>(() => {
+    const entry = activeEntry();
+    if (!entry) return undefined;
+    return entry.billing === 'credit'
+      ? (entry.creditBalance ?? entry.weeklyLimit)
+      : entry.weeklyLimit;
+  });
+
   const activeKindLabel = createMemo<string>(() => {
     const entry = activeEntry();
     if (!entry) return '';
@@ -192,7 +201,7 @@ export function UsageLimitRings(props: UsageLimitRingsProps): JSX.Element {
                 }}
                 type="button"
                 aria-label={ariaLabel()}
-                aria-expanded={isOpen()}
+                aria-expanded={isOpen() ? 'true' : 'false'}
                 aria-haspopup="dialog"
                 variant="ghost-tile-trigger"
                 onPointerEnter={() => {
@@ -275,17 +284,11 @@ export function UsageLimitRings(props: UsageLimitRingsProps): JSX.Element {
                         renderMeterRow(shortRow().label ?? t('shell.usage.fiveHour'), shortRow())
                       }
                     </Show>
-                    <Show
-                      when={
-                        entry().billing === 'credit'
-                          ? (entry().creditBalance ?? entry().weeklyLimit)
-                          : entry().weeklyLimit
-                      }
-                    >
+                    <Show when={activePrimaryLimit()}>
                       {(primaryRow) =>
                         renderMeterRow(
                           primaryRow().label ??
-                            (entry().billing === 'credit'
+                            (activeEntry()?.billing === 'credit'
                               ? t('shell.usage.credit')
                               : t('shell.usage.weekly')),
                           primaryRow(),

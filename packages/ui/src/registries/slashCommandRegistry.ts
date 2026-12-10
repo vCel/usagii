@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL } from '../lib/sync-signal';
 
 /** A heading in the composer `/` menu; entries of one group render together, groups by `order`. */
 export interface SlashCommandGroup {
@@ -90,12 +91,15 @@ const INVOKE_RE = /^\/(\S+)(?:\s+([\s\S]*))?$/;
 export function createSlashCommandRegistry(
   initialEntries: readonly SlashCommandRegistration[] = [],
 ): SlashCommandRegistry {
-  const [entries, setEntries] = createSignal<ReadonlyMap<string, SlashCommandRegistration>>(
-    new Map(initialEntries.map((e) => [e.id, e])),
-  );
+  const entries = new Map<string, SlashCommandRegistration>(initialEntries.map((e) => [e.id, e]));
+  const [version, setVersion] = createSignal(0, EXTERNAL_STORE_SIGNAL);
+  const bump = (): void => {
+    setVersion((v) => (v + 1) % 1_000_000);
+  };
 
   const ordered = (): SlashCommandRegistration[] => {
-    const list = [...entries().values()];
+    version();
+    const list = [...entries.values()];
     const groupOrder = new Map<string, number>();
     list.forEach((e, i) => {
       if (!groupOrder.has(e.group.id)) groupOrder.set(e.group.id, i);
@@ -114,27 +118,29 @@ export function createSlashCommandRegistry(
   };
 
   const removeIfSame = (entry: SlashCommandRegistration): void => {
-    setEntries((prev) => {
-      if (prev.get(entry.id) !== entry) return prev;
-      const next = new Map(prev);
-      next.delete(entry.id);
-      return next;
-    });
+    if (entries.get(entry.id) !== entry) return;
+    entries.delete(entry.id);
+    bump();
   };
 
   return {
     register(entry) {
-      setEntries((prev) => new Map(prev).set(entry.id, entry));
+      entries.set(entry.id, entry);
+      bump();
       return () => removeIfSame(entry);
     },
     registerMany(list) {
-      setEntries((prev) => {
-        const next = new Map(prev);
-        for (const e of list) next.set(e.id, e);
-        return next;
-      });
+      for (const e of list) entries.set(e.id, e);
+      bump();
       return () => {
-        for (const e of list) removeIfSame(e);
+        let changed = false;
+        for (const e of list) {
+          if (entries.get(e.id) === e) {
+            entries.delete(e.id);
+            changed = true;
+          }
+        }
+        if (changed) bump();
       };
     },
     list() {
@@ -177,7 +183,10 @@ export function createSlashCommandRegistry(
       return entry ? { entry, args: (m[2] ?? '').trim() } : null;
     },
     clear() {
-      setEntries(new Map());
+      if (entries.size > 0) {
+        entries.clear();
+        bump();
+      }
     },
   };
 }

@@ -1,4 +1,5 @@
-import { type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Show } from 'solid-js';
 import { Code, Compass, Cpu, Layers, Sparkles, Terminal, Zap } from '../primitives/icon';
 import { getHarnessIconSpec, type HarnessGlyphKind, harnessIconTint } from './harness-icon-catalog';
 import { resolveIconAssetUrl } from './provider-icon-catalog';

@@ -6,7 +6,7 @@ import {
   BUILTIN_PROVIDERS,
   type ProviderRecord,
 } from '@usagii/shared';
-import { createSignal, Show } from 'solid-js';
+import { Show } from 'solid-js';
 import { Composer } from '../src/components/chat/Composer';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
 import { createI18n } from '../src/i18n/catalog';
@@ -14,6 +14,7 @@ import { createChatSession } from '../src/lib/chat-session';
 import { createLocalStorageComposerPort } from '../src/lib/composer-preferences';
 import { createEngineIpc, type ProviderSessionIpc } from '../src/lib/engine-ipc';
 import { createProviderSession } from '../src/lib/provider-session';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { HarnessesPanel } from '../src/pages/HarnessesPanel';
 import { ProvidersPanel } from '../src/pages/ProvidersPanel';
 import { IndexTabsHost } from '../src/primitives/tabs';

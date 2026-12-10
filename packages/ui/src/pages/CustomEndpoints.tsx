@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import {
   type CustomProviderUpsert,
   type EndpointModel,
@@ -8,16 +9,7 @@ import {
   type ProviderRecord,
   providerBindingsOf,
 } from '@usagii/shared';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createUniqueId,
-  For,
-  type JSX,
-  onCleanup,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, For, flush, Show } from 'solid-js';
 import { Badge, Button, Input, Select } from '../components/primitives';
 import { Switch } from '../components/primitives/Switch';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
@@ -287,7 +279,7 @@ export function AssignedHarnessesGrid(
               return (
                 <button
                   type="button"
-                  aria-pressed={isSelected()}
+                  aria-pressed={isSelected() ? 'true' : 'false'}
                   disabled={props.disabled}
                   class="ura-harness-select-card"
                   data-selected={isSelected() ? 'true' : undefined}
@@ -423,15 +415,15 @@ function ReasoningChipInput(props: {
   };
 
   // Close cleanly on outside pointerdown without blur-timeout race conditions.
-  createEffect(() => {
-    if (!open() || typeof document === 'undefined') return;
+  createEffect(open, (isOpen) => {
+    if (!isOpen || typeof document === 'undefined') return;
     const onPointerDown = (event: PointerEvent): void => {
       const target = event.target;
       if (target instanceof Node && wrapRef?.contains(target)) return;
       closeAndCommit();
     };
     document.addEventListener('pointerdown', onPointerDown, true);
-    onCleanup(() => document.removeEventListener('pointerdown', onPointerDown, true));
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
   });
 
   return (
@@ -508,7 +500,7 @@ function ReasoningChipInput(props: {
             type="button"
             class="ura-chip-chevron-btn"
             aria-label="Toggle presets"
-            aria-expanded={open()}
+            aria-expanded={open() ? 'true' : 'false'}
             disabled={props.disabled}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
@@ -693,7 +685,7 @@ function ModelSpecFields(props: {
               return (
                 <button
                   type="button"
-                  aria-pressed={active()}
+                  aria-pressed={active() ? 'true' : 'false'}
                   disabled={props.busy}
                   class="ura-cap-toggle-btn"
                   data-active={active() ? 'true' : undefined}
@@ -717,7 +709,7 @@ function ModelSpecFields(props: {
               return (
                 <button
                   type="button"
-                  aria-pressed={active()}
+                  aria-pressed={active() ? 'true' : 'false'}
                   disabled={props.busy}
                   class="ura-cap-toggle-btn"
                   data-active={active() ? 'true' : undefined}
@@ -735,7 +727,7 @@ function ModelSpecFields(props: {
       <div class="ura-model-cap-toggles">
         <button
           type="button"
-          aria-pressed={imageGen()}
+          aria-pressed={imageGen() ? 'true' : 'false'}
           disabled={props.busy}
           class="ura-cap-toggle-btn"
           data-active={imageGen() ? 'true' : undefined}
@@ -746,7 +738,7 @@ function ModelSpecFields(props: {
         </button>
         <button
           type="button"
-          aria-pressed={toolCalls()}
+          aria-pressed={toolCalls() ? 'true' : 'false'}
           disabled={props.busy}
           class="ura-cap-toggle-btn"
           data-active={toolCalls() ? 'true' : undefined}
@@ -1331,7 +1323,7 @@ export function EndpointEditor(
       else props.onClose();
       return true;
     } finally {
-      setSaving(false);
+      flush(() => setSaving(false));
     }
   }
 

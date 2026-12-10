@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { SearchHitItem, ThreadListItem, ThreadReviewStatus } from '@usagii/shared';
-import { createMemo, createSignal, createUniqueId, For, type JSX, Show } from 'solid-js';
+import { createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import type { ChatSession } from '../../lib/chat-session';
 import type { DirectoryPickerFn } from '../../lib/file-picker';
 import type { ParallelSession } from '../../lib/parallel-session';
@@ -314,7 +315,7 @@ export function ThreadSidebar(props: ThreadSidebarProps): JSX.Element {
           type="button"
           aria-label={t('chat.threads.filterLabel')}
           aria-haspopup="dialog"
-          aria-expanded={filterMenuOpen()}
+          aria-expanded={filterMenuOpen() ? 'true' : 'false'}
           title={t('chat.threads.filterLabel')}
           data-icon-size="14"
           data-active={
@@ -338,7 +339,7 @@ export function ThreadSidebar(props: ThreadSidebarProps): JSX.Element {
         >
           <button
             type="button"
-            aria-pressed={sortByTitle()}
+            aria-pressed={sortByTitle() ? 'true' : 'false'}
             onClick={() => setSortByTitle((prev) => !prev)}
             class="ura-thread-menu-item"
           >
@@ -385,7 +386,7 @@ export function ThreadSidebar(props: ThreadSidebarProps): JSX.Element {
                 <div class="ura-sidebar-group">
                   <button
                     type="button"
-                    aria-expanded={pinnedOpen()}
+                    aria-expanded={pinnedOpen() ? 'true' : 'false'}
                     aria-controls={pinnedId}
                     onClick={() => setPinnedOpen((prev) => !prev)}
                     class="ura-sidebar-group-header"
@@ -440,7 +441,7 @@ export function ThreadSidebar(props: ThreadSidebarProps): JSX.Element {
                 <div class="ura-sidebar-group">
                   <button
                     type="button"
-                    aria-expanded={groupOpen()}
+                    aria-expanded={groupOpen() ? 'true' : 'false'}
                     aria-controls={groupId}
                     onClick={() => setGroupOpen((prev) => !prev)}
                     class="ura-sidebar-group-header"
@@ -483,7 +484,7 @@ export function ThreadSidebar(props: ThreadSidebarProps): JSX.Element {
                 <div class="ura-sidebar-group">
                   <button
                     type="button"
-                    aria-expanded={archivedOpen()}
+                    aria-expanded={archivedOpen() ? 'true' : 'false'}
                     onClick={() => setArchivedOpen((prev) => !prev)}
                     class="ura-sidebar-group-header"
                   >

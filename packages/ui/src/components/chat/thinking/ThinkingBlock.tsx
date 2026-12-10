@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import type { PendingApprovalItem, ToolOutputRef } from '@usagii/shared';
 import {
   createEffect,
@@ -5,9 +6,7 @@ import {
   createSignal,
   createUniqueId,
   For,
-  type JSX,
   Match,
-  on,
   onCleanup,
   Show,
   Switch,
@@ -176,72 +175,71 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
     finishLayoutMotion();
   });
 
+  // Deferred: skip the initial value; only later `toolsExpanded` changes morph the card width.
   createEffect(
-    on(
-      toolsExpanded,
-      (open) => {
-        const card = cardRef;
-        if (!card) {
-          setCardCompact(!open);
-          return;
-        }
-        const fromW = card.getBoundingClientRect().width;
-        if (cardWidthAnim) {
-          cardWidthAnim.cancel();
+    toolsExpanded,
+    (open) => {
+      const card = cardRef;
+      if (!card) {
+        setCardCompact(!open);
+        return;
+      }
+      const fromW = card.getBoundingClientRect().width;
+      if (cardWidthAnim) {
+        cardWidthAnim.cancel();
+        cardWidthAnim = undefined;
+      }
+      finishLayoutMotion();
+      if (typeof card.animate !== 'function' || isInstantMotion()) {
+        card.style.removeProperty('width');
+        setCardCompact(!open);
+        return;
+      }
+      // Keep card in flex-start mode during morph so explicit width controls the transition cleanly.
+      setCardCompact(true);
+      const parentW = card.parentElement?.clientWidth ?? 0;
+      let toW = open ? (parentW > 0 ? parentW : fromW) : fromW;
+      if (!open && hdrRef && hdrLeftRef && hdrRightRef) {
+        const leftW = hdrLeftRef.getBoundingClientRect().width;
+        const rightW = hdrRightRef.getBoundingClientRect().width;
+        const cs = typeof getComputedStyle === 'function' ? getComputedStyle(hdrRef) : undefined;
+        const pad =
+          (Number.parseFloat(cs?.paddingLeft ?? '8') || 8) +
+          (Number.parseFloat(cs?.paddingRight ?? '8') || 8);
+        const gap = Number.parseFloat(cs?.columnGap ?? cs?.gap ?? '12') || 12;
+        const natural = Math.ceil(leftW + rightW + pad + gap + 2);
+        toW = parentW > 0 ? Math.min(parentW, natural) : natural;
+      }
+      if (Math.abs(fromW - toW) <= 1) {
+        card.style.removeProperty('width');
+        setCardCompact(!open);
+        return;
+      }
+      const anim = card.animate([{ width: `${fromW}px` }, { width: `${toW}px` }], {
+        duration:
+          (open ? ACCORDION_OPEN_DURATION_MS : ACCORDION_CLOSE_DURATION_MS) * motionTimeScale(),
+        easing: ACCORDION_EASE,
+        fill: 'forwards',
+      });
+      cardWidthAnim = anim;
+      endLayoutMotion = trackLayoutMotion();
+      void anim.finished
+        .then(() => {
+          if (cardWidthAnim !== anim) return;
+          card.style.removeProperty('width');
+          anim.cancel();
           cardWidthAnim = undefined;
-        }
-        finishLayoutMotion();
-        if (typeof card.animate !== 'function' || isInstantMotion()) {
-          card.style.removeProperty('width');
+          finishLayoutMotion();
           setCardCompact(!open);
-          return;
-        }
-        // Keep card in flex-start mode during morph so explicit width controls the transition cleanly.
-        setCardCompact(true);
-        const parentW = card.parentElement?.clientWidth ?? 0;
-        let toW = open ? (parentW > 0 ? parentW : fromW) : fromW;
-        if (!open && hdrRef && hdrLeftRef && hdrRightRef) {
-          const leftW = hdrLeftRef.getBoundingClientRect().width;
-          const rightW = hdrRightRef.getBoundingClientRect().width;
-          const cs = typeof getComputedStyle === 'function' ? getComputedStyle(hdrRef) : undefined;
-          const pad =
-            (Number.parseFloat(cs?.paddingLeft ?? '8') || 8) +
-            (Number.parseFloat(cs?.paddingRight ?? '8') || 8);
-          const gap = Number.parseFloat(cs?.columnGap ?? cs?.gap ?? '12') || 12;
-          const natural = Math.ceil(leftW + rightW + pad + gap + 2);
-          toW = parentW > 0 ? Math.min(parentW, natural) : natural;
-        }
-        if (Math.abs(fromW - toW) <= 1) {
-          card.style.removeProperty('width');
-          setCardCompact(!open);
-          return;
-        }
-        const anim = card.animate([{ width: `${fromW}px` }, { width: `${toW}px` }], {
-          duration:
-            (open ? ACCORDION_OPEN_DURATION_MS : ACCORDION_CLOSE_DURATION_MS) * motionTimeScale(),
-          easing: ACCORDION_EASE,
-          fill: 'forwards',
-        });
-        cardWidthAnim = anim;
-        endLayoutMotion = trackLayoutMotion();
-        void anim.finished
-          .then(() => {
-            if (cardWidthAnim !== anim) return;
-            card.style.removeProperty('width');
-            anim.cancel();
+        })
+        .catch(() => {
+          if (cardWidthAnim === anim) {
             cardWidthAnim = undefined;
             finishLayoutMotion();
-            setCardCompact(!open);
-          })
-          .catch(() => {
-            if (cardWidthAnim === anim) {
-              cardWidthAnim = undefined;
-              finishLayoutMotion();
-            }
-          });
-      },
-      { defer: true },
-    ),
+          }
+        });
+    },
+    { defer: true },
   );
 
   // A brand-new pending approval must reveal the approval controls even when the
@@ -250,35 +248,40 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
   // against the user's choice, and prune IDs for approvals that have resolved so
   // future approvals (including a reused ID) behave cleanly.
   const seenApprovalIds = new Set<string>();
-  createEffect(() => {
-    const currentIds = new Set(pendingApprovals().map((item) => item.requestId));
-    for (const id of seenApprovalIds) {
-      if (!currentIds.has(id)) seenApprovalIds.delete(id);
-    }
-    let hasNewApproval = false;
-    for (const id of currentIds) {
-      if (!seenApprovalIds.has(id)) {
-        seenApprovalIds.add(id);
-        hasNewApproval = true;
+  createEffect(
+    () => pendingApprovals().map((item) => item.requestId),
+    (requestIds) => {
+      const currentIds = new Set(requestIds);
+      for (const id of seenApprovalIds) {
+        if (!currentIds.has(id)) seenApprovalIds.delete(id);
       }
-    }
-    if (hasNewApproval) setToolsOverride(undefined);
-  });
+      let hasNewApproval = false;
+      for (const id of currentIds) {
+        if (!seenApprovalIds.has(id)) {
+          seenApprovalIds.add(id);
+          hasNewApproval = true;
+        }
+      }
+      if (hasNewApproval) setToolsOverride(undefined);
+    },
+  );
 
   const start = () =>
     props.startedAt ?? effectiveActivity().find((item) => item.createdAt !== undefined)?.createdAt;
-  createEffect(() => {
-    const started = start();
-    if (!props.live || started === undefined) return;
-    const sample = () => {
-      const current = Date.now();
-      setNow(current);
-      setFrozenElapsed(Math.max(0, current - started));
-    };
-    sample();
-    const timer = setInterval(sample, 1000);
-    onCleanup(() => clearInterval(timer));
-  });
+  createEffect(
+    () => (props.live ? start() : undefined),
+    (started) => {
+      if (started === undefined) return undefined;
+      const sample = () => {
+        const current = Date.now();
+        setNow(current);
+        setFrozenElapsed(Math.max(0, current - started));
+      };
+      sample();
+      const timer = setInterval(sample, 1000);
+      return () => clearInterval(timer);
+    },
+  );
 
   const elapsed = createMemo(() => {
     const started = start();
@@ -327,11 +330,11 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
     >
       {/* 1. Expressive Borderless Thinking Disclosure */}
       <Show when={hasThought() || !hasTools()}>
-        <div class="ura-thinking" data-live={thoughtActive()}>
+        <div class="ura-thinking" data-live={thoughtActive() ? 'true' : 'false'}>
           <button
             type="button"
             class="ura-thinking-header"
-            aria-expanded={expanded()}
+            aria-expanded={expanded() ? 'true' : 'false'}
             aria-controls={id}
             onClick={() => setOverride(!expanded())}
           >
@@ -368,7 +371,7 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
                   <button
                     type="button"
                     class="ura-thinking-quiet ura-thinking-trail-toggle"
-                    aria-expanded={showFullTrail()}
+                    aria-expanded={showFullTrail() ? 'true' : 'false'}
                     onClick={() => setShowFullTrail((prev) => !prev)}
                   >
                     {t(showFullTrail() ? 'chat.thinking.hideRaw' : 'chat.thinking.showRaw')}
@@ -392,7 +395,7 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
             ref={hdrRef}
             type="button"
             class="ura-tools-hdr"
-            aria-expanded={toolsExpanded()}
+            aria-expanded={toolsExpanded() ? 'true' : 'false'}
             aria-controls={toolsId}
             onClick={() => setToolsOverride(!toolsExpanded())}
           >
@@ -595,13 +598,15 @@ function FullOutputBlock(props: {
   // Reset the revealed/cache state whenever the step identity or blob refs
   // change (a new inline output supersedes the previous refs and vice versa).
   let lastResetKey: string | undefined;
-  createEffect(() => {
-    const key = JSON.stringify([props.step.id, refs().map((ref) => ref.digest)]);
-    if (lastResetKey === key) return;
-    lastResetKey = key;
-    setInlineOpen(false);
-    setRefStates({});
-  });
+  createEffect(
+    () => JSON.stringify([props.step.id, refs().map((ref) => ref.digest)]),
+    (key) => {
+      if (lastResetKey === key) return;
+      lastResetKey = key;
+      setInlineOpen(false);
+      setRefStates({});
+    },
+  );
 
   const refState = (ref: ToolOutputRef): RefFullOutputState =>
     refStates()[ref.digest] ?? DEFAULT_REF_STATE;
@@ -672,70 +677,68 @@ function FullOutputBlock(props: {
 
   return (
     <Show when={hasFullOutput()}>
-      <>
-        <Show when={hasInlineFullOutput()}>
-          <Button
-            variant="ghost"
-            size="xs"
-            ariaExpanded={inlineOpen()}
-            ariaControls={preId}
-            onClick={() => {
-              setInlineOpen((prev) => !prev);
-            }}
-          >
-            <span>{inlineLabel()}</span>
-          </Button>
-          <Show when={inlineOpen() && props.step.fullOutput !== undefined}>
-            <pre
-              id={preId}
-              class="ura-tool-output-pre m-0 max-w-full whitespace-pre-wrap break-words font-code text-caption text-fg-secondary"
-            >
-              {props.step.fullOutput}
-            </pre>
-          </Show>
-        </Show>
-        <For each={refs()}>
-          {(ref) => {
-            const state = () => refState(ref);
-            const refPreId = `${preId}-${ref.digest.replace(/[^A-Za-z0-9_-]/g, '-')}`;
-            const label = (): string => {
-              const current = state();
-              if (current.loading) return t('chat.thinking.loadingFullOutput');
-              if (current.failed) return t('chat.thinking.fullOutputFailed');
-              const base = t(
-                current.open ? 'chat.thinking.hideFullOutput' : 'chat.thinking.showFullOutput',
-              );
-              const size = formatByteSize(ref.byteLength);
-              return size ? `${base} · ${size}` : base;
-            };
-            return (
-              <>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  ariaExpanded={state().open}
-                  ariaControls={refPreId}
-                  disabled={state().loading}
-                  title={state().failed && state().errorMessage ? state().errorMessage : undefined}
-                  onClick={() => {
-                    void handleRefToggle(ref);
-                  }}
-                >
-                  <span>{label()}</span>
-                </Button>
-                <Show when={state().open && state().fetched !== undefined}>
-                  <pre
-                    id={refPreId}
-                    class="ura-tool-output-pre m-0 max-w-full whitespace-pre-wrap break-words font-code text-caption text-fg-secondary"
-                  >
-                    {state().fetched}
-                  </pre>
-                </Show>
-              </>
-            );
+      <Show when={hasInlineFullOutput()}>
+        <Button
+          variant="ghost"
+          size="xs"
+          ariaExpanded={inlineOpen()}
+          ariaControls={preId}
+          onClick={() => {
+            setInlineOpen((prev) => !prev);
           }}
-        </For>
-      </>
+        >
+          <span>{inlineLabel()}</span>
+        </Button>
+        <Show when={inlineOpen() && props.step.fullOutput !== undefined}>
+          <pre
+            id={preId}
+            class="ura-tool-output-pre m-0 max-w-full whitespace-pre-wrap break-words font-code text-caption text-fg-secondary"
+          >
+            {props.step.fullOutput}
+          </pre>
+        </Show>
+      </Show>
+      <For each={refs()}>
+        {(ref) => {
+          const state = () => refState(ref);
+          const refPreId = `${preId}-${ref.digest.replace(/[^A-Za-z0-9_-]/g, '-')}`;
+          const label = (): string => {
+            const current = state();
+            if (current.loading) return t('chat.thinking.loadingFullOutput');
+            if (current.failed) return t('chat.thinking.fullOutputFailed');
+            const base = t(
+              current.open ? 'chat.thinking.hideFullOutput' : 'chat.thinking.showFullOutput',
+            );
+            const size = formatByteSize(ref.byteLength);
+            return size ? `${base} · ${size}` : base;
+          };
+          return (
+            <>
+              <Button
+                variant="ghost"
+                size="xs"
+                ariaExpanded={state().open}
+                ariaControls={refPreId}
+                disabled={state().loading}
+                title={state().failed && state().errorMessage ? state().errorMessage : undefined}
+                onClick={() => {
+                  void handleRefToggle(ref);
+                }}
+              >
+                <span>{label()}</span>
+              </Button>
+              <Show when={state().open && state().fetched !== undefined}>
+                <pre
+                  id={refPreId}
+                  class="ura-tool-output-pre m-0 max-w-full whitespace-pre-wrap break-words font-code text-caption text-fg-secondary"
+                >
+                  {state().fetched}
+                </pre>
+              </Show>
+            </>
+          );
+        }}
+      </For>
     </Show>
   );
 }
@@ -786,7 +789,7 @@ function BorderlessToolRow(props: {
         type="button"
         class="ura-tool-row-btn"
         data-expandable={hasDetail() ? 'true' : 'false'}
-        aria-expanded={hasDetail() ? open() : undefined}
+        aria-expanded={hasDetail() ? (open() ? 'true' : 'false') : undefined}
         onClick={() => {
           if (hasDetail()) setOpen((prev) => !prev);
         }}
@@ -839,15 +842,10 @@ function BorderlessToolRow(props: {
                   </>
                 }
               >
-                <>
-                  <Show when={props.step.exitCode === undefined || props.step.exitCode === 0}>
-                    <ShieldAlert
-                      class="size-3 text-safety-warning-fg shrink-0"
-                      aria-hidden="true"
-                    />
-                  </Show>
-                  <span class="sr-only">{t('chat.thinking.failed')}</span>
-                </>
+                <Show when={props.step.exitCode === undefined || props.step.exitCode === 0}>
+                  <ShieldAlert class="size-3 text-safety-warning-fg shrink-0" aria-hidden="true" />
+                </Show>
+                <span class="sr-only">{t('chat.thinking.failed')}</span>
               </Show>
             }
           >
@@ -941,7 +939,7 @@ function BorderlessToolRow(props: {
                   <button
                     type="button"
                     class="ura-thinking-quiet"
-                    aria-expanded={allChips()}
+                    aria-expanded={allChips() ? 'true' : 'false'}
                     onClick={() => setAllChips(!allChips())}
                   >
                     {allChips()
@@ -974,7 +972,7 @@ function BorderlessToolRow(props: {
               <button
                 type="button"
                 class="ura-thinking-quiet"
-                aria-expanded={allChips()}
+                aria-expanded={allChips() ? 'true' : 'false'}
                 onClick={() => setAllChips(!allChips())}
               >
                 {allChips()

@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount } from 'solid-js';
+import { createEffect, createSignal, getOwner, onCleanup } from 'solid-js';
 import {
   canAnimate,
   isInstantMotion,
@@ -119,6 +119,117 @@ export function createPresence(options: PresenceOptions): (el: HTMLElement) => v
     return rect;
   };
 
+  interface PendingMount {
+    readonly el: HTMLElement;
+    readonly entering: boolean;
+    readonly didEnter: () => void;
+  }
+
+  const hasOwner = getOwner() !== null;
+  const [mounted, setMounted] = createSignal<PendingMount | null>(null);
+  let fallbackCleanup: (() => void) | undefined;
+
+  const attachElement = (mount: PendingMount): (() => void) => {
+    const { el, entering, didEnter } = mount;
+    let enterHandle: MotionHandle | undefined;
+    let cleanedUp = false;
+
+    const interruptedRect = killGhost();
+    if (!entering || !options.enter) {
+      didEnter();
+    } else {
+      enterHandle = canAnimate(el) ? options.enter(el, { interruptedRect }) : undefined;
+      if (!enterHandle) didEnter();
+      else void enterHandle.finished.then(didEnter);
+    }
+
+    // Last painted box: the exit starts from what the user saw, even if siblings already reflowed this update.
+    let paintedRect: DOMRect | null = el.isConnected ? el.getBoundingClientRect() : null;
+    const resizeObserver =
+      options.exit && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            if (el.isConnected) paintedRect = el.getBoundingClientRect();
+          })
+        : null;
+    resizeObserver?.observe(el);
+
+    const runExitForRemoval = (parent: Node, prev: Node | null, next: Node | null): void => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      resizeObserver?.disconnect();
+      removalObserver?.disconnect();
+      didEnter();
+      killGhost();
+      if (!options.exit || !motionPossible(el) || !parent.isConnected) {
+        enterHandle?.stop();
+        return;
+      }
+      const rect =
+        enterHandle && !enterHandle.completed()
+          ? (paintedRect ?? el.getBoundingClientRect())
+          : (paintedRect ?? el.getBoundingClientRect());
+      enterHandle?.stop();
+      const scroll = collectScroll(el);
+      const clone = el.cloneNode(true) as HTMLElement;
+      sanitizeGhost(clone);
+      if (prev?.parentNode === parent) parent.insertBefore(clone, prev.nextSibling);
+      else if (next?.parentNode === parent) parent.insertBefore(clone, next);
+      else if (parent.isConnected) parent.appendChild(clone);
+      else return;
+      ghost = clone;
+      applyScroll(clone, scroll);
+      const handle = options.exit?.(clone, { rect });
+      exitHandle = handle;
+      const done = (): void => {
+        if (ghost === clone) {
+          ghost = null;
+          exitHandle = undefined;
+        }
+        clone.remove();
+      };
+      if (handle) void handle.finished.then(done);
+      else done();
+    };
+
+    const parent = el.parentNode;
+    const removalObserver =
+      options.exit && parent && typeof MutationObserver !== 'undefined'
+        ? new MutationObserver((records) => {
+            for (const record of records) {
+              for (const removed of record.removedNodes) {
+                if (removed === el) {
+                  runExitForRemoval(parent, record.previousSibling, record.nextSibling);
+                  return;
+                }
+              }
+            }
+          })
+        : null;
+    if (removalObserver && parent) {
+      removalObserver.observe(parent, { childList: true });
+    }
+
+    return () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      resizeObserver?.disconnect();
+      removalObserver?.disconnect();
+      didEnter();
+      enterHandle?.stop();
+      killGhost();
+    };
+  };
+
+  if (hasOwner) {
+    createEffect(
+      () => mounted(),
+      (mount) => {
+        if (!mount) return undefined;
+        return attachElement(mount);
+      },
+    );
+  }
+
   return (el: HTMLElement) => {
     // Decided synchronously at render time so `willEnter` can hold coordinated UI in the same batch.
     const entering =
@@ -134,75 +245,19 @@ export function createPresence(options: PresenceOptions): (el: HTMLElement) => v
       options.didEnter?.(el);
     };
     if (entering) options.willEnter?.(el);
-    let enterHandle: MotionHandle | undefined;
-
-    onMount(() => {
-      const interruptedRect = killGhost();
-      if (!entering || !options.enter) {
+    const mount: PendingMount = { el, entering, didEnter };
+    if (hasOwner) {
+      setMounted(mount);
+      return;
+    }
+    fallbackCleanup?.();
+    fallbackCleanup = undefined;
+    queueMicrotask(() => {
+      if (el.isConnected) {
+        fallbackCleanup = attachElement(mount);
+      } else {
         didEnter();
-        return;
       }
-      enterHandle = canAnimate(el) ? options.enter(el, { interruptedRect }) : undefined;
-      if (!enterHandle) didEnter();
-      else void enterHandle.finished.then(didEnter);
-    });
-
-    // Last painted box: the exit starts from what the user saw, even if siblings already reflowed this update.
-    let paintedRect: DOMRect | null = null;
-    const observer =
-      options.exit && typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => {
-            if (el.isConnected) paintedRect = el.getBoundingClientRect();
-          })
-        : null;
-    observer?.observe(el);
-
-    onCleanup(() => {
-      observer?.disconnect();
-      didEnter();
-      killGhost();
-      if (!options.exit || !canAnimate(el) || !el.parentNode) {
-        enterHandle?.stop();
-        return;
-      }
-      const rect =
-        enterHandle && !enterHandle.completed()
-          ? el.getBoundingClientRect()
-          : (paintedRect ?? el.getBoundingClientRect());
-      enterHandle?.stop();
-      const parent = el.parentNode;
-      const prev = el.previousSibling;
-      const next = el.nextSibling;
-      const scroll = collectScroll(el);
-      const clone = el.cloneNode(true) as HTMLElement;
-      sanitizeGhost(clone);
-      parent.insertBefore(clone, el);
-      ghost = clone;
-      // Solid may clear the whole parent (`textContent = ''`) when the Show is its only child; re-seat after.
-      queueMicrotask(() => {
-        if (ghost !== clone) return;
-        if (!clone.isConnected) {
-          if (prev?.parentNode === parent) parent.insertBefore(clone, prev.nextSibling);
-          else if (next?.parentNode === parent) parent.insertBefore(clone, next);
-          else if ((parent as Node).isConnected) parent.appendChild(clone);
-          else {
-            ghost = null;
-            return;
-          }
-        }
-        applyScroll(clone, scroll);
-        const handle = options.exit?.(clone, { rect });
-        exitHandle = handle;
-        const done = (): void => {
-          if (ghost === clone) {
-            ghost = null;
-            exitHandle = undefined;
-          }
-          clone.remove();
-        };
-        if (handle) void handle.finished.then(done);
-        else done();
-      });
     });
   };
 }
@@ -464,19 +519,22 @@ export function createDeferredAfterLayoutMotion(fallbackMs = PANE_OPEN_DURATION_
     }
   };
 
-  onMount(() => {
-    queueMicrotask(() => {
-      if (disposed) return;
-      if (layoutMotionCount() === 0) {
-        finishImmediate();
-        return;
-      }
-      setWasDeferred(true);
-      listener = () => finishAfterPaint();
-      document.addEventListener(LAYOUT_MOTION_END_EVENT, listener, { once: true });
-      timer = setTimeout(finishAfterPaint, fallbackMs);
-    });
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      queueMicrotask(() => {
+        if (disposed) return;
+        if (layoutMotionCount() === 0) {
+          finishImmediate();
+          return;
+        }
+        setWasDeferred(true);
+        listener = () => finishAfterPaint();
+        document.addEventListener(LAYOUT_MOTION_END_EVENT, listener, { once: true });
+        timer = setTimeout(finishAfterPaint, fallbackMs);
+      });
+    },
+  );
 
   onCleanup(() => {
     disposed = true;

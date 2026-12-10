@@ -1,4 +1,5 @@
-import { type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Show } from 'solid-js';
 import { Splitter } from '../../components/primitives/Splitter';
 import { sizePresence } from '../motion/presence';
 

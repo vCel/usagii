@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Button } from '../../components/primitives/Button';
 import { cn } from '../../lib/cn';
 import { ChevronDown, ChevronLeft, ChevronRight } from '../icon';
@@ -85,13 +86,16 @@ export function DatePicker(props: DatePickerProps): JSX.Element {
   const [viewYear, setViewYear] = createSignal(initialParts().year);
   const [viewMonth, setViewMonth] = createSignal(initialParts().month);
 
-  createEffect(() => {
-    const parsed = parseIsoDate(props.value);
-    if (parsed) {
-      setViewYear(parsed.year);
-      setViewMonth(parsed.month);
-    }
-  });
+  createEffect(
+    () => props.value,
+    (value) => {
+      const parsed = parseIsoDate(value);
+      if (parsed) {
+        setViewYear(parsed.year);
+        setViewMonth(parsed.month);
+      }
+    },
+  );
 
   const cells = createMemo<readonly CalendarCell[]>(() => {
     const y = viewYear();

@@ -1,19 +1,12 @@
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  type JSX,
-  on,
-  onCleanup,
-  Show,
-} from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, createSignal, For, flush, Show } from 'solid-js';
 import {
   clampFloatingPopover,
   createPrimitiveId,
   POPOVER_SURFACE_CLASS,
   UNIVERSAL_PILL_FIELD_CLASS,
 } from '../../components/primitives/shared';
+import { cn } from '../../lib/cn';
 import {
   parseAddressInput,
   securityIndicator,
@@ -88,73 +81,72 @@ export function BrowserToolbar(props: {
     setSelected(-1);
   }
 
-  createEffect(
-    on(tabId, () => {
-      setDraft(undefined);
-      setInvalid(false);
-      closeSuggestions();
-      setMenuOpen(false);
-    }),
-  );
-
-  createEffect(() => {
-    const activeMenu = menuOpen() && !loading();
-    if (!activeMenu) {
-      setReloadMenuEl(undefined);
-      return;
-    }
-    const menu = reloadMenuEl();
-    if (!menu) return;
-    setPopoverOverlayActive(true);
-    const unreg = registerPopoverOverlayElement(menu);
-    const onBlur = (): void => {
-      setMenuOpen(false);
-    };
-    window.addEventListener('blur', onBlur);
-    onCleanup(() => {
-      window.removeEventListener('blur', onBlur);
-      unreg();
-      setPopoverOverlayActive(false);
-    });
-  });
-
-  createEffect(() => {
-    if (!hasSuggestions()) {
-      setSuggestionsEl(undefined);
-      return;
-    }
-    const list = suggestionsEl();
-    if (!list) return;
-    setPopoverOverlayActive(true);
-    const unreg = registerPopoverOverlayElement(list);
-    const onBlur = (): void => closeSuggestions();
-    window.addEventListener('blur', onBlur);
-    onCleanup(() => {
-      window.removeEventListener('blur', onBlur);
-      unreg();
-      setPopoverOverlayActive(false);
-    });
+  createEffect(tabId, () => {
+    setDraft(undefined);
+    setInvalid(false);
+    closeSuggestions();
+    setMenuOpen(false);
   });
 
   createEffect(
-    on(props.session.tabs, (tabs) => {
-      const activeIds = new Set(tabs.map((entry) => entry.tabId));
-      for (const id of visits.keys()) {
-        if (!activeIds.has(id)) visits.delete(id);
+    () => ({ active: menuOpen() && !loading(), menu: reloadMenuEl() }),
+    ({ active: activeMenu, menu }) => {
+      if (!activeMenu) {
+        setReloadMenuEl(undefined);
+        return;
       }
-      for (const entry of tabs) {
-        const previous = visits.get(entry.tabId);
-        if (previous?.url === entry.url && previous.title === entry.title) continue;
-        const visit = {
-          url: entry.url,
-          title: entry.title,
-          visitedAt: previous?.url === entry.url ? previous.visitedAt : Date.now(),
-        };
-        visits.set(entry.tabId, visit);
-        props.history.record(visit);
-      }
-    }),
+      if (!menu) return;
+      setPopoverOverlayActive(true);
+      const unreg = registerPopoverOverlayElement(menu);
+      const onBlur = (): void => {
+        setMenuOpen(false);
+      };
+      window.addEventListener('blur', onBlur);
+      return () => {
+        window.removeEventListener('blur', onBlur);
+        unreg();
+        setPopoverOverlayActive(false);
+      };
+    },
   );
+
+  createEffect(
+    () => ({ has: hasSuggestions(), list: suggestionsEl() }),
+    ({ has, list }) => {
+      if (!has) {
+        setSuggestionsEl(undefined);
+        return;
+      }
+      if (!list) return;
+      setPopoverOverlayActive(true);
+      const unreg = registerPopoverOverlayElement(list);
+      const onBlur = (): void => closeSuggestions();
+      window.addEventListener('blur', onBlur);
+      return () => {
+        window.removeEventListener('blur', onBlur);
+        unreg();
+        setPopoverOverlayActive(false);
+      };
+    },
+  );
+
+  createEffect(props.session.tabs, (tabs) => {
+    const activeIds = new Set(tabs.map((entry) => entry.tabId));
+    for (const id of visits.keys()) {
+      if (!activeIds.has(id)) visits.delete(id);
+    }
+    for (const entry of tabs) {
+      const previous = visits.get(entry.tabId);
+      if (previous?.url === entry.url && previous.title === entry.title) continue;
+      const visit = {
+        url: entry.url,
+        title: entry.title,
+        visitedAt: previous?.url === entry.url ? previous.visitedAt : Date.now(),
+      };
+      visits.set(entry.tabId, visit);
+      props.history.record(visit);
+    }
+  });
 
   function navigate(target: string): void {
     closeSuggestions();
@@ -203,7 +195,7 @@ export function BrowserToolbar(props: {
   function openReloadMenu(event: Event): void {
     event.preventDefault();
     if (!tab() || loading()) return;
-    setMenuOpen(true);
+    flush(() => setMenuOpen(true));
     hardReloadButton?.focus();
   }
 
@@ -250,7 +242,7 @@ export function BrowserToolbar(props: {
             aria-label={loading() ? props.labels.stop : props.labels.reload}
             title={loading() ? props.labels.stop : props.labels.reload}
             aria-haspopup={loading() ? undefined : 'menu'}
-            aria-expanded={loading() ? undefined : menuOpen()}
+            aria-expanded={loading() ? undefined : menuOpen() ? 'true' : 'false'}
             aria-controls={menuOpen() && !loading() ? menuId : undefined}
             variant="toolbar-icon"
             disabled={!tab()}
@@ -327,11 +319,10 @@ export function BrowserToolbar(props: {
             ref={(el) => {
               addressFieldEl = el;
             }}
-            class={UNIVERSAL_PILL_FIELD_CLASS}
-            classList={{
+            class={cn(UNIVERSAL_PILL_FIELD_CLASS, {
               'border-border-subtle': !invalid(),
               'border-safety-error-border': invalid(),
-            }}
+            })}
           >
             <Show when={security() !== 'none'}>
               <span
@@ -356,12 +347,12 @@ export function BrowserToolbar(props: {
               role="combobox"
               aria-label={props.labels.address}
               aria-autocomplete="list"
-              aria-expanded={hasSuggestions()}
+              aria-expanded={hasSuggestions() ? 'true' : 'false'}
               aria-controls={hasSuggestions() ? suggestionsId : undefined}
               aria-activedescendant={selected() >= 0 ? optionId(selected()) : undefined}
               aria-invalid={invalid() ? 'true' : undefined}
               autocomplete="off"
-              spellcheck={false}
+              spellcheck="false"
               variant="bare-inline"
               value={address()}
               onFocus={(event) => event.currentTarget.select()}
@@ -406,8 +397,8 @@ export function BrowserToolbar(props: {
                       id={optionId(index())}
                       type="button"
                       role="option"
-                      tabIndex={-1}
-                      aria-selected={index() === selected()}
+                      tabindex={-1}
+                      aria-selected={index() === selected() ? 'true' : 'false'}
                       variant="list-suggestion"
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => navigate(entry.url)}

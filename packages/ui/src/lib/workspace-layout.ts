@@ -1,4 +1,5 @@
-import { batch, createSignal } from 'solid-js';
+import { createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from './sync-signal';
 
 export type LeftPanelId = 'threads' | 'explorer' | 'parallel' | 'git' | 'extensions' | 'automation';
 export type SplitPanelId =
@@ -323,24 +324,48 @@ export function createWorkspaceLayout(
   const storage = options.storage ?? createMemoryLayoutStorage();
   const initial = parseWorkspaceLayoutSnapshot(storage.load());
 
-  const [leftOpen, setLeftOpenSignal] = createSignal(initial.leftOpen);
-  const [leftPanel, setLeftPanelSignal] = createSignal<LeftPanelId>(initial.leftPanel);
-  const [leftWidthPx, setLeftWidthSignal] = createSignal(initial.leftWidthPx);
+  const [leftOpen, setLeftOpenSignal] = createSignal(initial.leftOpen, EXTERNAL_STORE_SIGNAL);
+  const [leftPanel, setLeftPanelSignal] = createSignal<LeftPanelId>(
+    initial.leftPanel,
+    EXTERNAL_STORE_SIGNAL,
+  );
+  const [leftWidthPx, setLeftWidthSignal] = createSignal(
+    initial.leftWidthPx,
+    EXTERNAL_STORE_SIGNAL,
+  );
   // With `restoreSplitOpen: false` the side pane never reopens by itself at launch: it starts closed, and the
   // first workspace hydration keeps it that way. Its tab and ratio are still remembered, and switching
   // workspaces later restores each one's.
   const restoreSplit = options.restoreSplitOpen !== false;
-  const [splitOpen, setSplitOpenSignal] = createSignal(restoreSplit && initial.splitOpen);
+  const [splitOpen, setSplitOpenSignal] = createSignal(
+    restoreSplit && initial.splitOpen,
+    EXTERNAL_STORE_SIGNAL,
+  );
   let hydratedSinceLaunch = false;
-  const [splitTab, setSplitTabSignal] = createSignal<SplitPanelId>(initial.splitTab);
-  const [splitRatio, setSplitRatioSignal] = createSignal(initial.splitRatio);
-  const [inspectorOpen, setInspectorOpenSignal] = createSignal(initial.inspectorOpen);
-  const [terminalOpen, setTerminalOpenSignal] = createSignal(initial.terminalOpen);
-  const [terminalHeightPx, setTerminalHeightSignal] = createSignal(initial.terminalHeightPx);
+  const [splitTab, setSplitTabSignal] = createSignal<SplitPanelId>(
+    initial.splitTab,
+    EXTERNAL_STORE_SIGNAL,
+  );
+  const [splitRatio, setSplitRatioSignal] = createSignal(initial.splitRatio, EXTERNAL_STORE_SIGNAL);
+  const [inspectorOpen, setInspectorOpenSignal] = createSignal(
+    initial.inspectorOpen,
+    EXTERNAL_STORE_SIGNAL,
+  );
+  const [terminalOpen, setTerminalOpenSignal] = createSignal(
+    initial.terminalOpen,
+    EXTERNAL_STORE_SIGNAL,
+  );
+  const [terminalHeightPx, setTerminalHeightSignal] = createSignal(
+    initial.terminalHeightPx,
+    EXTERNAL_STORE_SIGNAL,
+  );
   const [byWorkspace, setByWorkspaceSignal] = createSignal<
     Readonly<Record<string, WorkspaceLayoutOverride>>
-  >(initial.byWorkspace);
-  const [activeWorkspaceId, setActiveWorkspaceIdSignal] = createSignal<string | null>(null);
+  >(initial.byWorkspace, EXTERNAL_STORE_SIGNAL);
+  const [activeWorkspaceId, setActiveWorkspaceIdSignal] = createSignal<string | null>(
+    null,
+    EXTERNAL_STORE_SIGNAL,
+  );
   let clockCounter = Math.max(
     Date.now(),
     ...Object.values(initial.byWorkspace).map((entry) => entry.updatedAt),
@@ -388,6 +413,7 @@ export function createWorkspaceLayout(
   };
 
   const persist = (fields?: Omit<WorkspaceLayoutOverride, 'updatedAt'>): void => {
+    syncFlush();
     if (fields) {
       const id = activeWorkspaceId();
       if (id === null) {
@@ -397,6 +423,7 @@ export function createWorkspaceLayout(
         const overrides = byWorkspace();
         const previous = Object.hasOwn(overrides, id) ? overrides[id] : undefined;
         recordWorkspaceOverride(id, { ...(previous ?? workspaceFields()), ...fields });
+        syncFlush();
       }
     }
     storage.save(buildSnapshot());
@@ -428,14 +455,13 @@ export function createWorkspaceLayout(
     },
 
     openLeftPanel(panel) {
-      batch(() => {
-        if (leftOpen() && leftPanel() === panel) {
-          setLeftOpenSignal(false);
-        } else {
-          setLeftPanelSignal(panel);
-          setLeftOpenSignal(true);
-        }
-      });
+      if (leftOpen() && leftPanel() === panel) {
+        setLeftOpenSignal(false);
+      } else {
+        setLeftPanelSignal(panel);
+        setLeftOpenSignal(true);
+      }
+      syncFlush();
       persist({ leftPanel: leftPanel() });
     },
 
@@ -448,6 +474,8 @@ export function createWorkspaceLayout(
       setLeftWidthSignal(clampLeftWidth(px));
       if (commit) {
         persist();
+      } else {
+        syncFlush();
       }
     },
 
@@ -457,12 +485,10 @@ export function createWorkspaceLayout(
     },
 
     openSplit(tab) {
-      batch(() => {
-        if (tab) {
-          setSplitTabSignal(tab);
-        }
-        setSplitOpenSignal(true);
-      });
+      if (tab) {
+        setSplitTabSignal(tab);
+      }
+      setSplitOpenSignal(true);
       persist({ splitOpen: true, ...(tab && { splitTab: tab }) });
     },
 
@@ -472,50 +498,48 @@ export function createWorkspaceLayout(
     },
 
     toggleSplit(tab) {
-      batch(() => {
-        if (tab !== undefined) {
-          if (splitOpen() && splitTab() === tab) {
-            setSplitOpenSignal(false);
-          } else {
-            setSplitTabSignal(tab);
-            setSplitOpenSignal(true);
-          }
+      if (tab !== undefined) {
+        if (splitOpen() && splitTab() === tab) {
+          setSplitOpenSignal(false);
         } else {
-          setSplitOpenSignal((prev) => !prev);
+          setSplitTabSignal(tab);
+          setSplitOpenSignal(true);
         }
-      });
+      } else {
+        setSplitOpenSignal((prev) => !prev);
+      }
+      syncFlush();
       persist({ splitOpen: splitOpen(), ...(tab && { splitTab: splitTab() }) });
     },
 
     setSplitRatio(ratio, commit = true) {
-      setSplitRatioSignal(clampSplitRatio(ratio));
+      const clamped = clampSplitRatio(ratio);
+      setSplitRatioSignal(clamped);
       if (commit) {
-        persist({ splitRatio: splitRatio() });
+        persist({ splitRatio: clamped });
+      } else {
+        syncFlush();
       }
     },
 
     resetSplitRatio() {
       setSplitRatioSignal(SPLIT_RATIO_DEFAULT);
-      persist({ splitRatio: splitRatio() });
+      persist({ splitRatio: SPLIT_RATIO_DEFAULT });
     },
 
     promoteLeftToSplit(panel) {
-      batch(() => {
-        setSplitTabSignal(panel);
-        setSplitOpenSignal(true);
-        setLeftPanelSignal('threads');
-      });
+      setSplitTabSignal(panel);
+      setSplitOpenSignal(true);
+      setLeftPanelSignal('threads');
       persist({ splitOpen: true, splitTab: panel, leftPanel: 'threads' });
     },
 
     dockSplitToLeft(panel) {
       const target = panel ?? splitTab();
       if (target !== 'git' && target !== 'parallel') return;
-      batch(() => {
-        setLeftPanelSignal(target);
-        setLeftOpenSignal(true);
-        setSplitOpenSignal(false);
-      });
+      setLeftPanelSignal(target);
+      setLeftOpenSignal(true);
+      setSplitOpenSignal(false);
       persist({ splitOpen: false, leftPanel: target });
     },
 
@@ -543,6 +567,8 @@ export function createWorkspaceLayout(
       setTerminalHeightSignal(clampTerminalHeight(px));
       if (commit) {
         persist();
+      } else {
+        syncFlush();
       }
     },
 
@@ -562,7 +588,7 @@ export function createWorkspaceLayout(
       const next = { ...globalLayout, ...fields };
       const firstHydration = !hydratedSinceLaunch;
       hydratedSinceLaunch = true;
-      batch(() => {
+      syncFlush(() => {
         setActiveWorkspaceIdSignal(cleanId);
         setLeftPanelSignal(next.leftPanel);
         // At launch, keep whatever the user has now (closed unless they opened it before hydration).
@@ -570,8 +596,9 @@ export function createWorkspaceLayout(
         setSplitTabSignal(next.splitTab);
         setSplitRatioSignal(next.splitRatio);
       });
+
       if (cleanId && fields) {
-        recordWorkspaceOverride(cleanId, fields);
+        syncFlush(() => recordWorkspaceOverride(cleanId, fields));
         storage.save(buildSnapshot());
       }
       if (cleanId) {

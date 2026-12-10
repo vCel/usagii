@@ -1,4 +1,5 @@
-import { For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { For, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import { PrimitiveErrorNote, PrimitiveStatusNote } from './shared';
@@ -159,7 +160,7 @@ export function SegmentedControl<T extends string = string>(
                 aria-pressed={isSelected() ? 'true' : 'false'}
                 disabled={isDisabled()}
                 aria-disabled={isDisabled() ? 'true' : undefined}
-                tabIndex={isSelected() && !isDisabled() ? 0 : -1}
+                tabindex={isSelected() && !isDisabled() ? 0 : -1}
                 class={SEGMENT_CLASS}
                 onClick={() => {
                   if (!isDisabled()) {

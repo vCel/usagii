@@ -1,4 +1,5 @@
-import { For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { For, Show } from 'solid-js';
 import { Badge } from '../../components/primitives';
 import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 import { type GenUiVisualTone, toGenUiBadgeTone } from './GenUiArchitectureStack';

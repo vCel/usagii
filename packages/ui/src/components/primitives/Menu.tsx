@@ -1,4 +1,5 @@
-import { createEffect, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, For, flush, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -143,8 +144,10 @@ export function Menu(props: MenuProps): JSX.Element {
       focusTarget === 'last'
         ? findLastEnabledIndex(props.items)
         : findFirstEnabledIndex(props.items);
-    setActiveIndex(targetIndex);
-    setOpen(true);
+    flush(() => {
+      setActiveIndex(targetIndex);
+      setOpen(true);
+    });
     if (focusTarget !== 'none' && targetIndex >= 0) {
       itemEls[targetIndex]?.focus();
     }
@@ -228,50 +231,55 @@ export function Menu(props: MenuProps): JSX.Element {
     }
   };
 
-  createEffect(() => {
-    if (!present()) {
-      setMenuEl(undefined);
-      itemEls.length = 0;
-      return;
-    }
-    const el = menuEl();
-    if (!el) return;
-    setPopoverOverlayActive(true);
-    const unregister = registerPopoverOverlayElement(el);
-    const rafId =
-      typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame(() => notifyPopoverGeometryChanged())
-        : undefined;
-    onCleanup(() => {
-      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId);
+  createEffect(
+    () => [present(), menuEl()] as const,
+    ([isPresent, el]) => {
+      if (!isPresent) {
+        setMenuEl(undefined);
+        itemEls.length = 0;
+        return undefined;
       }
-      unregister();
-      setPopoverOverlayActive(false);
-    });
-  });
+      if (!el) return undefined;
+      setPopoverOverlayActive(true);
+      const unregister = registerPopoverOverlayElement(el);
+      const rafId =
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(() => notifyPopoverGeometryChanged())
+          : undefined;
+      return () => {
+        if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
+        unregister();
+        setPopoverOverlayActive(false);
+      };
+    },
+  );
 
-  createEffect(() => {
-    if (!isOpen()) {
-      return;
-    }
-    const handlePointerDown = (event: PointerEvent): void => {
-      const target = event.target;
-      if (target instanceof Node && (rootEl?.contains(target) || menuEl()?.contains(target))) {
-        return;
+  createEffect(
+    () => isOpen(),
+    (openNow) => {
+      if (!openNow) {
+        return undefined;
       }
-      closeMenu(false);
-    };
-    const handleWindowBlur = (): void => {
-      closeMenu(false);
-    };
-    document.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('blur', handleWindowBlur);
-    onCleanup(() => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('blur', handleWindowBlur);
-    });
-  });
+      const handlePointerDown = (event: PointerEvent): void => {
+        const target = event.target;
+        if (target instanceof Node && (rootEl?.contains(target) || menuEl()?.contains(target))) {
+          return;
+        }
+        closeMenu(false);
+      };
+      const handleWindowBlur = (): void => {
+        closeMenu(false);
+      };
+      document.addEventListener('pointerdown', handlePointerDown);
+      window.addEventListener('blur', handleWindowBlur);
+      return () => {
+        document.removeEventListener('pointerdown', handlePointerDown);
+        window.removeEventListener('blur', handleWindowBlur);
+      };
+    },
+  );
 
   return (
     <div
@@ -346,7 +354,7 @@ export function Menu(props: MenuProps): JSX.Element {
                   role="menuitem"
                   disabled={item.disabled}
                   aria-disabled={item.disabled ? 'true' : undefined}
-                  tabIndex={isOpen() && index() === activeIndex() && !item.disabled ? 0 : -1}
+                  tabindex={isOpen() && index() === activeIndex() && !item.disabled ? 0 : -1}
                   class={cn(
                     'ura-cascade-row',
                     POPOVER_ITEM_BASE_CLASS,

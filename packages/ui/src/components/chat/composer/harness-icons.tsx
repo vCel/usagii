@@ -1,4 +1,5 @@
-import { type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Show } from 'solid-js';
 import { getHarnessIconSpec, harnessIconTint } from '../../../lib/harness-icon-catalog';
 import { resolveIconAssetUrl } from '../../../lib/provider-icon-catalog';
 import { Bot, FlaskConical } from '../../../primitives/icon';

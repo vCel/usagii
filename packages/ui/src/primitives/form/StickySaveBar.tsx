@@ -1,4 +1,4 @@
-import type { JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { Button } from '../../components/primitives';
 import type { SupportedLocale } from '../../i18n/types';
 import { StickyActionBar } from './StickyActionBar';

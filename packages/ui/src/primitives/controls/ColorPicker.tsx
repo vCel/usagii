@@ -1,4 +1,5 @@
-import { createEffect, createSignal, type JSX, untrack } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, untrack } from 'solid-js';
 import { Button } from '../../components/primitives/Button';
 import { Input } from '../../components/primitives/Input';
 import { cn } from '../../lib/cn';
@@ -113,13 +114,16 @@ export function ColorPicker(props: ColorPickerProps): JSX.Element {
   );
   let dragging = false;
 
-  createEffect(() => {
-    if (isValidHexColor(props.value)) {
-      const normalized = props.value.trim().toLowerCase();
-      setHexDraft(normalized);
-      setHsv(hexToHsv(normalized));
-    }
-  });
+  createEffect(
+    () => props.value,
+    (value) => {
+      if (isValidHexColor(value)) {
+        const normalized = value.trim().toLowerCase();
+        setHexDraft(normalized);
+        setHsv(hexToHsv(normalized));
+      }
+    },
+  );
 
   const currentHex = (): string => hsvToHex(hsv().h, hsv().s, hsv().v);
 

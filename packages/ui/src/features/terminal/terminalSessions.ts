@@ -1,6 +1,7 @@
 import { terminalProfileIdSchema } from '@usagii/shared';
-import { type Accessor, batch, createSignal } from 'solid-js';
+import type { Accessor } from 'solid-js';
 import type { WorkspaceSessionIpc } from '../../lib/engine-ipc';
+import { createSyncedSignal } from '../../lib/sync-signal';
 import {
   type CellSize,
   createXtermScreen,
@@ -123,20 +124,20 @@ export function createTerminalSessions(options: TerminalSessionsOptions) {
         : null
       : options.storage;
 
-  const [sessions, setSessions] = createSignal<readonly TerminalSession[]>([]);
-  const [activeId, setActiveId] = createSignal<string | null>(null);
-  const [error, setError] = createSignal<TerminalSessionsError | null>(null);
-  const [profiles, setProfiles] = createSignal<TerminalProfilesState>({
+  const [sessions, setSessions] = createSyncedSignal<readonly TerminalSession[]>([]);
+  const [activeId, setActiveId] = createSyncedSignal<string | null>(null);
+  const [error, setError] = createSyncedSignal<TerminalSessionsError | null>(null);
+  const [profiles, setProfiles] = createSyncedSignal<TerminalProfilesState>({
     available: [],
     defaultProfile: null,
   });
-  const [keyRowVisible, setKeyRowVisibleSignal] = createSignal(
+  const [keyRowVisible, setKeyRowVisibleSignal] = createSyncedSignal(
     storage?.getItem(KEY_ROW_PREF) === 'true',
   );
-  const [asideWidth, setAsideWidthSignal] = createSignal(
+  const [asideWidth, setAsideWidthSignal] = createSyncedSignal(
     Number(storage?.getItem(ASIDE_WIDTH_PREF)) || 160,
   );
-  const [mods, setMods] = createSignal({ ctrl: false, alt: false });
+  const [mods, setMods] = createSyncedSignal({ ctrl: false, alt: false });
 
   interface Runtime {
     terminalId: string | null;
@@ -316,10 +317,9 @@ export function createTerminalSessions(options: TerminalSessionsOptions) {
       return null;
     }
     screen.onData((data) => sendTo(id, applyModifiers(data, consumeMods())));
-    batch(() => {
-      setSessions((prev) => [...prev, { id, profile, screen, exited: false, exitCode: null }]);
-      setActiveId(id);
-    });
+    setSessions((prev) => [...prev, { id, profile, screen, exited: false, exitCode: null }]);
+    setActiveId(id);
+
     // Let the view attach and fit the new screen, so the shell starts at the real grid size.
     await nextFrame();
     const size = screen.fit() ?? DEFAULT_SIZE;
@@ -373,13 +373,12 @@ export function createTerminalSessions(options: TerminalSessionsOptions) {
       if (rt.terminalId) void options.ipc.closeTerminal(rt.terminalId).catch(() => undefined);
     }
     const remaining = list.filter((s) => s.id !== id);
-    batch(() => {
-      setSessions(remaining);
-      if (activeId() === id) {
-        const neighbour = remaining[Math.min(index, remaining.length - 1)];
-        setActiveId(neighbour?.id ?? null);
-      }
-    });
+    setSessions(remaining);
+    if (activeId() === id) {
+      const neighbour = remaining[Math.min(index, remaining.length - 1)];
+      setActiveId(neighbour?.id ?? null);
+    }
+
     session?.screen.dispose();
     if (remaining.length === 0 && !opts.silent) options.onEmpty?.();
   }

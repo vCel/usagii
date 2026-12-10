@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { CompactionModelSetting, ProviderRecord, SwitchReplayMode } from '@usagii/shared';
-import { createMemo, createSignal, For, type JSX, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import {
   Badge,
   Button,
@@ -42,9 +43,12 @@ export function ContextCachePanel(props: ContextCachePanelProps): JSX.Element {
   const [budgetDraft, setBudgetDraft] = createSignal('');
   const [thresholdDraft, setThresholdDraft] = createSignal('');
 
-  onMount(() => {
-    void props.session.load();
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      void props.session.load();
+    },
+  );
 
   const settings = () => props.session.settings();
   const stats = () => props.session.stats();

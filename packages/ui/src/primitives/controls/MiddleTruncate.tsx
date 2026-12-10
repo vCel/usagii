@@ -1,4 +1,5 @@
-import { createEffect, createSignal, type JSX, onCleanup, onMount } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, untrack } from 'solid-js';
 import { cn } from '../../lib/cn';
 
 /** Props for {@link MiddleTruncate}. */
@@ -41,8 +42,7 @@ export function MiddleTruncate(props: MiddleTruncateProps): JSX.Element {
   let measureEl: HTMLSpanElement | undefined;
   const [display, setDisplay] = createSignal(props.text);
 
-  const recompute = (): void => {
-    const full = props.text;
+  const recompute = (full: string = untrack(() => props.text)): void => {
     const host = hostEl;
     const measure = measureEl;
     if (!host || !measure) {
@@ -77,19 +77,22 @@ export function MiddleTruncate(props: MiddleTruncateProps): JSX.Element {
     setDisplay(best);
   };
 
-  createEffect(() => {
+  createEffect(
     // Track text changes synchronously.
-    void props.text;
-    recompute();
-  });
+    () => props.text,
+    (text) => recompute(text),
+  );
 
-  onMount(() => {
-    recompute();
-    if (typeof ResizeObserver === 'undefined' || !hostEl) return;
-    const ro = new ResizeObserver(() => recompute());
-    ro.observe(hostEl);
-    onCleanup(() => ro.disconnect());
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      recompute();
+      if (typeof ResizeObserver === 'undefined' || !hostEl) return;
+      const ro = new ResizeObserver(() => recompute());
+      ro.observe(hostEl);
+      return () => ro.disconnect();
+    },
+  );
 
   return (
     <span

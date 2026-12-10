@@ -1,19 +1,11 @@
+import type { JSX } from '@solidjs/web';
 import type {
   ModelRouteRecord,
   PermissionLevel,
   ProviderRecord,
   SendQueueMode,
 } from '@usagii/shared';
-import {
-  batch,
-  createEffect,
-  createMemo,
-  createSignal,
-  type JSX,
-  onCleanup,
-  onMount,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import {
   formatQuotedReferencesForPrompt,
   type GenUiQuotedReference,
@@ -42,6 +34,7 @@ import {
   redo,
   undo,
 } from '../../lib/ordered-draft';
+import { syncFlush, withoutSyncFlush } from '../../lib/sync-signal';
 import type { WorkspaceSession } from '../../lib/workspace-session';
 import { InlineAlert } from '../../primitives/controls';
 import { Ellipsis, ShieldCheck } from '../../primitives/icon';
@@ -187,41 +180,49 @@ export function Composer(props: ComposerProps): JSX.Element {
     props.session.route() === 'acp' && selectedAvailableHarness() === null;
   const canSendCurrent = () => canSendDraft(draft()) && !isAcpUnavailable();
 
-  createEffect(() => {
-    const ctx = props.contextSession;
-    if (!ctx) return;
-    const thread = props.session.activeThread();
-    if (!thread || thread.turns.length === 0) {
-      ctx.clearPreflight();
-      return;
-    }
-    const lastTurn = thread.turns.at(-1);
-    const handoff = lastTurn?.handoffs.at(-1);
-    const currentRoute = handoff?.targetRoute ?? lastTurn?.route;
-    const currentHarnessId = handoff ? handoff.targetHarnessId : lastTurn?.harnessId;
-    const targetRoute = props.session.route();
-    const targetHarnessId = targetRoute === 'acp' ? props.session.selectedHarnessId() : null;
-    if (
-      !currentRoute ||
-      (currentRoute === targetRoute &&
-        (targetRoute !== 'acp' || currentHarnessId === targetHarnessId))
-    ) {
-      ctx.clearPreflight();
-      return;
-    }
-    void ctx.computePreflight({
-      threadId: thread.threadId,
-      targetRoute,
-      targetHarnessId: targetHarnessId ?? null,
-      ...(props.session.modelId() ? { targetModelId: props.session.modelId() ?? undefined } : {}),
-      ...(props.session.providerId()
-        ? { targetProviderId: props.session.providerId() ?? undefined }
-        : {}),
-      ...(props.session.switchReplayOverride()
-        ? { replayMode: props.session.switchReplayOverride() ?? undefined }
-        : {}),
-    });
-  });
+  createEffect(
+    () => {
+      const ctx = props.contextSession;
+      if (!ctx) return null;
+      const thread = props.session.activeThread();
+      if (!thread || thread.turns.length === 0) return { ctx, request: null };
+      const lastTurn = thread.turns.at(-1);
+      const handoff = lastTurn?.handoffs.at(-1);
+      const currentRoute = handoff?.targetRoute ?? lastTurn?.route;
+      const currentHarnessId = handoff ? handoff.targetHarnessId : lastTurn?.harnessId;
+      const targetRoute = props.session.route();
+      const targetHarnessId = targetRoute === 'acp' ? props.session.selectedHarnessId() : null;
+      if (
+        !currentRoute ||
+        (currentRoute === targetRoute &&
+          (targetRoute !== 'acp' || currentHarnessId === targetHarnessId))
+      ) {
+        return { ctx, request: null };
+      }
+      const modelId = props.session.modelId();
+      const providerId = props.session.providerId();
+      const replayMode = props.session.switchReplayOverride();
+      return {
+        ctx,
+        request: {
+          threadId: thread.threadId,
+          targetRoute,
+          targetHarnessId: targetHarnessId ?? null,
+          ...(modelId ? { targetModelId: modelId ?? undefined } : {}),
+          ...(providerId ? { targetProviderId: providerId ?? undefined } : {}),
+          ...(replayMode ? { replayMode: replayMode ?? undefined } : {}),
+        },
+      };
+    },
+    (preflight) => {
+      if (!preflight) return;
+      if (!preflight.request) {
+        preflight.ctx.clearPreflight();
+        return;
+      }
+      void preflight.ctx.computePreflight(preflight.request);
+    },
+  );
 
   // ---- Model picker / effort (spec R4, R5) ----
   const [pickerOpen, setPickerOpen] = createSignal(false);
@@ -271,18 +272,20 @@ export function Composer(props: ComposerProps): JSX.Element {
 
   // ---- `/` command menu (registry-driven; `/rewind` is the built-in entry) ----
   const slashRegistry = (): SlashCommandRegistry => props.slashCommands ?? slashCommandRegistry;
-  createEffect(() => {
-    if (!props.onRewindTurn) return;
-    const dispose = slashRegistry().register({
-      id: 'rewind',
-      command: 'rewind',
-      group: { id: 'commands', label: () => t('slash.group.commands'), order: 0 },
-      glyph: '↺',
-      description: () => t('slash.rewind.description'),
-      run: () => runRewindCommand(),
-    });
-    onCleanup(dispose);
-  });
+  createEffect(
+    () => (props.onRewindTurn ? slashRegistry() : null),
+    (registry) => {
+      if (!registry) return;
+      return registry.register({
+        id: 'rewind',
+        command: 'rewind',
+        group: { id: 'commands', label: () => t('slash.group.commands'), order: 0 },
+        glyph: '↺',
+        description: () => t('slash.rewind.description'),
+        run: () => runRewindCommand(),
+      });
+    },
+  );
   /** Raw text of a single-text draft (the menu only opens for a bare `/token`). */
   const rawDraftText = (): string => (isMultiPartDraft() ? '' : (singleTextPart()?.text ?? ''));
   const slashMatches = createMemo(() => slashRegistry().match(rawDraftText()) ?? []);
@@ -291,9 +294,8 @@ export function Composer(props: ComposerProps): JSX.Element {
   const [slashDismissedFor, setSlashDismissedFor] = createSignal<string | null>(null);
   const slashMenuOpen = (): boolean =>
     slashMatches().length > 0 && slashDismissedFor() !== rawDraftText();
-  createEffect(() => {
+  createEffect(slashMatches, () => {
     // Typing re-ranks the list: start from the top again.
-    slashMatches();
     setSlashIndex(0);
   });
   let composerShell: HTMLDivElement | undefined;
@@ -530,8 +532,10 @@ export function Composer(props: ComposerProps): JSX.Element {
     const tab = tabById(tabId);
     if (!tab?.available) return;
     // Picking a model on another tab switches the route / harness for the next turn (R4g).
-    batch(() => {
-      const normalizedModelId = modelId === HARNESS_DEFAULT_MODEL ? null : modelId;
+    const normalizedModelId = modelId === HARNESS_DEFAULT_MODEL ? null : modelId;
+    // One batch: each session setter flushes on its own, which would let the provider-follow effect
+    // below observe the new harness with the old provider and rebind mid-selection.
+    withoutSyncFlush(() => {
       if (tab.route !== props.session.route()) props.session.setRoute(tab.route);
       if (tab.route === 'acp' && tab.harnessId) props.session.setSelectedHarnessId(tab.harnessId);
       props.session.setModelSelection(
@@ -548,22 +552,30 @@ export function Composer(props: ComposerProps): JSX.Element {
         providerId: providerId ?? null,
       });
     });
+    syncFlush();
+
     setPickerOpen(false);
   };
   // Follow the current endpoint if its binding changes in Settings.
-  createEffect(() => {
-    const provider = providers().find((entry) => entry.providerId === props.session.providerId());
-    const modelId = props.session.modelId();
-    if (
-      !provider ||
-      (provider.kind !== 'custom' && provider.providerId !== 'openrouter') ||
-      modelId === null
-    )
-      return;
-    const tabId = provider.useWith;
-    if (!tabId || tabId === 'direct') return;
-    if (tabId !== currentTabId()) selectModel(tabId, modelId, provider.providerId);
-  });
+  createEffect(
+    () => {
+      const provider = providers().find((entry) => entry.providerId === props.session.providerId());
+      const modelId = props.session.modelId();
+      if (
+        !provider ||
+        (provider.kind !== 'custom' && provider.providerId !== 'openrouter') ||
+        modelId === null
+      )
+        return null;
+      const tabId = provider.useWith;
+      if (!tabId || tabId === 'direct') return null;
+      if (tabId === currentTabId()) return null;
+      return { tabId, modelId, providerId: provider.providerId };
+    },
+    (target) => {
+      if (target) selectModel(target.tabId, target.modelId, target.providerId);
+    },
+  );
   const toggleFavorite = (tabId: string, modelId: string, providerId?: string): void => {
     const tab = tabById(tabId);
     if (!tab) return;
@@ -647,47 +659,50 @@ export function Composer(props: ComposerProps): JSX.Element {
   ];
 
   // Ctrl+T opens the effort popover, and steps to the next level while it is open (spec Q4).
-  onMount(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (isIMECompositionEvent(event)) return;
-      const mod = event.ctrlKey || event.metaKey;
-      if (!mod || event.shiftKey || event.altKey || event.key.toLowerCase() !== 't') return;
-      if (focusInBrowserPane(event.target)) return;
-      if (effortDisabled()) return;
-      event.preventDefault();
-      if (effortOpen()) {
-        props.session.setEffort(nextEffortLevel(props.session.effort()));
-      } else {
-        setPickerOpen(false);
-        setEffortOpen(true);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    const onCtrlDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Control' || event.key === 'Meta') setCtrlHeld(true);
-    };
-    const onCtrlUp = (event: KeyboardEvent): void => {
-      if (event.key === 'Control' || event.key === 'Meta') setCtrlHeld(false);
-    };
-    // A keyup that lands after the window lost focus (Alt+Tab) never arrives: reset on blur.
-    const resetCtrl = (): void => {
-      setCtrlHeld(false);
-    };
-    const onVisibility = (): void => {
-      if (document.visibilityState !== 'visible') setCtrlHeld(false);
-    };
-    window.addEventListener('keydown', onCtrlDown);
-    window.addEventListener('keyup', onCtrlUp);
-    window.addEventListener('blur', resetCtrl);
-    document.addEventListener('visibilitychange', onVisibility);
-    onCleanup(() => {
-      document.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keydown', onCtrlDown);
-      window.removeEventListener('keyup', onCtrlUp);
-      window.removeEventListener('blur', resetCtrl);
-      document.removeEventListener('visibilitychange', onVisibility);
-    });
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      const onKeyDown = (event: KeyboardEvent): void => {
+        if (isIMECompositionEvent(event)) return;
+        const mod = event.ctrlKey || event.metaKey;
+        if (!mod || event.shiftKey || event.altKey || event.key.toLowerCase() !== 't') return;
+        if (focusInBrowserPane(event.target)) return;
+        if (effortDisabled()) return;
+        event.preventDefault();
+        if (effortOpen()) {
+          props.session.setEffort(nextEffortLevel(props.session.effort()));
+        } else {
+          setPickerOpen(false);
+          setEffortOpen(true);
+        }
+      };
+      document.addEventListener('keydown', onKeyDown);
+      const onCtrlDown = (event: KeyboardEvent): void => {
+        if (event.key === 'Control' || event.key === 'Meta') setCtrlHeld(true);
+      };
+      const onCtrlUp = (event: KeyboardEvent): void => {
+        if (event.key === 'Control' || event.key === 'Meta') setCtrlHeld(false);
+      };
+      // A keyup that lands after the window lost focus (Alt+Tab) never arrives: reset on blur.
+      const resetCtrl = (): void => {
+        setCtrlHeld(false);
+      };
+      const onVisibility = (): void => {
+        if (document.visibilityState !== 'visible') setCtrlHeld(false);
+      };
+      window.addEventListener('keydown', onCtrlDown);
+      window.addEventListener('keyup', onCtrlUp);
+      window.addEventListener('blur', resetCtrl);
+      document.addEventListener('visibilitychange', onVisibility);
+      return () => {
+        document.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keydown', onCtrlDown);
+        window.removeEventListener('keyup', onCtrlUp);
+        window.removeEventListener('blur', resetCtrl);
+        document.removeEventListener('visibilitychange', onVisibility);
+      };
+    },
+  );
 
   // ---- Dictation (R8): final transcripts go in at the caret, else at the end of the draft ----
   const dictation = useDictation((transcript) => {
@@ -1013,12 +1028,13 @@ export function Composer(props: ComposerProps): JSX.Element {
         <div class="ura-chat-composer-toolbar">
           {/* Left: pill dock (attach, permissions, colored agent mode). */}
           <div class="ura-chat-composer-actions ura-cmp-dock">
+            {/* biome-ignore lint/a11y/noAriaHiddenOnFocusable: Solid 2.0 uses lowercase tabindex={-1} */}
             <input
               ref={fileInputRef}
               type="file"
               multiple
               class="sr-only"
-              tabIndex={-1}
+              tabindex={-1}
               aria-hidden="true"
               onChange={(ev) => {
                 const files = ev.currentTarget.files;

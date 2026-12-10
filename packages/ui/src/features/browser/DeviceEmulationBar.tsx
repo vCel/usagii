@@ -1,4 +1,5 @@
-import { createSignal, type JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal } from 'solid-js';
 import { SegmentedControl } from '../../components/primitives/SegmentedControl';
 import { Select } from '../../components/primitives/Select';
 import {
@@ -75,7 +76,7 @@ export function DeviceEmulationBar(props: {
     return (
       <UnstyledInput
         type="number"
-        inputMode="numeric"
+        inputmode="numeric"
         min={PREVIEW_SIZE_MIN}
         max={PREVIEW_SIZE_MAX}
         step="1"

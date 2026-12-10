@@ -6,7 +6,7 @@ import {
   type SubagentProfile,
   subagentOrchestrationSettingsSchema,
 } from '@usagii/shared';
-import { createSignal } from 'solid-js';
+import { createSyncedSignal } from './sync-signal';
 
 const STORAGE_KEY = 'usagii.subagents.settings.v1';
 const MIGRATED_KEY = 'usagii.subagents.settings.v1.migrated';
@@ -191,11 +191,11 @@ export function createSubagentSettings(
   ipc?: SubagentSettingsIpcPort,
   options: SubagentSettingsOptions = {},
 ): SubagentSettingsStore {
-  const [settings, setSettings] = createSignal<SubagentOrchestrationSettings>(
+  const [settings, setSettings] = createSyncedSignal<SubagentOrchestrationSettings>(
     ipc ? defaultSettings() : loadSubagentSettings(storage),
   );
-  const [hydrated, setHydrated] = createSignal(!ipc);
-  const [lastError, setLastError] = createSignal<SubagentSettingsError | null>(null);
+  const [hydrated, setHydrated] = createSyncedSignal(!ipc);
+  const [lastError, setLastError] = createSyncedSignal<SubagentSettingsError | null>(null);
   const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   const schedule =
     options.schedule ??

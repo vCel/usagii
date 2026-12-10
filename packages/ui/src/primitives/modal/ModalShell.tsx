@@ -1,14 +1,6 @@
 import { Dialog } from '@kobalte/core/dialog';
-import {
-  createEffect,
-  createSignal,
-  type JSX,
-  on,
-  onCleanup,
-  onMount,
-  Show,
-  untrack,
-} from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, onCleanup, Show, untrack } from 'solid-js';
 import { X } from '../icon';
 import {
   animateOriginBloom,
@@ -34,7 +26,7 @@ export interface ModalShellProps {
   readonly layout?: ModalShellLayout;
   readonly dismissible?: boolean;
   readonly modal?: boolean;
-  readonly portalMount?: Node;
+  readonly portalMount?: Element | ShadowRoot;
   readonly closeLabel?: string;
   readonly onClose: () => void;
   /** Trigger the modal blooms out of. Prefer an Element: its rect is read when each bloom starts, so an exit aims where the trigger is now; a BloomRect is a fixed snapshot. */
@@ -76,24 +68,29 @@ export function ModalShell(props: ModalShellProps): JSX.Element {
   const isSplit = (): boolean => props.layout === 'split';
 
   const [retained, setRetained] = createSignal(untrack(() => props.open));
-  let backdropEl: HTMLElement | undefined;
-  let frameEl: HTMLElement | undefined;
+  const [exitingState, setExitingState] = createSignal(false);
+  const [backdropEl, setBackdropEl] = createSignal<HTMLElement | undefined>(undefined);
+  const [frameEl, setFrameEl] = createSignal<HTMLElement | undefined>(undefined);
   let generation = 0;
   let releaseInert: (() => void) | undefined;
 
-  createEffect(() => {
-    if (!retained()) return;
-    setModalOverlayActive(true);
-    onCleanup(() => {
-      setModalOverlayActive(false);
-    });
-  });
+  createEffect(
+    () => retained(),
+    (isRetained) => {
+      if (!isRetained) return undefined;
+      setModalOverlayActive(true);
+      return () => {
+        setModalOverlayActive(false);
+      };
+    },
+  );
 
   const setExiting = (exiting: boolean): void => {
+    setExitingState(exiting);
     releaseInert?.();
     releaseInert = undefined;
     if (!exiting) return;
-    const releases = [backdropEl, frameEl]
+    const releases = [untrack(backdropEl), untrack(frameEl)]
       .filter((el): el is HTMLElement => el !== undefined)
       .map((el) => {
         el.setAttribute('inert', '');
@@ -122,16 +119,17 @@ export function ModalShell(props: ModalShellProps): JSX.Element {
   const runExit = (): void => {
     const id = generation;
     setExiting(true);
-    const frame = frameEl;
+    const frame = untrack(frameEl);
     if (!frame || !canAnimate(frame)) {
       finishExit();
       return;
     }
     const handles = [animateOriginBloom(frame, { open: false, trigger: props.origin })];
-    if (backdropEl) {
+    const backdrop = untrack(backdropEl);
+    if (backdrop) {
       handles.push(
         motionAnimate(
-          backdropEl,
+          backdrop,
           { opacity: [1, 0] },
           { spring: 'soft', settle: 'keep', interruptFromCurrent: true },
         ),
@@ -142,50 +140,65 @@ export function ModalShell(props: ModalShellProps): JSX.Element {
     });
   };
 
+  let hasInitialized = false;
   createEffect(
-    on(
-      () => props.open,
-      (open) => {
-        generation += 1;
-        if (!open) {
-          if (retained()) runExit();
-          return;
-        }
-        if (!untrack(retained)) {
-          setRetained(true);
-          return;
-        }
-        setExiting(false);
-        if (backdropEl) enterBackdrop(backdropEl);
-        if (frameEl) enterFrame(frameEl);
-      },
-      { defer: true },
-    ),
+    () => props.open,
+    (open) => {
+      if (!hasInitialized) {
+        hasInitialized = true;
+        return;
+      }
+      generation += 1;
+      if (!open) {
+        if (retained()) runExit();
+        return;
+      }
+      if (!untrack(retained)) {
+        setRetained(true);
+        return;
+      }
+      setExiting(false);
+      const backdrop = untrack(backdropEl);
+      const frame = untrack(frameEl);
+      if (backdrop) enterBackdrop(backdrop);
+      if (frame) enterFrame(frame);
+    },
+  );
+
+  createEffect(
+    () => backdropEl(),
+    (el) => {
+      if (!el) return undefined;
+      if (untrack(() => props.open)) enterBackdrop(el);
+      return () => {
+        stopMotion(el);
+      };
+    },
+  );
+
+  createEffect(
+    () => frameEl(),
+    (el) => {
+      if (!el) return undefined;
+      if (untrack(() => props.open)) enterFrame(el);
+      return () => {
+        stopMotion(el);
+      };
+    },
   );
 
   const bindBackdrop = (el: HTMLElement): void => {
-    backdropEl = el;
-    onMount(() => {
-      if (props.open) enterBackdrop(el);
-    });
-    onCleanup(() => {
-      stopMotion(el);
-      if (backdropEl === el) backdropEl = undefined;
-    });
+    setBackdropEl(el);
   };
 
   const bindFrame = (el: HTMLElement): void => {
-    frameEl = el;
-    onMount(() => {
-      if (props.open) enterFrame(el);
-    });
-    onCleanup(() => {
-      stopMotion(el);
-      if (frameEl === el) frameEl = undefined;
-    });
+    setFrameEl(el);
   };
 
-  onCleanup(() => setExiting(false));
+  onCleanup(() => {
+    releaseInert?.();
+    releaseInert = undefined;
+  });
 
   const handleOpenChange = (nextOpen: boolean): void => {
     if (!nextOpen && props.open && dismissible()) {
@@ -243,7 +256,13 @@ export function ModalShell(props: ModalShellProps): JSX.Element {
             data-modal-shell="true"
             data-size={size()}
             data-layout={isSplit() ? 'split' : 'default'}
-            style={isSplit() ? SPLIT_FRAME_STYLE : undefined}
+            style={
+              exitingState()
+                ? { ...(isSplit() ? SPLIT_FRAME_STYLE : {}), 'pointer-events': 'none' }
+                : isSplit()
+                  ? SPLIT_FRAME_STYLE
+                  : undefined
+            }
             // An exiting frame stays Kobalte's top dismissable layer until it unmounts; it must never re-close.
             onEscapeKeyDown={(event) => {
               if (!props.open || !dismissible()) {

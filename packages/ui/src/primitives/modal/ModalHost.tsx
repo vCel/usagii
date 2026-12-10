@@ -1,12 +1,10 @@
+import type { JSX } from '@solidjs/web';
 import {
-  createComputed,
   createEffect,
   createMemo,
+  createRenderEffect,
   createSignal,
   For,
-  type JSX,
-  onCleanup,
-  onMount,
   Show,
   untrack,
 } from 'solid-js';
@@ -53,10 +51,13 @@ export function ModalHost(props: ModalHostProps): JSX.Element {
   );
   // Last entry seen per instance, so an exiting modal keeps rendering its final payload.
   const lastEntries = new Map<string, ActiveModalEntry>();
-  const [renderedIds, setRenderedIds] = createSignal<readonly string[]>([]);
+  // Seeded from the initial stack: the render effect's first run executes inside this component's
+  // owner, where Solid 2.0 forbids writing component-owned signals.
+  const [renderedIds, setRenderedIds] = createSignal<readonly string[]>(
+    untrack(() => props.stack.map((entry) => entry.instanceId)),
+  );
 
-  createComputed(() => {
-    const current = live();
+  createRenderEffect(live, (current) => {
     for (const [id, entry] of current) lastEntries.set(id, entry);
     const prev = untrack(renderedIds);
     const added = [...current.keys()].filter((id) => !prev.includes(id));
@@ -69,15 +70,18 @@ export function ModalHost(props: ModalHostProps): JSX.Element {
     setRenderedIds((ids) => ids.filter((candidate) => candidate !== id));
   };
 
-  onMount(() => {
-    const callback = props.onModalOverlayActiveChange;
-    if (!callback) return;
-    const unsubscribe = subscribeModalOverlayActive(callback);
-    if (isModalOverlayActive()) {
-      callback(true);
-    }
-    onCleanup(unsubscribe);
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      const callback = props.onModalOverlayActiveChange;
+      if (!callback) return;
+      const unsubscribe = subscribeModalOverlayActive(callback);
+      if (isModalOverlayActive()) {
+        callback(true);
+      }
+      return unsubscribe;
+    },
+  );
 
   return (
     <div ref={setPortalMountEl} data-modal-host="true">
@@ -92,9 +96,12 @@ export function ModalHost(props: ModalHostProps): JSX.Element {
                 const current = entry();
                 return current ? props.registry.get(current.modalId) : undefined;
               };
-              createEffect(() => {
-                if (!open() && !registration()) release(id);
-              });
+              createEffect(
+                () => !open() && !registration(),
+                (orphaned) => {
+                  if (orphaned) release(id);
+                },
+              );
               return (
                 <Show when={registration()} keyed>
                   {(reg) => {

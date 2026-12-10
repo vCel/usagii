@@ -1,4 +1,5 @@
-import { createSignal, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, Show } from 'solid-js';
 import { Button, Textarea } from '../../components/primitives';
 import { Plus } from '../../primitives/icon';
 

@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { UiActionRejectionCode } from '@usagii/shared';
-import { createEffect, createSignal, For, type JSX, Match, Show, Switch } from 'solid-js';
+import { createEffect, createSignal, For, Match, Show, Switch } from 'solid-js';
 import { Badge, Checkbox } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { GenUiBlockStatus } from '../../lib/genui-store';
@@ -74,16 +75,20 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
   const [selected, setSelected] = createSignal<string | null>(null);
   const [multiSelected, setMultiSelected] = createSignal<readonly string[]>([]);
 
-  createEffect(() => {
-    const settledIds = extractSubmittedChoiceIds(props.submittedValue);
-    if (settledIds !== null) {
-      setMultiSelected(settledIds);
-    }
-    const settledId = extractSubmittedChoiceId(props.submittedValue);
-    if (settledId !== null) {
-      setSelected(settledId);
-    }
-  });
+  createEffect(
+    () => ({
+      settledIds: extractSubmittedChoiceIds(props.submittedValue),
+      settledId: extractSubmittedChoiceId(props.submittedValue),
+    }),
+    ({ settledIds, settledId }) => {
+      if (settledIds !== null) {
+        setMultiSelected(settledIds);
+      }
+      if (settledId !== null) {
+        setSelected(settledId);
+      }
+    },
+  );
 
   const isDismissed = (): boolean =>
     props.status === 'submitted' && isDismissedPayload(props.submittedValue);

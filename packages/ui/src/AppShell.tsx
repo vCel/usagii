@@ -1,19 +1,16 @@
+import type { JSX } from '@solidjs/web';
+import { Dynamic } from '@solidjs/web';
 import { type SubagentProfile, type SubagentRunState, TERMINAL_PROFILE_IDS } from '@usagii/shared';
 import {
-  batch,
   createEffect,
   createMemo,
   createSignal,
-  type JSX,
+  Loading,
   lazy,
-  on,
   onCleanup,
-  onMount,
   Show,
-  Suspense,
   untrack,
 } from 'solid-js';
-import { Dynamic } from 'solid-js/web';
 import { SideChatDrawer } from './components/chat/SideChatDrawer';
 import { ThreadSidebar } from './components/chat/ThreadSidebar';
 import { Button, PrimitiveI18nProvider } from './components/primitives';
@@ -290,9 +287,12 @@ export function AppShell(props: AppShellProps): JSX.Element {
     ...(ahpClient ? { ahp: ahpClient } : {}),
     renderMode: () => (appearanceSession.state().settings.visualResponses ? 'auto' : 'text-only'),
   });
-  onMount(() => {
-    void ahpClient?.connect();
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      void ahpClient?.connect();
+    },
+  );
   onCleanup(() => ahpClient?.dispose());
   const workspaceIpc = resolveWorkspaceIpc(props);
   const workspaceSession = createWorkspaceSession(workspaceIpc);
@@ -303,24 +303,29 @@ export function AppShell(props: AppShellProps): JSX.Element {
   const qualificationSession = createQualificationSession(resolveQualificationIpc(props));
   const contextSession = createContextSession(resolveContextIpc(props));
   const optionalToolsIpc = resolveOptionalToolsIpc(props);
-  const unregisterChatBlocks = registerDefaultChatInlineBlocks(inlineBlockRegistry);
-  const unregisterGenUiBlocks = registerGenUiInlineBlocks(inlineBlockRegistry);
-  const unregisterJitInstall = registerJitInstallBlock(inlineBlockRegistry, {
-    onInstallAndContinue: async (toolId) => {
-      if (!optionalToolsIpc) {
-        throw new Error('Optional tools service is unavailable');
-      }
-      const spec = await optionalToolsIpc.installOptionalTool(toolId);
-      if (spec.status !== 'ready') {
-        throw new Error(spec.errorMessage ?? 'Optional tool installation failed');
-      }
+  createEffect(
+    () => undefined,
+    () => {
+      const unregisterChatBlocks = registerDefaultChatInlineBlocks(inlineBlockRegistry);
+      const unregisterGenUiBlocks = registerGenUiInlineBlocks(inlineBlockRegistry);
+      const unregisterJitInstall = registerJitInstallBlock(inlineBlockRegistry, {
+        onInstallAndContinue: async (toolId) => {
+          if (!optionalToolsIpc) {
+            throw new Error('Optional tools service is unavailable');
+          }
+          const spec = await optionalToolsIpc.installOptionalTool(toolId);
+          if (spec.status !== 'ready') {
+            throw new Error(spec.errorMessage ?? 'Optional tool installation failed');
+          }
+        },
+      });
+      return () => {
+        unregisterChatBlocks();
+        unregisterGenUiBlocks();
+        unregisterJitInstall();
+      };
     },
-  });
-  onCleanup(() => {
-    unregisterChatBlocks();
-    unregisterGenUiBlocks();
-    unregisterJitInstall();
-  });
+  );
   const previewIpc = resolvePreviewIpc(props);
   const previewSession = createPreviewSession({ ipc: previewIpc });
   const terminalProfiles = createTerminalProfileRegistry(
@@ -535,29 +540,53 @@ export function AppShell(props: AppShellProps): JSX.Element {
   });
   const [previewFindOpen, setPreviewFindOpen] = createSignal(false);
   let focusPreviewAddress = (): void => undefined;
-  const [resolved, setResolved] = createSignal<ResolvedAppearance | null>(null);
+  // The controller applies the theme synchronously on start (inside this component's owner, where Solid 2.0
+  // forbids writing component signals), so its first result seeds `resolved`; later results are written.
+  let initialResolved: ResolvedAppearance | null = null;
+  let publishResolved: ((next: ResolvedAppearance) => void) | undefined;
+  const controller = startThemeController(
+    props.themeRoot,
+    appearanceSession.state(),
+    props.mediaPort,
+    (next) => {
+      if (publishResolved) publishResolved(next);
+      else initialResolved = next;
+      syncNativeWindowBackground(props.themeRoot);
+      try {
+        localStorage.setItem('usagii.theme.mode.v1', next.mode);
+      } catch {
+        // Ignore storage unavailability in sandboxed/test hosts.
+      }
+    },
+  );
+  const [resolved, setResolved] = createSignal<ResolvedAppearance | null>(initialResolved);
+  publishResolved = (next) => setResolved(next);
   const layout = createWorkspaceLayout({
     storage: props.layoutStorage ?? createLocalStorageLayoutPort(),
     restoreSplitOpen: props.restoreSidePaneOnLaunch === true,
   });
-  createEffect(on(workspaceSession.activeProjectId, (id) => layout.setActiveWorkspace(id)));
+  createEffect(workspaceSession.activeProjectId, (id) => layout.setActiveWorkspace(id));
   const drawerPanel = (): DrawerPanel =>
     layout.leftPanel() === 'parallel' ? 'threads' : layout.leftPanel();
   const sidebarOpen = layout.leftOpen;
   const [resizing, setResizing] = createSignal(false);
   const [narrowWindow, setNarrowWindow] = createSignal(false);
   const [splitExpanded, setSplitExpanded] = createSignal(false);
-  createEffect(() => {
-    if (!layout.splitOpen() || narrowWindow()) {
-      setSplitExpanded(false);
-    }
-  });
-  onMount(() => {
-    const syncWidth = () => setNarrowWindow(window.innerWidth < SPLIT_OVERLAY_BREAKPOINT_PX);
-    syncWidth();
-    window.addEventListener('resize', syncWidth);
-    onCleanup(() => window.removeEventListener('resize', syncWidth));
-  });
+  createEffect(
+    () => !layout.splitOpen() || narrowWindow(),
+    (mustCollapse) => {
+      if (mustCollapse) setSplitExpanded(false);
+    },
+  );
+  createEffect(
+    () => undefined,
+    () => {
+      const syncWidth = () => setNarrowWindow(window.innerWidth < SPLIT_OVERLAY_BREAKPOINT_PX);
+      syncWidth();
+      window.addEventListener('resize', syncWidth);
+      return () => window.removeEventListener('resize', syncWidth);
+    },
+  );
   const leftWidthPx = layout.leftWidthPx;
   const [rightPanesCollapsed, setRightPanesCollapsed] = createSignal(false);
   // True while the right split slides over the context panel; the panel stays mounted underneath until covered.
@@ -572,10 +601,13 @@ export function AppShell(props: AppShellProps): JSX.Element {
   const isPrimaryPane = (paneId: string): boolean => paneId === primaryPaneKey();
   const secondaryPaneKey = (): 'primary' | 'secondary' =>
     primaryPaneKey() === 'primary' ? 'secondary' : 'primary';
-  createEffect(() => {
-    // Once the first column is gone and nothing else is open, start fresh with the canonical ids.
-    if (!layout.splitOpen() && !extraRightPane()) setPrimaryPaneKey('primary');
-  });
+  createEffect(
+    () => !layout.splitOpen() && !extraRightPane(),
+    (allClosed) => {
+      // Once the first column is gone and nothing else is open, start fresh with the canonical ids.
+      if (allClosed) setPrimaryPaneKey('primary');
+    },
+  );
   const [rightSplitDirection, setRightSplitDirection] = createSignal<'horizontal' | 'vertical'>(
     'horizontal',
   );
@@ -621,12 +653,10 @@ export function AppShell(props: AppShellProps): JSX.Element {
   };
   // Expanded is a property of the open split: closing every pane ends it, so reopening never starts focused.
   createEffect(
-    on(
-      () => visibleRightPanes().length,
-      (count) => {
-        if (count === 0) setSplitExpanded(false);
-      },
-    ),
+    () => visibleRightPanes().length,
+    (count) => {
+      if (count === 0) setSplitExpanded(false);
+    },
   );
   const chatShare = (): number => 1 - layout.splitRatio();
   const chatStyle = (): JSX.CSSProperties =>
@@ -781,15 +811,17 @@ export function AppShell(props: AppShellProps): JSX.Element {
   };
   // The confirm belongs to the thread it was opened from: switching threads cancels it, along
   // with any request still waiting on its worktree read.
+  let initializedRewindThread = false;
   createEffect(
-    on(
-      () => chatSession.activeThreadId(),
-      () => {
-        rewindGeneration += 1;
-        if (pendingRewind()) settleRewindConfirm(false);
-      },
-      { defer: true },
-    ),
+    () => chatSession.activeThreadId(),
+    () => {
+      if (!initializedRewindThread) {
+        initializedRewindThread = true;
+        return;
+      }
+      rewindGeneration += 1;
+      if (pendingRewind()) settleRewindConfirm(false);
+    },
   );
   // Turns with captured pre-edit files: the Timeline offers Rewind only on these. `undefined`
   // (engine without `checkpoint.list`, or a failed read) falls back to offering it on every
@@ -799,29 +831,27 @@ export function AppShell(props: AppShellProps): JSX.Element {
   );
   let checkpointRequest = 0;
   createEffect(
-    on(
-      () =>
-        [
-          chatSession.activeThreadId(),
-          chatSession.activeThread()?.turns.filter((turn) => turn.status !== 'open').length ?? 0,
-        ] as const,
-      ([threadId]) => {
-        const request = ++checkpointRequest;
-        if (!threadId || !chatIpc.listCheckpoints) {
-          setCheckpointTurnIds(undefined);
-          return;
-        }
-        void chatIpc.listCheckpoints(threadId).then(
-          (res) => {
-            // Drop replies that a newer request (thread switch, new turn) superseded.
-            if (request === checkpointRequest) setCheckpointTurnIds(new Set(res.turnIds));
-          },
-          () => {
-            if (request === checkpointRequest) setCheckpointTurnIds(undefined);
-          },
-        );
-      },
-    ),
+    () =>
+      [
+        chatSession.activeThreadId(),
+        chatSession.activeThread()?.turns.filter((turn) => turn.status !== 'open').length ?? 0,
+      ] as const,
+    ([threadId]) => {
+      const request = ++checkpointRequest;
+      if (!threadId || !chatIpc.listCheckpoints) {
+        setCheckpointTurnIds(undefined);
+        return;
+      }
+      void chatIpc.listCheckpoints(threadId).then(
+        (res) => {
+          // Drop replies that a newer request (thread switch, new turn) superseded.
+          if (request === checkpointRequest) setCheckpointTurnIds(new Set(res.turnIds));
+        },
+        () => {
+          if (request === checkpointRequest) setCheckpointTurnIds(undefined);
+        },
+      );
+    },
   );
   const leaveSettings = (proceed: () => void): void => {
     if (settingsOpen() && settingsGuard) settingsGuard.requestLeave(proceed);
@@ -856,24 +886,20 @@ export function AppShell(props: AppShellProps): JSX.Element {
   const shouldOpenPrimaryHomepage = createMemo(
     () => browserTabsLoaded() && isPanePreviewActive('primary'),
   );
-  createEffect(
-    on(shouldOpenPrimaryHomepage, (visible) => {
-      if (visible && previewIpc.openTab && previewTabSession.tabs().length === 0) {
-        void previewTabSession.ensureHomepageTab();
-      }
-    }),
-  );
+  createEffect(shouldOpenPrimaryHomepage, (visible) => {
+    if (visible && previewIpc.openTab && previewTabSession.tabs().length === 0) {
+      void previewTabSession.ensureHomepageTab();
+    }
+  });
 
   const shouldOpenSecondaryHomepage = createMemo(
     () => browserTabsLoaded() && isPanePreviewActive('secondary'),
   );
-  createEffect(
-    on(shouldOpenSecondaryHomepage, (visible) => {
-      if (visible && previewIpc.openTab && secondaryPreviewTabSession.tabs().length === 0) {
-        void secondaryPreviewTabSession.ensureHomepageTab();
-      }
-    }),
-  );
+  createEffect(shouldOpenSecondaryHomepage, (visible) => {
+    if (visible && previewIpc.openTab && secondaryPreviewTabSession.tabs().length === 0) {
+      void secondaryPreviewTabSession.ensureHomepageTab();
+    }
+  });
 
   const browserLabeledPanes = createMemo(() =>
     visibleRightPanes().map((pane) => {
@@ -909,34 +935,34 @@ export function AppShell(props: AppShellProps): JSX.Element {
     }
   };
 
-  createEffect(() => {
-    const primaryActive = isPanePreviewActive('primary');
-    const secondaryActive = isPanePreviewActive('secondary');
-    if (!primaryActive) {
-      previewTabSession.setCovered(true);
-    }
-    if (!secondaryActive) {
-      secondaryPreviewTabSession.setCovered(true);
-    }
-    if (!primaryActive && !secondaryActive) {
-      previewSession.setCoveredByOverlay(true);
-    }
-  });
+  // Session setters flush synchronously, so they run in the apply phase, never in a tracked callback.
+  createEffect(
+    () => [isPanePreviewActive('primary'), isPanePreviewActive('secondary')] as const,
+    ([primaryActive, secondaryActive]) => {
+      if (!primaryActive) {
+        previewTabSession.setCovered(true);
+      }
+      if (!secondaryActive) {
+        secondaryPreviewTabSession.setCovered(true);
+      }
+      if (!primaryActive && !secondaryActive) {
+        previewSession.setCoveredByOverlay(true);
+      }
+    },
+  );
 
   createEffect(
-    on(
-      () => [layout.splitOpen(), layout.splitTab()] as const,
-      ([open]) => {
-        if (open) {
-          setPrimaryActiveTabId('primary-root');
-        } else {
-          setPrimaryExtraTabs([]);
-          setExtraRightPane(null);
-          setRightSplitDirection('horizontal');
-          setRightPanesCollapsed(false);
-        }
-      },
-    ),
+    () => [layout.splitOpen(), layout.splitTab()] as const,
+    ([open]) => {
+      if (open) {
+        setPrimaryActiveTabId('primary-root');
+      } else {
+        setPrimaryExtraTabs([]);
+        setExtraRightPane(null);
+        setRightSplitDirection('horizontal');
+        setRightPanesCollapsed(false);
+      }
+    },
   );
 
   // Chords act on the browser that is showing: the first column (in visual order) whose active tab
@@ -1039,7 +1065,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
       order: 2,
       icon: () => <FolderOpen class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />,
       component: () => (
-        <Suspense fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
+        <Loading fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
           <LazyFileExplorerPane
             mode="sidebar"
             session={workspaceSession}
@@ -1052,7 +1078,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
               layout.openSplit('git');
             }}
           />
-        </Suspense>
+        </Loading>
       ),
     },
     {
@@ -1061,7 +1087,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
       order: 3,
       icon: () => <GitBranch class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />,
       component: () => (
-        <Suspense fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
+        <Loading fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
           <LazyGitWorkspace
             section="changes"
             session={workspaceSession}
@@ -1073,7 +1099,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
               layout.openSplit('git-history');
             }}
           />
-        </Suspense>
+        </Loading>
       ),
     },
     {
@@ -1111,7 +1137,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
       component: (paneProps) => {
         const paneId = () => paneProps.paneId;
         return (
-          <Suspense fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
+          <Loading fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
             <LazyBrowserPreviewPanel
               session={previewSession}
               locale={i18n.locale()}
@@ -1135,7 +1161,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
                 },
               }}
             />
-          </Suspense>
+          </Loading>
         );
       },
     },
@@ -1162,7 +1188,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
         });
         onCleanup(() => sideSessions.dispose());
         return (
-          <Suspense fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
+          <Loading fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
             <LazyTerminalView
               sessions={sideSessions}
               profiles={terminalProfiles}
@@ -1171,7 +1197,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
               hideKeyRow
               hidden={paneProps.hidden}
             />
-          </Suspense>
+          </Loading>
         );
       },
     },
@@ -1295,7 +1321,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
       icon: () => <GitBranch class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />,
       allowMultiple: false,
       component: () => (
-        <Suspense fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
+        <Loading fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
           <LazyGitWorkspace
             section="changes"
             session={workspaceSession}
@@ -1307,7 +1333,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
               layout.openSplit('git-history');
             }}
           />
-        </Suspense>
+        </Loading>
       ),
     },
     {
@@ -1316,7 +1342,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
       icon: () => <History class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />,
       allowMultiple: false,
       component: () => (
-        <Suspense fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
+        <Loading fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
           <LazyGitWorkspace
             section="history"
             session={workspaceSession}
@@ -1325,7 +1351,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
               layout.openSplit('git');
             }}
           />
-        </Suspense>
+        </Loading>
       ),
     },
     {
@@ -1340,7 +1366,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
       icon: () => <FolderOpen class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />,
       allowMultiple: false,
       component: () => (
-        <Suspense fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
+        <Loading fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
           <LazyFileExplorerPane
             mode="preview"
             session={workspaceSession}
@@ -1353,7 +1379,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
               layout.openSplit('git-history');
             }}
           />
-        </Suspense>
+        </Loading>
       ),
     },
     {
@@ -1454,7 +1480,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
       // Sessions live inside the one terminal pane (vertical list), not as extra drawer tabs.
       allowMultiple: false,
       component: (paneProps) => (
-        <Suspense fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
+        <Loading fallback={<div class="flex-1 min-h-0 bg-bg-surface" />}>
           <LazyTerminalView
             sessions={terminalSessions}
             profiles={terminalProfiles}
@@ -1462,7 +1488,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
             hideKeyRow
             hidden={paneProps.hidden}
           />
-        </Suspense>
+        </Loading>
       ),
       headerActions: () => (
         <TerminalHeaderActions
@@ -2093,24 +2119,23 @@ export function AppShell(props: AppShellProps): JSX.Element {
     // Keep the split direction while the closing column animates out (a lone column looks the same in
     // either direction); the next split sets it explicitly.
     if (isPrimaryPane(paneId)) {
-      batch(() => {
-        const secondary = extraRightPane();
-        if (secondary && secondary.tabs.length > 0) {
-          const [promoted, ...rest] = secondary.tabs;
-          // The survivor keeps its own id so its slot stays put and the closed column is the one removed.
-          setPrimaryPaneKey(secondary.id === 'secondary' ? 'secondary' : 'primary');
-          setExtraRightPane(null);
-          setPrimaryExtraTabs(rest);
-          if (promoted) {
-            layout.openSplit(promoted.kind as 'preview' | 'git' | 'parallel' | 'side-chat');
-            setPrimaryActiveTabId('primary-root');
-          }
-        } else {
-          setPrimaryExtraTabs([]);
+      const secondary = extraRightPane();
+      if (secondary && secondary.tabs.length > 0) {
+        const [promoted, ...rest] = secondary.tabs;
+        // The survivor keeps its own id so its slot stays put and the closed column is the one removed.
+        setPrimaryPaneKey(secondary.id === 'secondary' ? 'secondary' : 'primary');
+        setExtraRightPane(null);
+        setPrimaryExtraTabs(rest);
+        if (promoted) {
           setPrimaryActiveTabId('primary-root');
-          layout.closeSplit();
+          layout.openSplit(promoted.kind as 'preview' | 'git' | 'parallel' | 'side-chat');
         }
-      });
+      } else {
+        setPrimaryExtraTabs([]);
+        setPrimaryActiveTabId('primary-root');
+        layout.closeSplit();
+      }
+
       cleanupPreviewIfNoPaneHasPreview();
       return;
     }
@@ -2230,15 +2255,14 @@ export function AppShell(props: AppShellProps): JSX.Element {
       const activeTab =
         sourcePane.tabs.find((t) => t.id === sourcePane.activeTabId) ?? sourcePane.tabs.at(-1);
       if (activeTab) {
-        batch(() => {
-          handleCloseRightTab(sourceId, activeTab.id);
-          setExtraRightPane({
-            id: secondaryPaneKey(),
-            activeTabId: activeTab.id,
-            tabs: [activeTab],
-            flexGrow: 1,
-          });
+        handleCloseRightTab(sourceId, activeTab.id);
+        setExtraRightPane({
+          id: secondaryPaneKey(),
+          activeTabId: activeTab.id,
+          tabs: [activeTab],
+          flexGrow: 1,
         });
+
         return;
       }
     }
@@ -2335,93 +2359,91 @@ export function AppShell(props: AppShellProps): JSX.Element {
     return items;
   };
 
-  const controller = startThemeController(
-    props.themeRoot,
-    appearanceSession.state(),
-    props.mediaPort,
-    (next) => {
-      setResolved(next);
-      syncNativeWindowBackground(props.themeRoot);
-      try {
-        localStorage.setItem('usagii.theme.mode.v1', next.mode);
-      } catch {
-        // Ignore storage unavailability in sandboxed/test hosts.
+  let initializedAppearance = false;
+  createEffect(appearanceSession.state, (state) => {
+    if (!initializedAppearance) {
+      initializedAppearance = true;
+      return;
+    }
+    controller.update(state);
+  });
+  let initializedLocale = false;
+  createEffect(
+    () => appearanceSession.state().settings.locale,
+    (nextLocale, prevLocale) => {
+      if (!initializedLocale) {
+        initializedLocale = true;
+        return;
+      }
+      if (prevLocale !== undefined && nextLocale !== prevLocale) {
+        i18n.setLocale(nextLocale);
       }
     },
   );
-
-  createEffect(on(appearanceSession.state, (state) => controller.update(state), { defer: true }));
-  createEffect(
-    on(
-      () => appearanceSession.state().settings.locale,
-      (nextLocale, prevLocale) => {
-        if (prevLocale !== undefined && nextLocale !== prevLocale) {
-          i18n.setLocale(nextLocale);
-        }
-      },
-      { defer: true },
-    ),
-  );
-  createEffect(
-    on(
-      chatSession.lastHandoff,
-      (handoff) => {
-        if (handoff) void contextSession.refreshStats();
-      },
-      { defer: true },
-    ),
-  );
-  onMount(() => {
-    if (import.meta.env?.MODE === 'test' || isInstantMotion()) {
-      preloadHeavyPaneModules();
-    } else if (typeof requestIdleCallback === 'function') {
-      const idleId = requestIdleCallback(() => preloadHeavyPaneModules());
-      onCleanup(() => cancelIdleCallback(idleId));
-    } else {
-      const timerId = setTimeout(preloadHeavyPaneModules, 250);
-      onCleanup(() => clearTimeout(timerId));
+  let initializedHandoff = false;
+  createEffect(chatSession.lastHandoff, (handoff) => {
+    if (!initializedHandoff) {
+      initializedHandoff = true;
+      return;
     }
-    void previewSession.loadStatus();
-    void appearanceSession.load().then(() => {
-      if (!appearanceSession.ready()) {
-        if (appearanceSession.errorOperation() === 'load') {
-          spawnToast('error', i18n.t('shell.error.engineAttach'));
-        }
-        return;
-      }
-      if (props.locale === undefined) {
-        i18n.setLocale(appearanceSession.state().settings.locale);
-      }
-      void chatSession.load();
-      void workspaceSession.load();
-      void parallelSession.load();
-      void providerSession.load();
-      void extensibilitySession.load();
-      void automationSession.load();
-      void qualificationSession.load();
-      void contextSession.load();
-    });
-    void secondaryPreviewTabSession.loadTabs();
-    void previewTabSession.loadTabs().then(() => setBrowserTabsLoaded(true));
-
-    const onShellKeyDown = (event: KeyboardEvent): void => {
-      if (browserShortcuts.handleKeyDown(event)) event.preventDefault();
-    };
-    document.addEventListener('keydown', onShellKeyDown);
-    let disconnectRelay: (() => void) | undefined;
-    let relayDisposed = false;
-    void connectKeyRelay(previewIpc, browserShortcuts)
-      .then((disconnect) => {
-        if (relayDisposed) disconnect();
-        else disconnectRelay = disconnect;
-      })
-      .catch(() => undefined);
-    onCleanup(() => {
-      document.removeEventListener('keydown', onShellKeyDown);
-      relayDisposed = true;
-      disconnectRelay?.();
-    });
+    if (handoff) void contextSession.refreshStats();
   });
+  createEffect(
+    () => undefined,
+    () => {
+      let cancelPreload: (() => void) | undefined;
+      if (import.meta.env?.MODE === 'test' || isInstantMotion()) {
+        preloadHeavyPaneModules();
+      } else if (typeof requestIdleCallback === 'function') {
+        const idleId = requestIdleCallback(() => preloadHeavyPaneModules());
+        cancelPreload = () => cancelIdleCallback(idleId);
+      } else {
+        const timerId = setTimeout(preloadHeavyPaneModules, 250);
+        cancelPreload = () => clearTimeout(timerId);
+      }
+      void previewSession.loadStatus();
+      void appearanceSession.load().then(() => {
+        if (!appearanceSession.ready()) {
+          if (appearanceSession.errorOperation() === 'load') {
+            spawnToast('error', i18n.t('shell.error.engineAttach'));
+          }
+          return;
+        }
+        if (props.locale === undefined) {
+          i18n.setLocale(appearanceSession.state().settings.locale);
+        }
+        void chatSession.load();
+        void workspaceSession.load();
+        void parallelSession.load();
+        void providerSession.load();
+        void extensibilitySession.load();
+        void automationSession.load();
+        void qualificationSession.load();
+        void contextSession.load();
+      });
+      void secondaryPreviewTabSession.loadTabs();
+      void previewTabSession.loadTabs().then(() => setBrowserTabsLoaded(true));
+
+      const onShellKeyDown = (event: KeyboardEvent): void => {
+        if (browserShortcuts.handleKeyDown(event)) event.preventDefault();
+      };
+      document.addEventListener('keydown', onShellKeyDown);
+      let disconnectRelay: (() => void) | undefined;
+      let relayDisposed = false;
+      void connectKeyRelay(previewIpc, browserShortcuts)
+        .then((disconnect) => {
+          if (relayDisposed) disconnect();
+          else disconnectRelay = disconnect;
+        })
+        .catch(() => undefined);
+      return () => {
+        cancelPreload?.();
+        document.removeEventListener('keydown', onShellKeyDown);
+        relayDisposed = true;
+        disconnectRelay?.();
+      };
+    },
+  );
 
   // Leaving the engine attached on unmount is deliberate: only Diagnostics' explicit Quit stops it.
   onCleanup(() => {
@@ -2819,7 +2841,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
                           ? i18n.t('shell.split.collapse')
                           : i18n.t('shell.split.expand')
                       }
-                      aria-pressed={splitExpanded()}
+                      aria-pressed={splitExpanded() ? 'true' : 'false'}
                       title={
                         splitExpanded()
                           ? i18n.t('shell.split.collapse')

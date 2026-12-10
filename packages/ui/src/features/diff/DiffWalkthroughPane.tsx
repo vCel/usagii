@@ -4,6 +4,7 @@ import {
   parsePatchFiles,
   type SelectedLineRange,
 } from '@pierre/diffs';
+import type { JSX } from '@solidjs/web';
 import {
   DIFF_COMMENT_BATCH_CAP,
   type DiffLineComment,
@@ -11,16 +12,7 @@ import {
   diffLineCommentSchema,
   type GitDiffFile,
 } from '@usagii/shared';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  type JSX,
-  on,
-  onCleanup,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Input, SegmentedControl } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { ActionRow } from '../../primitives/controls/ActionRow';
@@ -188,95 +180,103 @@ function PierreFileDiffHost(props: PierreFileDiffHostProps): JSX.Element {
     return patches[0]?.files[0] ?? null;
   });
 
-  createEffect(() => {
-    const container = hostEl;
-    const fileDiff = parsedFileDiff();
-    if (!container || !fileDiff) return;
+  createEffect(
+    () => ({
+      fileDiff: parsedFileDiff(),
+      annotations: props.comments.map(
+        (comment): DiffLineAnnotation<StoredLineComment> => ({
+          side: comment.side,
+          lineNumber: comment.lineNumber,
+          metadata: comment,
+        }),
+      ),
+      viewMode: props.viewMode,
+      reviewNoteLabel: props.reviewNoteLabel,
+      removeLabel: props.removeLabel,
+    }),
+    ({ fileDiff, annotations, viewMode, reviewNoteLabel, removeLabel }) => {
+      const container = hostEl;
+      if (!container || !fileDiff) return;
 
-    const annotations: DiffLineAnnotation<StoredLineComment>[] = props.comments.map((comment) => ({
-      side: comment.side,
-      lineNumber: comment.lineNumber,
-      metadata: comment,
-    }));
+      const instance = new FileDiff<StoredLineComment>({
+        diffStyle: viewMode,
+        lineDiffType: 'word',
+        themeType: readThemeType(),
+        preferredHighlighter: 'shiki-js',
+        disableFileHeader: true,
+        enableGutterUtility: true,
+        onGutterUtilityClick: (range: SelectedLineRange) => {
+          const side: DiffSide = range.side === 'deletions' ? 'deletions' : 'additions';
+          const lineNumber = Math.max(1, Math.trunc(range.end || range.start || 1));
+          props.onGutterClick({
+            filePath: filePath(),
+            lineNumber,
+            side,
+          });
+        },
+        renderAnnotation: (annotation) => {
+          const meta = annotation.metadata;
+          if (!meta) return undefined;
+          const wrap = document.createElement('div');
+          wrap.className = 'ura-diff-note-surface';
+          wrap.dataset.commentId = meta.id;
 
-    const instance = new FileDiff<StoredLineComment>({
-      diffStyle: props.viewMode,
-      lineDiffType: 'word',
-      themeType: readThemeType(),
-      preferredHighlighter: 'shiki-js',
-      disableFileHeader: true,
-      enableGutterUtility: true,
-      onGutterUtilityClick: (range: SelectedLineRange) => {
-        const side: DiffSide = range.side === 'deletions' ? 'deletions' : 'additions';
-        const lineNumber = Math.max(1, Math.trunc(range.end || range.start || 1));
-        props.onGutterClick({
-          filePath: filePath(),
-          lineNumber,
-          side,
-        });
-      },
-      renderAnnotation: (annotation) => {
-        const meta = annotation.metadata;
-        if (!meta) return undefined;
-        const wrap = document.createElement('div');
-        wrap.className = 'ura-diff-note-surface';
-        wrap.dataset.commentId = meta.id;
+          const top = document.createElement('div');
+          top.className = 'ura-diff-note-top';
 
-        const top = document.createElement('div');
-        top.className = 'ura-diff-note-top';
+          const metaEl = document.createElement('span');
+          metaEl.className = 'ura-diff-note-meta';
+          metaEl.textContent = `${reviewNoteLabel} · L${meta.lineNumber}`;
+          top.appendChild(metaEl);
 
-        const metaEl = document.createElement('span');
-        metaEl.className = 'ura-diff-note-meta';
-        metaEl.textContent = `${props.reviewNoteLabel} · L${meta.lineNumber}`;
-        top.appendChild(metaEl);
+          const removeBtn = document.createElement('span');
+          removeBtn.className = 'ura-diff-note-remove';
+          removeBtn.setAttribute('role', 'button');
+          removeBtn.setAttribute('tabindex', '0');
+          removeBtn.setAttribute('aria-label', removeLabel);
+          removeBtn.textContent = removeLabel;
+          const triggerRemove = (): void => {
+            props.onRemoveComment(meta.id);
+          };
+          removeBtn.addEventListener('click', triggerRemove);
+          removeBtn.addEventListener('keydown', (event: KeyboardEvent) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              triggerRemove();
+            }
+          });
+          top.appendChild(removeBtn);
 
-        const removeBtn = document.createElement('span');
-        removeBtn.className = 'ura-diff-note-remove';
-        removeBtn.setAttribute('role', 'button');
-        removeBtn.setAttribute('tabindex', '0');
-        removeBtn.setAttribute('aria-label', props.removeLabel);
-        removeBtn.textContent = props.removeLabel;
-        const triggerRemove = (): void => {
-          props.onRemoveComment(meta.id);
-        };
-        removeBtn.addEventListener('click', triggerRemove);
-        removeBtn.addEventListener('keydown', (event: KeyboardEvent) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            triggerRemove();
-          }
-        });
-        top.appendChild(removeBtn);
+          const bodyEl = document.createElement('div');
+          bodyEl.className = 'ura-diff-note-body';
+          bodyEl.textContent = meta.body;
 
-        const bodyEl = document.createElement('div');
-        bodyEl.className = 'ura-diff-note-body';
-        bodyEl.textContent = meta.body;
-
-        wrap.appendChild(top);
-        wrap.appendChild(bodyEl);
-        return wrap;
-      },
-    });
-
-    container.textContent = '';
-    try {
-      instance.render({
-        fileDiff,
-        containerWrapper: container,
-        lineAnnotations: annotations,
+          wrap.appendChild(top);
+          wrap.appendChild(bodyEl);
+          return wrap;
+        },
       });
-    } catch {
-      // Fallback for non-browser DOM test environments where Web Components / Shadow DOM are partial.
-    }
 
-    onCleanup(() => {
+      container.textContent = '';
       try {
-        instance.cleanUp();
+        instance.render({
+          fileDiff,
+          containerWrapper: container,
+          lineAnnotations: annotations,
+        });
       } catch {
-        // Ignore cleanup errors during teardown.
+        // Fallback for non-browser DOM test environments where Web Components / Shadow DOM are partial.
       }
-    });
-  });
+
+      return () => {
+        try {
+          instance.cleanUp();
+        } catch {
+          // Ignore cleanup errors during teardown.
+        }
+      };
+    },
+  );
 
   return (
     <div
@@ -312,15 +312,17 @@ export function DiffWalkthroughPane(props: DiffWalkthroughPaneProps): JSX.Elemen
     setDraftError(null);
   };
 
+  let initializedThread = false;
   createEffect(
-    on(
-      () => props.activeThreadId ?? null,
-      (threadId) => {
-        commentsThreadId = threadId;
-        resetComments();
-      },
-      { defer: true },
-    ),
+    () => props.activeThreadId ?? null,
+    (threadId) => {
+      if (!initializedThread) {
+        initializedThread = true;
+        return;
+      }
+      commentsThreadId = threadId;
+      resetComments();
+    },
   );
 
   const totalAdded = createMemo(() => props.files.reduce((sum, file) => sum + file.addedCount, 0));

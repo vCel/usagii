@@ -7,8 +7,7 @@ import {
   AhpHandshakeResponseSchema,
   type AhpTurnEndReason,
 } from '@usagii/shared';
-import { batch } from 'solid-js';
-import { createStore, produce } from 'solid-js/store';
+import { createStore, flush } from 'solid-js';
 
 /** Tauri relay channel names (see `src-tauri/src/ahp_relay.rs`). */
 export const AHP_FRAMES_EVENT = 'ahp://frames';
@@ -153,13 +152,18 @@ export function createAhpClient(port: AhpClientPort, options: AhpClientOptions =
   const reconnectBaseMs = options.reconnectBaseMs ?? 500;
   const reconnectMaxMs = options.reconnectMaxMs ?? 8_000;
 
-  const [state, setState] = createStore<MutableState>({
+  const [state, rawSetState] = createStore<MutableState>({
     status: 'idle',
     lastServerSeq: '0',
     connectionId: null,
     pendingCount: 0,
     threads: {},
   });
+  const setState = (fn: (draft: MutableState) => void): void => {
+    flush(() => {
+      rawSetState(fn);
+    });
+  };
 
   const pending = new Map<string, Pending>();
   const listeners = new Set<AhpClientListener>();
@@ -187,33 +191,32 @@ export function createAhpClient(port: AhpClientPort, options: AhpClientOptions =
     pending.delete(clientActionId);
     clearTimer(entry.watchdog);
     if (result.status !== 'ok') entry.rollback?.();
-    setState('pendingCount', pending.size);
+    setState((draft) => {
+      draft.pendingCount = pending.size;
+    });
     entry.resolve(result);
   };
 
   const applyEnvelope = (envelope: AhpEnvelope): void => {
-    if (seqGreater(envelope.serverSeq, state.lastServerSeq)) {
-      setState('lastServerSeq', envelope.serverSeq);
-    }
     const { threadId, payload } = envelope;
-    setState(
-      'threads',
-      produce((threads) => {
-        if (!threads[threadId]) threads[threadId] = { gates: {}, checklist: {} };
-        const view = threads[threadId] as MutableThreadView;
-        if (payload.kind === 'turn.status') {
-          view.turn = {
-            status: payload.status,
-            ...(payload.turnId ? { turnId: payload.turnId } : {}),
-            ...(payload.endReason ? { endReason: payload.endReason } : {}),
-          };
-        } else if (payload.kind === 'gate.status') {
-          view.gates[payload.gateId] = payload.status;
-        } else if (payload.kind === 'checklist.status') {
-          view.checklist[payload.checklistItemId] = payload.completed;
-        }
-      }),
-    );
+    setState((draft) => {
+      if (seqGreater(envelope.serverSeq, draft.lastServerSeq)) {
+        draft.lastServerSeq = envelope.serverSeq;
+      }
+      if (!draft.threads[threadId]) draft.threads[threadId] = { gates: {}, checklist: {} };
+      const view = draft.threads[threadId] as MutableThreadView;
+      if (payload.kind === 'turn.status') {
+        view.turn = {
+          status: payload.status,
+          ...(payload.turnId ? { turnId: payload.turnId } : {}),
+          ...(payload.endReason ? { endReason: payload.endReason } : {}),
+        };
+      } else if (payload.kind === 'gate.status') {
+        view.gates[payload.gateId] = payload.status;
+      } else if (payload.kind === 'checklist.status') {
+        view.checklist[payload.checklistItemId] = payload.completed;
+      }
+    });
     if (envelope.ack) {
       const ack = envelope.ack;
       settle(
@@ -228,9 +231,8 @@ export function createAhpClient(port: AhpClientPort, options: AhpClientOptions =
     if (queue.length === 0) return;
     const envelopes = queue;
     queue = [];
-    batch(() => {
-      for (const envelope of envelopes) applyEnvelope(envelope);
-    });
+    for (const envelope of envelopes) applyEnvelope(envelope);
+
     notify((l) => l.envelopes?.(envelopes));
   };
 
@@ -253,19 +255,21 @@ export function createAhpClient(port: AhpClientPort, options: AhpClientOptions =
     const handshake = AhpHandshakeResponseSchema.safeParse(frame);
     if (!handshake.success) return;
     attempts = 0;
-    batch(() => {
-      setState('connectionId', handshake.data.connectionId);
-      setState('status', 'connected');
-      if (handshake.data.needsFullReload)
-        setState('lastServerSeq', handshake.data.currentServerSeq);
+    setState((draft) => {
+      draft.connectionId = handshake.data.connectionId;
+      draft.status = 'connected';
+      if (handshake.data.needsFullReload) {
+        draft.lastServerSeq = handshake.data.currentServerSeq;
+      }
     });
+
     if (handshake.data.needsFullReload) notify((l) => l.fullReload?.());
   };
 
   const scheduleReconnect = (): void => {
     if (!wanted || disposed || reconnectHandle !== null) return;
     const delay = Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** attempts);
-    attempts++;
+    attempts += 1;
     reconnectHandle = setTimer(() => {
       reconnectHandle = null;
       void open();
@@ -274,7 +278,9 @@ export function createAhpClient(port: AhpClientPort, options: AhpClientOptions =
 
   const onStatus = (payload: unknown): void => {
     if (disposed || payload !== false) return;
-    setState('status', 'disconnected');
+    setState((draft) => {
+      draft.status = 'disconnected';
+    });
     scheduleReconnect();
   };
 
@@ -290,13 +296,17 @@ export function createAhpClient(port: AhpClientPort, options: AhpClientOptions =
 
   const open = async (): Promise<void> => {
     if (!wanted || disposed) return;
-    setState('status', 'connecting');
+    setState((draft) => {
+      draft.status = 'connecting';
+    });
     try {
       await ensureListening();
       // A fresh connection per attempt: the host accepts exactly one handshake per connection.
       await port.invoke('ahp_disconnect');
       await port.invoke('ahp_connect');
-      setState('status', 'replaying');
+      setState((draft) => {
+        draft.status = 'replaying';
+      });
       await port.invoke('ahp_send', {
         line: JSON.stringify({
           clientType: 'tauri-desktop',
@@ -306,7 +316,9 @@ export function createAhpClient(port: AhpClientPort, options: AhpClientOptions =
       });
     } catch {
       if (disposed) return;
-      setState('status', 'disconnected');
+      setState((draft) => {
+        draft.status = 'disconnected';
+      });
       scheduleReconnect();
     }
   };
@@ -325,7 +337,9 @@ export function createAhpClient(port: AhpClientPort, options: AhpClientOptions =
       wanted = false;
       if (reconnectHandle !== null) clearTimer(reconnectHandle);
       reconnectHandle = null;
-      setState('status', 'idle');
+      setState((draft) => {
+        draft.status = 'idle';
+      });
       await port.invoke('ahp_disconnect').catch(() => undefined);
     },
     async dispatch(input, hooks = {}) {
@@ -337,7 +351,9 @@ export function createAhpClient(port: AhpClientPort, options: AhpClientOptions =
       const result = new Promise<AhpDispatchResult>((resolve) => {
         const watchdog = setTimer(() => settle(clientActionId, { status: 'timeout' }), watchdogMs);
         pending.set(clientActionId, { resolve, rollback: hooks.rollback, watchdog });
-        setState('pendingCount', pending.size);
+        setState((draft) => {
+          draft.pendingCount = pending.size;
+        });
       });
       try {
         await port.invoke('ahp_send', { line: JSON.stringify(parsed.data) });

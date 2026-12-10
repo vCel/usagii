@@ -1,4 +1,4 @@
-import type { JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { InfoCardGrid, type InfoCardItem } from '../../primitives/display/InfoCardGrid';
 import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 

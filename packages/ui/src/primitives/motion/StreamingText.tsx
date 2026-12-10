@@ -1,9 +1,10 @@
+import type { JSX } from '@solidjs/web';
 import {
   createEffect,
   createMemo,
   createSignal,
   For,
-  type JSX,
+  flush,
   onCleanup,
   Show,
   untrack,
@@ -66,57 +67,59 @@ export function StreamingText(props: StreamingTextProps): JSX.Element {
 
   onCleanup(stopLoop);
 
-  createEffect(() => {
-    const total = tokens().length;
-    if (!shouldAnimate()) {
-      stopLoop();
-      setRevealedCount(total);
-      return;
-    }
-
-    const current = untrack(revealedCount);
-    if (total < current) {
-      setRevealedCount(total);
-      stopLoop();
-      return;
-    }
-    if (total === current) {
-      return;
-    }
-    if (rafId !== undefined) {
-      return;
-    }
-
-    const stepFrame = (now: number) => {
-      const target = untrack(() => tokens().length);
-      const shown = untrack(revealedCount);
-      const backlog = target - shown;
-      if (backlog <= 0 || !untrack(shouldAnimate)) {
-        rafId = undefined;
-        if (!untrack(shouldAnimate)) setRevealedCount(target);
+  createEffect(
+    () => ({ total: tokens().length, animate: shouldAnimate() }),
+    ({ total, animate }) => {
+      if (!animate) {
+        stopLoop();
+        setRevealedCount(total);
         return;
       }
 
-      if (backlog <= 6) {
-        if (lastWordTime === 0 || now - lastWordTime >= CALM_WORD_INTERVAL_MS) {
-          lastWordTime = now;
-          setRevealedCount(shown + 1);
+      const current = untrack(revealedCount);
+      if (total < current) {
+        setRevealedCount(total);
+        stopLoop();
+        return;
+      }
+      if (total === current) {
+        return;
+      }
+      if (rafId !== undefined) {
+        return;
+      }
+
+      const stepFrame = (now: number) => {
+        const target = untrack(() => tokens().length);
+        const shown = untrack(revealedCount);
+        const backlog = target - shown;
+        if (backlog <= 0 || !untrack(shouldAnimate)) {
+          rafId = undefined;
+          if (!untrack(shouldAnimate)) flush(() => setRevealedCount(target));
+          return;
         }
-      } else {
-        lastWordTime = now;
-        const advance = Math.max(1, Math.ceil(backlog / 6));
-        setRevealedCount(Math.min(target, shown + advance));
-      }
 
-      if (untrack(revealedCount) < target) {
-        rafId = requestAnimationFrame(stepFrame);
-      } else {
-        rafId = undefined;
-      }
-    };
+        if (backlog <= 6) {
+          if (lastWordTime === 0 || now - lastWordTime >= CALM_WORD_INTERVAL_MS) {
+            lastWordTime = now;
+            flush(() => setRevealedCount(shown + 1));
+          }
+        } else {
+          lastWordTime = now;
+          const advance = Math.max(1, Math.ceil(backlog / 6));
+          flush(() => setRevealedCount(Math.min(target, shown + advance)));
+        }
 
-    rafId = requestAnimationFrame(stepFrame);
-  });
+        if (untrack(revealedCount) < target) {
+          rafId = requestAnimationFrame(stepFrame);
+        } else {
+          rafId = undefined;
+        }
+      };
+
+      rafId = requestAnimationFrame(stepFrame);
+    },
+  );
 
   const windowStart = createMemo(() => Math.max(0, revealedCount() - ACTIVE_WINDOW));
   const committedPrefix = createMemo(() => {

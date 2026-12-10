@@ -1,4 +1,5 @@
-import { createSignal, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, For, Show } from 'solid-js';
 import type { ChatSession } from '../../lib/chat-session';
 import { Button, Input, Sheet } from '../primitives';
 import { usePrimitiveTranslate } from '../primitives/shared';

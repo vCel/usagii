@@ -1,6 +1,8 @@
+import type { JSX } from '@solidjs/web';
 import type { JitInstallBlockPayload } from '@usagii/shared';
-import { createSignal, type JSX, Show } from 'solid-js';
+import { createSignal, Show } from 'solid-js';
 import { Button } from '../../components/primitives/Button';
+import { cn } from '../../lib/cn';
 import { Download, Package } from '../../primitives/icon';
 import { CollapsibleCard } from '../../primitives/inline-block/CollapsibleCard';
 import type {
@@ -83,17 +85,19 @@ export function JitInstallCard(props: JitInstallCardProps): JSX.Element {
           role="status"
           aria-live="polite"
           data-jit-status={effectiveStatus()}
-          class="inline-flex items-center rounded-pill border border-solid px-2 py-1 text-caption font-label"
-          classList={{
-            'border-status-success-border bg-status-success-bg text-status-success-fg':
-              effectiveStatus() === 'ready',
-            'border-status-info-border bg-status-info-bg text-status-info-fg':
-              effectiveStatus() === 'installing',
-            'border-safety-error-border bg-safety-error-bg text-safety-error-fg':
-              effectiveStatus() === 'error',
-            'border-border-subtle bg-bg-subtle text-fg-secondary':
-              effectiveStatus() === 'not_installed',
-          }}
+          class={cn(
+            'inline-flex items-center rounded-pill border border-solid px-2 py-1 text-caption font-label',
+            {
+              'border-status-success-border bg-status-success-bg text-status-success-fg':
+                effectiveStatus() === 'ready',
+              'border-status-info-border bg-status-info-bg text-status-info-fg':
+                effectiveStatus() === 'installing',
+              'border-safety-error-border bg-safety-error-bg text-safety-error-fg':
+                effectiveStatus() === 'error',
+              'border-border-subtle bg-bg-subtle text-fg-secondary':
+                effectiveStatus() === 'not_installed',
+            },
+          )}
         >
           {statusLabel()}
         </span>

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { cleanup, fireEvent, render, within } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { RadioRowList, type RadioRowOption } from '../src/primitives/controls/RadioRowList';
 
 afterEach(() => {

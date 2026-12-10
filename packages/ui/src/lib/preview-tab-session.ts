@@ -3,9 +3,9 @@ import {
   type PreviewTabEvent,
   type PreviewTabSnapshot,
 } from '@usagii/shared';
-import { batch, createSignal } from 'solid-js';
 import type { PreviewDeviceMetrics, PreviewIpcPort } from './preview-ipc';
 import { validateTargetUrl } from './preview-session';
+import { createSyncedSignal } from './sync-signal';
 
 type PreviewTheme = 'system' | 'light' | 'dark';
 type PreviewTab = PreviewTabSnapshot & { readonly zoom: number };
@@ -174,11 +174,11 @@ export function createPreviewTabSession({
     sentVisibility.delete(tabId);
   };
   const unsubscribeOwnership = ownership?.subscribe(() => flushDeferred());
-  const [tabs, setTabs] = createSignal<readonly PreviewTab[]>([]);
-  const [activeTabId, setActiveTabId] = createSignal<string | null>(null);
-  const [errorCode, setErrorCode] = createSignal<string | null>(null);
-  const [theme, setProfileTheme] = createSignal<PreviewTheme>('system');
-  const [snapshotUrl, setSnapshotUrl] = createSignal<string | null>(null);
+  const [tabs, setTabs] = createSyncedSignal<readonly PreviewTab[]>([]);
+  const [activeTabId, setActiveTabId] = createSyncedSignal<string | null>(null);
+  const [errorCode, setErrorCode] = createSyncedSignal<string | null>(null);
+  const [theme, setProfileTheme] = createSyncedSignal<PreviewTheme>('system');
+  const [snapshotUrl, setSnapshotUrl] = createSyncedSignal<string | null>(null);
   const closedUrls: string[] = [];
   let unsubscribe: Unsubscribe | undefined;
   let disposed = false;
@@ -193,7 +193,7 @@ export function createPreviewTabSession({
   const failedMetricsTabs = new Set<string>();
   let pendingMetrics: { tabId: string; metrics: PreviewDeviceMetrics | null } | undefined;
   let applyingMetrics = false;
-  const [deviceMetricsError, setDeviceMetricsError] = createSignal(false);
+  const [deviceMetricsError, setDeviceMetricsError] = createSyncedSignal(false);
 
   function activeTab(): PreviewTab | null {
     const id = activeTabId();
@@ -314,14 +314,12 @@ export function createPreviewTabSession({
     desiredMetricsByTab.delete(closed.tabId);
     failedMetricsTabs.delete(closed.tabId);
     const remaining = tabs().filter((entry) => entry !== closed);
-    batch(() => {
-      setTabs(remaining);
-      if (activeTabId() === closed.tabId) {
-        // The native side already owns the visible webview, so only the shell
-        // selection follows; no switch command is sent back.
-        setActiveTabId((remaining[index] ?? remaining[index - 1])?.tabId ?? null);
-      }
-    });
+    setTabs(remaining);
+    if (activeTabId() === closed.tabId) {
+      // The native side already owns the visible webview, so only the shell
+      // selection follows; no switch command is sent back.
+      setActiveTabId((remaining[index] ?? remaining[index - 1])?.tabId ?? null);
+    }
   }
 
   function applyEvent(event: PreviewTabEvent): void {
@@ -342,14 +340,13 @@ export function createPreviewTabSession({
     if (!tab || event.navigationGeneration < tab.generation) {
       return;
     }
-    batch(() => {
-      setTabs((current) =>
-        current.map((entry) => (entry === tab ? reduceTabEvent(tab, event) : entry)),
-      );
-      if (event.kind === 'failed' && event.tabId === activeTabId()) {
-        setErrorCode(event.errorCode);
-      }
-    });
+    setTabs((current) =>
+      current.map((entry) => (entry === tab ? reduceTabEvent(tab, event) : entry)),
+    );
+    if (event.kind === 'failed' && event.tabId === activeTabId()) {
+      setErrorCode(event.errorCode);
+    }
+
     if (event.kind === 'completed' && event.tabId === activeTabId() && !covered) {
       void captureSnapshot(event.tabId);
     }
@@ -459,11 +456,10 @@ export function createPreviewTabSession({
           snapshot.activeTabId === null || ownTabs.some((tab) => tab.tabId === snapshot.activeTabId)
             ? snapshot.activeTabId
             : (ownTabs[0]?.tabId ?? null);
-        batch(() => {
-          setTabs(ownTabs.map((tab) => ({ ...tab, zoom: 1 })));
-          setActiveTabId(activeId);
-          events.forEach(applyEvent);
-        });
+        setTabs(ownTabs.map((tab) => ({ ...tab, zoom: 1 })));
+        setActiveTabId(activeId);
+        events.forEach(applyEvent);
+
         if (bounds) setBounds(bounds);
         await syncVisibility();
         return true;
@@ -489,15 +485,14 @@ export function createPreviewTabSession({
       // Claimed before the open settles, so siblings deferring its tab_opened drop it.
       claim(tab.tabId);
       endOpen?.();
-      batch(() => {
-        setTabs((current) => [...current, { ...tab, zoom: 1 }]);
-        setActiveTabId(tab.tabId);
-        for (const event of events) {
-          if (event.tabId === tab.tabId || isLifecycleEvent(event)) {
-            applyEvent(event);
-          }
+      setTabs((current) => [...current, { ...tab, zoom: 1 }]);
+      setActiveTabId(tab.tabId);
+      for (const event of events) {
+        if (event.tabId === tab.tabId || isLifecycleEvent(event)) {
+          applyEvent(event);
         }
-      });
+      }
+
       if (bounds) void ipc.setTabBounds?.(tab.tabId, bounds);
       await syncVisibility();
       return true;
@@ -557,13 +552,12 @@ export function createPreviewTabSession({
       desiredMetricsByTab.delete(tabId);
       failedMetricsTabs.delete(tabId);
       const remaining = tabs().filter((tab) => tab.tabId !== tabId);
-      batch(() => {
-        setTabs(remaining);
-        if (wasActive) {
-          setSnapshotUrl(null);
-          setActiveTabId(null);
-        }
-      });
+      setTabs(remaining);
+      if (wasActive) {
+        setSnapshotUrl(null);
+        setActiveTabId(null);
+      }
+
       const neighbour = remaining[index] ?? remaining[index - 1];
       if (wasActive && neighbour && !disposed) {
         await ipc.switchTab(neighbour.tabId);
@@ -754,13 +748,11 @@ export function createPreviewTabSession({
     desiredMetricsByTab.clear();
     failedMetricsTabs.clear();
     closedUrls.length = 0;
-    batch(() => {
-      setTabs([]);
-      setSnapshotUrl(null);
-      setActiveTabId(null);
-      setErrorCode(null);
-      setProfileTheme('system');
-    });
+    setTabs([]);
+    setSnapshotUrl(null);
+    setActiveTabId(null);
+    setErrorCode(null);
+    setProfileTheme('system');
   }
 
   return {

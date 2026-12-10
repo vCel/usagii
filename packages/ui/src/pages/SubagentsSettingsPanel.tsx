@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import {
   AGENT_HOOK_DEFAULT_TIMEOUT_MS,
   AGENT_HOOK_MAX_RULES,
@@ -28,16 +29,7 @@ import {
   type SubagentToolPolicy,
   USAGII_CANONICAL_TOOL_IDS,
 } from '@usagii/shared';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  type JSX,
-  onCleanup,
-  onMount,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { effortIdAt, effortIndexOf } from '../components/chat/composer/effort-levels';
 import { HarnessIcon } from '../components/chat/composer/harness-icons';
 import { ModelEffortCapsule } from '../components/chat/composer/ModelEffortCapsule';
@@ -346,9 +338,12 @@ export function SubagentsSettingsPanel(props: SubagentsSettingsPanelProps): JSX.
     return storeError ? STORE_ERROR[storeError] : null;
   };
 
-  onMount(() => {
-    if (!props.store.hydrated()) void props.store.syncFromEngine();
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      if (!props.store.hydrated()) void props.store.syncFromEngine();
+    },
+  );
 
   const profilesById = createMemo(() => {
     const map = new Map<string, SubagentProfile>();
@@ -786,18 +781,24 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   const [instEditing, setInstEditing] = createSignal(false);
 
   // Sync drafts when profile changes externally (e.g. hydration or Restore defaults).
-  createEffect(() => {
-    const incoming = props.profile.name;
-    if (!nameEditing()) setNameDraft(incoming);
-  });
-  createEffect(() => {
-    const incoming = props.profile.role;
-    if (!descEditing()) setDescDraft(incoming);
-  });
-  createEffect(() => {
-    const incoming = props.profile.instructions ?? '';
-    if (!instEditing()) setInstructionsDraft(incoming);
-  });
+  createEffect(
+    () => (nameEditing() ? null : props.profile.name),
+    (incoming) => {
+      if (incoming !== null) setNameDraft(incoming);
+    },
+  );
+  createEffect(
+    () => (descEditing() ? null : props.profile.role),
+    (incoming) => {
+      if (incoming !== null) setDescDraft(incoming);
+    },
+  );
+  createEffect(
+    () => (instEditing() ? null : (props.profile.instructions ?? '')),
+    (incoming) => {
+      if (incoming !== null) setInstructionsDraft(incoming);
+    },
+  );
 
   let nameTimer: ReturnType<typeof setTimeout> | undefined;
   let descTimer: ReturnType<typeof setTimeout> | undefined;
@@ -825,19 +826,32 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
     if (next !== props.profile.instructions) props.onPatch({ instructions: next });
   };
 
+  // Unmount with debounced edits still pending: build the patch now (reads only), then commit it after
+  // disposal. `onPatch` writes the parent's feedback state, which Solid 2.0 forbids during teardown; the
+  // empty-draft reset is skipped because the draft dies with the editor.
   onCleanup(() => {
+    const patch: Partial<SubagentProfile> = {};
+    const profile = props.profile;
     if (nameTimer !== undefined) {
       clearTimeout(nameTimer);
-      commitName(nameDraft());
+      const next = nameDraft().trim();
+      if (next.length > 0 && next !== profile.name) patch.name = next;
     }
     if (descTimer !== undefined) {
       clearTimeout(descTimer);
-      commitDesc(descDraft());
+      const next = descDraft().trim().slice(0, SUBAGENT_MAX_DESCRIPTION_CHARS);
+      if (next.length > 0 && next !== profile.role) patch.role = next;
     }
     if (instructionsTimer !== undefined) {
       clearTimeout(instructionsTimer);
-      commitInstructions(instructionsDraft());
+      const raw = instructionsDraft();
+      const next =
+        raw.trim().length > 0 ? raw.slice(0, SUBAGENT_MAX_INSTRUCTIONS_CHARS) : undefined;
+      if (next !== profile.instructions) patch.instructions = next;
     }
+    if (Object.keys(patch).length === 0) return;
+    const onPatch = props.onPatch;
+    queueMicrotask(() => onPatch(patch));
   });
 
   // Appearance popover (Icon & Color)
@@ -930,16 +944,18 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   const [fallbackSlotIds, setFallbackSlotIds] = createSignal<readonly string[]>(
     fallbacks().map(() => makeSlotId()),
   );
-  createEffect(() => {
-    const targetLen = fallbacks().length;
-    setFallbackSlotIds((prev) => {
-      if (prev.length === targetLen) return prev;
-      if (prev.length < targetLen) {
-        return [...prev, ...Array.from({ length: targetLen - prev.length }, makeSlotId)];
-      }
-      return prev.slice(0, targetLen);
-    });
-  });
+  createEffect(
+    () => fallbacks().length,
+    (targetLen) => {
+      setFallbackSlotIds((prev) => {
+        if (prev.length === targetLen) return prev;
+        if (prev.length < targetLen) {
+          return [...prev, ...Array.from({ length: targetLen - prev.length }, makeSlotId)];
+        }
+        return prev.slice(0, targetLen);
+      });
+    },
+  );
   const setFallbacks = (next: readonly SubagentModelRef[]): void => {
     props.onPatch({ fallbackModels: next.length > 0 ? [...next] : undefined });
   };
@@ -1070,12 +1086,12 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   };
 
   // Cancel open edit draft if the target rule disappears (e.g. Restore defaults or deleting the edited rule).
-  createEffect(() => {
-    if (hookFormMode() !== 'edit') return;
-    if (findTargetHookIndex(hooks(), editingHookTarget()) < 0) {
-      resetHookForm();
-    }
-  });
+  createEffect(
+    () => hookFormMode() === 'edit' && findTargetHookIndex(hooks(), editingHookTarget()) < 0,
+    (targetGone) => {
+      if (targetGone) resetHookForm();
+    },
+  );
 
   const openNewHookForm = (): void => {
     setHookFormMode('new');

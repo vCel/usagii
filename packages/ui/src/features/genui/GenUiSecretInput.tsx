@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { UiActionRejectionCode } from '@usagii/shared';
-import { createSignal, type JSX, Show } from 'solid-js';
+import { createSignal, Show } from 'solid-js';
 import { Badge, Button, Input } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { GenUiBlockStatus } from '../../lib/genui-store';

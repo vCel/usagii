@@ -1,4 +1,5 @@
-import { type JSX, splitProps } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { omit } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { UNSTYLED_BUTTON_RECIPES, type UnstyledButtonVariant } from './UnstyledButton.recipes';
 
@@ -29,13 +30,13 @@ export interface UnstyledButtonProps
 export function UnstyledButton(props: UnstyledButtonProps): JSX.Element {
   // `classList` is folded into the reactive `class` expression: a separate `class` prop would
   // overwrite classes that a `classList` spread had already applied.
-  const [local, rest] = splitProps(props, ['variant', 'classList', 'ref']);
+  const rest = omit(props, 'variant', 'classList', 'ref');
   return (
     <button
       type="button"
       {...rest}
-      ref={local.ref}
-      class={cn(local.variant && UNSTYLED_BUTTON_RECIPES[local.variant], local.classList)}
+      ref={props.ref}
+      class={cn(props.variant && UNSTYLED_BUTTON_RECIPES[props.variant], props.classList)}
     />
   );
 }

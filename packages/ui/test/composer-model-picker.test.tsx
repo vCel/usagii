@@ -1,12 +1,17 @@
 import { expect, mock, test } from 'bun:test';
-import { fireEvent, render } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
+import { fireEvent, render, within } from '@solidjs/testing-library';
+import type { HarnessSummary, ProviderRecord } from '@usagii/shared';
+import { Composer } from '../src/components/chat/Composer';
 import { ModelEffortCapsule } from '../src/components/chat/composer/ModelEffortCapsule';
 import {
   getHarnessOverflow,
   ModelPicker,
   type ModelPickerProps,
 } from '../src/components/chat/composer/ModelPicker';
+import { createChatSession } from '../src/lib/chat-session';
+import { createLocalStorageComposerPort } from '../src/lib/composer-preferences';
+import { createEngineIpc } from '../src/lib/engine-ipc';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 
 function picker(overrides: Partial<ModelPickerProps> = {}) {
   const [harness, setHarness] = createSignal('codex');
@@ -220,4 +225,87 @@ test('shows a no-harness empty state linking to Harnesses when no harness is ava
   fireEvent.click(ui.getByRole('button', { name: 'Open Harnesses' }));
   expect(closed).toBe(1);
   expect(openedHarnesses).toBe(1);
+});
+
+function acpHarness(harnessId: string, displayName: string, models: HarnessSummary['models']) {
+  return {
+    harnessId,
+    displayName,
+    availability: 'available' as const,
+    blocker: null,
+    verifiedVersion: null,
+    enforceableReadOnly: true,
+    isCustom: false,
+    supportsModel: true,
+    supportsEffort: false,
+    customEndpointStyles: [],
+    models,
+  } satisfies HarnessSummary;
+}
+
+test('picking a built-in model on a harness whose saved endpoint is bound elsewhere keeps that harness', async () => {
+  const values = new Map<string, string>();
+  const composerStorage = createLocalStorageComposerPort({
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => void values.set(key, value),
+  });
+  const ipc = {
+    ...createEngineIpc(async () => {
+      throw new Error('Unexpected engine request');
+    }),
+    async listHarnesses() {
+      return [
+        acpHarness('codex', 'Harness A', []),
+        acpHarness('opencode', 'Harness B', [
+          { modelId: 'model-n', displayName: 'Model N', provider: 'Builtin', default: true },
+        ]),
+      ];
+    },
+  };
+  // Custom endpoint P is bound (`useWith`) to harness A.
+  const endpoint: ProviderRecord = {
+    providerId: 'custom:lab',
+    displayName: 'Lab endpoint',
+    kind: 'custom',
+    compatibility: 'openai-compatible',
+    baseUrl: 'http://localhost:9999',
+    modelsEndpoint: '/v1/models',
+    accessMode: 'local',
+    accountAlias: 'Lab endpoint',
+    enabled: true,
+    available: true,
+    unavailableReason: null,
+    updatedAt: 1,
+    apiStyle: 'openai',
+    useWith: 'codex',
+    models: [{ modelId: 'model-m', displayName: 'Model M' }],
+    hasKey: false,
+  };
+  const chat = createChatSession(ipc, { composerStorage });
+  await chat.refreshHarnesses();
+  chat.setRoute('acp');
+  // Harness B still holds model M on endpoint P (saved before P was rebound to harness A).
+  chat.setModelSelection(
+    { modelId: 'model-m', providerId: 'custom:lab' },
+    { route: 'acp', harnessId: 'opencode' },
+  );
+  chat.setSelectedHarnessId('codex');
+  chat.setModelSelection({ modelId: null, providerId: null }, { route: 'acp', harnessId: 'codex' });
+
+  const view = render(() => <Composer session={chat} models={{ providers: () => [endpoint] }} />);
+  try {
+    expect(chat.selectedHarnessId()).toBe('codex');
+    fireEvent.click(view.getByRole('button', { name: /^Model:/ }));
+    const dialog = within(view.getByRole('dialog', { name: 'Model' }));
+    fireEvent.click(dialog.getByRole('tab', { name: 'Harness B' }));
+    fireEvent.click(dialog.getAllByRole('option', { name: 'Model N' })[0] as HTMLElement);
+
+    expect(chat.route()).toBe('acp');
+    expect(chat.selectedHarnessId()).toBe('opencode');
+    expect(chat.modelId()).toBe('model-n');
+    expect(chat.providerId()).toBeNull();
+  } finally {
+    view.unmount();
+    chat.dispose();
+  }
 });

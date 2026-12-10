@@ -8,13 +8,14 @@ import {
   type FrozenFrameMetadata,
   type NormalizedRect,
 } from '@usagii/shared';
-import { type Accessor, createSignal } from 'solid-js';
+import type { Accessor } from 'solid-js';
 import {
   type PreviewBrokerStatusSnapshot,
   PreviewIpcError,
   type PreviewIpcPort,
   type PreviewViewportBounds,
 } from './preview-ipc';
+import { createSyncedSignal } from './sync-signal';
 
 export type PreviewAnnotationTool = 'box' | 'freehand' | 'arrow' | 'text';
 
@@ -406,22 +407,22 @@ function buildFallbackFrame(
 export function createPreviewSession(options: PreviewSessionOptions): PreviewSession {
   const hostDpi = options.hostDpiScale ?? 1;
   const defaultLabel = options.defaultTextLabel ?? 'UI annotation';
-  const [status, setStatus] = createSignal<PreviewBrokerStatusSnapshot>(INITIAL_STATUS);
-  const [urlInput, setUrlInput] = createSignal(INITIAL_STATUS.url);
-  const [device, setDevice] = createSignal<DeviceDescriptor>(RESPONSIVE);
-  const [frozenFrame, setFrozenFrame] = createSignal<FrozenFrameMetadata | null>(null);
-  const [tool, setTool] = createSignal<PreviewAnnotationTool>('box');
-  const [shapes, setShapes] = createSignal<readonly AnnotationShape[]>([]);
-  const [cursor, setCursor] = createSignal<KeyboardCursorState>(INITIAL_CURSOR);
-  const [noteText, setNoteText] = createSignal('');
-  const [sendPreview, setSendPreview] = createSignal<AnnotationSendPreview | null>(null);
-  const [sendOpen, setSendOpen] = createSignal(false);
-  const [coveredByOverlay, setCoveredSignal] = createSignal(false);
-  const [nativeVisible, setNativeVisible] = createSignal(true);
-  const [busy, setBusy] = createSignal(false);
-  const [errorCode, setErrorCode] = createSignal<string | null>(null);
-  const [statusAnnouncement, setStatusAnnouncement] = createSignal('');
-  const [sentCount, setSentCount] = createSignal(0);
+  const [status, setStatus] = createSyncedSignal<PreviewBrokerStatusSnapshot>(INITIAL_STATUS);
+  const [urlInput, setUrlInput] = createSyncedSignal(INITIAL_STATUS.url);
+  const [device, setDevice] = createSyncedSignal<DeviceDescriptor>(RESPONSIVE);
+  const [frozenFrame, setFrozenFrame] = createSyncedSignal<FrozenFrameMetadata | null>(null);
+  const [tool, setTool] = createSyncedSignal<PreviewAnnotationTool>('box');
+  const [shapes, setShapes] = createSyncedSignal<readonly AnnotationShape[]>([]);
+  const [cursor, setCursor] = createSyncedSignal<KeyboardCursorState>(INITIAL_CURSOR);
+  const [noteText, setNoteText] = createSyncedSignal('');
+  const [sendPreview, setSendPreview] = createSyncedSignal<AnnotationSendPreview | null>(null);
+  const [sendOpen, setSendOpen] = createSyncedSignal(false);
+  const [coveredByOverlay, setCoveredSignal] = createSyncedSignal(false);
+  const [nativeVisible, setNativeVisible] = createSyncedSignal(true);
+  const [busy, setBusy] = createSyncedSignal(false);
+  const [errorCode, setErrorCode] = createSyncedSignal<string | null>(null);
+  const [statusAnnouncement, setStatusAnnouncement] = createSyncedSignal('');
+  const [sentCount, setSentCount] = createSyncedSignal(0);
   // M5 fix: the isolated WebView2 child webview must be opened before the first navigate.
   // Recreated sessions start unopened; loadStatus adopts a backend-reported webview.
   let windowOpened = false;

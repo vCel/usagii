@@ -1,4 +1,5 @@
-import { createEffect, createSignal, type JSX, on, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, Show } from 'solid-js';
 import { ChevronLeft, Plus } from '../icon';
 import { motionAnimate } from '../motion/animate';
 import { type VerticalTabItem, VerticalTabList } from '../tabs/VerticalTabList';
@@ -76,13 +77,11 @@ export function ListDetailHost(props: ListDetailHostProps): JSX.Element {
   };
 
   createEffect(
-    on(
-      () => props.selectedId,
-      (id, prev) => {
-        if (prev === undefined || id === prev || !detailEl) return;
-        motionAnimate(detailEl, { opacity: [0.88, 1] }, { duration: 0.115, ease: [0.2, 0, 0, 1] });
-      },
-    ),
+    () => props.selectedId,
+    (id, prev) => {
+      if (prev === undefined || id === prev || !detailEl) return;
+      motionAnimate(detailEl, { opacity: [0.88, 1] }, { duration: 0.115, ease: [0.2, 0, 0, 1] });
+    },
   );
 
   return (

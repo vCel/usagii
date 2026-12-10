@@ -1,5 +1,6 @@
-import { createUniqueId, type JSX, Show } from 'solid-js';
-import { Dynamic } from 'solid-js/web';
+import type { JSX } from '@solidjs/web';
+import { Dynamic } from '@solidjs/web';
+import { createUniqueId, Show } from 'solid-js';
 import { Info } from '../icon';
 
 /** Props for {@link PropertyGroup}. */

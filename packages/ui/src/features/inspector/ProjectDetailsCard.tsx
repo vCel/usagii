@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, For, type JSX, on, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { Button } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { ChatSession } from '../../lib/chat-session';
@@ -45,12 +46,10 @@ export function ProjectDetailsCard(props: ProjectDetailsCardProps): JSX.Element 
   let branchAnchorRef: HTMLDivElement | undefined;
 
   createEffect(
-    on(
-      () => props.session.activeThreadId(),
-      () => {
-        setBranchMenuOpen(false);
-      },
-    ),
+    () => props.session.activeThreadId(),
+    () => {
+      setBranchMenuOpen(false);
+    },
   );
 
   const activeProject = () => {
@@ -82,14 +81,13 @@ export function ProjectDetailsCard(props: ProjectDetailsCardProps): JSX.Element 
   const recentCommits = () => props.workspaceSession?.commits().slice(0, 6) ?? [];
 
   createEffect(
-    on(
-      () =>
-        `${props.workspaceSession?.activeProjectId() ?? ''}|${activeWorktreePath() ?? ''}|${props.workspaceSession?.gitStatus()?.branch ?? ''}`,
-      () => {
-        if (!props.workspaceSession?.activeProjectId()) return;
-        void props.workspaceSession?.loadLog?.();
-      },
-    ),
+    () =>
+      `${props.workspaceSession?.activeProjectId() ?? ''}|${activeWorktreePath() ?? ''}|${props.workspaceSession?.gitStatus()?.branch ?? ''}`,
+    () => {
+      const workspaceSession = untrack(() => props.workspaceSession);
+      if (!workspaceSession || !untrack(workspaceSession.activeProjectId)) return;
+      void workspaceSession.loadLog?.();
+    },
   );
 
   const isWorktreeBranch = (): boolean => {
@@ -190,7 +188,7 @@ export function ProjectDetailsCard(props: ProjectDetailsCardProps): JSX.Element 
           <div class="relative min-w-0" ref={branchAnchorRef}>
             <UnstyledButton
               variant="inline-picker-trigger"
-              aria-expanded={branchMenuOpen()}
+              aria-expanded={branchMenuOpen() ? 'true' : 'false'}
               onClick={() => setBranchMenuOpen((prev) => !prev)}
             >
               <span class="font-code truncate">{activeBranch()}</span>

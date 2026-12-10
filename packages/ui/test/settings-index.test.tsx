@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { fireEvent, render } from '@solidjs/testing-library';
+import { Dynamic } from '@solidjs/web';
 import { createSignal } from 'solid-js';
-import { Dynamic } from 'solid-js/web';
 import { IndexTabsHost } from '../src/primitives';
 import { PropertyGroup, PropertyRow } from '../src/primitives/form';
 import { VerticalTabList } from '../src/primitives/tabs/VerticalTabList';

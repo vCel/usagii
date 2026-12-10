@@ -1,18 +1,17 @@
+import type { JSX } from '@solidjs/web';
 import {
   type Accessor,
   createContext,
   createEffect,
   createSignal,
   For,
-  type JSX,
-  onCleanup,
-  onMount,
   Show,
   useContext,
 } from 'solid-js';
 import { type I18nInstance, resolveLocale, translate } from '../../i18n/catalog';
 import type { CatalogKey, CatalogParams, SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from '../../lib/sync-signal';
 // Direct-file import (not the `primitives/controls` barrel) so shared <-> ErrorBoundaryCard never cycles.
 import { ErrorIcon, InlineAlert, WarningIcon } from '../../primitives/controls/InlineAlert';
 import { createFlipList } from '../../primitives/motion';
@@ -48,7 +47,7 @@ export interface PrimitiveErrorNoteProps {
   readonly message: string;
 }
 
-const PrimitiveI18nContext = createContext<I18nInstance | undefined>(undefined);
+const PrimitiveI18nContext = createContext<I18nInstance | null>(null);
 
 let nextPrimitiveId = 0;
 
@@ -56,11 +55,7 @@ let nextPrimitiveId = 0;
  * Provides a reactive 4-locale i18n instance to descendant UI primitives.
  */
 export function PrimitiveI18nProvider(props: PrimitiveI18nProviderProps): JSX.Element {
-  return (
-    <PrimitiveI18nContext.Provider value={props.i18n}>
-      {props.children}
-    </PrimitiveI18nContext.Provider>
-  );
+  return <PrimitiveI18nContext value={props.i18n}>{props.children}</PrimitiveI18nContext>;
 }
 
 /**
@@ -77,7 +72,7 @@ export function usePrimitiveTranslate(
     if (explicitLocale !== undefined) {
       return translate(explicitLocale, key, params);
     }
-    if (i18n !== undefined) {
+    if (i18n) {
       return i18n.t(key, params);
     }
     const documentLang =
@@ -610,99 +605,101 @@ export function GlobalGlassTooltip(): JSX.Element {
     }
   };
 
-  onMount(() => {
-    if (typeof document === 'undefined') return;
+  createEffect(
+    () => undefined,
+    () => {
+      if (typeof document === 'undefined') return;
 
-    const findTooltipAnchor = (target: EventTarget | null): HTMLElement | null => {
-      if (!(target instanceof Element)) return null;
-      return target.closest<HTMLElement>('[data-tooltip], [title], [data-ura-tooltip]');
-    };
+      const findTooltipAnchor = (target: EventTarget | null): HTMLElement | null => {
+        if (!(target instanceof Element)) return null;
+        return target.closest<HTMLElement>('[data-tooltip], [title], [data-ura-tooltip]');
+      };
 
-    const onPointerOver = (event: PointerEvent): void => {
-      const el = findTooltipAnchor(event.target);
-      if (el) {
-        activate(el);
-      } else {
-        clear();
-      }
-    };
-
-    const onPointerOut = (event: PointerEvent): void => {
-      const current = active();
-      if (!current) return;
-      const related = event.relatedTarget;
-      if (related instanceof Node && current.anchor.contains(related)) return;
-      clear();
-    };
-
-    const onPointerDown = (event: PointerEvent): void => {
-      clear();
-      if (!(event.target instanceof Element)) return;
-      const rippleBtn = event.target.closest<HTMLElement>('[data-ripple="true"]');
-      if (rippleBtn && !rippleBtn.hasAttribute('disabled')) {
-        const rect = rippleBtn.getBoundingClientRect();
-        if (rect.width > 0 || rect.height > 0) {
-          const ring = document.createElement('span');
-          ring.className = 'ura-kinetic-ring';
-          ring.style.left = `${event.clientX}px`;
-          ring.style.top = `${event.clientY}px`;
-          document.body.appendChild(ring);
-          setTimeout(() => ring.remove(), 380);
+      const onPointerOver = (event: PointerEvent): void => {
+        const el = findTooltipAnchor(event.target);
+        if (el) {
+          activate(el);
+        } else {
+          clear();
         }
-      }
-    };
+      };
 
-    const onFocusIn = (event: FocusEvent): void => {
-      const el = findTooltipAnchor(event.target);
-      if (!el) return;
-      try {
-        if (!el.matches(':focus-visible')) return;
-      } catch {
-        return;
-      }
-      activate(el);
-    };
-
-    const onFocusOut = (event: FocusEvent): void => {
-      const current = active();
-      if (!current) return;
-      const related = event.relatedTarget;
-      if (related instanceof Node && current.anchor.contains(related)) return;
-      clear();
-    };
-
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
+      const onPointerOut = (event: PointerEvent): void => {
+        const current = active();
+        if (!current) return;
+        const related = event.relatedTarget;
+        if (related instanceof Node && current.anchor.contains(related)) return;
         clear();
-      }
-    };
+      };
 
-    const onScroll = (): void => {
-      clear();
-    };
+      const onPointerDown = (event: PointerEvent): void => {
+        clear();
+        if (!(event.target instanceof Element)) return;
+        const rippleBtn = event.target.closest<HTMLElement>('[data-ripple="true"]');
+        if (rippleBtn && !rippleBtn.hasAttribute('disabled')) {
+          const rect = rippleBtn.getBoundingClientRect();
+          if (rect.width > 0 || rect.height > 0) {
+            const ring = document.createElement('span');
+            ring.className = 'ura-kinetic-ring';
+            ring.style.left = `${event.clientX}px`;
+            ring.style.top = `${event.clientY}px`;
+            document.body.appendChild(ring);
+            setTimeout(() => ring.remove(), 380);
+          }
+        }
+      };
 
-    document.addEventListener('pointerover', onPointerOver, true);
-    document.addEventListener('pointerout', onPointerOut, true);
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('focusin', onFocusIn, true);
-    document.addEventListener('focusout', onFocusOut, true);
-    document.addEventListener('keydown', onKeyDown, true);
-    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+      const onFocusIn = (event: FocusEvent): void => {
+        const el = findTooltipAnchor(event.target);
+        if (!el) return;
+        try {
+          if (!el.matches(':focus-visible')) return;
+        } catch {
+          return;
+        }
+        activate(el);
+      };
 
-    onCleanup(() => {
-      document.removeEventListener('pointerover', onPointerOver, true);
-      document.removeEventListener('pointerout', onPointerOut, true);
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('focusin', onFocusIn, true);
-      document.removeEventListener('focusout', onFocusOut, true);
-      document.removeEventListener('keydown', onKeyDown, true);
-      document.removeEventListener('scroll', onScroll, { capture: true });
-      restoreTitle(active()?.anchor);
-    });
-  });
+      const onFocusOut = (event: FocusEvent): void => {
+        const current = active();
+        if (!current) return;
+        const related = event.relatedTarget;
+        if (related instanceof Node && current.anchor.contains(related)) return;
+        clear();
+      };
 
-  createEffect(() => {
-    const current = active();
+      const onKeyDown = (event: KeyboardEvent): void => {
+        if (event.key === 'Escape') {
+          clear();
+        }
+      };
+
+      const onScroll = (): void => {
+        clear();
+      };
+
+      document.addEventListener('pointerover', onPointerOver, true);
+      document.addEventListener('pointerout', onPointerOut, true);
+      document.addEventListener('pointerdown', onPointerDown, true);
+      document.addEventListener('focusin', onFocusIn, true);
+      document.addEventListener('focusout', onFocusOut, true);
+      document.addEventListener('keydown', onKeyDown, true);
+      document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+
+      return () => {
+        document.removeEventListener('pointerover', onPointerOver, true);
+        document.removeEventListener('pointerout', onPointerOut, true);
+        document.removeEventListener('pointerdown', onPointerDown, true);
+        document.removeEventListener('focusin', onFocusIn, true);
+        document.removeEventListener('focusout', onFocusOut, true);
+        document.removeEventListener('keydown', onKeyDown, true);
+        document.removeEventListener('scroll', onScroll, { capture: true });
+        restoreTitle(active()?.anchor);
+      };
+    },
+  );
+
+  createEffect(active, (current) => {
     const el = tooltipRef;
     if (!current || !el || typeof window === 'undefined') return;
 
@@ -803,7 +800,12 @@ interface ToastEntry {
 }
 
 let nextToastId = 0;
-const [globalToasts, setGlobalToasts] = createSignal<readonly ToastEntry[]>([]);
+const [globalToasts, rawSetGlobalToasts] = createSignal<readonly ToastEntry[]>(
+  [],
+  EXTERNAL_STORE_SIGNAL,
+);
+const setGlobalToasts: typeof rawSetGlobalToasts = (next) =>
+  syncFlush(() => rawSetGlobalToasts(next));
 const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
 function clearToastTimer(id: number): void {
@@ -831,7 +833,8 @@ export function spawnToast(
   nextToastId += 1;
   const id = nextToastId;
   setGlobalToasts((prev) => {
-    if (prev.length >= 3) clearToastTimer(prev[0]!.id);
+    const oldest = prev[0];
+    if (prev.length >= 3 && oldest) clearToastTimer(oldest.id);
     return [...prev.slice(-2), { id, tone, message, actionLabel, onAction }];
   });
   const timer = setTimeout(() => dismissToast(id), 4200);

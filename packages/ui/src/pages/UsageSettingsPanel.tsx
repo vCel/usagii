@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import { resolveUsageMeterItems } from '@usagii/shared';
-import { createMemo, createSignal, type JSX, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import { Badge, Switch } from '../components/primitives';
 import { PrimitiveErrorNote, PrimitiveStatusNote } from '../components/primitives/shared';
 import { translate } from '../i18n/catalog';
@@ -70,9 +71,12 @@ export function UsageSettingsPanel(props: UsageSettingsPanelProps): JSX.Element 
     return storeError ? STORE_ERROR[storeError] : null;
   };
 
-  onMount(() => {
-    if (!hydrated()) void props.store.syncFromEngine();
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      if (!hydrated()) void props.store.syncFromEngine();
+    },
+  );
 
   const tokensSaved = (): string =>
     new Intl.NumberFormat(props.locale).format(Math.max(0, Math.round(props.tokensSaved())));

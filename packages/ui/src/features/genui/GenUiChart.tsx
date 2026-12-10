@@ -1,4 +1,5 @@
-import { createMemo, createSignal, For, type JSX, Match, Show, Switch } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 import type { GenUiVisualTone } from './GenUiArchitectureStack';
 
