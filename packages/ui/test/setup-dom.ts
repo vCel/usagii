@@ -188,7 +188,26 @@ export { fireEvent };`,
   });
 }
 
+/**
+ * Solid's dev diagnostics pass the DOM element a finding is about as an extra console argument (a browser
+ * links it to the Elements panel). Bun deep-inspects happy-dom nodes, which costs seconds per test file, so
+ * print nodes as a short tag summary. Every diagnostic message is still printed in full.
+ */
+function summarizeConsoleNodes(): void {
+  const summarize = (value: unknown): unknown => {
+    if (!(value instanceof Node)) return value;
+    if (!(value instanceof Element)) return `[${value.nodeName}]`;
+    const id = value.id ? `#${value.id}` : '';
+    return `<${value.tagName.toLowerCase()}${id}>`;
+  };
+  for (const method of ['warn', 'error'] as const) {
+    const original = console[method].bind(console);
+    console[method] = (...args: unknown[]) => original(...args.map(summarize));
+  }
+}
+
 installDomGlobals();
+summarizeConsoleNodes();
 registerSolidPlugin();
 
 let cleanupFn: (() => void) | undefined;
