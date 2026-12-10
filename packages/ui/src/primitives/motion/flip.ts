@@ -1,4 +1,4 @@
-import { createEffect, onCleanup } from 'solid-js';
+import { createEffect, createSignal, getOwner } from 'solid-js';
 import { canAnimate, currentTranslate, motionAnimate } from './animate';
 import type { SpringPresetName } from './springs';
 
@@ -52,10 +52,12 @@ export function createFlipList(options: FlipListOptions = {}): (el: HTMLElement)
   const spring = options.spring ?? 'soft';
   const enterFrom = options.enterFrom ?? 'translateY(4px) scale(0.92)';
   const exitGhosts = options.exitGhosts !== false;
+  const hasOwner = getOwner() !== null;
+  const [containerEl, setContainerEl] = createSignal<HTMLElement | null>(null);
+  let fallbackCleanup: (() => void) | undefined;
 
-  return (container: HTMLElement) => {
+  const attachContainer = (container: HTMLElement): (() => void) | undefined => {
     const boxes = new WeakMap<HTMLElement, Box>();
-    container.setAttribute(FLIP_LIST_ATTR, '');
     // Nested lists own their own items: an item belongs to its closest FLIP container only.
     const owned = (node: HTMLElement): boolean =>
       node.closest(`[${FLIP_LIST_ATTR}]`) === container && !node.closest('[data-motion-ghost]');
@@ -149,35 +151,55 @@ export function createFlipList(options: FlipListOptions = {}): (el: HTMLElement)
       }
     };
 
+    snapshot();
+    if (typeof MutationObserver === 'undefined') return undefined;
+    const observer = new MutationObserver((records) => {
+      const relevant = records.filter(
+        (r) =>
+          !(r.target instanceof HTMLElement && r.target.closest('[data-motion-ghost]')) &&
+          !onlyGhosts(r.addedNodes) &&
+          !onlyGhosts(r.removedNodes),
+      );
+      if (relevant.length > 0) onMutations(relevant);
+    });
+    observer.observe(container, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['class', 'aria-selected', 'data-active'],
+    });
+    const resize =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => snapshot()) : null;
+    resize?.observe(container);
+    return () => {
+      observer.disconnect();
+      resize?.disconnect();
+    };
+  };
+
+  if (hasOwner) {
     createEffect(
-      () => undefined,
-      () => {
-        snapshot();
-        if (typeof MutationObserver === 'undefined') return;
-        const observer = new MutationObserver((records) => {
-          const relevant = records.filter(
-            (r) =>
-              !(r.target instanceof HTMLElement && r.target.closest('[data-motion-ghost]')) &&
-              !onlyGhosts(r.addedNodes) &&
-              !onlyGhosts(r.removedNodes),
-          );
-          if (relevant.length > 0) onMutations(relevant);
-        });
-        observer.observe(container, {
-          childList: true,
-          subtree: true,
-          characterData: true,
-          attributes: true,
-          attributeFilter: ['class', 'aria-selected', 'data-active'],
-        });
-        const resize =
-          typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => snapshot()) : null;
-        resize?.observe(container);
-        onCleanup(() => {
-          observer.disconnect();
-          resize?.disconnect();
-        });
+      () => containerEl(),
+      (container) => {
+        if (!container) return undefined;
+        return attachContainer(container);
       },
     );
+  }
+
+  return (container: HTMLElement) => {
+    container.setAttribute(FLIP_LIST_ATTR, '');
+    if (hasOwner) {
+      setContainerEl(container);
+      return;
+    }
+    fallbackCleanup?.();
+    fallbackCleanup = undefined;
+    queueMicrotask(() => {
+      if (container.isConnected) {
+        fallbackCleanup = attachContainer(container);
+      }
+    });
   };
 }

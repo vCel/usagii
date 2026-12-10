@@ -14,6 +14,7 @@ import {
   type ThreadFilter,
   type ThreadListItem,
 } from '@usagii/shared';
+import { flush as flushSolid } from 'solid-js';
 import {
   AppShell,
   createNoopChatIpc,
@@ -785,6 +786,7 @@ function selectPassage(root: Element, text: string): void {
       selection?.removeAllRanges();
       selection?.addRange(range);
       document.dispatchEvent(new Event('selectionchange'));
+      flushSolid();
       return;
     }
     node = walker.nextNode();

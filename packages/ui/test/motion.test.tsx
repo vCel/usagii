@@ -526,26 +526,30 @@ test('sizePresence and flexPresence animate synchronized layout reveal with P4 W
 
   const [openSize, setOpenSize] = createSignal(false);
   const [openFlex, setOpenFlex] = createSignal(false);
-  const view = render(() => (
-    <div style={{ display: 'flex', 'flex-direction': 'row' }}>
-      <Show when={openSize()}>
-        <div
-          ref={(el) => {
-            el.getBoundingClientRect = () => rect(0, 0, 200, 120);
-            sizePresence({ axis: 'height' })(el);
-          }}
-        />
-      </Show>
-      <Show when={openFlex()}>
-        <div
-          ref={(el) => {
-            el.getBoundingClientRect = () => rect(0, 0, 240, 400);
-            flexPresence({})(el);
-          }}
-        />
-      </Show>
-    </div>
-  ));
+  const view = render(() => {
+    const sizeRef = sizePresence({ axis: 'height' });
+    const flexRef = flexPresence({});
+    return (
+      <div style={{ display: 'flex', 'flex-direction': 'row' }}>
+        <Show when={openSize()}>
+          <div
+            ref={(el) => {
+              el.getBoundingClientRect = () => rect(0, 0, 200, 120);
+              sizeRef(el);
+            }}
+          />
+        </Show>
+        <Show when={openFlex()}>
+          <div
+            ref={(el) => {
+              el.getBoundingClientRect = () => rect(0, 0, 240, 400);
+              flexRef(el);
+            }}
+          />
+        </Show>
+      </div>
+    );
+  });
 
   try {
     setOpenSize(true);

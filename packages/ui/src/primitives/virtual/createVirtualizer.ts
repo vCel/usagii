@@ -15,7 +15,7 @@ import {
   Virtualizer,
   type VirtualizerOptions,
 } from '@tanstack/virtual-core';
-import { createEffect, createSignal, createStore, merge, onCleanup, reconcile } from 'solid-js';
+import { createEffect, createSignal, createStore, merge, reconcile } from 'solid-js';
 
 export type SolidVirtualizerOptions<
   TScrollElement extends Element,
@@ -76,15 +76,13 @@ export function createVirtualizer<
     syncFromInstance();
   };
 
-  applyOptions(resolvedOptions.count);
-
   createEffect(
     () => undefined,
     () => {
       const cleanup = instance._didMount();
       instance._willUpdate();
       syncFromInstance();
-      onCleanup(cleanup);
+      return cleanup;
     },
   );
 

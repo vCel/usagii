@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createMemo, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, For, Show } from 'solid-js';
 import { MiddleTruncate } from '../controls/MiddleTruncate';
 import { X } from '../icon';
 import { canAnimate, createFlipList, currentTranslate, motionAnimate, stopMotion } from '../motion';
@@ -140,7 +140,7 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
       if (typeof ResizeObserver === 'undefined' || !listEl) return;
       const resize = new ResizeObserver(() => placeLine(false));
       resize.observe(listEl);
-      onCleanup(() => resize.disconnect());
+      return () => resize.disconnect();
     },
   );
 

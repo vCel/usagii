@@ -1,4 +1,4 @@
-import { createSignal, flush } from 'solid-js';
+import { createSignal } from 'solid-js';
 
 /** Layer kind reported to `<WebView2Surface />` for adaptive WGC resolution selection. */
 export type OverlayKind = 'modal' | 'popover';
@@ -104,7 +104,7 @@ const pendingElements = new Set<HTMLElement>();
 const [overlayVersion, setOverlayVersion] = createSignal(0);
 
 function bumpOverlayVersion(): void {
-  flush(() => setOverlayVersion((value) => (value + 1) % 1_000_000));
+  setOverlayVersion((value) => (value + 1) % 1_000_000);
 }
 
 function readBorderRadiusPx(el: HTMLElement): number {

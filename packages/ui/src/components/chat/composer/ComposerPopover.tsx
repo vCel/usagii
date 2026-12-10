@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createTrackedEffect, onCleanup, Show, untrack } from 'solid-js';
+import { createSignal, createTrackedEffect, Show, untrack } from 'solid-js';
 import { cn } from '../../../lib/cn';
 import {
   createPopoverBloom,
@@ -65,11 +65,11 @@ function PopoverSurface(props: ComposerPopoverProps & { bloom: PopoverBloom }): 
     };
     doc.addEventListener('pointerdown', dismissOutside);
     doc.addEventListener('keydown', dismissOnEscape);
-    onCleanup(() => {
+    untrack(() => props.focusFirst?.(surface));
+    return () => {
       doc.removeEventListener('pointerdown', dismissOutside);
       doc.removeEventListener('keydown', dismissOnEscape);
-    });
-    untrack(() => props.focusFirst?.(surface));
+    };
   });
 
   const attributes = {

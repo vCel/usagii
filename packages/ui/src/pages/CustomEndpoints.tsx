@@ -16,7 +16,6 @@ import {
   createUniqueId,
   For,
   flush,
-  onCleanup,
   Show,
 } from 'solid-js';
 import { Badge, Button, Input, Select } from '../components/primitives';
@@ -432,7 +431,7 @@ function ReasoningChipInput(props: {
       closeAndCommit();
     };
     document.addEventListener('pointerdown', onPointerDown, true);
-    onCleanup(() => document.removeEventListener('pointerdown', onPointerDown, true));
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
   });
 
   return (

@@ -12,15 +12,7 @@ import {
   diffLineCommentSchema,
   type GitDiffFile,
 } from '@usagii/shared';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createTrackedEffect,
-  For,
-  onCleanup,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, createTrackedEffect, For, Show } from 'solid-js';
 import { Input, SegmentedControl } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { ActionRow } from '../../primitives/controls/ActionRow';
@@ -269,13 +261,13 @@ function PierreFileDiffHost(props: PierreFileDiffHostProps): JSX.Element {
       // Fallback for non-browser DOM test environments where Web Components / Shadow DOM are partial.
     }
 
-    onCleanup(() => {
+    return () => {
       try {
         instance.cleanUp();
       } catch {
         // Ignore cleanup errors during teardown.
       }
-    });
+    };
   });
 
   return (

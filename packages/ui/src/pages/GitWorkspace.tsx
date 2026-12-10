@@ -1,6 +1,6 @@
 import type { JSX } from '@solidjs/web';
 import type { GitDiffFile, GitDiffHunk, GitDiffLine } from '@usagii/shared';
-import { createMemo, createSignal, createTrackedEffect, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, createTrackedEffect, For, Show } from 'solid-js';
 import { Badge, Button, Input, SegmentedControl, Select } from '../components/primitives';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
 import { DiffHunkActions } from '../features/diff/DiffHunkActions';
@@ -141,18 +141,21 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
       { rootMargin: '160px' },
     );
     io.observe(el);
-    onCleanup(() => io.disconnect());
+    return () => io.disconnect();
   });
 
   // Ensure commit history is loaded when viewing the History & Blame section.
-  createTrackedEffect(() => {
-    if (section() !== 'history') return;
-    const path = props.session.activeWorktreePath();
-    if (!path) return;
-    if (props.session.commits().length === 0) {
-      void props.session.loadLog();
-    }
-  });
+  createEffect(
+    () => {
+      if (section() !== 'history') return false;
+      const path = props.session.activeWorktreePath();
+      if (!path) return false;
+      return props.session.commits().length === 0;
+    },
+    (needsLog) => {
+      if (needsLog) void props.session.loadLog();
+    },
+  );
 
   const activeProject = createMemo(() => {
     const pid = props.session.activeProjectId();

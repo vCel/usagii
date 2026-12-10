@@ -1,4 +1,4 @@
-import { type Component, createSignal, flush } from 'solid-js';
+import { type Component, createSignal } from 'solid-js';
 
 /** Stream-embedded inline card block kinds (including SEP-1865 `ui://` MCP App resources). */
 export type InlineBlockKind =
@@ -52,44 +52,39 @@ export interface InlineBlockRegistry {
 export function createInlineBlockRegistry(
   initialEntries: readonly InlineBlockRegistration[] = [],
 ): InlineBlockRegistry {
-  const [entries, rawSetEntries] = createSignal<
-    ReadonlyMap<InlineBlockKind, InlineBlockRegistration>
-  >(new Map(initialEntries.map((entry) => [entry.kind, entry])));
-  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
+  const entries = new Map<InlineBlockKind, InlineBlockRegistration>(
+    initialEntries.map((entry) => [entry.kind, entry]),
+  );
+  const [version, setVersion] = createSignal(0);
+  const bump = (): void => {
+    setVersion((v) => (v + 1) % 1_000_000);
+  };
 
   return {
     register<TPayload = unknown>(entry: InlineBlockRegistration<TPayload>) {
-      setEntries((prev) => {
-        const next = new Map(prev);
-        next.set(entry.kind, entry as InlineBlockRegistration);
-        return next;
-      });
+      entries.set(entry.kind, entry as InlineBlockRegistration);
+      bump();
       return () => {
-        setEntries((prev) => {
-          if (!prev.has(entry.kind)) return prev;
-          const next = new Map(prev);
-          next.delete(entry.kind);
-          return next;
-        });
+        if (entries.delete(entry.kind)) {
+          bump();
+        }
       };
     },
     unregister(kind) {
-      setEntries((prev) => {
-        if (!prev.has(kind)) return prev;
-        const next = new Map(prev);
-        next.delete(kind);
-        return next;
-      });
+      if (entries.delete(kind)) {
+        bump();
+      }
     },
     get(kind) {
-      return entries().get(kind);
+      version();
+      return entries.get(kind);
     },
     resolve(kind, resourceUri) {
-      const map = entries();
-      const direct = map.get(kind);
+      version();
+      const direct = entries.get(kind);
       if (direct) return direct;
       if (!resourceUri) return undefined;
-      for (const candidate of map.values()) {
+      for (const candidate of entries.values()) {
         if (candidate.matchesUriPrefix && resourceUri.startsWith(candidate.matchesUriPrefix)) {
           return candidate;
         }
@@ -97,13 +92,18 @@ export function createInlineBlockRegistry(
       return undefined;
     },
     has(kind) {
-      return entries().has(kind);
+      version();
+      return entries.has(kind);
     },
     list() {
-      return Array.from(entries().values());
+      version();
+      return Array.from(entries.values());
     },
     clear() {
-      setEntries(new Map());
+      if (entries.size > 0) {
+        entries.clear();
+        bump();
+      }
     },
   };
 }

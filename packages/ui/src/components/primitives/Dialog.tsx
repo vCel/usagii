@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createTrackedEffect, onCleanup, Show } from 'solid-js';
+import { createTrackedEffect, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -74,9 +74,9 @@ export function Dialog(props: DialogProps): JSX.Element {
       }
     };
     document.addEventListener('keydown', handleKeyDown);
-    onCleanup(() => {
+    return () => {
       document.removeEventListener('keydown', handleKeyDown);
-    });
+    };
   });
 
   return (

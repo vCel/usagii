@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createTrackedEffect, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -224,49 +224,54 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
     }
   };
 
-  createTrackedEffect(() => {
-    if (!bloom.present()) {
-      setListboxEl(undefined);
-      return;
-    }
-    const el = listboxEl();
-    if (!el) return;
-    setPopoverOverlayActive(true);
-    const unregister = registerPopoverOverlayElement(el);
-    const rafId =
-      typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame(() => notifyPopoverGeometryChanged())
-        : undefined;
-    onCleanup(() => {
-      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId);
+  createEffect(
+    () => [bloom.present(), listboxEl()] as const,
+    ([isPresent, el]) => {
+      if (!isPresent) {
+        setListboxEl(undefined);
+        return undefined;
       }
-      unregister();
-      setPopoverOverlayActive(false);
-    });
-  });
+      if (!el) return undefined;
+      setPopoverOverlayActive(true);
+      const unregister = registerPopoverOverlayElement(el);
+      const rafId =
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(() => notifyPopoverGeometryChanged())
+          : undefined;
+      return () => {
+        if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
+        unregister();
+        setPopoverOverlayActive(false);
+      };
+    },
+  );
 
-  createTrackedEffect(() => {
-    if (!open()) {
-      return;
-    }
-    const handlePointerDown = (event: PointerEvent): void => {
-      const target = event.target;
-      if (target instanceof Node && (rootEl?.contains(target) || listboxEl()?.contains(target))) {
-        return;
+  createEffect(
+    () => open(),
+    (openNow) => {
+      if (!openNow) {
+        return undefined;
       }
-      closeListbox(false);
-    };
-    const handleWindowBlur = (): void => {
-      closeListbox(false);
-    };
-    document.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('blur', handleWindowBlur);
-    onCleanup(() => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('blur', handleWindowBlur);
-    });
-  });
+      const handlePointerDown = (event: PointerEvent): void => {
+        const target = event.target;
+        if (target instanceof Node && (rootEl?.contains(target) || listboxEl()?.contains(target))) {
+          return;
+        }
+        closeListbox(false);
+      };
+      const handleWindowBlur = (): void => {
+        closeListbox(false);
+      };
+      document.addEventListener('pointerdown', handlePointerDown);
+      window.addEventListener('blur', handleWindowBlur);
+      return () => {
+        document.removeEventListener('pointerdown', handlePointerDown);
+        window.removeEventListener('blur', handleWindowBlur);
+      };
+    },
+  );
 
   return (
     <div

@@ -9,6 +9,7 @@ import {
   type SubagentStepStatus,
 } from '@usagii/shared';
 import {
+  createEffect,
   createMemo,
   createSignal,
   createTrackedEffect,
@@ -258,17 +259,19 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
   const tooltipId = `ura-sa-tooltip-${createUniqueId()}`;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
 
-  createTrackedEffect(() => {
-    const target = popoverTarget();
-    if (target) setDisplayedTarget(target);
-  });
+  createEffect(
+    () => popoverTarget(),
+    (target) => {
+      if (target) setDisplayedTarget(target);
+    },
+  );
 
   const isRunning = (): boolean => props.run.status === 'running' || props.run.status === 'pending';
 
   createTrackedEffect(() => {
     if (!isRunning()) return;
     const id = setInterval(() => setNowMs(Date.now()), 1000);
-    onCleanup(() => clearInterval(id));
+    return () => clearInterval(id);
   });
 
   onCleanup(() => {

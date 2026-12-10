@@ -1,6 +1,7 @@
 import './setup-dom';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, render } from '@solidjs/testing-library';
+import { flush } from 'solid-js';
 import { GlassPopover } from '../src/primitives/overlay/GlassPopover';
 import {
   getSurfaceIntersection,
@@ -234,6 +235,7 @@ describe('OverlayBoundsRegistry, PopoverPortal & WebView2Surface', () => {
 
       // Cancel session 1 before capture resolves, then open session 2 immediately.
       unreg1();
+      flush();
       const unreg2 = registerOverlayBounds({
         id: 'pop-2',
         kind: 'popover',

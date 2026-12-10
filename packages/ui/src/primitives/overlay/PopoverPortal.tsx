@@ -369,14 +369,14 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
     window.addEventListener('resize', onViewportChange);
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
 
-    onCleanup(() => {
+    return () => {
       if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(rafId);
       }
       ro?.disconnect();
       window.removeEventListener('resize', onViewportChange);
       document.removeEventListener('scroll', onScroll, { capture: true });
-    });
+    };
   });
 
   let bloomPanel: HTMLElement | undefined;

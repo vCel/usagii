@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal, onCleanup } from 'solid-js';
+import { createEffect, createSignal } from 'solid-js';
 import { FloatingScrollbar } from '../../components/primitives/FloatingScrollbar';
 import { cn } from '../../lib/cn';
 
@@ -55,9 +55,9 @@ export function SmartScrollArea(props: SmartScrollAreaProps): JSX.Element {
       const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncEdges) : undefined;
       ro?.observe(el);
       if (el.firstElementChild) ro?.observe(el.firstElementChild);
-      onCleanup(() => {
+      return () => {
         ro?.disconnect();
-      });
+      };
     },
   );
 

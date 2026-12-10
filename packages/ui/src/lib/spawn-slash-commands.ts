@@ -6,7 +6,7 @@ import {
   type SubagentOrchestrationSettings,
   type SubagentProfile,
 } from '@usagii/shared';
-import { createTrackedEffect, onCleanup } from 'solid-js';
+import { createEffect } from 'solid-js';
 import type { ToastTone } from '../components/primitives/shared';
 import type { CatalogKey, CatalogParams } from '../i18n/types';
 import type { SlashCommandGroup, SlashCommandRegistry } from '../registries/slashCommandRegistry';
@@ -108,48 +108,50 @@ function roleGlyph(profile: SubagentProfile): string {
  */
 export function bindSpawnSlashCommands(options: SpawnSlashCommandOptions): void {
   const group = spawnSlashGroup(options.t);
-  createTrackedEffect(() => {
-    if (!options.hydrated()) return;
-    const settings = options.settings();
-    const dispose = settings.enableSubagents
-      ? options.registry.registerMany([
-          ...settings.profiles.filter(isSubagentProfileEnabled).map((profile) => ({
-            id: `${SPAWN_SLASH_NAMESPACE}:${profile.id}`,
-            command: `${SPAWN_SLASH_NAMESPACE}:${profile.id}`,
-            group,
-            glyph: roleGlyph(profile),
-            tone: profile.sourcePath ? ('accent' as const) : ('neutral' as const),
-            acceptsArgs: true,
-            description: () => profile.role,
-            detail: () =>
-              isSubagentInheritHarnessId(profile.harnessId)
-                ? options.t('subagents.settings.harness.inherit')
-                : options.harnessLabel(profile.harnessId),
-            run: ({ text }: { readonly text: string }) => runSpawnSlashCommand(text, options),
-          })),
-          // Catch-all: `/spawn:<unknown>` or a missing prompt is consumed with a hint, never sent.
-          {
-            id: `${SPAWN_SLASH_NAMESPACE}:*`,
+  createEffect(
+    () => (options.hydrated() ? options.settings() : null),
+    (settings) => {
+      if (!settings) return undefined;
+      const dispose = settings.enableSubagents
+        ? options.registry.registerMany([
+            ...settings.profiles.filter(isSubagentProfileEnabled).map((profile) => ({
+              id: `${SPAWN_SLASH_NAMESPACE}:${profile.id}`,
+              command: `${SPAWN_SLASH_NAMESPACE}:${profile.id}`,
+              group,
+              glyph: roleGlyph(profile),
+              tone: profile.sourcePath ? ('accent' as const) : ('neutral' as const),
+              acceptsArgs: true,
+              description: () => profile.role,
+              detail: () =>
+                isSubagentInheritHarnessId(profile.harnessId)
+                  ? options.t('subagents.settings.harness.inherit')
+                  : options.harnessLabel(profile.harnessId),
+              run: ({ text }: { readonly text: string }) => runSpawnSlashCommand(text, options),
+            })),
+            // Catch-all: `/spawn:<unknown>` or a missing prompt is consumed with a hint, never sent.
+            {
+              id: `${SPAWN_SLASH_NAMESPACE}:*`,
+              command: `${SPAWN_SLASH_NAMESPACE}:`,
+              group,
+              hidden: true,
+              matchPrefix: true,
+              run: ({ text }: { readonly text: string }) => runSpawnSlashCommand(text, options),
+            },
+          ])
+        : options.registry.register({
+            id: `${SPAWN_SLASH_NAMESPACE}:disabled`,
             command: `${SPAWN_SLASH_NAMESPACE}:`,
             group,
-            hidden: true,
+            glyph: '○',
+            disabled: true,
             matchPrefix: true,
-            run: ({ text }: { readonly text: string }) => runSpawnSlashCommand(text, options),
-          },
-        ])
-      : options.registry.register({
-          id: `${SPAWN_SLASH_NAMESPACE}:disabled`,
-          command: `${SPAWN_SLASH_NAMESPACE}:`,
-          group,
-          glyph: '○',
-          disabled: true,
-          matchPrefix: true,
-          description: () => options.t('slash.spawn.disabledHint'),
-          run: () => {
-            options.notify('info', options.t('slash.spawn.disabledHint'));
-            return true;
-          },
-        });
-    onCleanup(dispose);
-  });
+            description: () => options.t('slash.spawn.disabledHint'),
+            run: () => {
+              options.notify('info', options.t('slash.spawn.disabledHint'));
+              return true;
+            },
+          });
+      return dispose;
+    },
+  );
 }

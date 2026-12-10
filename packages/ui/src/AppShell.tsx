@@ -304,24 +304,29 @@ export function AppShell(props: AppShellProps): JSX.Element {
   const qualificationSession = createQualificationSession(resolveQualificationIpc(props));
   const contextSession = createContextSession(resolveContextIpc(props));
   const optionalToolsIpc = resolveOptionalToolsIpc(props);
-  const unregisterChatBlocks = registerDefaultChatInlineBlocks(inlineBlockRegistry);
-  const unregisterGenUiBlocks = registerGenUiInlineBlocks(inlineBlockRegistry);
-  const unregisterJitInstall = registerJitInstallBlock(inlineBlockRegistry, {
-    onInstallAndContinue: async (toolId) => {
-      if (!optionalToolsIpc) {
-        throw new Error('Optional tools service is unavailable');
-      }
-      const spec = await optionalToolsIpc.installOptionalTool(toolId);
-      if (spec.status !== 'ready') {
-        throw new Error(spec.errorMessage ?? 'Optional tool installation failed');
-      }
+  createEffect(
+    () => undefined,
+    () => {
+      const unregisterChatBlocks = registerDefaultChatInlineBlocks(inlineBlockRegistry);
+      const unregisterGenUiBlocks = registerGenUiInlineBlocks(inlineBlockRegistry);
+      const unregisterJitInstall = registerJitInstallBlock(inlineBlockRegistry, {
+        onInstallAndContinue: async (toolId) => {
+          if (!optionalToolsIpc) {
+            throw new Error('Optional tools service is unavailable');
+          }
+          const spec = await optionalToolsIpc.installOptionalTool(toolId);
+          if (spec.status !== 'ready') {
+            throw new Error(spec.errorMessage ?? 'Optional tool installation failed');
+          }
+        },
+      });
+      return () => {
+        unregisterChatBlocks();
+        unregisterGenUiBlocks();
+        unregisterJitInstall();
+      };
     },
-  });
-  onCleanup(() => {
-    unregisterChatBlocks();
-    unregisterGenUiBlocks();
-    unregisterJitInstall();
-  });
+  );
   const previewIpc = resolvePreviewIpc(props);
   const previewSession = createPreviewSession({ ipc: previewIpc });
   const terminalProfiles = createTerminalProfileRegistry(
@@ -559,7 +564,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
       const syncWidth = () => setNarrowWindow(window.innerWidth < SPLIT_OVERLAY_BREAKPOINT_PX);
       syncWidth();
       window.addEventListener('resize', syncWidth);
-      onCleanup(() => window.removeEventListener('resize', syncWidth));
+      return () => window.removeEventListener('resize', syncWidth);
     },
   );
   const leftWidthPx = layout.leftWidthPx;
@@ -2376,14 +2381,15 @@ export function AppShell(props: AppShellProps): JSX.Element {
   createEffect(
     () => undefined,
     () => {
+      let cancelPreload: (() => void) | undefined;
       if (import.meta.env?.MODE === 'test' || isInstantMotion()) {
         preloadHeavyPaneModules();
       } else if (typeof requestIdleCallback === 'function') {
         const idleId = requestIdleCallback(() => preloadHeavyPaneModules());
-        onCleanup(() => cancelIdleCallback(idleId));
+        cancelPreload = () => cancelIdleCallback(idleId);
       } else {
         const timerId = setTimeout(preloadHeavyPaneModules, 250);
-        onCleanup(() => clearTimeout(timerId));
+        cancelPreload = () => clearTimeout(timerId);
       }
       void previewSession.loadStatus();
       void appearanceSession.load().then(() => {
@@ -2420,11 +2426,12 @@ export function AppShell(props: AppShellProps): JSX.Element {
           else disconnectRelay = disconnect;
         })
         .catch(() => undefined);
-      onCleanup(() => {
+      return () => {
+        cancelPreload?.();
         document.removeEventListener('keydown', onShellKeyDown);
         relayDisposed = true;
         disconnectRelay?.();
-      });
+      };
     },
   );
 

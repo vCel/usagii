@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal, createTrackedEffect, onCleanup } from 'solid-js';
+import { createEffect, createSignal, createTrackedEffect } from 'solid-js';
 
 /** Overlay for a native vertical scroller; scrolling by wheel, touch and keyboard stays native. */
 export function FloatingScrollbar(props: {
@@ -43,12 +43,12 @@ export function FloatingScrollbar(props: {
       const mutation = new MutationObserver(sync);
       mutation.observe(viewport, { childList: true, characterData: true, subtree: true });
       sync();
-      onCleanup(() => {
+      return () => {
         resize?.disconnect();
         mutation.disconnect();
         viewport.removeEventListener('scroll', sync);
         viewport.removeEventListener('input', sync);
-      });
+      };
     },
   );
 

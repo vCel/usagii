@@ -7,7 +7,6 @@ import {
   createTrackedEffect,
   For,
   flush,
-  onCleanup,
   Show,
   useContext,
 } from 'solid-js';
@@ -688,7 +687,7 @@ export function GlobalGlassTooltip(): JSX.Element {
       document.addEventListener('keydown', onKeyDown, true);
       document.addEventListener('scroll', onScroll, { capture: true, passive: true });
 
-      onCleanup(() => {
+      return () => {
         document.removeEventListener('pointerover', onPointerOver, true);
         document.removeEventListener('pointerout', onPointerOut, true);
         document.removeEventListener('pointerdown', onPointerDown, true);
@@ -697,7 +696,7 @@ export function GlobalGlassTooltip(): JSX.Element {
         document.removeEventListener('keydown', onKeyDown, true);
         document.removeEventListener('scroll', onScroll, { capture: true });
         restoreTitle(active()?.anchor);
-      });
+      };
     },
   );
 
@@ -832,7 +831,8 @@ export function spawnToast(
   nextToastId += 1;
   const id = nextToastId;
   setGlobalToasts((prev) => {
-    if (prev.length >= 3) clearToastTimer(prev[0]!.id);
+    const oldest = prev[0];
+    if (prev.length >= 3 && oldest) clearToastTimer(oldest.id);
     return [...prev.slice(-2), { id, tone, message, actionLabel, onAction }];
   });
   const timer = setTimeout(() => dismissToast(id), 4200);

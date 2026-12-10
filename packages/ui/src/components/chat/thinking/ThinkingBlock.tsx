@@ -270,18 +270,20 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
 
   const start = () =>
     props.startedAt ?? effectiveActivity().find((item) => item.createdAt !== undefined)?.createdAt;
-  createTrackedEffect(() => {
-    const started = start();
-    if (!props.live || started === undefined) return;
-    const sample = () => {
-      const current = Date.now();
-      setNow(current);
-      setFrozenElapsed(Math.max(0, current - started));
-    };
-    sample();
-    const timer = setInterval(sample, 1000);
-    onCleanup(() => clearInterval(timer));
-  });
+  createEffect(
+    () => (props.live ? start() : undefined),
+    (started) => {
+      if (started === undefined) return undefined;
+      const sample = () => {
+        const current = Date.now();
+        setNow(current);
+        setFrozenElapsed(Math.max(0, current - started));
+      };
+      sample();
+      const timer = setInterval(sample, 1000);
+      return () => clearInterval(timer);
+    },
+  );
 
   const elapsed = createMemo(() => {
     const started = start();
@@ -675,70 +677,68 @@ function FullOutputBlock(props: {
 
   return (
     <Show when={hasFullOutput()}>
-      <>
-        <Show when={hasInlineFullOutput()}>
-          <Button
-            variant="ghost"
-            size="xs"
-            ariaExpanded={inlineOpen()}
-            ariaControls={preId}
-            onClick={() => {
-              setInlineOpen((prev) => !prev);
-            }}
-          >
-            <span>{inlineLabel()}</span>
-          </Button>
-          <Show when={inlineOpen() && props.step.fullOutput !== undefined}>
-            <pre
-              id={preId}
-              class="ura-tool-output-pre m-0 max-w-full whitespace-pre-wrap break-words font-code text-caption text-fg-secondary"
-            >
-              {props.step.fullOutput}
-            </pre>
-          </Show>
-        </Show>
-        <For each={refs()}>
-          {(ref) => {
-            const state = () => refState(ref);
-            const refPreId = `${preId}-${ref.digest.replace(/[^A-Za-z0-9_-]/g, '-')}`;
-            const label = (): string => {
-              const current = state();
-              if (current.loading) return t('chat.thinking.loadingFullOutput');
-              if (current.failed) return t('chat.thinking.fullOutputFailed');
-              const base = t(
-                current.open ? 'chat.thinking.hideFullOutput' : 'chat.thinking.showFullOutput',
-              );
-              const size = formatByteSize(ref.byteLength);
-              return size ? `${base} · ${size}` : base;
-            };
-            return (
-              <>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  ariaExpanded={state().open}
-                  ariaControls={refPreId}
-                  disabled={state().loading}
-                  title={state().failed && state().errorMessage ? state().errorMessage : undefined}
-                  onClick={() => {
-                    void handleRefToggle(ref);
-                  }}
-                >
-                  <span>{label()}</span>
-                </Button>
-                <Show when={state().open && state().fetched !== undefined}>
-                  <pre
-                    id={refPreId}
-                    class="ura-tool-output-pre m-0 max-w-full whitespace-pre-wrap break-words font-code text-caption text-fg-secondary"
-                  >
-                    {state().fetched}
-                  </pre>
-                </Show>
-              </>
-            );
+      <Show when={hasInlineFullOutput()}>
+        <Button
+          variant="ghost"
+          size="xs"
+          ariaExpanded={inlineOpen()}
+          ariaControls={preId}
+          onClick={() => {
+            setInlineOpen((prev) => !prev);
           }}
-        </For>
-      </>
+        >
+          <span>{inlineLabel()}</span>
+        </Button>
+        <Show when={inlineOpen() && props.step.fullOutput !== undefined}>
+          <pre
+            id={preId}
+            class="ura-tool-output-pre m-0 max-w-full whitespace-pre-wrap break-words font-code text-caption text-fg-secondary"
+          >
+            {props.step.fullOutput}
+          </pre>
+        </Show>
+      </Show>
+      <For each={refs()}>
+        {(ref) => {
+          const state = () => refState(ref);
+          const refPreId = `${preId}-${ref.digest.replace(/[^A-Za-z0-9_-]/g, '-')}`;
+          const label = (): string => {
+            const current = state();
+            if (current.loading) return t('chat.thinking.loadingFullOutput');
+            if (current.failed) return t('chat.thinking.fullOutputFailed');
+            const base = t(
+              current.open ? 'chat.thinking.hideFullOutput' : 'chat.thinking.showFullOutput',
+            );
+            const size = formatByteSize(ref.byteLength);
+            return size ? `${base} · ${size}` : base;
+          };
+          return (
+            <>
+              <Button
+                variant="ghost"
+                size="xs"
+                ariaExpanded={state().open}
+                ariaControls={refPreId}
+                disabled={state().loading}
+                title={state().failed && state().errorMessage ? state().errorMessage : undefined}
+                onClick={() => {
+                  void handleRefToggle(ref);
+                }}
+              >
+                <span>{label()}</span>
+              </Button>
+              <Show when={state().open && state().fetched !== undefined}>
+                <pre
+                  id={refPreId}
+                  class="ura-tool-output-pre m-0 max-w-full whitespace-pre-wrap break-words font-code text-caption text-fg-secondary"
+                >
+                  {state().fetched}
+                </pre>
+              </Show>
+            </>
+          );
+        }}
+      </For>
     </Show>
   );
 }
@@ -842,15 +842,10 @@ function BorderlessToolRow(props: {
                   </>
                 }
               >
-                <>
-                  <Show when={props.step.exitCode === undefined || props.step.exitCode === 0}>
-                    <ShieldAlert
-                      class="size-3 text-safety-warning-fg shrink-0"
-                      aria-hidden="true"
-                    />
-                  </Show>
-                  <span class="sr-only">{t('chat.thinking.failed')}</span>
-                </>
+                <Show when={props.step.exitCode === undefined || props.step.exitCode === 0}>
+                  <ShieldAlert class="size-3 text-safety-warning-fg shrink-0" aria-hidden="true" />
+                </Show>
+                <span class="sr-only">{t('chat.thinking.failed')}</span>
               </Show>
             }
           >

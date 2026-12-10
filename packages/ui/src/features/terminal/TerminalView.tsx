@@ -152,12 +152,12 @@ export function TerminalView(props: TerminalViewProps): JSX.Element {
       if (typeof document !== 'undefined') {
         document.addEventListener(LAYOUT_MOTION_END_EVENT, onLayoutEnd);
       }
-      onCleanup(() => {
+      return () => {
         observer.disconnect();
         if (typeof document !== 'undefined') {
           document.removeEventListener(LAYOUT_MOTION_END_EVENT, onLayoutEnd);
         }
-      });
+      };
     },
   );
 

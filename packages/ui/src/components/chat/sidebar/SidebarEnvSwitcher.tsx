@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createTrackedEffect, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import { cn } from '../../../lib/cn';
 import { Check, ChevronDown, Laptop } from '../../../primitives/icon';
 import {
@@ -25,35 +25,38 @@ export function SidebarEnvSwitcher(props: SidebarEnvSwitcherProps): JSX.Element 
   const [envMenuEl, setEnvMenuEl] = createSignal<HTMLDivElement>();
   let envRootEl: HTMLDivElement | undefined;
 
-  createTrackedEffect(() => {
-    if (!envMenuOpen()) {
-      setEnvMenuEl(undefined);
-      return;
-    }
-    const el = envMenuEl();
-    if (el) {
-      setPopoverOverlayActive(true);
-      const unreg = registerPopoverOverlayElement(el);
-      onCleanup(() => {
-        unreg();
-        setPopoverOverlayActive(false);
-      });
-    }
-    const onPointerDown = (ev: PointerEvent): void => {
-      const target = ev.target;
-      if (target instanceof Node && envRootEl?.contains(target)) return;
-      setEnvMenuOpen(false);
-    };
-    const onKeyDown = (ev: KeyboardEvent): void => {
-      if (ev.key === 'Escape') setEnvMenuOpen(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    onCleanup(() => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    });
-  });
+  createEffect(
+    () => ({ open: envMenuOpen(), el: envMenuEl() }),
+    ({ open, el }) => {
+      if (!open) {
+        setEnvMenuEl(undefined);
+        return;
+      }
+      let unreg: (() => void) | undefined;
+      if (el) {
+        setPopoverOverlayActive(true);
+        unreg = registerPopoverOverlayElement(el);
+      }
+      const onPointerDown = (ev: PointerEvent): void => {
+        const target = ev.target;
+        if (target instanceof Node && envRootEl?.contains(target)) return;
+        setEnvMenuOpen(false);
+      };
+      const onKeyDown = (ev: KeyboardEvent): void => {
+        if (ev.key === 'Escape') setEnvMenuOpen(false);
+      };
+      document.addEventListener('pointerdown', onPointerDown);
+      document.addEventListener('keydown', onKeyDown);
+      return () => {
+        document.removeEventListener('pointerdown', onPointerDown);
+        document.removeEventListener('keydown', onKeyDown);
+        if (unreg) {
+          unreg();
+          setPopoverOverlayActive(false);
+        }
+      };
+    },
+  );
 
   return (
     <div

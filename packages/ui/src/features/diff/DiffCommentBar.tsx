@@ -4,7 +4,7 @@ import {
   type DiffLineComment,
   diffLineCommentBatchSchema,
 } from '@usagii/shared';
-import { createTrackedEffect, onCleanup } from 'solid-js';
+import { createTrackedEffect } from 'solid-js';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { PillButton } from '../../primitives/controls/PillButton';
 import { StickyActionBar } from '../../primitives/form/StickyActionBar';
@@ -57,9 +57,9 @@ export function DiffCommentBar(props: DiffCommentBarProps): JSX.Element {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    onCleanup(() => {
+    return () => {
       window.removeEventListener('keydown', onKeyDown);
-    });
+    };
   });
 
   const statusLabel = (): string =>

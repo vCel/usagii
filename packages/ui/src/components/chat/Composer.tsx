@@ -5,14 +5,7 @@ import type {
   ProviderRecord,
   SendQueueMode,
 } from '@usagii/shared';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createTrackedEffect,
-  onCleanup,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, createTrackedEffect, Show } from 'solid-js';
 import {
   formatQuotedReferencesForPrompt,
   type GenUiQuotedReference,
@@ -270,18 +263,20 @@ export function Composer(props: ComposerProps): JSX.Element {
 
   // ---- `/` command menu (registry-driven; `/rewind` is the built-in entry) ----
   const slashRegistry = (): SlashCommandRegistry => props.slashCommands ?? slashCommandRegistry;
-  createTrackedEffect(() => {
-    if (!props.onRewindTurn) return;
-    const dispose = slashRegistry().register({
-      id: 'rewind',
-      command: 'rewind',
-      group: { id: 'commands', label: () => t('slash.group.commands'), order: 0 },
-      glyph: '↺',
-      description: () => t('slash.rewind.description'),
-      run: () => runRewindCommand(),
-    });
-    onCleanup(dispose);
-  });
+  createEffect(
+    () => (props.onRewindTurn ? slashRegistry() : null),
+    (registry) => {
+      if (!registry) return;
+      return registry.register({
+        id: 'rewind',
+        command: 'rewind',
+        group: { id: 'commands', label: () => t('slash.group.commands'), order: 0 },
+        glyph: '↺',
+        description: () => t('slash.rewind.description'),
+        run: () => runRewindCommand(),
+      });
+    },
+  );
   /** Raw text of a single-text draft (the menu only opens for a bare `/token`). */
   const rawDraftText = (): string => (isMultiPartDraft() ? '' : (singleTextPart()?.text ?? ''));
   const slashMatches = createMemo(() => slashRegistry().match(rawDraftText()) ?? []);
@@ -290,9 +285,8 @@ export function Composer(props: ComposerProps): JSX.Element {
   const [slashDismissedFor, setSlashDismissedFor] = createSignal<string | null>(null);
   const slashMenuOpen = (): boolean =>
     slashMatches().length > 0 && slashDismissedFor() !== rawDraftText();
-  createTrackedEffect(() => {
+  createEffect(slashMatches, () => {
     // Typing re-ranks the list: start from the top again.
-    slashMatches();
     setSlashIndex(0);
   });
   let composerShell: HTMLDivElement | undefined;
@@ -549,19 +543,25 @@ export function Composer(props: ComposerProps): JSX.Element {
     setPickerOpen(false);
   };
   // Follow the current endpoint if its binding changes in Settings.
-  createTrackedEffect(() => {
-    const provider = providers().find((entry) => entry.providerId === props.session.providerId());
-    const modelId = props.session.modelId();
-    if (
-      !provider ||
-      (provider.kind !== 'custom' && provider.providerId !== 'openrouter') ||
-      modelId === null
-    )
-      return;
-    const tabId = provider.useWith;
-    if (!tabId || tabId === 'direct') return;
-    if (tabId !== currentTabId()) selectModel(tabId, modelId, provider.providerId);
-  });
+  createEffect(
+    () => {
+      const provider = providers().find((entry) => entry.providerId === props.session.providerId());
+      const modelId = props.session.modelId();
+      if (
+        !provider ||
+        (provider.kind !== 'custom' && provider.providerId !== 'openrouter') ||
+        modelId === null
+      )
+        return null;
+      const tabId = provider.useWith;
+      if (!tabId || tabId === 'direct') return null;
+      if (tabId === currentTabId()) return null;
+      return { tabId, modelId, providerId: provider.providerId };
+    },
+    (target) => {
+      if (target) selectModel(target.tabId, target.modelId, target.providerId);
+    },
+  );
   const toggleFavorite = (tabId: string, modelId: string, providerId?: string): void => {
     const tab = tabById(tabId);
     if (!tab) return;
@@ -680,13 +680,13 @@ export function Composer(props: ComposerProps): JSX.Element {
       window.addEventListener('keyup', onCtrlUp);
       window.addEventListener('blur', resetCtrl);
       document.addEventListener('visibilitychange', onVisibility);
-      onCleanup(() => {
+      return () => {
         document.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('keydown', onCtrlDown);
         window.removeEventListener('keyup', onCtrlUp);
         window.removeEventListener('blur', resetCtrl);
         document.removeEventListener('visibilitychange', onVisibility);
-      });
+      };
     },
   );
 

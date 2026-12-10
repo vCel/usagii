@@ -1,13 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import {
-  createSignal,
-  createTrackedEffect,
-  createUniqueId,
-  For,
-  flush,
-  onCleanup,
-  Show,
-} from 'solid-js';
+import { createEffect, createSignal, createUniqueId, For, flush, Show } from 'solid-js';
 import {
   clampFloatingPopover,
   POPOVER_SECTION_LABEL_CLASS,
@@ -151,24 +143,25 @@ export function BrowserOverflowMenu(props: {
     target?.focus();
   }
 
-  createTrackedEffect(() => {
-    if (!bloom.present()) {
-      setMenuEl(undefined);
-      return;
-    }
-    const el = menuEl();
-    if (el) {
+  createEffect(
+    () => [bloom.present(), menuEl()] as const,
+    ([present, el]) => {
+      if (!present) {
+        if (el && !el.isConnected) setMenuEl(undefined);
+        return undefined;
+      }
+      if (!el) return undefined;
       setPopoverOverlayActive(true);
       const unregister = registerPopoverOverlayElement(el);
-      onCleanup(() => {
+      return () => {
         unregister();
         setPopoverOverlayActive(false);
-      });
-    }
-  });
+      };
+    },
+  );
 
-  createTrackedEffect(() => {
-    if (!isOpen()) return;
+  createEffect(isOpen, (open) => {
+    if (!open) return undefined;
     const handlePointerDown = (event: PointerEvent): void => {
       if (
         event.target instanceof Node &&
@@ -183,10 +176,10 @@ export function BrowserOverflowMenu(props: {
     };
     document.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('blur', handleWindowBlur);
-    onCleanup(() => {
+    return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('blur', handleWindowBlur);
-    });
+    };
   });
 
   function setZoom(delta?: number): void {

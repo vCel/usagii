@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal, createTrackedEffect, onCleanup } from 'solid-js';
+import { createEffect, createSignal } from 'solid-js';
 import type { ChatSession } from '../../lib/chat-session';
 import {
   capturePassageAnchorFromSelection,
@@ -138,21 +138,23 @@ export function PassageToolbar(props: {
       document.addEventListener('keydown', keydown);
       viewport?.addEventListener('scroll', reposition, { passive: true });
       window.addEventListener('resize', reposition);
-      onCleanup(() => {
+      return () => {
         document.removeEventListener('selectionchange', refresh);
         document.removeEventListener('pointerdown', outside);
         document.removeEventListener('keydown', keydown);
         viewport?.removeEventListener('scroll', reposition);
         window.removeEventListener('resize', reposition);
-      });
+      };
     },
   );
 
-  createTrackedEffect(() => {
-    if (!anchor() || !toolbar) return;
-    const dispose = registerOverlayBounds({ kind: 'popover', element: toolbar });
-    onCleanup(dispose);
-  });
+  createEffect(
+    () => Boolean(anchor()),
+    (hasAnchor) => {
+      if (!hasAnchor || !toolbar) return;
+      return registerOverlayBounds({ kind: 'popover', element: toolbar });
+    },
+  );
 
   const act = (action: (passage: PassageAnchor) => void): void => {
     const passage = anchor();

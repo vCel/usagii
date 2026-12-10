@@ -6,7 +6,6 @@ import {
   createSignal,
   createTrackedEffect,
   For,
-  onCleanup,
   Show,
   untrack,
 } from 'solid-js';
@@ -77,7 +76,7 @@ export function ModalHost(props: ModalHostProps): JSX.Element {
       if (isModalOverlayActive()) {
         callback(true);
       }
-      onCleanup(unsubscribe);
+      return unsubscribe;
     },
   );
 

@@ -1,12 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createTrackedEffect,
-  onCleanup,
-  untrack,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, createTrackedEffect, untrack } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { LAYOUT_MOTION_END_EVENT, layoutMotionCount } from '../motion/animate';
 import {
@@ -625,7 +618,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       if (typeof document !== 'undefined') {
         document.addEventListener(LAYOUT_MOTION_END_EVENT, onLayoutMotionEnd);
       }
-      onCleanup(() => {
+      return () => {
         sessionSeq += 1;
         pendingAfterLayout = false;
         if (measureRaf !== undefined && typeof cancelAnimationFrame === 'function') {
@@ -679,7 +672,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
         if (typeof window !== 'undefined') {
           window.removeEventListener('resize', onResize);
         }
-      });
+      };
     },
   );
 
@@ -687,8 +680,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     syncBackgroundColor(props.targetLabel);
   });
 
-  createTrackedEffect(() => {
-    const state = intersection();
+  createEffect(intersection, (state) => {
     props.onIntersectionChange?.({ active: state.active, mode: state.mode });
   });
 
@@ -1106,9 +1098,9 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
         }
       })();
 
-      onCleanup(() => {
+      return () => {
         cancelled = true;
-      });
+      };
     },
   );
 
@@ -1166,7 +1158,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
         }
       },
     );
-    onCleanup(pump.dispose);
+    return pump.dispose;
   });
 
   // Keep per-popover cutout region synced if popover bounds, slot rect, or mobile inset change while open.
@@ -1408,7 +1400,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     // exit/reopen attribute flips and registry bumps (effect below) wake it, so a static open popover costs nothing.
     const pump = startBloomFramePump([source], () => mirror());
     mirrorPump = pump;
-    onCleanup(() => {
+    return () => {
       pump.dispose();
       if (mirrorPump === pump) mirrorPump = undefined;
       wrapper.style.removeProperty('transform');
@@ -1416,7 +1408,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       // A following non-bloom box already had its origin written by the style binding.
       const next = untrack(cutoutWrapperBox);
       if (!next || next.bloomSource) wrapper.style.removeProperty('transform-origin');
-    });
+    };
   });
 
   // Registry bumps (open-time positioning, bounds changes) restart a parked mirror pump.

@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal, createTrackedEffect, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, createTrackedEffect, For, Show } from 'solid-js';
 import { ChevronLeft, ChevronRight } from '../../../primitives/icon';
 import { createFlipList } from '../../../primitives/motion';
 import { usePrimitiveTranslate } from '../../primitives/shared';
@@ -92,10 +92,10 @@ export function ModelHarnessStrip(props: ModelHarnessStripProps): JSX.Element {
       const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(sync);
       observer?.observe(strip);
       strip.addEventListener('wheel', wheel, { passive: false });
-      onCleanup(() => {
+      return () => {
         observer?.disconnect();
         strip.removeEventListener('wheel', wheel);
-      });
+      };
     },
   );
   createTrackedEffect(() => {

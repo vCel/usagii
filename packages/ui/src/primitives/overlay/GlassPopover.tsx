@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createTrackedEffect, onCleanup } from 'solid-js';
+import { createEffect, createSignal } from 'solid-js';
 import { clampFloatingPopover, POPOVER_SURFACE_CLASS } from '../../components/primitives/shared';
 import { cn } from '../../lib/cn';
 import {
@@ -66,61 +66,67 @@ export function GlassPopover(props: GlassPopoverProps): JSX.Element {
   // Registration outlives `open` through the exit bloom so native views keep their cutout until it ends.
   const present = (): boolean => (jsBloom() ? bloom.present() : props.open);
 
-  createTrackedEffect(() => {
-    if (!present()) {
-      setPanelEl(undefined);
-      return;
-    }
-    const el = panelEl();
-    if (!el) return;
-    setPopoverOverlayActive(true);
-    const unregister = registerPopoverOverlayElement(el);
-    const rafId =
-      typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame(() => notifyPopoverGeometryChanged())
-        : undefined;
-    onCleanup(() => {
-      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId);
+  createEffect(
+    () => [present(), panelEl()] as const,
+    ([isPresent, el]) => {
+      if (!isPresent) {
+        // The surface may render a tick before `present()` flips; only drop an element that already left the DOM.
+        if (el && !el.isConnected) setPanelEl(undefined);
+        return undefined;
       }
-      unregister();
-      setPopoverOverlayActive(false);
-    });
-  });
+      if (!el) return undefined;
+      setPopoverOverlayActive(true);
+      const unregister = registerPopoverOverlayElement(el);
+      const rafId =
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(() => notifyPopoverGeometryChanged())
+          : undefined;
+      return () => {
+        if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
+        unregister();
+        setPopoverOverlayActive(false);
+      };
+    },
+  );
 
-  createTrackedEffect(() => {
-    if (!props.open) return;
-    if (typeof document === 'undefined') return;
+  createEffect(
+    () => props.open,
+    (isOpen) => {
+      if (!isOpen) return undefined;
+      if (typeof document === 'undefined') return undefined;
 
-    const handlePointerDown = (event: PointerEvent): void => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      if (panelEl()?.contains(target) || props.anchorEl?.()?.contains(target)) {
-        return;
-      }
-      props.onClose();
-    };
-
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
+      const handlePointerDown = (event: PointerEvent): void => {
+        const target = event.target;
+        if (!(target instanceof Node)) return;
+        if (panelEl()?.contains(target) || props.anchorEl?.()?.contains(target)) {
+          return;
+        }
         props.onClose();
-      }
-    };
+      };
 
-    const handleWindowBlur = (): void => {
-      props.onClose();
-    };
+      const handleKeyDown = (event: KeyboardEvent): void => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          props.onClose();
+        }
+      };
 
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('blur', handleWindowBlur);
-    onCleanup(() => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('blur', handleWindowBlur);
-    });
-  });
+      const handleWindowBlur = (): void => {
+        props.onClose();
+      };
+
+      document.addEventListener('pointerdown', handlePointerDown);
+      document.addEventListener('keydown', handleKeyDown);
+      window.addEventListener('blur', handleWindowBlur);
+      return () => {
+        document.removeEventListener('pointerdown', handlePointerDown);
+        document.removeEventListener('keydown', handleKeyDown);
+        window.removeEventListener('blur', handleWindowBlur);
+      };
+    },
+  );
 
   return (
     <PopoverPortal

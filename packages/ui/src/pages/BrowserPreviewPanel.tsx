@@ -170,7 +170,7 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
         setNarrow((chromeRef?.getBoundingClientRect().width ?? 0) < NARROW_CHROME_PX);
       });
       observer.observe(chromeRef);
-      onCleanup(() => observer.disconnect());
+      return () => observer.disconnect();
     },
   );
 
@@ -377,7 +377,7 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
         document.addEventListener(LAYOUT_MOTION_START_EVENT, stopTransitionLoop);
         document.addEventListener(LAYOUT_MOTION_END_EVENT, scheduleSyncBounds);
       }
-      onCleanup(() => {
+      return () => {
         if (scheduledBoundsRaf !== undefined && typeof cancelAnimationFrame === 'function') {
           cancelAnimationFrame(scheduledBoundsRaf);
           scheduledBoundsRaf = undefined;
@@ -394,7 +394,7 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
           document.removeEventListener(LAYOUT_MOTION_START_EVENT, stopTransitionLoop);
           document.removeEventListener(LAYOUT_MOTION_END_EVENT, scheduleSyncBounds);
         }
-      });
+      };
     },
   );
 
@@ -417,17 +417,12 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
       ? isTabCovered() || !props.chrome.session.activeTabId()
       : isCovered() || !props.session.nativeVisible();
 
-  createTrackedEffect(() => {
-    const _key = props.layoutSyncKey;
-    const _covered = isTabCovered();
-    const _emul = emulationOpen();
-    const _inset = viewportInset();
-    void _key;
-    void _covered;
-    void _emul;
-    void _inset;
-    scheduleSyncBounds();
-  });
+  createEffect(
+    () => [props.layoutSyncKey, isTabCovered(), emulationOpen(), viewportInset()],
+    () => {
+      scheduleSyncBounds();
+    },
+  );
 
   createTrackedEffect(() => {
     const tabs = props.chrome?.session;
@@ -469,10 +464,13 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
     untrack(() => tabs.setDeviceMetrics(tabId, metrics));
   });
 
-  createTrackedEffect(() => {
-    if (props.chrome) props.chrome.session.setCovered(isTabCovered());
-    else props.session.setCoveredByOverlay(isCovered());
-  });
+  createEffect(
+    () => (props.chrome ? isTabCovered() : isCovered()),
+    (covered) => {
+      if (props.chrome) props.chrome.session.setCovered(covered);
+      else props.session.setCoveredByOverlay(covered);
+    },
+  );
   const errorText = () => {
     const code = props.session.errorCode();
     return code ? t(previewErrorKey(code)) : undefined;

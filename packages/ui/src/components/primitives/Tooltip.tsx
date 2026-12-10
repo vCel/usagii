@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createTrackedEffect, onCleanup, Show } from 'solid-js';
+import { createSignal, createTrackedEffect, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -73,9 +73,9 @@ export function Tooltip(props: TooltipProps): JSX.Element {
       }
     };
     document.addEventListener('keydown', handleKeyDown);
-    onCleanup(() => {
+    return () => {
       document.removeEventListener('keydown', handleKeyDown);
-    });
+    };
   });
 
   // Getter keeps Solid JSX spread `{...triggerProps}` reactive to `isOpen()`.

@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal, createTrackedEffect, onCleanup } from 'solid-js';
+import { createEffect, createSignal, createTrackedEffect } from 'solid-js';
 import { cn } from '../../lib/cn';
 
 /** Props for {@link MiddleTruncate}. */
@@ -91,7 +91,7 @@ export function MiddleTruncate(props: MiddleTruncateProps): JSX.Element {
       if (typeof ResizeObserver === 'undefined' || !hostEl) return;
       const ro = new ResizeObserver(() => recompute());
       ro.observe(hostEl);
-      onCleanup(() => ro.disconnect());
+      return () => ro.disconnect();
     },
   );
 

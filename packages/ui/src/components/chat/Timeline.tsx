@@ -250,7 +250,18 @@ export function Timeline(props: TimelineProps): JSX.Element {
   );
 
   let cancelSmoothScroll: (() => void) | undefined;
+  const rowResizeObserver =
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const target = entry.target as HTMLElement;
+            if (target.isConnected) virtualizer.measureElement(target);
+          }
+        })
+      : null;
+
   onCleanup(() => {
+    rowResizeObserver?.disconnect();
     cancelSmoothScroll?.();
     cancelSmoothScroll = undefined;
   });
@@ -547,21 +558,20 @@ export function Timeline(props: TimelineProps): JSX.Element {
                           if (anchor) action(anchor);
                         };
 
+                        let rowEl: HTMLDivElement | undefined;
+                        onCleanup(() => {
+                          if (rowEl) rowResizeObserver?.unobserve(rowEl);
+                        });
                         return (
                           <div
                             data-index={virtualRow.index}
                             style={buildVirtualRowStyle(virtualRow.start)}
                             ref={(el) => {
+                              rowEl = el;
                               queueMicrotask(() => {
                                 if (el.isConnected) virtualizer.measureElement(el);
                               });
-                              if (typeof ResizeObserver === 'function') {
-                                const ro = new ResizeObserver(() => {
-                                  if (el.isConnected) virtualizer.measureElement(el);
-                                });
-                                ro.observe(el);
-                                onCleanup(() => ro.disconnect());
-                              }
+                              rowResizeObserver?.observe(el);
                             }}
                           >
                             <article

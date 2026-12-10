@@ -1,4 +1,4 @@
-import { createSignal, flush } from 'solid-js';
+import { createSignal } from 'solid-js';
 import {
   notifyOverlayBoundsChanged,
   registerOverlayBounds,
@@ -9,15 +9,9 @@ let currentCount = 0;
 let popoverCount = 0;
 const popoverElements = new Map<HTMLElement, () => void>();
 let unregisterGlobalModalOverlay: (() => void) | null = null;
-const [activeOverlayCount, rawSetActiveOverlayCount] = createSignal(0);
-const [activePopoverCount, rawSetActivePopoverCount] = createSignal(0);
-const [popoverGeometryVersion, rawSetPopoverGeometryVersion] = createSignal(0);
-const setActiveOverlayCount: typeof rawSetActiveOverlayCount = (next) =>
-  flush(() => rawSetActiveOverlayCount(next));
-const setActivePopoverCount: typeof rawSetActivePopoverCount = (next) =>
-  flush(() => rawSetActivePopoverCount(next));
-const setPopoverGeometryVersion: typeof rawSetPopoverGeometryVersion = (next) =>
-  flush(() => rawSetPopoverGeometryVersion(next));
+const [activeOverlayCount, setActiveOverlayCount] = createSignal(0);
+const [activePopoverCount, setActivePopoverCount] = createSignal(0);
+const [popoverGeometryVersion, setPopoverGeometryVersion] = createSignal(0);
 const listeners = new Set<(active: boolean) => void>();
 
 export interface PopoverCutoutRect {
@@ -51,17 +45,21 @@ function notifyListeners(nextActive: boolean): void {
  * Native `WebView2` browser panes subscribe to this state to snapshot/hide and prevent z-index clipping.
  */
 export function isModalOverlayActive(): boolean {
-  return activeOverlayCount() > 0;
+  activeOverlayCount();
+  return currentCount > 0;
 }
 
 /** Returns `true` when any floating menu or popover overlay is active. */
 export function isPopoverOverlayActive(): boolean {
-  return activePopoverCount() > 0;
+  activePopoverCount();
+  return popoverCount > 0;
 }
 
 /** Returns `true` when either a modal or a floating popover overlay is active. */
 export function isAnyOverlayActive(): boolean {
-  return activeOverlayCount() > 0 || activePopoverCount() > 0;
+  activeOverlayCount();
+  activePopoverCount();
+  return currentCount > 0 || popoverCount > 0;
 }
 
 /**
@@ -145,7 +143,8 @@ function computePopoverBounds(el: HTMLElement): {
  */
 export function hasUntrackedPopoverOverlay(): boolean {
   popoverGeometryVersion();
-  return activePopoverCount() > popoverElements.size;
+  activePopoverCount();
+  return popoverCount > popoverElements.size;
 }
 
 /**
@@ -191,8 +190,9 @@ export function doesAnyPopoverOverlapRect(
   marginPx = 0,
 ): boolean {
   popoverGeometryVersion();
+  activePopoverCount();
   if (popoverElements.size === 0) {
-    return activePopoverCount() > 0;
+    return popoverCount > 0;
   }
   if (!targetRect) return false;
   const targetZero = targetRect.width <= 0 && targetRect.height <= 0;
@@ -213,7 +213,7 @@ export function doesAnyPopoverOverlapRect(
       box.bottom + marginPx > targetRect.top;
     if (overlaps) return true;
   }
-  return activePopoverCount() > popoverElements.size;
+  return popoverCount > popoverElements.size;
 }
 
 /** Subscribes to transitions in modal overlay visibility; returns an unsubscribe callback. */

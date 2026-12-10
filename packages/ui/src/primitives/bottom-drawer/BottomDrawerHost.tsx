@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createMemo, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, Show } from 'solid-js';
 import { Splitter } from '../../components/primitives/Splitter';
 import { isIMECompositionEvent } from '../../lib/ime';
 import type { BottomPaneKind, BottomPaneRegistry } from '../../registries/bottomPaneRegistry';
@@ -139,9 +139,9 @@ export function BottomDrawerHost(props: BottomDrawerHostProps): JSX.Element {
         }
       };
       document.addEventListener('keydown', handleKeyDown);
-      onCleanup(() => {
+      return () => {
         document.removeEventListener('keydown', handleKeyDown);
-      });
+      };
     },
   );
 

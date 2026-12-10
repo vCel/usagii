@@ -1,14 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createTrackedEffect,
-  For,
-  flush,
-  onCleanup,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, For, flush, Show } from 'solid-js';
 import {
   clampFloatingPopover,
   createPrimitiveId,
@@ -97,44 +88,47 @@ export function BrowserToolbar(props: {
     setMenuOpen(false);
   });
 
-  createTrackedEffect(() => {
-    const activeMenu = menuOpen() && !loading();
-    if (!activeMenu) {
-      setReloadMenuEl(undefined);
-      return;
-    }
-    const menu = reloadMenuEl();
-    if (!menu) return;
-    setPopoverOverlayActive(true);
-    const unreg = registerPopoverOverlayElement(menu);
-    const onBlur = (): void => {
-      setMenuOpen(false);
-    };
-    window.addEventListener('blur', onBlur);
-    onCleanup(() => {
-      window.removeEventListener('blur', onBlur);
-      unreg();
-      setPopoverOverlayActive(false);
-    });
-  });
+  createEffect(
+    () => ({ active: menuOpen() && !loading(), menu: reloadMenuEl() }),
+    ({ active: activeMenu, menu }) => {
+      if (!activeMenu) {
+        setReloadMenuEl(undefined);
+        return;
+      }
+      if (!menu) return;
+      setPopoverOverlayActive(true);
+      const unreg = registerPopoverOverlayElement(menu);
+      const onBlur = (): void => {
+        setMenuOpen(false);
+      };
+      window.addEventListener('blur', onBlur);
+      return () => {
+        window.removeEventListener('blur', onBlur);
+        unreg();
+        setPopoverOverlayActive(false);
+      };
+    },
+  );
 
-  createTrackedEffect(() => {
-    if (!hasSuggestions()) {
-      setSuggestionsEl(undefined);
-      return;
-    }
-    const list = suggestionsEl();
-    if (!list) return;
-    setPopoverOverlayActive(true);
-    const unreg = registerPopoverOverlayElement(list);
-    const onBlur = (): void => closeSuggestions();
-    window.addEventListener('blur', onBlur);
-    onCleanup(() => {
-      window.removeEventListener('blur', onBlur);
-      unreg();
-      setPopoverOverlayActive(false);
-    });
-  });
+  createEffect(
+    () => ({ has: hasSuggestions(), list: suggestionsEl() }),
+    ({ has, list }) => {
+      if (!has) {
+        setSuggestionsEl(undefined);
+        return;
+      }
+      if (!list) return;
+      setPopoverOverlayActive(true);
+      const unreg = registerPopoverOverlayElement(list);
+      const onBlur = (): void => closeSuggestions();
+      window.addEventListener('blur', onBlur);
+      return () => {
+        window.removeEventListener('blur', onBlur);
+        unreg();
+        setPopoverOverlayActive(false);
+      };
+    },
+  );
 
   createEffect(props.session.tabs, (tabs) => {
     const activeIds = new Set(tabs.map((entry) => entry.tabId));

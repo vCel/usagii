@@ -131,25 +131,27 @@ describe('primitives/motion', () => {
 
     test('exit animates a sanitized ghost in place while the real content unmounts', async () => {
       const exits: { ghost: HTMLElement; handle: ReturnType<typeof manualHandle> }[] = [];
-      const presence = createPresence({
-        exit: (ghost) => {
-          const handle = manualHandle();
-          exits.push({ ghost, handle });
-          return handle;
-        },
-      });
       const [open, setOpen] = createSignal(true);
-      const { container } = render(() => (
-        <div data-testid="parent">
-          <span>before</span>
-          <Show when={open()}>
-            <section ref={presence} id="panel" data-host="true" class="panel">
-              <p id="inner">content</p>
-            </section>
-          </Show>
-          <span>after</span>
-        </div>
-      ));
+      const { container } = render(() => {
+        const presence = createPresence({
+          exit: (ghost) => {
+            const handle = manualHandle();
+            exits.push({ ghost, handle });
+            return handle;
+          },
+        });
+        return (
+          <div data-testid="parent">
+            <span>before</span>
+            <Show when={open()}>
+              <section ref={presence} id="panel" data-host="true" class="panel">
+                <p id="inner">content</p>
+              </section>
+            </Show>
+            <span>after</span>
+          </div>
+        );
+      });
 
       setOpen(false);
       await flush();
@@ -176,25 +178,27 @@ describe('primitives/motion', () => {
     test('re-opening mid-exit removes the ghost and hands its rect to enter', async () => {
       const enters: PresenceEnterContext[] = [];
       const exits: ReturnType<typeof manualHandle>[] = [];
-      const presence = createPresence({
-        appear: true,
-        enter: (_el, ctx) => {
-          enters.push(ctx);
-        },
-        exit: () => {
-          const handle = manualHandle();
-          exits.push(handle);
-          return handle;
-        },
-      });
       const [open, setOpen] = createSignal(true);
-      const { container } = render(() => (
-        <div>
-          <Show when={open()}>
-            <section ref={presence} data-host="true" />
-          </Show>
-        </div>
-      ));
+      const { container } = render(() => {
+        const presence = createPresence({
+          appear: true,
+          enter: (_el, ctx) => {
+            enters.push(ctx);
+          },
+          exit: () => {
+            const handle = manualHandle();
+            exits.push(handle);
+            return handle;
+          },
+        });
+        return (
+          <div>
+            <Show when={open()}>
+              <section ref={presence} data-host="true" />
+            </Show>
+          </div>
+        );
+      });
       expect(enters).toHaveLength(1);
       expect(enters[0]?.interruptedRect).toBeNull();
 
@@ -212,20 +216,22 @@ describe('primitives/motion', () => {
 
     test('re-seats the ghost when Solid clears a parent whose only child was the Show', async () => {
       const ghosts: HTMLElement[] = [];
-      const presence = createPresence({
-        exit: (ghost) => {
-          ghosts.push(ghost);
-          return manualHandle();
-        },
-      });
       const [open, setOpen] = createSignal(true);
-      const { container } = render(() => (
-        <div data-testid="solo">
-          <Show when={open()}>
-            <section ref={presence} data-host="true" />
-          </Show>
-        </div>
-      ));
+      const { container } = render(() => {
+        const presence = createPresence({
+          exit: (ghost) => {
+            ghosts.push(ghost);
+            return manualHandle();
+          },
+        });
+        return (
+          <div data-testid="solo">
+            <Show when={open()}>
+              <section ref={presence} data-host="true" />
+            </Show>
+          </div>
+        );
+      });
       setOpen(false);
       await flush();
       expect(ghosts).toHaveLength(1);
@@ -235,19 +241,21 @@ describe('primitives/motion', () => {
     test('does nothing under reduced motion', async () => {
       document.documentElement.setAttribute('data-reduced-motion', 'true');
       let exitCalls = 0;
-      const presence = createPresence({
-        exit: () => {
-          exitCalls += 1;
-        },
-      });
       const [open, setOpen] = createSignal(true);
-      const { container } = render(() => (
-        <div>
-          <Show when={open()}>
-            <section ref={presence} />
-          </Show>
-        </div>
-      ));
+      const { container } = render(() => {
+        const presence = createPresence({
+          exit: () => {
+            exitCalls += 1;
+          },
+        });
+        return (
+          <div>
+            <Show when={open()}>
+              <section ref={presence} />
+            </Show>
+          </div>
+        );
+      });
       setOpen(false);
       await flush();
       expect(exitCalls).toBe(0);
