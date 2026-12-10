@@ -164,7 +164,9 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
                     title="OpenUI Source"
                     badge={<Badge tone="neutral">{props.payload.block.sourceTier}</Badge>}
                   >
-                    <pre class="ura-genui-code-pre">{source()}</pre>
+                    <pre class="ura-genui-code-block font-code text-caption text-fg-secondary">
+                      {source()}
+                    </pre>
                   </EmbeddedSection>
                 )
               }
