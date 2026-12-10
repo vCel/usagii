@@ -15,6 +15,7 @@ import {
   type SubagentProfile,
   type SubagentRoleKind,
   type SubagentRunState,
+  type SubagentToolPolicy,
 } from '@usagii/shared';
 import { TokenCounter } from '../context/tokenizer';
 import type { SubagentStoreLike } from '../db/subagent-store';
@@ -26,7 +27,7 @@ import {
   StepTracker,
   type StepTrackerTimers,
 } from './step-tracker';
-import { isSubagentSpawningTool } from './tool-aliases';
+import { isGenUiOrUserPromptTool, isSubagentSpawningTool } from './tool-aliases';
 
 export const SUBAGENT_MAX_DEPTH = 1;
 export const SUBAGENT_MAX_PARALLEL = 4;
@@ -35,8 +36,99 @@ export const SUBAGENT_MAX_RETURN_TOKENS = 300;
 export const SUBAGENT_ABORT_DEADLINE_MS = 250;
 export const SUBAGENT_WORKTREE_CLEANUP_TIMEOUT_MS = 15_000;
 
-/** Tool names a child may never get: anything that spawns another agent (`maxDepth = 1`). */
-const isBlockedChildTool = isSubagentSpawningTool;
+/**
+ * Instruction appended to every subagent turn forbidding GenUI generation and direct user prompts,
+ * directing the child worker to escalate any required user input back to the parent agent.
+ */
+export const SUBAGENT_NO_GENUI_GUARDRAIL =
+  'Subagent rule: Never emit Generative UI blocks (```openui or ```spec) or prompt the user directly. If you need user input, clarification, or a decision to proceed, return the question clearly to the parent agent so it can ask the user.';
+
+/** Tool names a child may never get: spawning tools (`maxDepth = 1`) and GenUI / user-prompt tools. */
+const isBlockedChildTool = (name: string): boolean =>
+  isSubagentSpawningTool(name) || isGenUiOrUserPromptTool(name);
+
+/**
+ * Strips any ` ```openui `, ` ```openui-lang `, or ` ```spec ` fenced blocks (backtick or tilde
+ * fences of length >= 3) from subagent output while preserving ordinary prose and normal code
+ * fences (e.g. ` ```ts ` or 4-backtick outer code blocks containing 3-backtick examples).
+ */
+export function stripGenUiBlocksFromSubagentOutput(text: string): string {
+  if (!text.includes('```') && !text.includes('~~~')) return text;
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let mode: 'prose' | 'code' | 'genui' = 'prose';
+  let fenceChar: '`' | '~' = '`';
+  let fenceLen = 3;
+  let strippedAny = false;
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (mode === 'prose') {
+      const openMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch?.[1]) {
+        const marker = openMatch[1];
+        const info = (openMatch[2] ?? '').trim();
+        fenceChar = marker[0] as '`' | '~';
+        fenceLen = marker.length;
+        if (/^(?:openui|openui-lang|spec)$/.test(info)) {
+          mode = 'genui';
+          strippedAny = true;
+          continue;
+        }
+        mode = 'code';
+      }
+      out.push(rawLine);
+    } else {
+      const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      const isMatchingClose =
+        closeMatch?.[1] !== undefined &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen;
+      if (mode === 'code') {
+        if (isMatchingClose) mode = 'prose';
+        out.push(rawLine);
+      } else if (isMatchingClose) {
+        mode = 'prose';
+      }
+    }
+  }
+  if (!strippedAny) return text;
+  // Collapse 3+ blank lines only in prose; never alter blank lines inside code fences.
+  const collapsed: string[] = [];
+  let inCode = false;
+  let blankRun = 0;
+  for (const rawLine of out) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (!inCode) {
+      const openMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (openMatch?.[1]) {
+        inCode = true;
+        fenceChar = openMatch[1][0] as '`' | '~';
+        fenceLen = openMatch[1].length;
+        blankRun = 0;
+        collapsed.push(rawLine);
+        continue;
+      }
+      if (line.trim().length === 0) {
+        blankRun += 1;
+        if (blankRun > 1) continue;
+      } else {
+        blankRun = 0;
+      }
+      collapsed.push(rawLine);
+    } else {
+      const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (
+        closeMatch?.[1] !== undefined &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen
+      ) {
+        inCode = false;
+      }
+      collapsed.push(rawLine);
+    }
+  }
+  return collapsed.join('\n');
+}
 
 export const DEFAULT_LIGHTWEIGHT_MODEL_BY_PROVIDER: Readonly<Record<string, string>> = {
   openrouter: 'google/gemini-2.5-flash',
@@ -59,23 +151,26 @@ export interface ResolvedSubagentRoute {
   readonly sandboxPolicy: SandboxPolicy;
   readonly approvalMode: ApprovalMode;
   readonly executionMode: SubagentExecutionMode;
-  readonly allowedTools: readonly string[];
+  readonly toolPolicies: Readonly<Record<string, SubagentToolPolicy>>;
   readonly staticPrefixText: string;
   readonly staticPrefixSha256: string;
 }
 
-/** Strips recursive subagent spawning tools (`spawn_subagent`) from any child allowlist (`maxDepth = 1`). */
-export function sanitizeSubagentToolAllowlist(allowedTools: readonly string[]): readonly string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of allowedTools) {
+/**
+ * Drops recursive subagent spawning tools (`spawn_subagent`, `Task`, …) from a child's tool rules
+ * (`maxDepth = 1`): a rule can never re-enable them, and the hook runner refuses them regardless.
+ * Keys are trimmed; the first rule for a trimmed name wins.
+ */
+export function sanitizeSubagentToolPolicies(
+  toolPolicies: Readonly<Record<string, SubagentToolPolicy>> | undefined,
+): Readonly<Record<string, SubagentToolPolicy>> {
+  const out: Record<string, SubagentToolPolicy> = {};
+  for (const [raw, policy] of Object.entries(toolPolicies ?? {})) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    const normalized = trimmed.toLowerCase();
-    if (isBlockedChildTool(normalized)) continue;
-    if (seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
+    if (isBlockedChildTool(trimmed.toLowerCase())) continue;
+    if (Object.hasOwn(out, trimmed)) continue;
+    out[trimmed] = policy;
   }
   return Object.freeze(out);
 }
@@ -174,7 +269,7 @@ export function resolveSubagentRoute(
   const executionMode: SubagentExecutionMode =
     roleKind === 'explore' && sandboxPolicy === 'read-only' ? 'in_process' : 'acp_subprocess';
 
-  const allowedTools = sanitizeSubagentToolAllowlist(profile.allowedTools);
+  const toolPolicies = sanitizeSubagentToolPolicies(profile.toolPolicies);
   const bundle = compileGenUiCatalogBundle('markdown-only', 'text-only');
   const staticPrefixText = assembleStaticSystemPrefix([staticInstructions], bundle);
   const staticPrefixSha256 = sha256Hex(staticPrefixText);
@@ -186,7 +281,7 @@ export function resolveSubagentRoute(
     sandboxPolicy,
     approvalMode,
     executionMode,
-    allowedTools,
+    toolPolicies,
     staticPrefixText,
     staticPrefixSha256,
   };
@@ -359,7 +454,7 @@ function surrogateSafeSlice(text: string, maxChars: number): string {
  * - `abortRun` signals, runs teardown within `< 250ms` and marks the run cancelled, but file claims stay held until the worker promise settles, so no other run can claim files a stopping worker may still write.
  * - With a store, construction sweeps claims orphaned by a previous crash (`releaseOrphanedClaims: false` to opt out). Claim-release failures (constructor sweep, setup rollback, post-run release) never throw: they are logged with the `runId` (no file contents) via `console.error`.
  * - Every run gets an `AgentHookRunner` (`SubagentWorkerContext.hooks`): the worker asks `beforeToolCall` before a child tool runs (built-in read-only / `explore` write+shell block, spawning-tool block, allowlist, then `onBeforeToolCall` rules) and records file mutations; `advanceStep` (for workers that report steps; the shipped ACP worker does not) runs `onFileMutated` rules before marking a step done, and the run is only marked `completed` after `completeTurn` (`onFileMutated` for queued files, then `onTurnCompleted`) passes, otherwise it is `failed` with the hook failures as its envelope.
- * - Settings (`getSettings` / `saveSettings` / `startupMaintenance`): `getSettings` returns `DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS` (`enableSubagents: false`, `maxConcurrency: 4`) with `isDefault: true` when nothing was saved; `saveSettings` persists through the store (or keeps an in-memory copy without one) and applies `maxConcurrency` live via `configureConcurrency`; `startupMaintenance` releases orphaned claims, prunes terminal runs older than 30 days (A4) and applies the persisted cap. Once settings were saved (`isDefault: false`), spawn callers must refuse profiles absent from the saved list rather than fall back to built-in defaults. The orchestrator itself does not gate on `enableSubagents`; `DurableChatService` does (per turn, per spawn and per dispatch).
+ * - Settings (`getSettings` / `saveSettings` / `startupMaintenance`): `getSettings` returns `DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS` (`enableSubagents: true`, `maxConcurrency: 4`) with `isDefault: true` when nothing was saved; `saveSettings` persists through the store (or keeps an in-memory copy without one) and applies `maxConcurrency` live via `configureConcurrency`; `startupMaintenance` releases orphaned claims, prunes terminal runs older than 30 days (A4) and applies the persisted cap. Once settings were saved (`isDefault: false`), spawn callers must refuse profiles absent from the saved list rather than fall back to built-in defaults. The orchestrator itself does not gate on `enableSubagents`; `DurableChatService` does (per turn, per spawn and per dispatch).
  * @consumers `main.ts` (one shared instance over `createWorkerSubagentStore`, `startupMaintenance` at boot), `DurableChatService` (reads `settings.enableSubagents` per turn to offer the `spawn_subagent` MCP bridge, executes runs via `executeRun`, pushes `subagent.update`, serves `subagents.settings.get` / `subagents.settings.set` via `getSettings` / `saveSettings`), `<SubagentCard />`, `SubagentsSettingsPanel`, `packages/engine/test/subagents.test.ts`. `spawn_subagent` is offered only on non-WSL ACP turns when the persisted `enableSubagents` setting is `true` (or the dev override `USAGII_SUBAGENTS=1` is set).
  */
 export class SubagentOrchestrator {
@@ -713,7 +808,7 @@ export class SubagentOrchestrator {
         route: planned,
         profile: {
           ...input.profile,
-          allowedTools: [...planned.allowedTools],
+          toolPolicies: { ...planned.toolPolicies },
         },
         parentThreadId: input.parentThreadId,
         parentTurnId: input.parentTurnId,
@@ -902,7 +997,7 @@ export class SubagentOrchestrator {
    * @primitive SubagentOrchestrator.getSettings
    * @invariants Read-only; never mutates live concurrency state. Without a store returns a deep copy
    * of the last in-memory `saveSettings` value (`isDefault: false`), or of
-   * `DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS` (`enableSubagents: false`) with `isDefault: true`.
+   * `DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS` (`enableSubagents: true`) with `isDefault: true`.
    * @consumers `DurableChatService` (`subagents.settings.get`, per-turn `enableSubagents` gate for the
    * `spawn_subagent` bridge, `subagent.spawn` refusal and profile lookup)
    */
@@ -918,7 +1013,7 @@ export class SubagentOrchestrator {
           maxConcurrency: source.maxConcurrency,
           profiles: source.profiles.map((p) => ({
             ...p,
-            allowedTools: [...p.allowedTools],
+            ...(p.toolPolicies ? { toolPolicies: { ...p.toolPolicies } } : {}),
             ...(p.hooks ? { hooks: p.hooks.map((h) => ({ ...h })) } : {}),
           })),
         },

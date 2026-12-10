@@ -10,6 +10,7 @@ import {
   parseSpawnSlashCommand,
   type SubagentProfile,
   type SubagentRunState,
+  strictToolPolicies,
   subagentOrchestrationSettingsSchema,
   subagentProfileSchema,
 } from '@usagii/shared';
@@ -45,11 +46,13 @@ import {
   SUBAGENT_ABORT_DEADLINE_MS,
   SUBAGENT_MAX_DEPTH,
   SUBAGENT_MAX_RETURN_TOKENS,
+  SUBAGENT_NO_GENUI_GUARDRAIL,
   SubagentOrchestrator,
   SubagentOrchestratorError,
-  sanitizeSubagentToolAllowlist,
+  sanitizeSubagentToolPolicies,
+  stripGenUiBlocksFromSubagentOutput,
 } from '../src/orchestrator/subagent-orchestrator';
-import { isSubagentSpawningTool } from '../src/orchestrator/tool-aliases';
+import { isGenUiOrUserPromptTool, isSubagentSpawningTool } from '../src/orchestrator/tool-aliases';
 
 function makeDb() {
   const db = new Database(':memory:', { strict: true });
@@ -167,15 +170,20 @@ describe('StepTracker & SubagentOrchestrator (SQLite v23, Hub-and-Spoke, Claims,
 
       const exploreWithRecursiveTool: SubagentProfile = {
         ...getDefaultProfile('explore'),
-        allowedTools: ['read_file', 'spawn_subagent', 'grep_search', 'spawnSubagent'],
+        toolPolicies: {
+          read_file: 'allow',
+          spawn_subagent: 'allow',
+          grep_search: 'allow',
+          spawnSubagent: 'allow',
+        },
       };
       store.upsertProfile(exploreWithRecursiveTool);
       expect(store.getProfile('explore')?.id).toBe('explore');
 
-      expect(sanitizeSubagentToolAllowlist(exploreWithRecursiveTool.allowedTools)).toEqual([
-        'read_file',
-        'grep_search',
-      ]);
+      expect(sanitizeSubagentToolPolicies(exploreWithRecursiveTool.toolPolicies)).toEqual({
+        read_file: 'allow',
+        grep_search: 'allow',
+      });
 
       const parentStaticInstructions = '# AGENTS.md\nPrimitive-first.\n# SKILL.md\nVerify.';
       let receivedTools: readonly string[] = [];
@@ -189,7 +197,7 @@ describe('StepTracker & SubagentOrchestrator (SQLite v23, Hub-and-Spoke, Claims,
         parentThreadId: 'thread-main',
         parentTurnId: 'turn-1',
         worker: async (ctx) => {
-          receivedTools = ctx.profile.allowedTools;
+          receivedTools = Object.keys(ctx.profile.toolPolicies ?? {});
           receivedPrefixSha = ctx.route.staticPrefixSha256;
           ctx.tracker.recordToolActivity('grep_search', { query: 'InlineBlockRegistry' });
           ctx.tracker.advanceStep({ summary: 'Found 4 consumers' });
@@ -439,8 +447,8 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       /spawn_subagent|usagii-subagents|mcp-spawn-bridge/,
     );
 
-    // Default settings are off; legacy `enabled` input still reads as the new key.
-    expect(DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.enableSubagents).toBe(false);
+    // Default settings are on; legacy `enabled` input still reads as the new key.
+    expect(DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.enableSubagents).toBe(true);
     const legacy = subagentOrchestrationSettingsSchema.parse({
       enabled: true,
       maxConcurrency: 4,
@@ -452,6 +460,16 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     // On (setting or the silent dev override) => exactly one bridge entry with the live cap.
     expect(resolveSubagentsEnabled({ enableSubagents: false }, true)).toBe(true);
     expect(resolveSubagentsEnabled(null, false)).toBe(false);
+    // Every profile switched off => no bridge (a spawn could only be refused); one on is enough.
+    const allOff = DEFAULT_SUBAGENT_PROFILES.map((p) => ({ ...p, enabled: false }));
+    expect(resolveSubagentsEnabled({ enableSubagents: true, profiles: allOff }, false)).toBe(false);
+    expect(resolveSubagentsEnabled({ enableSubagents: true, profiles: allOff }, true)).toBe(true);
+    expect(
+      resolveSubagentsEnabled(
+        { enableSubagents: true, profiles: [...allOff.slice(1), getDefaultProfile('explore')] },
+        false,
+      ),
+    ).toBe(true);
     expect(readSubagentsEnvOverride({ USAGII_SUBAGENTS: '1' })).toBe(true);
     expect(readSubagentsEnvOverride({ USAGII_SUBAGENTS: 'true' })).toBe(false);
     expect(readSubagentsEnvOverride({ URAURA_SUBAGENTS: '1' })).toBe(true);
@@ -580,7 +598,7 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       modelId: 'gemini-3-pro',
       reasoningEffort: 'high',
       workspaceMode: 'read_only',
-      allowedTools: ['read_file', 'grep_search'],
+      toolPolicies: strictToolPolicies(['read_file', 'grep_search']),
       maxTurns: 12,
       instructions: 'You read docs. # not a comment in the body',
     });
@@ -603,7 +621,13 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       harnessId: 'claude-code',
       providerId: 'anthropic',
       modelId: 'sonnet',
-      allowedTools: ['read_file', 'grep_search', 'list_files', 'edit_file', 'run_command'],
+      toolPolicies: strictToolPolicies([
+        'read_file',
+        'grep_search',
+        'list_files',
+        'edit_file',
+        'run_command',
+      ]),
       workspaceMode: 'worktree',
     });
     expect(reviewer?.strippedTools).toEqual(['Task', 'WebSearch']);
@@ -619,7 +643,7 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       providerId: 'anthropic',
       modelId: 'anthropic/claude-sonnet-4-5',
       workspaceMode: 'read_only',
-      allowedTools: ['read_file', 'list_files', 'grep_search', 'web_fetch'],
+      toolPolicies: strictToolPolicies(['read_file', 'list_files', 'grep_search', 'web_fetch']),
     });
     expect(planner?.unmappedFields).toEqual(['temperature']);
 
@@ -631,9 +655,9 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     expect(canonicalOnly.candidates.map((c) => c.sourceKind)).toEqual(['usagii']);
 
     // Import: replaces by id, appends new ids, re-strips spawning tools, caps at 16.
-    const tampered = {
+    const tampered: SubagentProfile = {
       ...(reviewer?.profile as SubagentProfile),
-      allowedTools: ['read_file', 'Task'],
+      toolPolicies: { read_file: 'allow', Task: 'allow' },
     };
     const merged = importRepoAgents([tampered, docs?.profile as SubagentProfile], {
       ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
@@ -647,7 +671,23 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       'reviewer',
       'docs-explorer',
     ]);
-    expect(merged.profiles.find((p) => p.id === 'reviewer')?.allowedTools).toEqual(['read_file']);
+    expect(merged.profiles.find((p) => p.id === 'reviewer')?.toolPolicies).toEqual({
+      read_file: 'allow',
+    });
+    // The on/off switch belongs to the user: a re-import keeps it, and an incoming flag is dropped.
+    const keptOff = importRepoAgents([{ ...tampered, enabled: true }], {
+      ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+      profiles: [
+        ...DEFAULT_SUBAGENT_PROFILES,
+        { ...getDefaultProfile('review'), id: 'reviewer', enabled: false },
+      ],
+    });
+    expect(keptOff.profiles.find((p) => p.id === 'reviewer')?.enabled).toBe(false);
+    const fresh = importRepoAgents(
+      [{ ...(docs?.profile as SubagentProfile), enabled: false }],
+      DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+    );
+    expect(fresh.profiles.find((p) => p.id === 'docs-explorer')).not.toHaveProperty('enabled');
     const many = Array.from({ length: 13 }, (_, i) => ({
       ...getDefaultProfile('explore'),
       id: `extra-${i}`,
@@ -656,6 +696,25 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       RepoAgentImportError,
     );
   });
+
+  test.each([
+    ['explicitly on', true],
+    ['on by default', undefined],
+  ] as const)(
+    're-import refreshes a profile that was %s without letting the repo switch it off',
+    (_state, enabled) => {
+      const profile = getDefaultProfile('review');
+      const existing = enabled === undefined ? profile : { ...profile, enabled };
+      const current = { ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS, profiles: [existing] };
+      const updated = importRepoAgents(
+        [{ ...profile, name: 'Updated reviewer', enabled: false }],
+        current,
+      );
+
+      expect(updated.profiles).toEqual([{ ...existing, name: 'Updated reviewer' }]);
+      expect(existing.name).toBe(profile.name);
+    },
+  );
 
   test('(d) AgentHookRule enforcement: built-in read-only block, rules, timeouts, completion gate', async () => {
     const explore = getDefaultProfile('explore');
@@ -678,14 +737,16 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     }
     expect((await ro.beforeToolCall('Read')).allowed).toBe(true);
     expect((await ro.beforeToolCall('mcp__usagii-subagents__spawn_subagent')).allowed).toBe(false);
-    // Allowlist: web_fetch is canonical but not in explore's allowedTools.
-    expect((await ro.beforeToolCall('fetch')).reason).toContain('allowed tools');
+    // Built-in tool rules: web_fetch is canonical and explicitly denied for explore.
+    const fetchDecision = await ro.beforeToolCall('fetch');
+    expect(fetchDecision.allowed).toBe(false);
+    expect(fetchDecision.reason).toContain('tool policy');
 
     // Hooks cannot loosen the built-in block, and `block` / `command` rules refuse deterministically.
     const fake = fakeExecutor({ 'deny-check': 3, slow: 'timeout' });
     const writer: SubagentProfile = {
       ...getDefaultProfile('implement'),
-      allowedTools: [...getDefaultProfile('implement').allowedTools, 'git_diff'],
+      toolPolicies: { ...getDefaultProfile('implement').toolPolicies, git_diff: 'allow' },
       hooks: [
         { event: 'onBeforeToolCall', matcher: 'git_*', action: 'block', timeoutMs: 1000 },
         {
@@ -819,18 +880,20 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       ...getDefaultProfile('explore'),
       id: 'agy-explore',
       harnessId: 'AGY',
-      allowedTools: [
-        'read_file',
-        'spawn_subagent',
-        'Task',
-        'mcp__x__spawn_subagent',
-        'grep_search',
-      ],
+      toolPolicies: {
+        read_file: 'allow',
+        spawn_subagent: 'allow',
+        Task: 'allow',
+        mcp__x__spawn_subagent: 'allow',
+        grep_search: 'allow',
+      },
     });
     expect(agy.harnessId).toBe('antigravity');
     const route = resolveSubagentRoute(agy, 'AGENTS');
-    expect(route.allowedTools).toEqual(['read_file', 'grep_search']);
-    expect(sanitizeSubagentToolAllowlist(['delegate', 'read_file'])).toEqual(['read_file']);
+    expect(route.toolPolicies).toEqual({ read_file: 'allow', grep_search: 'allow' });
+    expect(sanitizeSubagentToolPolicies({ delegate: 'allow', read_file: 'allow' })).toEqual({
+      read_file: 'allow',
+    });
 
     // Certifiable: the probe marks an installed, versioned agy as available (no OAuth file reads).
     expect(ACP_CERTIFIABLE_HARNESS_IDS.has('antigravity')).toBe(true);
@@ -864,7 +927,7 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       parentThreadId: 'thread-agy',
       parentTurnId: 'turn-agy',
       worker: async (ctx) => {
-        childTools = ctx.profile.allowedTools;
+        childTools = Object.keys(ctx.profile.toolPolicies ?? {});
         expect((await ctx.hooks.beforeToolCall('spawn_subagent')).allowed).toBe(false);
         return 'ok';
       },
@@ -873,15 +936,15 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     expect(childTools).toEqual(['read_file', 'grep_search']);
   });
 
-  test('review fixes: MCP-qualified spawn tools, linear globs, label paths, block scalars, fail-closed allowlist', async () => {
+  test('review fixes: MCP-qualified spawn tools, linear globs, label paths, block scalars, tool rules', async () => {
     // maxDepth = 1 holds for MCP-qualified exact-name spawners too.
     for (const name of ['mcp__claude__Task', 'mcp__x__Agent', 'server.delegate', 'Task']) {
       expect(isSubagentSpawningTool(name)).toBe(true);
     }
     expect(isSubagentSpawningTool('mcp__x__task_list')).toBe(false);
-    expect(sanitizeSubagentToolAllowlist(['mcp__claude__Task', 'read_file'])).toEqual([
-      'read_file',
-    ]);
+    expect(sanitizeSubagentToolPolicies({ mcp__claude__Task: 'allow', read_file: 'ask' })).toEqual({
+      read_file: 'ask',
+    });
 
     // Glob matching is DP-based: a hostile matcher cannot hang the engine.
     const hostile = `${'**a'.repeat(80)}z`;
@@ -912,15 +975,64 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     expect(frontmatter.description).toBe('# Heading kept\nline one\n  indented two');
     expect(frontmatter.maxTurns).toBe(3);
 
-    // Allow-list: unknown tools are refused where the child can be told no (permission path).
-    const explore = new AgentHookRunner({
+    // Built-in defaults ship explicit rules: the 12 canonical tools are allow/deny as listed, and
+    // tools outside that set inherit the parent's policy.
+    const exploreDefault = new AgentHookRunner({
       profile: getDefaultProfile('explore'),
       cwd: '/ws',
       executor: fakeExecutor({}).executor,
     });
-    expect(explore.checkBuiltins('WebSearch', 'permission').allowed).toBe(false);
-    expect(explore.checkBuiltins('think', 'observed').allowed).toBe(true);
-    expect(explore.checkBuiltins('Bash', 'observed').allowed).toBe(false);
+    expect(exploreDefault.checkBuiltins('read_file', 'permission').allowed).toBe(true);
+    expect(exploreDefault.checkBuiltins('git_log', 'permission').allowed).toBe(false);
+    expect(exploreDefault.checkBuiltins('WebSearch', 'permission').allowed).toBe(true);
+    expect(exploreDefault.checkBuiltins('think', 'observed').allowed).toBe(true);
+    expect(exploreDefault.checkBuiltins('Bash', 'observed').allowed).toBe(false);
+
+    // toolPolicies: deny refuses, ask requires approval, inherit/allow and unlisted tools pass
+    // through; `policy` tells an explicit `allow` from an inherited (or unlisted) tool.
+    const policed = new AgentHookRunner({
+      profile: {
+        ...getDefaultProfile('implement'),
+        toolPolicies: {
+          web_fetch: 'deny',
+          write_file: 'ask',
+          read_file: 'inherit',
+          grep_search: 'allow',
+        },
+      },
+      cwd: '/ws',
+      executor: fakeExecutor({}).executor,
+    });
+    expect(policed.checkBuiltins('web_fetch', 'permission').allowed).toBe(false);
+    expect(policed.checkBuiltins('web_fetch', 'permission').policy).toBe('deny');
+    expect(policed.checkBuiltins('write_file', 'permission')).toEqual({
+      allowed: true,
+      requireApproval: true,
+      policy: 'ask',
+    });
+    expect(policed.checkBuiltins('write_file', 'observed')).toEqual({
+      allowed: true,
+      policy: 'ask',
+    });
+    expect(policed.checkBuiltins('read_file', 'permission')).toEqual({
+      allowed: true,
+      policy: 'inherit',
+    });
+    expect(policed.checkBuiltins('grep_search', 'permission')).toEqual({
+      allowed: true,
+      policy: 'allow',
+    });
+    // Aliases resolve to the canonical entry; the beforeToolCall result carries it too.
+    expect(policed.checkBuiltins('Grep', 'permission').policy).toBe('allow');
+    expect((await policed.beforeToolCall('search', { callId: 'c1' })).policy).toBe('allow');
+    expect(policed.checkBuiltins('list_files', 'permission')).toEqual({
+      allowed: true,
+      policy: 'inherit',
+    });
+    expect(policed.toolPolicyFor(['fs/read_text_file', 'Read'])).toBe('inherit');
+    expect(policed.toolPolicyFor(['Grep'])).toBe('allow');
+    expect(policed.toolPolicyFor(['grep_search', 'web_fetch'])).toBe('deny');
+    expect(policed.toolPolicyFor(['mystery_tool'])).toBe('inherit');
 
     // `setMutations` (worktree diff) replaces tool-reported labels.
     const writer = new AgentHookRunner({
@@ -1007,5 +1119,96 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
         signal: controller.signal,
       }),
     ).resolves.toBe('');
+  });
+
+  test('denies GenUI & direct user-prompt tools in subagents, strips GenUI fences, and directs user questions to parent', async () => {
+    expect(isGenUiOrUserPromptTool('ask_user_choice')).toBe(true);
+    expect(isGenUiOrUserPromptTool('mcp__usagii-subagents__request_user_form')).toBe(true);
+    expect(isGenUiOrUserPromptTool('render_diagram')).toBe(true);
+    expect(isGenUiOrUserPromptTool('AskUserQuestion')).toBe(true);
+    expect(isGenUiOrUserPromptTool('mcp__claude__elicitation')).toBe(true);
+    expect(isGenUiOrUserPromptTool('read_file')).toBe(false);
+    expect(isGenUiOrUserPromptTool('grep_search')).toBe(false);
+
+    const sanitized = sanitizeSubagentToolPolicies({
+      read_file: 'allow',
+      ask_user_choice: 'allow',
+      request_user_form: 'allow',
+      render_diagram: 'allow',
+      AskUserQuestion: 'allow',
+    });
+    expect(Object.keys(sanitized)).toEqual(['read_file']);
+
+    const runner = new AgentHookRunner({
+      profile: getDefaultProfile('implement'),
+      cwd: '/ws',
+      executor: fakeExecutor({}).executor,
+    });
+    const choiceDecision = await runner.beforeToolCall('ask_user_choice');
+    expect(choiceDecision.allowed).toBe(false);
+    expect(choiceDecision.reason).toContain('parent agent');
+
+    const askQuestionDecision = await runner.beforeToolCall('mcp__claude__AskUserQuestion');
+    expect(askQuestionDecision.allowed).toBe(false);
+    expect(askQuestionDecision.reason).toContain('parent agent');
+
+    expect(SUBAGENT_NO_GENUI_GUARDRAIL).toContain('openui');
+    expect(SUBAGENT_NO_GENUI_GUARDRAIL).toContain('parent agent');
+
+    const raw = [
+      'Need clarification from parent: which target DB?',
+      '```openui',
+      'root = Choice("Pick DB", [{id:"pg",label:"Postgres"}])',
+      '```',
+      '```ts',
+      'const db = "pg";',
+      '```',
+      '```spec',
+      '{"type":"Choice","props":{"q":"Pick"}}',
+      '```',
+      'Done.',
+    ].join('\n');
+    expect(stripGenUiBlocksFromSubagentOutput(raw)).toBe(
+      [
+        'Need clarification from parent: which target DB?',
+        '```ts',
+        'const db = "pg";',
+        '```',
+        'Done.',
+      ].join('\n'),
+    );
+
+    // Marker-family and fence-length tracking: 4-backtick outer code block keeps inner 3-backtick
+    // example; tilde openui fence closes only on >= opener tilde length.
+    const nested = [
+      '````md',
+      '```openui',
+      'root = Choice("Doc example", [{id:"a",label:"A"}])',
+      '```',
+      '````',
+      '~~~openui',
+      '```',
+      'root = Choice("Hidden", [{id:"b",label:"B"}])',
+      '~~~~',
+      'After.',
+    ].join('\n');
+    expect(stripGenUiBlocksFromSubagentOutput(nested)).toBe(
+      [
+        '````md',
+        '```openui',
+        'root = Choice("Doc example", [{id:"a",label:"A"}])',
+        '```',
+        '````',
+        'After.',
+      ].join('\n'),
+    );
+
+    // Ordinary code fences with consecutive blank lines are preserved byte-for-byte.
+    const codeWithBlankLines = '```ts\nconst s = `\n\n\n`;\n```';
+    expect(stripGenUiBlocksFromSubagentOutput(codeWithBlankLines)).toBe(codeWithBlankLines);
+    const mixedWithBlankLines = `${codeWithBlankLines}\n\n\`\`\`openui\nroot = Choice("X", [])\n\`\`\`\n\n\nEnd.`;
+    expect(stripGenUiBlocksFromSubagentOutput(mixedWithBlankLines)).toBe(
+      `${codeWithBlankLines}\n\nEnd.`,
+    );
   });
 });

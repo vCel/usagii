@@ -11,6 +11,7 @@ import {
   onMount,
   Show,
   Suspense,
+  untrack,
 } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
 import { SideChatDrawer } from './components/chat/SideChatDrawer';
@@ -19,12 +20,15 @@ import { Button, PrimitiveI18nProvider } from './components/primitives';
 import { GlobalGlassTooltip, spawnToast } from './components/primitives/shared';
 import { BrowserTabStrip } from './features/browser/BrowserTabStrip';
 import { registerDefaultChatInlineBlocks } from './features/chat/ChatInlineBlocks';
+import { formatDiffCommentBatch } from './features/diff/DiffCommentBar';
+import { DiffWalkthroughPane } from './features/diff/DiffWalkthroughPane';
 import { registerGenUiInlineBlocks } from './features/genui';
 import {
   InspectorContent,
   type InspectorSubagentItem,
   InspectorTitlebarButton,
 } from './features/inspector';
+import { AutoVerifySettings } from './features/project-settings/AutoVerifySettings';
 import { SubagentSideChatPane } from './features/subagents/SubagentSideChatPane';
 import { createDemoTerminalIpc } from './features/terminal/demoTerminalIpc';
 import { TerminalHeaderActions, TerminalKeyRow } from './features/terminal/TerminalChrome';
@@ -42,6 +46,7 @@ import { createBrowserShortcuts } from './lib/browser-shortcuts';
 import { browserTabTitle } from './lib/browser-tab-title';
 import { createChatSession } from './lib/chat-session';
 import { createContextSession } from './lib/context-session';
+import type { ProjectSettingsIpc } from './lib/engine-ipc';
 import {
   AppearanceIpcError,
   type AutomationSessionIpc,
@@ -80,6 +85,7 @@ import { createPreviewHistory } from './lib/preview-history';
 import { connectKeyRelay, type PreviewIpcPort } from './lib/preview-ipc';
 import { createPreviewSession } from './lib/preview-session';
 import { createPreviewTabOwnership, createPreviewTabSession } from './lib/preview-tab-session';
+import { createProjectSettings } from './lib/project-settings';
 import { createProviderSession } from './lib/provider-session';
 import { createQualificationSession } from './lib/qualification-session';
 import { bindSpawnSlashCommands } from './lib/spawn-slash-commands';
@@ -231,6 +237,7 @@ type DrawerPanel = LeftPanelId;
 type SettingsTab =
   | 'appearance'
   | 'browser'
+  | 'project'
   | 'diagnostics'
   | 'providers'
   | 'harnesses'
@@ -263,7 +270,22 @@ export function AppShell(props: AppShellProps): JSX.Element {
   const showDiagnostics = (): boolean => props.showDiagnostics === true;
   const appearanceSession = createAppearanceSession(props.ipc);
   const ahpClient = props.ahpPort ? createAhpClient(props.ahpPort) : undefined;
-  const chatIpc = resolveChatIpc(props);
+  const authoritativeThreadBindings = new Map<
+    string,
+    { readonly rootPath: string; readonly distro: string | undefined }
+  >();
+  const rawChatIpc = resolveChatIpc(props);
+  const chatIpc = {
+    ...rawChatIpc,
+    async setThreadWorktree(threadId: string, rootPath: string) {
+      const result = await rawChatIpc.setThreadWorktree(threadId, rootPath);
+      authoritativeThreadBindings.set(result.threadId, {
+        rootPath: result.rootPath,
+        distro: result.distro ?? undefined,
+      });
+      return result;
+    },
+  };
   const chatSession = createChatSession(chatIpc, {
     ...(ahpClient ? { ahp: ahpClient } : {}),
     renderMode: () => (appearanceSession.state().settings.visualResponses ? 'auto' : 'text-only'),
@@ -344,6 +366,21 @@ export function AppShell(props: AppShellProps): JSX.Element {
       ? (props.ipc as unknown as UsageRailSettingsIpcPort)
       : undefined;
   const usageRailSettings = createUsageRailSettings(usageRailSettingsIpc);
+  // The IPC port is fixed for the shell's lifetime: feature-detect it once.
+  const projectSettingsIpc: ProjectSettingsIpc | undefined = untrack(() => {
+    const ipc = props.ipc;
+    return 'getProjectSettings' in ipc &&
+      typeof ipc.getProjectSettings === 'function' &&
+      'setProjectSettings' in ipc &&
+      typeof ipc.setProjectSettings === 'function'
+      ? (ipc as unknown as ProjectSettingsIpc)
+      : undefined;
+  });
+  // Keyed by the active workspace root: the same root the engine verifies a thread's turns in.
+  const projectSettings = createProjectSettings(
+    workspaceSession.activeWorktreePath,
+    projectSettingsIpc,
+  );
   // Real sources only: `usageMeterRegistry` ships empty, so the rail tracker stays hidden until one registers.
   const railUsageMeters = createMemo(() =>
     resolveRailUsageMeters(
@@ -683,17 +720,72 @@ export function AppShell(props: AppShellProps): JSX.Element {
     setPendingRewind(null);
     req?.resolve(confirmed);
   };
-  const confirmRewind = (turnId: string): Promise<boolean> =>
-    new Promise<boolean>((resolve) => {
-      // A newer request supersedes an unanswered one (which resolves as cancelled).
-      pendingRewind()?.resolve(false);
+  /**
+   * Resolves the checkout root and distro that rewinding `threadId` will target, or `null` when
+   * the UI cannot prove which checkout the engine has bound to `threadId`. Never reads sidebar
+   * `localStorage` metadata (`usagii.threadProjects` / `usagii.threadWorktrees`), which can drift
+   * from `thread.worktree.set`.
+   */
+  const resolveRewindTargetCheckout = (
+    threadId: string | null,
+  ): { readonly rootPath: string; readonly distro: string | undefined } | null => {
+    if (!threadId) return null;
+    const confirmed = authoritativeThreadBindings.get(threadId);
+    if (confirmed) return confirmed;
+    // Without an engine-confirmed `thread.worktree.result` for this thread, only a single-project,
+    // single-checkout workspace proves the active root is the rewind target; otherwise keep the
+    // confirmation modal so a mismatch can never skip confirmation. A missing (unloaded or failed)
+    // git status cannot prove the checkout is the only one, so it also keeps the modal.
+    const projects = workspaceSession.projects();
+    if (projects.length !== 1) return null;
+    const status = workspaceSession.gitStatus();
+    if (!status || status.worktrees.length > 1) return null;
+    const activeRoot = workspaceSession.activeWorktreePath();
+    if (!activeRoot || activeRoot !== projects[0]?.rootPath) return null;
+    return { rootPath: activeRoot, distro: projects[0]?.distro ?? undefined };
+  };
+  /**
+   * True only when a fresh `git status` read of the rewind target worktree confirms it is clean.
+   * The cached `gitStatus()` / `diffFiles()` may be stale, and a missing, ambiguous, or failed
+   * read is unknown, so all of those count as "not clean" and the confirm modal is shown.
+   */
+  const isWorktreeConfirmedClean = async (): Promise<boolean> => {
+    const threadId = chatSession.activeThreadId();
+    const target = resolveRewindTargetCheckout(threadId);
+    if (!target) return false;
+    try {
+      const status = await workspaceIpc.getGitStatus(target.rootPath, target.distro);
+      if (chatSession.activeThreadId() !== threadId) return false;
+      const rechecked = resolveRewindTargetCheckout(threadId);
+      if (!rechecked || rechecked.rootPath !== target.rootPath) return false;
+      return status.entries.length === 0;
+    } catch {
+      return false;
+    }
+  };
+  // Rewind request generation. Bumped by every new request and every thread change, so a request
+  // whose worktree read was overtaken (a newer request, or switching away, even if back again)
+  // resolves as cancelled instead of auto-approving or installing a stale confirm.
+  let rewindGeneration = 0;
+  const confirmRewind = async (turnId: string): Promise<boolean> => {
+    const generation = ++rewindGeneration;
+    // A newer request supersedes an unanswered confirm (which resolves as cancelled).
+    if (pendingRewind()) settleRewindConfirm(false);
+    // Only skip the <ModalHost /> prompt when the worktree is confirmed clean (Issue #4).
+    const clean = await isWorktreeConfirmedClean();
+    if (generation !== rewindGeneration) return false;
+    if (clean) return true;
+    return new Promise<boolean>((resolve) => {
       setPendingRewind({ turnId, resolve });
     });
-  // The confirm belongs to the thread it was opened from: switching threads cancels it.
+  };
+  // The confirm belongs to the thread it was opened from: switching threads cancels it, along
+  // with any request still waiting on its worktree read.
   createEffect(
     on(
       () => chatSession.activeThreadId(),
       () => {
+        rewindGeneration += 1;
         if (pendingRewind()) settleRewindConfirm(false);
       },
       { defer: true },
@@ -1118,6 +1210,86 @@ export function AppShell(props: AppShellProps): JSX.Element {
       ),
     },
     {
+      kind: 'diff',
+      label: i18n.t('diff.walkthrough.tabLabel'),
+      icon: () => <GitBranch class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />,
+      allowMultiple: false,
+      component: () => {
+        const latestCheckpointTurnId = (): string | null => {
+          const turns = chatSession.activeThread()?.turns ?? [];
+          const captured = checkpointTurnIds();
+          for (let i = turns.length - 1; i >= 0; i -= 1) {
+            const turn = turns[i];
+            if (!turn) continue;
+            if (!captured || captured.has(turn.turnId)) return turn.turnId;
+          }
+          return null;
+        };
+        return (
+          <DiffWalkthroughPane
+            files={workspaceSession.diffFiles()}
+            activeThreadId={chatSession.activeThreadId()}
+            checkpointTurnId={latestCheckpointTurnId()}
+            onRevertHunk={(filePath, patch) => {
+              void workspaceSession.applyHunk('revert_hunk', filePath, patch);
+            }}
+            onAskFix={(ref) => {
+              chatSession.updateCurrentDraft((prev) => insertTextAt(prev, `${ref} `));
+            }}
+            onRevertSymbol={
+              chatIpc.rewindSymbol
+                ? async (input) => {
+                    const threadId = chatSession.activeThreadId();
+                    const turnId = latestCheckpointTurnId();
+                    if (!threadId || !turnId || !chatIpc.rewindSymbol) return;
+                    // Bind the revert to the worktree whose diff the pane shows; the engine
+                    // rejects with `worktree_mismatch` when the thread is bound elsewhere.
+                    const worktreePath = workspaceSession.activeWorktreePath();
+                    let reverted = false;
+                    try {
+                      const res = await chatIpc.rewindSymbol({
+                        threadId,
+                        turnId,
+                        filePath: input.filePath,
+                        symbolName: input.symbolName,
+                        ...(input.kind ? { kind: input.kind } : {}),
+                        ...(worktreePath ? { worktreePath } : {}),
+                      });
+                      reverted = res.reverted;
+                    } catch {
+                      reverted = false;
+                    }
+                    if (reverted) {
+                      spawnToast(
+                        'success',
+                        i18n.t('diff.walkthrough.symbolReverted', { symbol: input.symbolName }),
+                      );
+                      void workspaceSession.refreshGit();
+                    } else {
+                      spawnToast(
+                        'error',
+                        i18n.t('diff.walkthrough.symbolRevertFailed', {
+                          symbol: input.symbolName,
+                        }),
+                      );
+                    }
+                  }
+                : undefined
+            }
+            onSendReviewComments={(batch) => {
+              const prompt = formatDiffCommentBatch(batch);
+              if (!prompt) return;
+              chatSession.updateCurrentDraft((prev) => insertTextAt(prev, `${prompt}\n`));
+              spawnToast(
+                'success',
+                i18n.t('diff.walkthrough.commentsSent', { count: String(batch.length) }),
+              );
+            }}
+          />
+        );
+      },
+    },
+    {
       kind: 'git',
       label: i18n.t('git.tabs.changes'),
       icon: () => <GitBranch class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />,
@@ -1459,6 +1631,41 @@ export function AppShell(props: AppShellProps): JSX.Element {
       },
     },
     {
+      id: 'project',
+      get label() {
+        return i18n.t('shell.settings.project');
+      },
+      get description() {
+        return i18n.t('settings.description.project');
+      },
+      icon: () => <ShieldCheck class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />,
+      group: settingsGroups.workspace,
+      component: () => <AutoVerifySettings store={projectSettings} locale={i18n.locale()} />,
+      get entries() {
+        return [
+          {
+            id: 'project.autoVerify',
+            label: i18n.t('settings.project.autoVerify.enabled'),
+            keywords: [i18n.t('settings.project.autoVerify.heading'), 'verify', 'check', 'test'],
+          },
+          {
+            id: 'project.autoVerify.command',
+            label: i18n.t('settings.project.autoVerify.command'),
+            keywords: ['tsc', 'bun test', 'lint'],
+          },
+          {
+            id: 'project.autoVerify.maxRetries',
+            label: i18n.t('settings.project.autoVerify.maxRetries'),
+            keywords: ['retry', 'self-heal'],
+          },
+          {
+            id: 'project.autoVerify.timeout',
+            label: i18n.t('settings.project.autoVerify.timeout'),
+          },
+        ];
+      },
+    },
+    {
       id: 'providers',
       get label() {
         return i18n.t('shell.view.providers');
@@ -1556,6 +1763,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
           store={subagentSettings}
           locale={i18n.locale()}
           harnesses={chatSession.harnesses()}
+          harnessPicker={chatSession.harnessPicker()}
           availableHarnesses={providerSession.harnesses().map((entry) => ({
             id: entry.manifest.harnessId,
             label: entry.manifest.displayName,
@@ -1566,6 +1774,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
             void providerSession.toggleFavorite(routeId);
           }}
           onAddProvider={() => openSettingsOn('providers')}
+          onOpenHarnesses={() => openSettingsOn('harnesses')}
           onSyncRepoAgents={
             subagentDispatchIpc ? (origin) => void scanRepoAgents(true, origin) : undefined
           }

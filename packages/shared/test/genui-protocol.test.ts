@@ -17,7 +17,7 @@ describe('GenUI v1 IPC envelopes and normalized AgentEvent variants', () => {
     expect(MESSAGE_TYPES).toContain('ui_spec_patch');
     expect(MESSAGE_TYPES).toContain('ui_interaction_submit');
     expect(MESSAGE_TYPES).toContain('ui_action_result');
-    expect(MESSAGE_TYPES.length).toBe(240);
+    expect(MESSAGE_TYPES.length).toBe(245);
   });
 
   test('root and durable decoders round-trip ui_spec_patch, ui_interaction_submit, and ui_action_result', () => {

@@ -9,12 +9,18 @@ import {
   encodeMessage,
   type HydratedMessagePart,
   PROTOCOL_VERSION,
+  type ProjectRecord,
   type ProviderRecord,
   type ThreadFilter,
   type ThreadListItem,
 } from '@usagii/shared';
 import { createSignal } from 'solid-js';
-import { AppShell, createNoopChatIpc, createNoopProviderIpc } from '../src/AppShell';
+import {
+  AppShell,
+  createNoopChatIpc,
+  createNoopProviderIpc,
+  createNoopWorkspaceIpc,
+} from '../src/AppShell';
 import type {
   AhpActionInput,
   AhpClient,
@@ -2459,6 +2465,188 @@ describe('Step 5 ChatWorkspace & AppShell M2 Phase 4 UI', () => {
     await waitFor(() => expect(rewinds).toHaveLength(1));
     expect(rewinds[0]?.turnId).toBe(turnId);
     expect(rewinds[0]?.threadId).toBeTruthy();
+  });
+
+  test('Rewind drops a stale clean-worktree read once a newer request has started', async () => {
+    const themeRoot = document.createElement('div');
+    document.body.appendChild(themeRoot);
+    roots.push(themeRoot);
+    const project: ProjectRecord = {
+      projectId: 'rewind-project',
+      name: 'Rewind project',
+      rootPath: 'C:\\projects\\rewind',
+      envKind: 'windows',
+      distro: null,
+      defaultBranch: 'main',
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    const noop = createNoopWorkspaceIpc();
+    type GitStatus = PayloadOf<'git.status.result'>;
+    const statusFor = (repoPath: string, dirty: boolean): GitStatus => ({
+      repoPath,
+      envKind: 'windows',
+      branch: 'main',
+      headOid: null,
+      indexVersion: '0'.repeat(64),
+      entries: dirty ? [{ path: 'src/a.ts', indexStatus: '.', worktreeStatus: 'M' }] : [],
+      worktrees: [],
+    });
+    let statusCalls = 0;
+    let holdNextStatus = false;
+    let releaseHeld: ((status: GitStatus) => void) | null = null;
+    const workspaceIpc = {
+      ...noop,
+      async listProjects() {
+        return { projects: [project], activeProjectId: project.projectId };
+      },
+      getGitStatus(repoPath: string): Promise<GitStatus> {
+        statusCalls += 1;
+        if (holdNextStatus) {
+          holdNextStatus = false;
+          return new Promise<GitStatus>((resolve) => {
+            releaseHeld = resolve;
+          });
+        }
+        return Promise.resolve(statusFor(repoPath, true));
+      },
+    };
+    const fake = createStatefulChatIpc({ initialTurn: {} });
+    const rewinds: string[] = [];
+    const view = render(() => (
+      <AppShell
+        showDiagnostics={false}
+        ipc={createFakeAppearanceIpc()}
+        chatIpc={{
+          ...fake.ipc,
+          listCheckpoints: async (threadId) => {
+            const snapshot = await fake.ipc.openThread(threadId, null, 16);
+            const ids = snapshot.rows
+              .map((row) => row.turnId)
+              .filter((id): id is string => typeof id === 'string');
+            return { threadId, turnIds: [...new Set(ids)] };
+          },
+          rewindTurn: async (input) => {
+            rewinds.push(input.turnId);
+            throw new Error('a stale request must not rewind');
+          },
+        }}
+        workspaceIpc={workspaceIpc}
+        pickFile={async () => null}
+        mediaPort={createStaticMediaPort()}
+        themeRoot={themeRoot}
+        locale="en"
+      />
+    ));
+    await flush();
+    await waitFor(() => expect(view.getAllByRole('button', { name: 'Rewind' }).length).toBe(1));
+    // The worktree is loaded once its first status read has happened.
+    await waitFor(() => expect(statusCalls).toBeGreaterThan(0));
+    await flush();
+
+    // First request: its status read is held in flight.
+    holdNextStatus = true;
+    const callsBefore = statusCalls;
+    fireEvent.click(view.getByRole('button', { name: 'Rewind' }));
+    await waitFor(() => expect(releaseHeld).not.toBeNull());
+    expect(statusCalls).toBe(callsBefore + 1);
+
+    // Second request: its read finds a dirty worktree, so the confirm opens.
+    fireEvent.click(view.getByRole('button', { name: 'Rewind' }));
+    await waitFor(() => view.getByRole('dialog', { name: 'Rewind files?' }));
+
+    // The first read now reports clean: it is stale and must neither auto-approve nor close the
+    // newer confirm.
+    (releaseHeld as unknown as (status: GitStatus) => void)(statusFor(project.rootPath, false));
+    await flush();
+    await flush();
+    expect(rewinds).toEqual([]);
+    const dialog = view.getByRole('dialog', { name: 'Rewind files?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await flush();
+    expect(view.queryByRole('dialog', { name: 'Rewind files?' })).toBeNull();
+    expect(rewinds).toEqual([]);
+  });
+
+  test('Rewind keeps the confirm when the initial git status failed to load', async () => {
+    const themeRoot = document.createElement('div');
+    document.body.appendChild(themeRoot);
+    roots.push(themeRoot);
+    const project: ProjectRecord = {
+      projectId: 'rewind-project',
+      name: 'Rewind project',
+      rootPath: 'C:\\projects\\rewind',
+      envKind: 'windows',
+      distro: null,
+      defaultBranch: 'main',
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    const noop = createNoopWorkspaceIpc();
+    type GitStatus = PayloadOf<'git.status.result'>;
+    let failStatus = true;
+    let statusCalls = 0;
+    const workspaceIpc = {
+      ...noop,
+      async listProjects() {
+        return { projects: [project], activeProjectId: project.projectId };
+      },
+      async getGitStatus(repoPath: string): Promise<GitStatus> {
+        statusCalls += 1;
+        if (failStatus) throw new Error('git status failed');
+        // The fresh read finds the project root clean; without a loaded worktree list the UI
+        // still cannot prove the engine will rewind this checkout.
+        return {
+          repoPath,
+          envKind: 'windows',
+          branch: 'main',
+          headOid: null,
+          indexVersion: '0'.repeat(64),
+          entries: [],
+          worktrees: [],
+        };
+      },
+    };
+    const fake = createStatefulChatIpc({ initialTurn: {} });
+    const rewinds: string[] = [];
+    const view = render(() => (
+      <AppShell
+        showDiagnostics={false}
+        ipc={createFakeAppearanceIpc()}
+        chatIpc={{
+          ...fake.ipc,
+          listCheckpoints: async (threadId) => {
+            const snapshot = await fake.ipc.openThread(threadId, null, 16);
+            const ids = snapshot.rows
+              .map((row) => row.turnId)
+              .filter((id): id is string => typeof id === 'string');
+            return { threadId, turnIds: [...new Set(ids)] };
+          },
+          rewindTurn: async (input) => {
+            rewinds.push(input.turnId);
+            throw new Error('rewind must wait for the confirm');
+          },
+        }}
+        workspaceIpc={workspaceIpc}
+        pickFile={async () => null}
+        mediaPort={createStaticMediaPort()}
+        themeRoot={themeRoot}
+        locale="en"
+      />
+    ));
+    await flush();
+    await waitFor(() => expect(view.getAllByRole('button', { name: 'Rewind' }).length).toBe(1));
+    // The worktree load ran and its git status read failed, leaving gitStatus() null.
+    await waitFor(() => expect(statusCalls).toBeGreaterThan(0));
+    await flush();
+
+    failStatus = false;
+    fireEvent.click(view.getByRole('button', { name: 'Rewind' }));
+    const dialog = await waitFor(() => view.getByRole('dialog', { name: 'Rewind files?' }));
+    expect(rewinds).toEqual([]);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await flush();
+    expect(rewinds).toEqual([]);
   });
 });
 

@@ -401,12 +401,25 @@ describe('Step 4 real durable chat engine + SQLite + disk blobs + FTS5 + private
         true,
       );
 
-      // Holding the OpenRouter key does not revive the direct route.
-      const stillDenied = await client.sendRequest(
-        'thread.send',
-        { threadId, prompt: 'Test direct', presetId: 'builder', route: 'openrouter' },
-        'cmd-send-withkey',
-      );
+      // Holding the OpenRouter key does not revive the direct route. The retried turn may still be
+      // finishing on a slow runner (the fixed wait above is only a hint), so repeat this always-
+      // refused send while the thread reports `thread_busy` instead of racing a timer.
+      let stillDenied: Message;
+      let attempt = 0;
+      const idleDeadline = Date.now() + 10_000;
+      for (;;) {
+        stillDenied = await client.sendRequest(
+          'thread.send',
+          { threadId, prompt: 'Test direct', presetId: 'builder', route: 'openrouter' },
+          `cmd-send-withkey-${attempt++}`,
+        );
+        const code =
+          stillDenied.type === 'error'
+            ? (stillDenied as Extract<Message, { type: 'error' }>).payload.code
+            : undefined;
+        if (code !== 'thread_busy' || Date.now() > idleDeadline) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
       expect((stillDenied as Extract<Message, { type: 'error' }>).payload.code).toBe(
         'harness_unavailable',
       );
@@ -428,7 +441,24 @@ describe('Step 4 real durable chat engine + SQLite + disk blobs + FTS5 + private
       if (!turn2Id) {
         throw new Error('expected turnId for send2');
       }
-      await new Promise((r) => setTimeout(r, 100));
+      // The checklist is seeded while the scripted harness streams turn 2, so on a slow runner a
+      // fixed sleep can read it too early (CI saw 0 items). Repeat the read until the seed lands
+      // (10 s deadline) instead of racing a timer; the assertions below still check the result.
+      let chkList: Message;
+      let chkAttempt = 0;
+      const seedDeadline = Date.now() + 10_000;
+      for (;;) {
+        chkList = await client.sendRequest(
+          'checklist.get',
+          { threadId, turnId: turn2Id },
+          `cmd-chk-list-${chkAttempt++}`,
+        );
+        const seeded =
+          chkList.type === 'checklist.result' &&
+          (chkList as Extract<Message, { type: 'checklist.result' }>).payload.items.length > 0;
+        if (seeded || Date.now() > seedDeadline) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
 
       // Verify Reviewer turn preserved distinct preset attribution in persisted rows.
       const snap = await client.sendRequest(
@@ -442,11 +472,6 @@ describe('Step 4 real durable chat engine + SQLite + disk blobs + FTS5 + private
       expect(rows.some((r) => r.turnId === turn2Id && r.presetId === 'reviewer')).toBe(true);
 
       // Verify seeded checklist + expectedRevision toggle + stale rejection.
-      const chkList = await client.sendRequest(
-        'checklist.get',
-        { threadId, turnId: turn2Id },
-        'cmd-chk-list',
-      );
       expect(chkList.type).toBe('checklist.result');
       const items = (chkList as Extract<Message, { type: 'checklist.result' }>).payload.items;
       expect(items.length).toBe(1);

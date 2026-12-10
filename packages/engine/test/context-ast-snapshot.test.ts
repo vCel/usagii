@@ -204,7 +204,9 @@ describe('Phase 2: AST Symbol Ledger & Semantic Snapshot Builder', () => {
       });
       const elapsedMs = performance.now() - t0;
 
-      expect(elapsedMs).toBeLessThan(15);
+      // 15 ms is the authored budget; shared CI runners are 2-4x slower, so there it only has to stay the same
+      // order of magnitude (still catches a regression to an LLM call or a re-parse).
+      expect(elapsedMs).toBeLessThan(process.env.CI ? 60 : 15);
       expect(snapshot.estimatedTokens).toBeLessThan(2_500);
       expect(snapshot.astFileCount).toBe(5);
       expect(snapshot.diffHash).toBeTruthy();

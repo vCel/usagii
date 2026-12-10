@@ -31,6 +31,21 @@ export {
   type ChromeIconButtonVariant,
 } from './ChromeIconButton';
 export {
+  ColorPicker,
+  type ColorPickerProps,
+  type HsvColor,
+  hexToHsv,
+  hsvToHex,
+  isValidHexColor,
+} from './ColorPicker';
+export { DashedAddButton, type DashedAddButtonProps } from './DashedAddButton';
+export {
+  DatePicker,
+  type DatePickerProps,
+  formatIsoDate,
+  parseIsoDate,
+} from './DatePicker';
+export {
   clampDetentIndex,
   computeDetentMagneticDrag,
   DETENT_MAGNET_BREAKAWAY,
@@ -44,9 +59,24 @@ export {
   nearestDetentIndex,
 } from './DetentSlider';
 export { ErrorBoundaryCard, type ErrorBoundaryCardProps } from './ErrorBoundaryCard';
+export {
+  HoldToConfirmButton,
+  type HoldToConfirmButtonProps,
+  type HoldToConfirmVariant,
+} from './HoldToConfirmButton';
 export { IconButton, type IconButtonProps } from './IconButton';
 export { InlineAlert, type InlineAlertProps, type InlineAlertTone } from './InlineAlert';
+export {
+  MiddleTruncate,
+  type MiddleTruncateProps,
+  truncateMiddleText,
+} from './MiddleTruncate';
 export { NumberStepper, type NumberStepperProps } from './NumberStepper';
+export {
+  computePaginationSlots,
+  Pagination,
+  type PaginationProps,
+} from './Pagination';
 export { PillButton, type PillButtonProps, type PillButtonVariant } from './PillButton';
 export {
   RadioRowList,

@@ -5,12 +5,13 @@ import type {
   SubagentRunState,
   TimeFormat,
 } from '@usagii/shared';
-import { createSignal, type JSX, Show } from 'solid-js';
+import { createMemo, createSignal, type JSX, Show } from 'solid-js';
 import { Composer, type ComposerModelSource } from '../components/chat/Composer';
 import { SideChatDrawer } from '../components/chat/SideChatDrawer';
 import { Timeline } from '../components/chat/Timeline';
 import { spawnToast, usePrimitiveTranslate } from '../components/primitives/shared';
 import { QueuedFollowUpStrip } from '../features/chat/QueuedFollowUpStrip';
+import type { GenUiQuotedReference } from '../features/genui';
 import { Inspector, type InspectorSubagentItem } from '../features/inspector';
 import type { ChatSession } from '../lib/chat-session';
 import type { ContextSession } from '../lib/context-session';
@@ -168,16 +169,40 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
     if (!(await props.confirmRewind(turnId))) return;
     const result = await props.onRewindTurn(turnId, threadId);
     if (!result) return;
+    if (result.outcome === 'reset') {
+      spawnToast('warning', t('chat.rewind.attemptReset'));
+      return;
+    }
+    if (result.outcome === 'reset_failed') {
+      spawnToast('error', t('chat.rewind.attemptResetFailed'));
+      return;
+    }
     // Counts are the true totals; the file lists may be capped (`truncated`).
     const restored = result.restoredCount;
     const removed = result.removedCount;
     const skipped = result.skippedCount;
+    // A refusal (e.g. an uncaptured directory conflicting with a checkpoint file) also has all
+    // counts at zero: report it as the failure it is, with the reason, never as "nothing captured".
+    if (result.outcome === 'refused' && result.refusalReason !== 'no_checkpoint') {
+      spawnToast('error', t('chat.rewind.refused', { reason: result.refusalReason ?? 'unknown' }));
+      return;
+    }
     if (restored === 0 && removed === 0 && skipped === 0) {
-      spawnToast('info', t('chat.rewind.nothingCaptured'));
+      // "Nothing captured" only for a completed rewind or a turn with no checkpoint. Any other
+      // zero-count result that did not rewind (missing/unknown outcome, a partial with no paths)
+      // is still a failure and must not read as success.
+      if (result.rewound || result.refusalReason === 'no_checkpoint') {
+        spawnToast('info', t('chat.rewind.nothingCaptured'));
+      } else {
+        spawnToast(
+          'error',
+          t('chat.rewind.refused', { reason: result.refusalReason ?? 'unknown' }),
+        );
+      }
       return;
     }
     spawnToast(
-      'success',
+      result.rewound ? 'success' : 'warning',
       t('chat.rewind.summary', {
         turns: String(result.turnsIncluded),
         restored: String(restored),
@@ -204,6 +229,20 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
       default:
         return t('chat.error.generic', { code });
     }
+  };
+
+  const [quotedGenUiRefs, setQuotedGenUiRefs] = createSignal<readonly GenUiQuotedReference[]>([]);
+
+  const activeQuotedGenUiRefs = createMemo(() => {
+    const activeThread = props.session.activeThreadId() ?? undefined;
+    return quotedGenUiRefs().filter(
+      (item) => item.threadId === undefined || item.threadId === activeThread,
+    );
+  });
+
+  const handleQuoteGenUiBlock = (ref: GenUiQuotedReference): void => {
+    const sourceThreadId = ref.threadId ?? props.session.activeThreadId() ?? undefined;
+    setQuotedGenUiRefs((prev) => [...prev, { ...ref, threadId: sourceThreadId }]);
   };
 
   return (
@@ -264,6 +303,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
           pendingSteers={pendingSteers()}
           onEditSteer={handleEditBuffered}
           onCancelSteer={deleteQueued}
+          onQuoteGenUiBlock={handleQuoteGenUiBlock}
         />
         <QueuedFollowUpStrip
           items={displayedQueued()}
@@ -283,6 +323,22 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
             onSendMidStream={handleSendMidStream}
             onRewindTurn={canRewind() ? executeRewind : undefined}
             checkpointTurnIds={props.checkpointTurnIds}
+            quotedReferences={activeQuotedGenUiRefs()}
+            onRemoveQuotedReference={(id) =>
+              setQuotedGenUiRefs((prev) => prev.filter((item) => item.id !== id))
+            }
+            onClearQuotedReferences={() => {
+              const activeThread = props.session.activeThreadId() ?? undefined;
+              setQuotedGenUiRefs((prev) =>
+                prev.filter(
+                  (item) => item.threadId !== undefined && item.threadId !== activeThread,
+                ),
+              );
+            }}
+            onConsumeQuotedReferences={(ids) => {
+              const consumed = new Set(ids);
+              setQuotedGenUiRefs((prev) => prev.filter((item) => !consumed.has(item.id)));
+            }}
           />
         </div>
       </div>

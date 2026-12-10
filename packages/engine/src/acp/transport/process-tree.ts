@@ -14,6 +14,10 @@ const WINDOWS_PROCESS_TREE_KILL_TIMEOUT_MS = 5_000;
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
 const EXTENDED_LIMIT_INFO_BYTES = 144;
+const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1;
+/** `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION`: 4 x LARGE_INTEGER, then 4 x DWORD counters. */
+const BASIC_ACCOUNTING_INFO_BYTES = 48;
+const BASIC_ACCOUNTING_ACTIVE_PROCESSES_OFFSET = 40;
 const PROCESS_SET_QUOTA_AND_TERMINATE = 0x0101;
 
 function loadKernel32JobSymbols() {
@@ -26,6 +30,10 @@ function loadKernel32JobSymbols() {
     OpenProcess: { args: [FFIType.u32, FFIType.i32, FFIType.u32], returns: FFIType.ptr },
     AssignProcessToJobObject: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
     TerminateJobObject: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+    QueryInformationJobObject: {
+      args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.ptr],
+      returns: FFIType.i32,
+    },
     CloseHandle: { args: [FFIType.ptr], returns: FFIType.i32 },
   }).symbols;
 }
@@ -40,12 +48,25 @@ function jobSymbols() {
 export interface ProcessTreeGuard {
   terminate(): boolean;
   close(): void;
+  /**
+   * Live processes still in the job (the root and every descendant), or `null` when the count
+   * cannot be read (query failure, or the handle was already released).
+   */
+  activeProcessCount?(): number | null;
+  /**
+   * Pins the job handle so {@link activeProcessCount} stays readable after `terminate()` /
+   * `close()`; both still kill every process in the job while pinned. The handle is released
+   * once it is closed and every pin was released. Returns the (idempotent) release function.
+   */
+  retain?(): () => void;
 }
 
 /**
  * Binds a Windows child process to an anonymous Win32 Job Object configured with
  * `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, giving both sub-10ms tree termination and
- * kernel-enforced zero-orphan cleanup if the parent engine exits unexpectedly.
+ * kernel-enforced zero-orphan cleanup if the parent engine exits unexpectedly. `retain()` pins
+ * the handle so `activeProcessCount()` (`JobObjectBasicAccountingInformation.ActiveProcesses`)
+ * can confirm every job member exited after `terminate()` / `close()` killed them.
  */
 export function attachProcessTreeGuard(
   pid: number,
@@ -95,19 +116,52 @@ export function attachProcessTreeGuard(
     }
 
     let closed = false;
+    let released = false;
+    let pins = 0;
     const handle = jobHandle;
+    const releaseIfUnpinned = (): void => {
+      if (released || !closed || pins > 0) return;
+      released = true;
+      k32.CloseHandle(handle);
+    };
     return {
       terminate(): boolean {
         if (closed) return true;
         closed = true;
         const ok = k32.TerminateJobObject(handle, 1) !== 0;
-        k32.CloseHandle(handle);
+        releaseIfUnpinned();
         return ok;
       },
       close(): void {
         if (closed) return;
         closed = true;
-        k32.CloseHandle(handle);
+        // A pinned handle stays open, so kill the job's processes explicitly: closing must keep
+        // its KILL_ON_JOB_CLOSE meaning for every survivor.
+        if (pins > 0) k32.TerminateJobObject(handle, 1);
+        releaseIfUnpinned();
+      },
+      activeProcessCount(): number | null {
+        if (released) return null;
+        const info = Buffer.alloc(BASIC_ACCOUNTING_INFO_BYTES);
+        const ok = k32.QueryInformationJobObject(
+          handle,
+          JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+          info,
+          BASIC_ACCOUNTING_INFO_BYTES,
+          null,
+        );
+        return ok === 0 ? null : info.readUInt32LE(BASIC_ACCOUNTING_ACTIVE_PROCESSES_OFFSET);
+      },
+      retain(): () => void {
+        if (released) return () => undefined;
+        pins += 1;
+        let done = false;
+        return () => {
+          if (done) return;
+          done = true;
+          pins -= 1;
+          releaseIfUnpinned();
+        };
       },
     };
   } catch {

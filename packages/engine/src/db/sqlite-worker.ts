@@ -3,6 +3,11 @@ import { AppearanceStoreError, SqliteAppearanceStore } from '../theme/store';
 import { type AcpStore, createAcpStore } from './acp-store';
 import { type AutomationStore, createAutomationStore } from './automation-store';
 import { type BrowserTabsStore, createBrowserTabsStore } from './browser-tabs-store';
+import {
+  type CheckpointStore,
+  createCheckpointStore,
+  isCheckpointStoreMethod,
+} from './checkpoint-store';
 import { type ContextStore, createContextStore } from './context-store';
 import { DbError } from './errors';
 import { SqliteEventJournal } from './event-journal';
@@ -10,6 +15,7 @@ import { createExtensibilityStore, type ExtensibilityStore } from './extensibili
 import { createInstalledToolsStore, type InstalledToolsStore } from './installed-tools-store';
 import { openProfileDb } from './open';
 import { createParallelStore, type ParallelStore } from './parallel-store';
+import { createProjectSettingsStore, type ProjectSettingsStore } from './project-settings-store';
 import { createProjectStore, type ProjectStore } from './project-store';
 import { createProviderStore, type ProviderStore } from './provider-store';
 import {
@@ -42,6 +48,8 @@ let contextOps: ContextStore | undefined;
 let installedToolsOps: InstalledToolsStore | undefined;
 let subagentOps: SubagentStore | undefined;
 let usageRailOps: UsageRailStore | undefined;
+let projectSettingsOps: ProjectSettingsStore | undefined;
+let checkpointOps: CheckpointStore | undefined;
 
 function closeProfile(): void {
   const current = db;
@@ -61,6 +69,8 @@ function closeProfile(): void {
   installedToolsOps = undefined;
   subagentOps = undefined;
   usageRailOps = undefined;
+  projectSettingsOps = undefined;
+  checkpointOps = undefined;
   current?.close();
 }
 
@@ -85,6 +95,8 @@ async function handle(request: WorkerRequest): Promise<WorkerReply> {
     installedToolsOps = createInstalledToolsStore(db, Date.now);
     subagentOps = createSubagentStore(db, Date.now);
     usageRailOps = createUsageRailStore(db, Date.now);
+    projectSettingsOps = createProjectSettingsStore(db, Date.now);
+    checkpointOps = createCheckpointStore(db, Date.now);
     return { ok: true, op, journalMode: opened.journalMode, schemaVersion: opened.schemaVersion };
   }
   if (op === 'close') {
@@ -106,7 +118,9 @@ async function handle(request: WorkerRequest): Promise<WorkerReply> {
     !contextOps ||
     !installedToolsOps ||
     !subagentOps ||
-    !usageRailOps
+    !usageRailOps ||
+    !projectSettingsOps ||
+    !checkpointOps
   ) {
     return { ok: false, op, code: 'worker_failed', message: 'SQLite worker has no open profile' };
   }
@@ -349,6 +363,24 @@ async function handle(request: WorkerRequest): Promise<WorkerReply> {
           throw new DbError('malformed', `Unsupported usageRailOp method: ${request.method}`);
       }
     }
+    case 'projectSettingsOp': {
+      const input = request.input as Parameters<ProjectSettingsStore['saveSettings']>[0];
+      switch (request.method) {
+        case 'getSettings':
+          return { ok: true, op, result: projectSettingsOps.getSettings(input) };
+        case 'saveSettings':
+          return { ok: true, op, result: projectSettingsOps.saveSettings(input) };
+        default:
+          throw new DbError('malformed', `Unsupported projectSettingsOp method: ${request.method}`);
+      }
+    }
+    case 'checkpointOp': {
+      if (!isCheckpointStoreMethod(request.method)) {
+        throw new DbError('malformed', `Unsupported checkpointOp method: ${request.method}`);
+      }
+      const fn = checkpointOps[request.method] as (input: unknown) => unknown;
+      return { ok: true, op, result: fn(request.input) };
+    }
   }
 }
 
@@ -397,7 +429,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       op === 'contextOp' ||
       op === 'installedToolsOp' ||
       op === 'subagentOp' ||
-      op === 'usageRailOp'
+      op === 'usageRailOp' ||
+      op === 'projectSettingsOp' ||
+      op === 'checkpointOp'
     ) {
       reply =
         error instanceof DbError

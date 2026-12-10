@@ -49,6 +49,19 @@ function isWirePath(candidate: string): boolean {
   return candidate.length > 0 && candidate.length <= MAX_PATH && !CONTROL_CHARS_RE.test(candidate);
 }
 
+/** Truncates a string to at most `maxUnits` UTF-16 code units without splitting a surrogate pair. */
+function truncateUnicodeSafe(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  if (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return value.slice(0, end);
+}
+
 /** Clamps an aggregated skill to the wire contract; returns null when its primary path cannot be sent. */
 export function toSkillSummary(skill: AggregatedSkill): SkillSummary | null {
   if (!isWirePath(skill.primaryPath)) return null;
@@ -57,11 +70,11 @@ export function toSkillSummary(skill: AggregatedSkill): SkillSummary | null {
     .slice(0, MAX_SKILL_SOURCES)
     .map((source) => ({ path: source.path, scope: source.scope, origin: source.origin }));
   if (sources.length === 0) return null;
-  const name = skill.name.replace(/\s+/g, ' ').trim().slice(0, MAX_NAME) || 'skill';
+  const name = truncateUnicodeSafe(skill.name.replace(/\s+/g, ' ').trim(), MAX_NAME) || 'skill';
   return {
     contentHash: skill.contentHash,
     name,
-    description: skill.description.slice(0, MAX_DESCRIPTION),
+    description: truncateUnicodeSafe(skill.description, MAX_DESCRIPTION),
     primaryPath: skill.primaryPath,
     badge: skill.badge,
     harnessOrigins: [...new Set(skill.harnessOrigins)],

@@ -6,6 +6,7 @@ import {
   createRenderEffect,
   createSignal,
   For,
+  Index,
   type JSX,
   onCleanup,
   Show,
@@ -13,12 +14,19 @@ import {
 import { createStore, reconcile } from 'solid-js/store';
 import {
   type ApprovalGatePayload,
+  type AutoVerifyReceiptPayload,
   ensureDefaultChatInlineBlocks,
   type GitGraphBlockPayload,
   type InlineDiffPayload,
   type ReasoningPillPayload,
 } from '../../features/chat/ChatInlineBlocks';
-import { ensureGenUiInlineBlocks, type GenUiBlockPayload } from '../../features/genui';
+import {
+  ensureGenUiInlineBlocks,
+  type GenUiBlockPayload,
+  type GenUiQuotedReference,
+  GenUiQuotePopover,
+  type GenUiQuoteRequest,
+} from '../../features/genui';
 import type { ChatSession, HydratedTurn } from '../../lib/chat-session';
 import {
   createPassageAnchor,
@@ -26,6 +34,7 @@ import {
   type PassageAnchor,
   passageContentRevision,
 } from '../../lib/passage-anchor';
+import { type SubagentPromptPort, sendSubagentPrompt } from '../../lib/subagent-prompt';
 import type { WorkspaceSession } from '../../lib/workspace-session';
 import { SmartScrollArea } from '../../primitives/controls/SmartScrollArea';
 import type { CommitGraphItem } from '../../primitives/display';
@@ -73,6 +82,7 @@ export interface TimelineProps {
   readonly pendingSteers?: readonly QueuedFollowUpItem[];
   readonly onEditSteer?: (item: QueuedFollowUpItem) => void | Promise<void>;
   readonly onCancelSteer?: (id: string) => void | Promise<void>;
+  readonly onQuoteGenUiBlock?: (reference: GenUiQuotedReference) => void;
 }
 
 const VIRTUAL_VIEWPORT_FALLBACK_WIDTH = 800;
@@ -120,6 +130,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
   let scrollEl: HTMLElement | undefined;
   let wasAtTail = true;
 
+  const [activeQuoteRequest, setActiveQuoteRequest] = createSignal<GenUiQuoteRequest | null>(null);
   const [showJumpToNew, setShowJumpToNew] = createSignal(false);
   const [copiedTurnId, setCopiedTurnId] = createSignal<string | null>(null);
   const [expandedUserTurns, setExpandedUserTurns] = createSignal<Record<string, boolean>>({});
@@ -139,6 +150,34 @@ export function Timeline(props: TimelineProps): JSX.Element {
     t('chat.timeline.duration', { seconds: (elapsed / 1000).toFixed(1) });
 
   const turns = (): readonly HydratedTurn[] => props.session.activeThread()?.turns ?? [];
+  const continuationPromptPort: SubagentPromptPort = {
+    activeThreadId: () => props.session.activeThreadId(),
+    isTurnRunning: () => turns().some((entry) => entry.status === 'open'),
+    currentDraft: () => props.session.currentDraft(),
+    updateCurrentDraft: (updater) => props.session.updateCurrentDraft(updater),
+    updateDraftForThread: (threadId, updater) => {
+      if (props.session.updateDraftForThread) {
+        props.session.updateDraftForThread(threadId, updater);
+      } else {
+        props.session.updateCurrentDraft(updater);
+      }
+    },
+    sendCurrentDraft: async () => {
+      await props.session.sendCurrentDraft();
+    },
+    sendMidStream: (_mode, prompt) => props.session.sendMidStream('queue', prompt),
+  };
+  let continuationChain: Promise<void> = Promise.resolve();
+  const enqueueContinuation = (sourceThreadId: string, message: string): Promise<void> => {
+    const run = continuationChain
+      .catch(() => undefined)
+      .then(async () => {
+        if (props.session.activeThreadId() !== sourceThreadId) return;
+        await sendSubagentPrompt(continuationPromptPort, message);
+      });
+    continuationChain = run;
+    return run;
+  };
   const [rendered, setRendered] = createStore<{ turns: readonly HydratedTurn[] }>({ turns: [] });
   // Hydration refreshes snapshots during streaming. Keep each turn's DOM and disclosure state.
   createRenderEffect(() => setRendered('turns', reconcile(turns(), { key: 'turnId' })));
@@ -656,6 +695,22 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                   </div>
                                 </Show>
 
+                                <Show when={(currentTurn.autoVerify?.length ?? 0) > 0}>
+                                  <div class="flex flex-col gap-1">
+                                    {/* `Index`: a receipt updating running → passed keeps its pill mounted. */}
+                                    <Index each={currentTurn.autoVerify}>
+                                      {(receipt) => (
+                                        <InlineBlockHost<AutoVerifyReceiptPayload>
+                                          id={`auto-verify-${currentTurn.turnId}-${receipt().attempt}`}
+                                          kind="auto-verify-receipt"
+                                          registry={activeRegistry()}
+                                          payload={receipt()}
+                                        />
+                                      )}
+                                    </Index>
+                                  </div>
+                                </Show>
+
                                 <MarkdownReplyBody
                                   ref={(el) => {
                                     assistantBody = el;
@@ -694,6 +749,15 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                                     blockId: block.blockId,
                                                     patches,
                                                   });
+                                                },
+                                                onQuote: props.onQuoteGenUiBlock
+                                                  ? (req) => setActiveQuoteRequest(req)
+                                                  : undefined,
+                                                onContinueConversation: async (message) => {
+                                                  await enqueueContinuation(
+                                                    block.threadId,
+                                                    message,
+                                                  );
                                                 },
                                               }}
                                             />
@@ -774,6 +838,20 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                       {(time) => (
                                         <span class="ura-chat-meta-field font-code">{time()}</span>
                                       )}
+                                    </Show>
+                                    <Show
+                                      when={Boolean(
+                                        props.checkpointTurnIds?.has(currentTurn.turnId) ||
+                                          props.hasCheckpoint?.(currentTurn.turnId),
+                                      )}
+                                    >
+                                      <span
+                                        class="ura-checkpoint-badge"
+                                        data-checkpoint-badge={currentTurn.turnId}
+                                      >
+                                        <span class="ura-checkpoint-badge-dot" aria-hidden="true" />
+                                        <span>{t('chat.timeline.checkpointBadge')}</span>
+                                      </span>
                                     </Show>
                                   </div>
 
@@ -979,6 +1057,11 @@ export function Timeline(props: TimelineProps): JSX.Element {
           <ArrowDown class="w-4 h-4" aria-hidden="true" />
         </button>
       </Show>
+      <GenUiQuotePopover
+        request={activeQuoteRequest()}
+        onClose={() => setActiveQuoteRequest(null)}
+        onCommit={(ref) => props.onQuoteGenUiBlock?.(ref)}
+      />
     </div>
   );
 }

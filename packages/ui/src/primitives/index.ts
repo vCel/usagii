@@ -18,6 +18,7 @@ export * from './controls';
 // 3. Stream & Content Containers
 export * from './display';
 export * from './form';
+export * from './genui/openui-solid';
 export * from './icon';
 export * from './inline-block';
 export * from './list-detail';

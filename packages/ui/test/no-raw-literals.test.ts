@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readThemeTokens } from './support/theme-tokens';
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const UI_ROOT = resolve(TEST_DIR, '..');
@@ -372,81 +373,22 @@ function toKebabCase(prop: string): string {
 }
 
 function loadApprovedUtilities(indexCssPath: string): ApprovedUtilityRegistry {
-  const raw = readFileSync(indexCssPath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  const colors = new Set<string>();
-  const spacing = new Set<string>();
-  const radius = new Set<string>();
-  const shadow = new Set<string>();
-  const text = new Set<string>();
-  const font = new Set<string>();
-  const blur = new Set<string>();
-  const ease = new Set<string>();
-  const duration = new Set<string>();
-  const customUtilities = new Set<string>();
-
-  const themeBlockRegex = /@theme\s+inline\s*\{([\s\S]*?)\}/g;
-  for (const match of raw.matchAll(themeBlockRegex)) {
-    const body = match[1] ?? '';
-    const declRegex = /(--(?:\\\.|[a-zA-Z0-9-*])+)\s*:\s*([^;]+);/g;
-    for (const decl of body.matchAll(declRegex)) {
-      const name = (decl[1]?.trim() ?? '').replace(/\\\./g, '.');
-      const val = decl[2]?.trim() ?? '';
-      if (val === 'initial' || name.endsWith('-*')) {
-        continue;
-      }
-      if (!val.includes('var(--ura-')) {
-        continue;
-      }
-      if (name.startsWith('--color-')) {
-        colors.add(name.slice('--color-'.length));
-      } else if (name.startsWith('--spacing-')) {
-        spacing.add(name.slice('--spacing-'.length));
-      } else if (name.startsWith('--radius-')) {
-        radius.add(name.slice('--radius-'.length));
-      } else if (name.startsWith('--shadow-')) {
-        shadow.add(name.slice('--shadow-'.length));
-      } else if (name.startsWith('--text-')) {
-        text.add(name.slice('--text-'.length));
-      } else if (name.startsWith('--font-weight-')) {
-        font.add(name.slice('--font-weight-'.length));
-      } else if (name.startsWith('--font-')) {
-        font.add(name.slice('--font-'.length));
-      } else if (name.startsWith('--blur-')) {
-        blur.add(name.slice('--blur-'.length));
-      } else if (name.startsWith('--ease-')) {
-        ease.add(name.slice('--ease-'.length));
-      } else if (name.startsWith('--duration-')) {
-        duration.add(name.slice('--duration-'.length));
-      }
-    }
-  }
-
-  const utilityRegex = /@utility\s+([a-zA-Z0-9_-]+)\s*\{/g;
-  for (const match of raw.matchAll(utilityRegex)) {
-    const utilityName = match[1]?.trim();
-    if (utilityName) {
-      customUtilities.add(utilityName);
-      if (utilityName.startsWith('duration-')) {
-        duration.add(utilityName.slice('duration-'.length));
-      }
-    }
-  }
-
-  if (colors.size === 0 || spacing.size === 0 || radius.size === 0) {
+  const tokens = readThemeTokens(indexCssPath);
+  if (tokens.colors.size === 0 || tokens.spacing.size === 0 || tokens.radius.size === 0) {
     throw new Error(`No @theme inline token aliases found in ${indexCssPath}`);
   }
-
+  // `font-*` classes may name either a family or a weight token.
   return {
-    colors,
-    spacing,
-    radius,
-    shadow,
-    text,
-    font,
-    blur,
-    ease,
-    duration,
-    customUtilities,
+    colors: tokens.colors,
+    spacing: tokens.spacing,
+    radius: tokens.radius,
+    shadow: tokens.shadow,
+    text: tokens.text,
+    font: new Set([...tokens.font, ...tokens.fontWeight]),
+    blur: tokens.blur,
+    ease: tokens.ease,
+    duration: tokens.duration,
+    customUtilities: tokens.customUtilities,
   };
 }
 

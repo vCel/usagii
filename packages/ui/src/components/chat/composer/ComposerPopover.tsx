@@ -13,6 +13,7 @@ interface ComposerPopoverProps {
   anchor?: () => HTMLElement | undefined;
   focusFirst?: (surface: HTMLDivElement) => void;
   align?: 'start' | 'end';
+  placement?: 'up' | 'down';
   class: string;
   id?: string;
   role: 'dialog' | 'menu';
@@ -116,7 +117,7 @@ function PopoverSurface(props: ComposerPopoverProps & { bloom: PopoverBloom }): 
       bloom={props.bloom}
       anchorEl={props.anchor}
       panelEl={() => (props.bloom.present() ? panel() : undefined)}
-      placement="up"
+      placement={props.placement ?? 'up'}
       align={props.align ?? 'end'}
       offsetPx={ANCHOR_GAP_PX}
     >

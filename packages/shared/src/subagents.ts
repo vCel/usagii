@@ -4,7 +4,7 @@ import { approvalModeSchema, sandboxPolicySchema } from './model-controls';
 /**
  * @primitive SubagentProfileSchema & SubagentRunStateSchema
  * @invariants
- * - Harness-locked subagent profile (`harnessId`, `providerId`, `modelId`, `reasoningEffort`, `workspaceMode`, `allowedTools[]`, `maxTurns`).
+ * - Harness-locked subagent profile (`harnessId`, `providerId`, `modelId`, `reasoningEffort`, `workspaceMode`, `toolPolicies`, `maxTurns`).
  * - Two-tier routing (`roleKind`: `'explore' | 'verify'` -> `'lightweight'`; `'implement' | 'review'` -> `'flagship'`) while preserving static prefix bytes.
  * - Flat execution model with 1/5 -> 5/5 step roadmap and bounded <=300-token (`<=1200` char) return envelope.
  * @consumers SubagentOrchestrator, SubagentCard, Settings Subagents tab
@@ -18,6 +18,41 @@ export type SubagentRoleKind = z.infer<typeof subagentRoleKindSchema>;
 
 export const subagentModelTierSchema = z.enum(['lightweight', 'flagship']);
 export type SubagentModelTier = z.infer<typeof subagentModelTierSchema>;
+
+export const SUBAGENT_ICON_IDS = [
+  'compass',
+  'code',
+  'pr',
+  'checks',
+  'bot',
+  'shield',
+  'sparkles',
+  'terminal',
+  'bug',
+  'database',
+  'layers',
+  'globe',
+] as const;
+export const subagentIconSchema = z.enum(SUBAGENT_ICON_IDS);
+export type SubagentIconId = z.infer<typeof subagentIconSchema>;
+
+export const SUBAGENT_COLOR_IDS = [
+  'honey',
+  'sky',
+  'emerald',
+  'violet',
+  'coral',
+  'amber',
+  'rose',
+  'slate',
+] as const;
+export const subagentColorSchema = z.enum(SUBAGENT_COLOR_IDS);
+export type SubagentColorId = z.infer<typeof subagentColorSchema>;
+
+/** `inherit` pins a visible rule that defers to the parent thread's policy (same as unlisted). */
+export const SUBAGENT_TOOL_POLICIES = ['inherit', 'allow', 'ask', 'deny'] as const;
+export const subagentToolPolicySchema = z.enum(SUBAGENT_TOOL_POLICIES);
+export type SubagentToolPolicy = z.infer<typeof subagentToolPolicySchema>;
 
 /**
  * @primitive SUBAGENT_INHERIT_HARNESS_ID
@@ -75,12 +110,12 @@ export function isSubagentInheritHarnessId(harnessId: string): boolean {
 /**
  * @primitive USAGII_CANONICAL_TOOL_IDS
  * @invariants
- * - The canonical usagii tool ids a subagent profile's `allowedTools` speaks. Repo agent imports
+ * - The canonical usagii tool ids a subagent profile's `toolPolicies` speak. Repo agent imports
  *   map foreign aliases (`Read`, `Grep`, `Edit`, `Bash`, `run_shell_command`, ...) onto these.
  * - `SUBAGENT_WRITE_TOOL_IDS` mutate files and `SUBAGENT_SHELL_TOOL_IDS` run arbitrary commands:
  *   both are hard-blocked at the engine boundary for read-only / `explore` profiles regardless of
  *   the profile's own hooks. `run_tests` / `typecheck` are fixed verification commands, not shell.
- * @consumers `AgentHookRunner`, `scanRepoAgents`, `SubagentsSettingsPanel` tool allowlist editor
+ * @consumers `AgentHookRunner`, `scanRepoAgents`, `strictToolPolicies`, `SubagentsSettingsPanel` tool rule editor
  */
 export const USAGII_CANONICAL_TOOL_IDS = [
   'read_file',
@@ -102,6 +137,77 @@ export const SUBAGENT_WRITE_TOOL_IDS: readonly UsagiiCanonicalToolId[] = [
   'edit_file',
 ];
 export const SUBAGENT_SHELL_TOOL_IDS: readonly UsagiiCanonicalToolId[] = ['run_command'];
+
+/**
+ * Foreign (harness-native) tool names -> canonical usagii tool ids, keyed by a compact lowercase
+ * form (`[^a-z0-9]` removed) so `MultiEdit`, `multi_edit` and `multiedit` all match.
+ * Sources: Claude Code (`Read`, `Grep`, `Glob`, `LS`, `Edit`, `MultiEdit`, `Write`, `Bash`,
+ * `WebFetch`), OpenCode (`read`, `grep`, `glob`, `list`, `edit`, `write`, `patch`, `bash`,
+ * `webfetch`), Gemini CLI (`read_file`, `read_many_files`, `search_file_content`, `glob`,
+ * `list_directory`, `replace`, `write_file`, `run_shell_command`, `web_fetch`), Cursor and ACP
+ * tool kinds (`read`, `search`, `edit`, `execute`, `fetch`).
+ */
+const FOREIGN_TOOL_ALIASES: Readonly<Record<string, UsagiiCanonicalToolId>> = {
+  read: 'read_file',
+  readfile: 'read_file',
+  readmanyfiles: 'read_file',
+  view: 'read_file',
+  notebookread: 'read_file',
+  grep: 'grep_search',
+  grepsearch: 'grep_search',
+  search: 'grep_search',
+  searchfilecontent: 'grep_search',
+  codebasesearch: 'grep_search',
+  glob: 'list_files',
+  ls: 'list_files',
+  list: 'list_files',
+  listfiles: 'list_files',
+  listdirectory: 'list_files',
+  listdir: 'list_files',
+  astoutline: 'ast_outline',
+  gitdiff: 'git_diff',
+  gitlog: 'git_log',
+  webfetch: 'web_fetch',
+  fetch: 'web_fetch',
+  edit: 'edit_file',
+  editfile: 'edit_file',
+  multiedit: 'edit_file',
+  replace: 'edit_file',
+  patch: 'edit_file',
+  applypatch: 'edit_file',
+  notebookedit: 'edit_file',
+  strreplace: 'edit_file',
+  write: 'write_file',
+  writefile: 'write_file',
+  create: 'write_file',
+  bash: 'run_command',
+  shell: 'run_command',
+  execute: 'run_command',
+  runcommand: 'run_command',
+  runshellcommand: 'run_command',
+  runterminalcmd: 'run_command',
+  terminal: 'run_command',
+  runtests: 'run_tests',
+  typecheck: 'typecheck',
+};
+
+const CANONICAL_TOOL_ID_SET: ReadonlySet<string> = new Set(USAGII_CANONICAL_TOOL_IDS);
+
+/**
+ * @primitive canonicalizeSubagentToolName
+ * @invariants Maps a canonical, foreign (`Read`, `MultiEdit`, `run_shell_command`, ...) or
+ *   MCP-qualified (`mcp__server__tool`) tool name to its canonical usagii tool id, or `null` when it
+ *   has no equivalent. Pure; the single alias table the engine runner and the profile migration
+ *   share, so a migrated allowlist means what the legacy runner enforced.
+ * @consumers `canonicalizeToolName` (engine `tool-aliases.ts`), `strictToolPolicies`
+ */
+export function canonicalizeSubagentToolName(name: string): UsagiiCanonicalToolId | null {
+  const trimmed = name.trim();
+  if (CANONICAL_TOOL_ID_SET.has(trimmed)) return trimmed as UsagiiCanonicalToolId;
+  const base = trimmed.includes('__') ? (trimmed.split('__').at(-1) ?? trimmed) : trimmed;
+  if (CANONICAL_TOOL_ID_SET.has(base)) return base as UsagiiCanonicalToolId;
+  return FOREIGN_TOOL_ALIASES[base.toLowerCase().replace(/[^a-z0-9]/g, '')] ?? null;
+}
 
 export const agentHookEventSchema = z.enum([
   'onBeforeToolCall',
@@ -175,7 +281,30 @@ export const subagentModelRefSchema = z.strictObject({
 });
 export type SubagentModelRef = z.infer<typeof subagentModelRefSchema>;
 
-export const subagentProfileSchema = z.strictObject({
+/**
+ * Converts a pre-`toolPolicies` profile carrying `allowedTools: string[]` into `toolPolicies` via
+ * {@link strictToolPolicies} so upgraded SQLite / localStorage profiles keep their restrictions
+ * instead of being skipped as corrupt. Explicit `toolPolicies` wins; malformed `allowedTools` is
+ * left untouched so `strictObject` rejects it.
+ */
+function migrateLegacySubagentProfile(input: unknown): unknown {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return input;
+  if (!Object.hasOwn(input, 'allowedTools')) return input;
+  const { allowedTools, ...rest } = input as Record<string, unknown>;
+  if (Object.hasOwn(rest, 'toolPolicies')) return rest;
+  if (
+    !Array.isArray(allowedTools) ||
+    allowedTools.length > 128 ||
+    !allowedTools.every(
+      (t): t is string => typeof t === 'string' && t.length >= 1 && t.length <= 128,
+    )
+  ) {
+    return input;
+  }
+  return { ...rest, toolPolicies: strictToolPolicies(allowedTools) };
+}
+
+const subagentProfileObjectSchema = z.strictObject({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(80),
   /** Description shown to the parent model (when to use this role). */
@@ -190,7 +319,6 @@ export const subagentProfileSchema = z.strictObject({
   modelId: z.string().min(1).max(128),
   reasoningEffort: z.enum(['default', 'low', 'medium', 'high', 'xhigh', 'max']),
   workspaceMode: subagentWorkspaceModeSchema,
-  allowedTools: z.array(z.string().min(1).max(128)).max(128),
   maxTurns: z.int().min(1).max(100),
   /** Deterministic lifecycle hooks enforced by `AgentHookRunner` (on top of the built-in read-only block). */
   hooks: z.array(agentHookRuleSchema).max(AGENT_HOOK_MAX_RULES).optional(),
@@ -200,9 +328,46 @@ export const subagentProfileSchema = z.strictObject({
   sourcePath: z.string().min(1).max(512).optional(),
   /** Tried in order when the primary harness/model cannot start (unavailable or fails to launch). */
   fallbackModels: z.array(subagentModelRefSchema).max(SUBAGENT_MAX_FALLBACK_MODELS).optional(),
+  /**
+   * Per-profile switch; absent means on. `false` keeps the profile saved and editable but the
+   * engine refuses to spawn it (`profile_disabled`) and the UI hides its `/spawn:<role>` command.
+   * Read it through {@link isSubagentProfileEnabled}.
+   */
+  enabled: z.boolean().optional(),
+  /** User-selected role icon (falls back to `roleKind` / `id` default). */
+  icon: subagentIconSchema.optional(),
+  /** User-selected semantic accent tint (falls back to neutral/role default). */
+  color: subagentColorSchema.optional(),
+  /**
+   * Per-tool permission overrides (`inherit` | `allow` | `ask` | `deny`); unlisted tools and
+   * `inherit` entries follow the parent thread's policy.
+   */
+  toolPolicies: z
+    .record(z.string().min(1).max(128), subagentToolPolicySchema)
+    .refine((map) => Object.keys(map).length <= 128, {
+      message: 'At most 128 tool policy overrides are allowed',
+    })
+    .optional(),
 });
 
+export const subagentProfileSchema = z.preprocess(
+  migrateLegacySubagentProfile,
+  subagentProfileObjectSchema,
+);
+
 export type SubagentProfile = z.infer<typeof subagentProfileSchema>;
+
+/**
+ * @primitive isSubagentProfileEnabled
+ * @invariants The one reading of `SubagentProfile.enabled`: only an explicit `false` disables a
+ * profile; an absent flag (built-in defaults, older saved rows, repo imports) means enabled.
+ * @consumers `DurableChatService.runSubagentForParent`, `DurableChatService.handleSubagentDispatch`,
+ *   `DurableChatService.disabledProfileSummary`, `resolveSubagentsEnabled` (subagent-gate),
+ *   `bindSpawnSlashCommands`, `runSpawnSlashCommand`, `SubagentsSettingsPanel`
+ */
+export function isSubagentProfileEnabled(profile: Pick<SubagentProfile, 'enabled'>): boolean {
+  return profile.enabled !== false;
+}
 
 /**
  * The one role-kind fallback for profiles without an explicit `roleKind`, shared by routing and
@@ -296,7 +461,7 @@ export const SUBAGENT_MAX_SWARM_CONCURRENCY = 4;
 /**
  * @primitive subagentOrchestrationSettingsSchema
  * @invariants
- * - `enableSubagents` (default `false`) is the single persisted opt-in: when `false` the engine
+ * - `enableSubagents` (default `true`) is the single persisted master switch: when `false` the engine
  *   offers no `spawn_subagent` MCP tool (zero schema tokens, zero child processes) and refuses
  *   `subagent.spawn` / `subagent.dispatch` (the `USAGII_SUBAGENTS=1` engine env var is a silent
  *   dev-only force-on override). The pre-rename key `enabled` is accepted on input (legacy SQLite
@@ -306,6 +471,8 @@ export const SUBAGENT_MAX_SWARM_CONCURRENCY = 4;
  *   `profiles` holds 1–16 entries. There is no `allowSwarm` field (removed; strictObject rejects it).
  * - Profile `id`s are unique: a duplicate is rejected at `profiles.<index>.id` (the SQLite store keys
  *   `subagent_profiles` by id, so a duplicate would otherwise be silently collapsed to the last one).
+ * - Each profile may be switched off individually (`profile.enabled === false`, see
+ *   `isSubagentProfileEnabled`); absent means on. A disabled profile stays stored and editable.
  * - Mirrored by `validate_subagents_settings_set` in `src-tauri/src/protocol.rs`.
  * @consumers `subagents.settings.set` / `subagents.settings.result` frames, `SubagentStore.saveSettings`,
  *   `createSubagentSettings` (UI), `SubagentOrchestrator`
@@ -320,7 +487,7 @@ function migrateLegacySubagentSettings(input: unknown): unknown {
 
 const subagentOrchestrationSettingsObjectSchema = z
   .strictObject({
-    enableSubagents: z.boolean().default(false),
+    enableSubagents: z.boolean().default(true),
     maxConcurrency: z
       .int()
       .min(SUBAGENT_MIN_SWARM_CONCURRENCY)
@@ -349,6 +516,39 @@ export const subagentOrchestrationSettingsSchema = z.preprocess(
 
 export type SubagentOrchestrationSettings = z.infer<typeof subagentOrchestrationSettingsSchema>;
 
+/**
+ * @primitive strictToolPolicies
+ * @invariants Turns a tool list into explicit `toolPolicies`: every listed tool is `allow`, and so
+ *   is the canonical id it resolves to through `canonicalizeSubagentToolName` (legacy
+ *   `allowedTools: ['Read']` allows `read_file`, as the legacy runner did); every other canonical
+ *   tool is `deny`; non-canonical names in `allowed` are kept as `allow`. Tools outside the
+ *   canonical set that are not listed stay unlisted, so they inherit the parent thread's policy
+ *   (unlike the legacy allowlist runner, which refused unrecognised permission-path tools once the
+ *   list named a recognised one; a migrated profile does not carry that default-deny).
+ * @consumers `DEFAULT_SUBAGENT_PROFILES`, `scanRepoAgents` (agent file `tools` / `allowedTools`
+ *   frontmatter), legacy `allowedTools` profile migration
+ */
+export function strictToolPolicies(allowed: readonly string[]): Record<string, SubagentToolPolicy> {
+  const policies: Record<string, SubagentToolPolicy> = {};
+  const allowedCanonical = new Set<string>();
+  for (const tool of allowed) {
+    const canonical = canonicalizeSubagentToolName(tool);
+    if (canonical) allowedCanonical.add(canonical);
+  }
+  for (const tool of USAGII_CANONICAL_TOOL_IDS) {
+    policies[tool] = allowedCanonical.has(tool) ? 'allow' : 'deny';
+  }
+  for (const tool of allowed) {
+    policies[tool] = 'allow';
+  }
+  return policies;
+}
+
+const EXPLORE_TOOLS = ['read_file', 'grep_search', 'list_files', 'ast_outline'];
+const IMPLEMENT_TOOLS = ['read_file', 'write_file', 'edit_file', 'run_command', 'grep_search'];
+const REVIEW_TOOLS = ['read_file', 'grep_search', 'git_diff', 'git_log'];
+const VERIFY_TOOLS = ['read_file', 'run_tests', 'typecheck', 'grep_search'];
+
 /** Built-in harness-locked role profiles (`explore`, `implement`, `review`, `verify`). */
 export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
   {
@@ -364,7 +564,7 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'google/gemini-2.5-flash',
     reasoningEffort: 'low',
     workspaceMode: 'read_only',
-    allowedTools: ['read_file', 'grep_search', 'list_files', 'ast_outline'],
+    toolPolicies: strictToolPolicies(EXPLORE_TOOLS),
     maxTurns: 8,
   },
   {
@@ -380,7 +580,7 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'claude-sonnet-4-5',
     reasoningEffort: 'high',
     workspaceMode: 'worktree',
-    allowedTools: ['read_file', 'write_file', 'edit_file', 'run_command', 'grep_search'],
+    toolPolicies: strictToolPolicies(IMPLEMENT_TOOLS),
     maxTurns: 16,
   },
   {
@@ -396,7 +596,7 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'gpt-5',
     reasoningEffort: 'high',
     workspaceMode: 'read_only',
-    allowedTools: ['read_file', 'grep_search', 'git_diff', 'git_log'],
+    toolPolicies: strictToolPolicies(REVIEW_TOOLS),
     maxTurns: 8,
   },
   {
@@ -412,13 +612,13 @@ export const DEFAULT_SUBAGENT_PROFILES: readonly SubagentProfile[] = [
     modelId: 'gpt-4.1-mini',
     reasoningEffort: 'medium',
     workspaceMode: 'read_only',
-    allowedTools: ['read_file', 'run_tests', 'typecheck', 'grep_search'],
+    toolPolicies: strictToolPolicies(VERIFY_TOOLS),
     maxTurns: 10,
   },
 ];
 
 export const DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS: SubagentOrchestrationSettings = {
-  enableSubagents: false,
+  enableSubagents: true,
   maxConcurrency: SUBAGENT_MAX_SWARM_CONCURRENCY,
   profiles: [...DEFAULT_SUBAGENT_PROFILES],
 };

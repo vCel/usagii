@@ -1,5 +1,5 @@
 use super::{
-    normalize_rect, AccessibilityPlatform, UiaActionKind, UiaActionRequest, UiaActionResult,
+    normalize_rect, AccessibilityPlatform, PixelContainer, PixelEdges, UiaActionKind, UiaActionRequest, UiaActionResult,
     UiaNode, UiaSnapshot, MAX_UIA_DEPTH, MAX_UIA_NODES,
 };
 use std::collections::HashMap;
@@ -193,14 +193,18 @@ fn walk_element(ctx: &mut WalkContext<'_>, el: &IUIAutomationElement, depth: usi
         depth,
         interactive,
         bounds: normalize_rect(
-            rect.left as f64,
-            rect.top as f64,
-            rect.right as f64,
-            rect.bottom as f64,
-            ctx.origin_x,
-            ctx.origin_y,
-            ctx.container_w,
-            ctx.container_h,
+            PixelEdges {
+                left: rect.left as f64,
+                top: rect.top as f64,
+                right: rect.right as f64,
+                bottom: rect.bottom as f64,
+            },
+            PixelContainer {
+                origin_x: ctx.origin_x,
+                origin_y: ctx.origin_y,
+                width: ctx.container_w,
+                height: ctx.container_h,
+            },
         ),
     });
 

@@ -266,17 +266,19 @@ export async function importExternalProjects(
     const projectId = `proj-${sha256Hex(session.projectPath).slice(0, 16)}`;
     if (!seenProjects.has(projectId)) {
       const existing = projectStore.getProject({ projectId });
-      const { envKind, distro } = inferEnvKind(session.projectPath);
-      projectStore.upsertProject({
-        projectId,
-        name: basename(session.projectPath.replace(/[\\/]+$/, '')) || 'Project',
-        rootPath: session.projectPath,
-        envKind,
-        distro,
-        defaultBranch: 'main',
-      });
+      if (!existing) {
+        const { envKind, distro } = inferEnvKind(session.projectPath);
+        projectStore.upsertProject({
+          projectId,
+          name: basename(session.projectPath.replace(/[\\/]+$/, '')) || 'Project',
+          rootPath: session.projectPath,
+          envKind,
+          distro,
+          defaultBranch: 'main',
+        });
+        projectsImported += 1;
+      }
       seenProjects.add(projectId);
-      if (!existing) projectsImported += 1;
     }
 
     const threadCmdId = `imp-${session.source}-${sha256Hex(session.sessionId).slice(0, 24)}`;

@@ -2,8 +2,6 @@
 
 Thank you for your interest in contributing to Usagii! This guide outlines our development workflow, architectural boundaries, and verification checks so your pull requests land smoothly.
 
-All participants are expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
-
 ---
 
 ## Development Setup
@@ -20,9 +18,14 @@ All participants are expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md
 # Fork and clone the repository, then install dependencies
 bun install
 
-# Run the desktop application in development mode
+# Run the desktop application in development mode (uses your default profile on Vite :1420)
 bun run tauri dev
+
+# Or run an isolated dev instance (for git worktrees or running alongside an active Usagii session)
+bun run tauri:dev:isolated
 ```
+
+Use `bun run tauri:dev:isolated` whenever you are developing in a separate git worktree or already have Usagii open. It auto-picks a free Vite port (starting at `1421`), builds the engine sidecar if missing, scopes the Tauri identifier (`app.usagii.desktop.dev.<name>`) and engine pipe/mutex (`USAGII_DEV_INSTANCE`), and writes to an isolated SQLite DB (`%LOCALAPPDATA%\Usagii\dev-instances\<name>\profile.db`) so your main session and data stay untouched. Optional flags: `-- --name <slug> --port <n> --profile-db <path>`.
 
 For more details on running the UI governance server, building the sidecar engine, and WSL2 setup, see [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md).
 

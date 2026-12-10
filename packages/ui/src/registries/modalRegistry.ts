@@ -1,10 +1,14 @@
 import { type Component, createSignal } from 'solid-js';
+import type { ModalShellLayout, ModalShellSize } from '../primitives/modal/ModalShell';
 
-/** Modal width / layout preset supported by `<ModalShell />`. */
-export type ModalSize = 'sm' | 'md' | 'lg' | 'xl' | 'palette';
+/**
+ * Modal width / layout preset supported by `<ModalShell />`. Derived from the primitive's closed
+ * union (which keeps its literals local for `@shadcn/lint`), so the two cannot drift apart.
+ */
+export type ModalSize = ModalShellSize;
 
 /** `default` pads and scrolls the body; `split` gives the body edge-to-edge ownership of its layout. */
-export type ModalLayout = 'default' | 'split';
+export type ModalLayout = ModalShellLayout;
 
 /** Built-in and extensible modal identifiers. */
 export type ModalId =

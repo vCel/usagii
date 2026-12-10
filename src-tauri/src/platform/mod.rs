@@ -82,19 +82,34 @@ pub struct UiaActionResult {
     pub detail: Option<String>,
 }
 
-/// Normalizes an element's pixel rectangle `(left, top, right, bottom)` relative to
-/// a container `(origin_x, origin_y, container_w, container_h)` into clamped `[0.0, 1.0]`
+/// An element's edges in screen pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PixelEdges {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+/// The container an element is normalized against: its top-left origin and size in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PixelContainer {
+    pub origin_x: f64,
+    pub origin_y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Normalizes an element's pixel edges relative to a container into clamped `[0.0, 1.0]`
 /// coordinates. Zero or negative container dimensions return a zeroed rectangle.
-pub fn normalize_rect(
-    left: f64,
-    top: f64,
-    right: f64,
-    bottom: f64,
-    origin_x: f64,
-    origin_y: f64,
-    container_w: f64,
-    container_h: f64,
-) -> UiaNormalizedRect {
+pub fn normalize_rect(element: PixelEdges, container: PixelContainer) -> UiaNormalizedRect {
+    let PixelEdges { left, top, right, bottom } = element;
+    let PixelContainer {
+        origin_x,
+        origin_y,
+        width: container_w,
+        height: container_h,
+    } = container;
     if !container_w.is_finite()
         || !container_h.is_finite()
         || container_w <= 0.0
@@ -161,7 +176,10 @@ mod tests {
 
     #[test]
     fn normalize_rect_maps_inside_bounds_and_clamps_overflow() {
-        let rect = normalize_rect(250.0, 150.0, 1200.0, 700.0, 100.0, 100.0, 1000.0, 500.0);
+        let rect = normalize_rect(
+            PixelEdges { left: 250.0, top: 150.0, right: 1200.0, bottom: 700.0 },
+            PixelContainer { origin_x: 100.0, origin_y: 100.0, width: 1000.0, height: 500.0 },
+        );
         assert!((rect.x - 0.15).abs() < 1e-9);
         assert!((rect.y - 0.10).abs() < 1e-9);
         assert!((rect.width - 0.85).abs() < 1e-9);
@@ -170,11 +188,17 @@ mod tests {
 
     #[test]
     fn normalize_rect_handles_negative_multi_monitor_origin_and_zero_size() {
-        let multi = normalize_rect(-1820.0, 50.0, -1620.0, 150.0, -1920.0, 0.0, 1920.0, 1080.0);
+        let multi = normalize_rect(
+            PixelEdges { left: -1820.0, top: 50.0, right: -1620.0, bottom: 150.0 },
+            PixelContainer { origin_x: -1920.0, origin_y: 0.0, width: 1920.0, height: 1080.0 },
+        );
         assert!((multi.x - (100.0 / 1920.0)).abs() < 1e-9);
         assert!((multi.width - (200.0 / 1920.0)).abs() < 1e-9);
 
-        let zero = normalize_rect(10.0, 10.0, 50.0, 50.0, 0.0, 0.0, 0.0, 100.0);
+        let zero = normalize_rect(
+            PixelEdges { left: 10.0, top: 10.0, right: 50.0, bottom: 50.0 },
+            PixelContainer { origin_x: 0.0, origin_y: 0.0, width: 0.0, height: 100.0 },
+        );
         assert_eq!(zero, UiaNormalizedRect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 });
     }
 

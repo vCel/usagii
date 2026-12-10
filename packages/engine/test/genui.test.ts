@@ -510,4 +510,74 @@ describe('Backend Single-Model Generative UI end-to-end suite', () => {
     expect(allRows.some((row) => row.kind === 'ui.spec_patch')).toBe(true);
     expect(chatHttpRequests).toEqual([]);
   });
+
+  test('5. streams ```openui blocks incrementally across 1-char splits with frozen prompt prefix and zero prose leakage', () => {
+    const frontierA = compileGenerativeUiPrompt('frontier-spec', 'auto');
+    const frontierB = compileGenerativeUiPrompt('frontier-spec', 'auto');
+    expect(frontierA.systemBlock).toBe(frontierB.systemBlock);
+    expect(frontierA.systemBlock).toContain('```openui');
+    for (const componentName of [
+      'Stack',
+      'Grid',
+      'Card',
+      'Choice',
+      'Form',
+      'Table',
+      'Tabs',
+      'Diagram',
+      'KeyValueCard',
+    ]) {
+      expect(frontierA.systemBlock).toContain(componentName);
+    }
+
+    const patches: Array<ReturnType<typeof UiSpecPatchSchema.parse>> = [];
+    const prose: string[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-openui-1',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: (patch) => patches.push(UiSpecPatchSchema.parse(patch)),
+    });
+
+    const input = [
+      'Here is your summary:\n',
+      '```openui\n',
+      '$tab = "info"\n',
+      'root = Card("Deploy", [kv])\n',
+      'kv = KeyValueCard("Target", [{k: "env", v: "prod"}])\n',
+      '```\n',
+      'Done.',
+    ].join('');
+
+    for (const ch of input) {
+      transformer.push(ch);
+    }
+    transformer.flush();
+
+    const joinedProse = prose.join('');
+    expect(joinedProse).toContain('Here is your summary:');
+    expect(joinedProse).toContain('Done.');
+    expect(joinedProse).not.toContain('```openui');
+    expect(joinedProse).not.toContain('KeyValueCard');
+
+    // 3 incremental line patches + 1 terminal isComplete frame.
+    expect(patches).toHaveLength(4);
+    expect(patches[0]?.isComplete).toBe(false);
+    expect(patches[0]?.patches).toEqual([
+      { op: 'add', path: '/state/openuiSource', value: '$tab = "info"' },
+    ]);
+    expect(patches[2]?.patches).toEqual([
+      {
+        op: 'replace',
+        path: '/state/openuiSource',
+        value: [
+          '$tab = "info"',
+          'root = Card("Deploy", [kv])',
+          'kv = KeyValueCard("Target", [{k: "env", v: "prod"}])',
+        ].join('\n'),
+      },
+    ]);
+    expect(patches[3]?.isComplete).toBe(true);
+    expect(patches[3]?.patches).toEqual([]);
+  });
 });

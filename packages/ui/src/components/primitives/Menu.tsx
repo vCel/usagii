@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
+import { cn } from '../../lib/cn';
 import {
   notifyPopoverGeometryChanged,
   registerPopoverOverlayElement,
@@ -291,13 +292,14 @@ export function Menu(props: MenuProps): JSX.Element {
         aria-expanded={isOpen() ? 'true' : 'false'}
         aria-controls={isOpen() ? menuId : undefined}
         aria-busy={props.loading ? 'true' : undefined}
-        class={`ura-pressable inline-flex items-center justify-center gap-2 rounded-pill border-solid font-label active:bg-element-fill-selected focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring disabled:bg-bg-subtle disabled:border-border-subtle disabled:text-fg-muted disabled:cursor-not-allowed cursor-pointer ${props.triggerClass ?? ''}`}
-        classList={{
-          'min-h-control-height px-control-padding-inline py-control-padding-block bg-element-fill-rest border-glass-hairline border-border-strong text-body text-fg-primary hover:bg-element-fill-hover':
-            props.variant !== 'ghost',
-          'w-8 h-8 border-0 bg-transparent text-caption text-fg-secondary hover:bg-element-fill-hover hover:text-fg-primary':
-            props.variant === 'ghost',
-        }}
+        class={cn(
+          'ura-pressable inline-flex items-center justify-center gap-2 rounded-pill border-solid font-label active:bg-element-fill-selected focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring disabled:bg-bg-subtle disabled:border-border-subtle disabled:text-fg-muted disabled:cursor-not-allowed cursor-pointer',
+          props.variant !== 'ghost' &&
+            'min-h-control-height px-control-padding-inline py-control-padding-block bg-element-fill-rest border-glass-hairline border-border-strong text-body text-fg-primary hover:bg-element-fill-hover',
+          props.variant === 'ghost' &&
+            'w-8 h-8 border-0 bg-transparent text-caption text-fg-secondary hover:bg-element-fill-hover hover:text-fg-primary',
+          props.triggerClass,
+        )}
         onClick={handleTriggerClick}
         onKeyDown={handleTriggerKeyDown}
       >
@@ -321,11 +323,11 @@ export function Menu(props: MenuProps): JSX.Element {
           role="menu"
           data-placement={props.placement === 'up' ? 'up' : 'down'}
           data-align={props.align === 'end' ? 'end' : 'start'}
-          class={`ura-popover-portal-surface whitespace-nowrap ${POPOVER_SURFACE_CLASS}`}
-          classList={{
-            'border-border-subtle': !hasError(),
-            'border-safety-error-border': hasError(),
-          }}
+          class={cn(
+            'ura-popover-portal-surface whitespace-nowrap',
+            POPOVER_SURFACE_CLASS,
+            hasError() ? 'border-safety-error-border' : 'border-border-subtle',
+          )}
           onKeyDown={handleMenuKeyDown}
         >
           <Show
@@ -345,14 +347,15 @@ export function Menu(props: MenuProps): JSX.Element {
                   disabled={item.disabled}
                   aria-disabled={item.disabled ? 'true' : undefined}
                   tabIndex={isOpen() && index() === activeIndex() && !item.disabled ? 0 : -1}
-                  class={`ura-cascade-row ${POPOVER_ITEM_BASE_CLASS}`}
-                  classList={{
-                    'text-safety-error-fg': Boolean(item.danger) && !item.disabled,
-                    'text-fg-primary': !item.danger && !item.disabled,
-                    'bg-transparent hover:bg-element-fill-hover active:bg-element-fill-selected':
-                      !item.disabled,
-                    'bg-transparent text-fg-disabled cursor-not-allowed': Boolean(item.disabled),
-                  }}
+                  class={cn(
+                    'ura-cascade-row',
+                    POPOVER_ITEM_BASE_CLASS,
+                    Boolean(item.danger) && !item.disabled && 'text-safety-error-fg',
+                    !item.danger && !item.disabled && 'text-fg-primary',
+                    !item.disabled &&
+                      'bg-transparent hover:bg-element-fill-hover active:bg-element-fill-selected',
+                    Boolean(item.disabled) && 'bg-transparent text-fg-disabled cursor-not-allowed',
+                  )}
                   onClick={() => selectItem(item)}
                   onKeyDown={(event) => {
                     if (isOpen() && (event.key === 'Enter' || event.key === ' ')) {

@@ -402,6 +402,18 @@ describe('turn control helpers', () => {
     expect(buildHarnessTurnArgs(undefined, { modelId: 'x', effort: 'high' })).toEqual([]);
   });
 
+  test('OpenRouter @preset and ~alias model ids pass as --model; unsafe prefixes still fail closed', () => {
+    const cliArgs = { model: ['--model', '{model}'] };
+    for (const id of ['@preset/first', '~anthropic/claude-opus-latest', 'gpt-5-codex']) {
+      expect(buildHarnessTurnArgs(cliArgs, { modelId: id })).toEqual(['--model', id]);
+    }
+    for (const id of ['-m', '@-model', '~-x', '@', '~', '@@x', '~~x', '@~x', '@x;calc', '~x|y']) {
+      expect(buildHarnessTurnArgs(cliArgs, { modelId: id })).toEqual([]);
+    }
+    expect(buildHarnessTurnArgs(cliArgs, { modelId: `@${'a'.repeat(199)}` })).toHaveLength(2);
+    expect(buildHarnessTurnArgs(cliArgs, { modelId: `@${'a'.repeat(200)}` })).toEqual([]);
+  });
+
   test('openrouter keeps the fixed model for non-slug ids and clamps effort', () => {
     expect(resolveOpenRouterModel('openai/gpt-5')).toBe('openai/gpt-5');
     expect(resolveOpenRouterModel('gpt-4.1-mini')).toBe(OPENROUTER_MODEL);

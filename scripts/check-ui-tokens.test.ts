@@ -293,4 +293,48 @@ describe('check-ui-tokens', () => {
       'packages/ui/src/features/bad/RestrictedImports.tsx:2 [no-feature-restricted-import]',
     );
   });
+
+  test('flags JSX classList in primitives/** and components/primitives/**', () => {
+    const primitive = checkPrimitiveFile(
+      'packages/ui/src/primitives/controls/BadClassList.tsx',
+      [
+        'export function BadClassList(props: { active?: boolean }) {',
+        '  return <div class="ura-btn" classList={{ \'bg-accent-solid\': Boolean(props.active) }} />;',
+        '}',
+      ].join('\n'),
+    );
+    expect(primitive.map((v) => `${v.line} ${v.rule}`)).toEqual(['2 no-primitive-classlist']);
+
+    const core = checkPrimitiveFile(
+      'packages/ui/src/components/primitives/LeakyCore.tsx',
+      [
+        "import { foo } from '../../features/chat/foo';",
+        'export function LeakyCore() {',
+        '  return <div classList={{ hidden: Boolean(foo) }} />;',
+        '}',
+      ].join('\n'),
+    );
+    expect(core.map((v) => `${v.line} ${v.rule}`)).toEqual([
+      '1 no-primitive-boundary-import',
+      '3 no-primitive-classlist',
+    ]);
+
+    // A primitive forwarding a `classList` prop through cn() is not JSX classList.
+    const forwarded = checkPrimitiveFile(
+      'packages/ui/src/primitives/controls/Forwarding.tsx',
+      'export const c = cn(recipe, local.classList);\n',
+    );
+    expect(forwarded).toEqual([]);
+  });
+
+  test('flags hsl/oklch raw colors in features/** CSS', () => {
+    const violations = checkFeatureFile(
+      'packages/ui/src/features/bad/ModernColors.css',
+      ['.bad {', '  color: hsl(210 50% 40%);', '  background: oklch(0.7 0.1 120);', '}'].join('\n'),
+    );
+    expect(violations.map((v) => `${v.line} ${v.rule}`)).toEqual([
+      '2 no-hardcoded-color',
+      '3 no-hardcoded-color',
+    ]);
+  });
 });

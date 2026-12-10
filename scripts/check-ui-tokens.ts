@@ -8,13 +8,15 @@ export interface TokenViolation {
   message: string;
 }
 
-const HARDCODED_COLOR_RE = /(?<![\w&#-])#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\s*\(/i;
+const HARDCODED_COLOR_RE =
+  /(?<![\w&#-])#[0-9a-fA-F]{3,8}\b|(?<![.\w-])(?:rgba?|hsla?|oklch|oklab)\s*\(/i;
 const ARBITRARY_TW_RE =
   /(?<![\w-])(?:bg|text|border|ring|fill|stroke|outline|from|via|to)-\[#|(?<![\w-])(?:p|px|py|pt|pr|pb|pl|ps|pe|m|mx|my|mt|mr|mb|ml|ms|me|w|min-w|max-w|h|min-h|max-h|size|gap|gap-x|gap-y|space-x|space-y|rounded(?:-[trblse]{1,2})?)-\[/;
 const RAW_INTERACTIVE_TAG_RE = /<(?:button|input|select|textarea|dialog)(?=[\s/>]|$)/;
 const LAYOUT_CHROME_RE = /\bposition\s*:\s*['"]?fixed\b|\bresize\s*:|::-webkit-scrollbar/i;
 const ADHOC_MOTION_RE = /(?<![\w-])(?:transition|animate)-[a-z0-9-]+|@keyframes\b/;
 const RAW_PX_RE = /\b\d+(?:\.\d+)?px\b/i;
+const PRIMITIVE_CLASSLIST_RE = /\bclassList\s*=/;
 const FORBIDDEN_FEATURE_IMPORT_RE =
   /\b(?:import|export)\s+(?:type\s+)?[\s\S]*?\bfrom\s*['"](@kobalte\/core(?:\/[^'"]+)?|motion(?:\/[^'"]+)?)['"]|\bimport\s*\(\s*['"](@kobalte\/core(?:\/[^'"]+)?|motion(?:\/[^'"]+)?)['"]\s*\)/g;
 
@@ -230,6 +232,19 @@ export function checkPrimitiveFile(filePath: string, content: string): TokenViol
       });
     }
   }
+
+  const lines = stripped.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    if (PRIMITIVE_CLASSLIST_RE.test(lines[i] ?? '')) {
+      violations.push({
+        file: filePath,
+        line: i + 1,
+        rule: 'no-primitive-classlist',
+        message:
+          'JSX classList={{ ... }} is forbidden in primitives; merge classes exclusively via cn() from packages/ui/src/lib/cn.ts.',
+      });
+    }
+  }
   return violations;
 }
 
@@ -255,15 +270,20 @@ export function runUiTokenChecks(rootDir: string): TokenViolation[] {
   const resolvedRoot = resolve(rootDir);
   const violations: TokenViolation[] = [];
   const featuresDir = join(resolvedRoot, 'packages/ui/src/features');
-  const primitivesDir = join(resolvedRoot, 'packages/ui/src/primitives');
+  const primitiveDirs = [
+    join(resolvedRoot, 'packages/ui/src/primitives'),
+    join(resolvedRoot, 'packages/ui/src/components/primitives'),
+  ];
 
   for (const filePath of collectFiles(featuresDir, ['.ts', '.tsx', '.css'])) {
     const rel = toPosixRelative(resolvedRoot, filePath);
     violations.push(...checkFeatureFile(rel, readFileSync(filePath, 'utf8')));
   }
-  for (const filePath of collectFiles(primitivesDir, ['.ts', '.tsx'])) {
-    const rel = toPosixRelative(resolvedRoot, filePath);
-    violations.push(...checkPrimitiveFile(rel, readFileSync(filePath, 'utf8')));
+  for (const primitivesDir of primitiveDirs) {
+    for (const filePath of collectFiles(primitivesDir, ['.ts', '.tsx'])) {
+      const rel = toPosixRelative(resolvedRoot, filePath);
+      violations.push(...checkPrimitiveFile(rel, readFileSync(filePath, 'utf8')));
+    }
   }
   return violations;
 }

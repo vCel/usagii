@@ -1,19 +1,21 @@
 import { render as renderPele } from 'pele';
 import { createMemo, createSignal, type JSX, Show } from 'solid-js';
-import { Button } from '../../components/primitives';
+import { Badge, Button } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { SmartScrollArea } from '../../primitives/controls/SmartScrollArea';
 import { Check, Code, Copy } from '../../primitives/icon';
+import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 
 export interface GenUiDiagramProps {
   readonly kind: 'flowchart' | 'sequence' | 'er';
   readonly code: string;
+  readonly onQuote?: (anchorEl: HTMLButtonElement) => void;
 }
 
 /**
- * Renders a `Diagram` macro via Pele (`obsidianmd/pele`, MIT) as a synchronous, CSS-variable-themed
- * SVG supporting every Mermaid 12.1 diagram type, with `Visual` / `Source` toggle and copyable
- * source. External images and links are disabled to preserve Usagii's zero-beacon security model.
+ * Renders a `Diagram` macro via Pele (`obsidianmd/pele`, MIT) inside `<EmbeddedSection />` as a
+ * synchronous, CSS-variable-themed SVG with `Visual` / `Source` toggle and copyable source.
+ * External images and links are disabled to preserve Usagii's zero-beacon security model.
  */
 export function GenUiDiagram(props: GenUiDiagramProps): JSX.Element {
   const t = usePrimitiveTranslate();
@@ -57,12 +59,11 @@ export function GenUiDiagram(props: GenUiDiagramProps): JSX.Element {
   };
 
   return (
-    <div class="ura-genui-surface">
-      <div class="ura-genui-header">
-        <span class="ura-genui-tag" data-tone="neutral">
-          {kindLabel()}
-        </span>
-        <div class="flex items-center gap-1">
+    <EmbeddedSection
+      badge={<Badge tone="neutral">{kindLabel()}</Badge>}
+      onQuote={props.onQuote}
+      actions={
+        <>
           <Show when={canRenderVisual()}>
             <Button size="xs" variant="ghost" onClick={() => setShowSource((prev) => !prev)}>
               <Code class="w-3 h-3 stroke-icon" aria-hidden="true" />
@@ -79,9 +80,9 @@ export function GenUiDiagram(props: GenUiDiagramProps): JSX.Element {
             )}
             <span>{copied() ? t('genui.copied') : t('genui.copy')}</span>
           </Button>
-        </div>
-      </div>
-
+        </>
+      }
+    >
       <Show
         when={!showSource() && renderedSvg()}
         fallback={
@@ -103,6 +104,6 @@ export function GenUiDiagram(props: GenUiDiagramProps): JSX.Element {
           </div>
         )}
       </Show>
-    </div>
+    </EmbeddedSection>
   );
 }

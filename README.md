@@ -93,13 +93,36 @@ bun run tauri dev
 
 | Command | Description |
 | :--- | :--- |
-| `bun run tauri dev` | Launch the Tauri desktop app in dev mode (Vite UI on `:1420` + Rust host + Bun engine) |
+| `bun run tauri dev` | Launch the Tauri desktop app in dev mode (Vite UI on `:1420` + Rust host + Bun engine, using your default profile) |
+| `bun run tauri:dev:isolated` | Launch an isolated dev instance for a worktree or side-by-side testing (auto free Vite port, separate Tauri ID/WebView2 profile, separate engine pipe/mutex, and separate SQLite DB) |
 | `bun run dev` | Run the local UI Token & Primitive Governance dashboard (`http://localhost:3000`) |
 | `bun run verify` | Run all checks: UI token/motion guards, `oxlint --type-aware`, `biome check .`, `tsc -b`, `bun test` |
 | `bun test` | Run unit, protocol, contrast, and architecture tests |
 | `bun run build` | Check UI tokens, typecheck, and build `@usagii/ui` |
 | `bun run build:engine` | Compile `@usagii/engine` into the Tauri sidecar binary |
 | `bun run tauri build` | Build the Windows NSIS installer |
+
+### `tauri dev` vs. `tauri:dev:isolated` (Worktree / Side-by-Side Dev)
+
+| | `bun run tauri dev` | `bun run tauri:dev:isolated` |
+| :--- | :--- | :--- |
+| **Use when** | Running a single primary dev session | Testing a branch/worktree alongside an already-running Usagii session |
+| **Vite dev port** | Fixed `1420` | Auto-picks a free port starting at `1421` (or `--port <n>`) |
+| **Single-instance & WebView2** | Default `app.usagii.desktop` | Scoped `app.usagii.desktop.dev.<name>` (separate `localStorage` & preview profile) |
+| **Engine pipe & mutex** | Shared per-user `\\.\pipe\usagii-<SID>` | Scoped `\\.\pipe\usagii-<SID>-dev-<name>` (never attaches to or stops your main engine) |
+| **Session SQLite DB** | `%LOCALAPPDATA%\Usagii\profiles\default\profile.db` | `%LOCALAPPDATA%\Usagii\dev-instances\<name>\profile.db` (or `--profile-db <path>`) |
+| **Window title** | `Usagii` | `Usagii [dev:<name>]` |
+
+```powershell
+# Example: test a branch in a separate worktree without touching your active session
+git worktree add ..\uraura-dev <your-branch>
+cd ..\uraura-dev
+bun install
+bun run tauri:dev:isolated               # defaults --name to the folder name
+bun run tauri:dev:isolated -- --name ui  # optional: --name, --port, --profile-db
+```
+
+> **Note:** Dev-instance overrides (`USAGII_DEV_INSTANCE`, `USAGII_PROFILE_DB`) are honored in debug builds only and ignored in release builds. Windows Credential Manager provider keys remain per-Windows-user.
 
 ---
 
@@ -117,7 +140,7 @@ bun run tauri dev
 
 ## Contributing, Security, Trademarks & License
 
-- **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
+- **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **Security:** Report vulnerabilities privately — see [`SECURITY.md`](SECURITY.md).
 - **Trademarks:** **Usagii** and the bunny-and-moon logo are trademarks of the Usagii project; all vendor names/logos belong to their respective owners. See [`TRADEMARKS.md`](TRADEMARKS.md).
 - **License:** MIT — see [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

@@ -1,5 +1,6 @@
 import { createEffect, type JSX, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
+import { cn } from '../../lib/cn';
 import {
   CheckIcon,
   createPrimitiveId,
@@ -72,22 +73,18 @@ export function Checkbox(props: CheckboxProps): JSX.Element {
     <div class="flex flex-col items-start gap-2">
       <label
         for={inputId}
-        class="min-h-control-height gap-3 px-2 rounded-field inline-flex items-center font-ui text-body font-label"
-        classList={{
-          'text-fg-primary': !props.disabled,
-          'text-fg-disabled': Boolean(props.disabled),
-          'cursor-pointer': !isBlocked(),
-          'cursor-not-allowed': Boolean(props.disabled),
-          'cursor-progress': Boolean(props.loading && !props.disabled),
-        }}
+        class={cn(
+          'min-h-control-height gap-3 px-2 rounded-field inline-flex items-center font-ui text-body font-label',
+          props.disabled ? 'text-fg-disabled cursor-not-allowed' : 'text-fg-primary',
+          !isBlocked() && 'cursor-pointer',
+          Boolean(props.loading && !props.disabled) && 'cursor-progress',
+        )}
       >
         <span
-          class="ura-check-box inline-grid place-items-center shrink-0"
-          classList={{
-            'transition-transform': !isBlocked(),
-            'duration-spring': !isBlocked(),
-            'ease-spring': !isBlocked(),
-          }}
+          class={cn(
+            'ura-check-box inline-grid place-items-center shrink-0',
+            !isBlocked() && 'transition-transform duration-spring ease-spring',
+          )}
         >
           <input
             ref={(el) => {

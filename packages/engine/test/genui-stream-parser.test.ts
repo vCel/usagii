@@ -67,7 +67,9 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
     });
   });
 
-  test('repairs malformed JSONL inside ```spec via local BAML SAP in <10ms and strips unknown props', () => {
+  // The <10ms repair latency budget is measured in genui-stream-parser.integration.test.ts: a
+  // wall-clock sample under the parallel core suite is flaky on shared CI runners (AGENTS.md §7).
+  test('repairs malformed JSONL inside ```spec via local BAML SAP and strips unknown props', () => {
     const patches: unknown[] = [];
     const transformer = new GenerativeUiStreamTransformer({
       turnId: 'turn-2',
@@ -76,18 +78,11 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
       onPatch: (patch) => patches.push(patch),
     });
 
-    // Warm up BAML native runtime once with a malformed line so cold require() is excluded.
-    transformer.push('```spec\n{"type":"Diagram","props":{"kind":"er","code":"A--B",}}\n```\n');
-    patches.length = 0;
-
     const broken =
       '```spec\n{"type":"Diagram","props":{"kind":"flowchart","code":"A["Hello"]-->B","extra":"strip",}}\n```\n';
-    const started = performance.now();
     transformer.push(broken);
     transformer.flush();
-    const elapsed = performance.now() - started;
 
-    expect(elapsed).toBeLessThan(10);
     const parsed = patches.map((p) => UiSpecPatchSchema.parse(p));
     expect(parsed.length).toBeGreaterThanOrEqual(1);
     const allOps = parsed.flatMap((p) => p.patches);
@@ -230,5 +225,31 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
         toolResult: { _meta: { ui: { resourceUri: 'javascript:alert(1)' } } },
       }),
     ).toBeNull();
+  });
+
+  test('handles oversized ```openui blocks without throwing and still closes the block cleanly', () => {
+    const prose: string[] = [];
+    const patches: ReturnType<typeof UiSpecPatchSchema.parse>[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-big-openui',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: (patch) => patches.push(UiSpecPatchSchema.parse(patch)),
+    });
+
+    const bigLine = `row = Text("${'x'.repeat(20_000)}")`;
+    expect(() => {
+      transformer.push('Before.\n```openui\nroot = Stack([row])\n');
+      for (let i = 0; i < 5; i += 1) {
+        transformer.push(`${bigLine}\n`);
+      }
+      transformer.push('```\nAfter.\n');
+      transformer.flush();
+    }).not.toThrow();
+
+    expect(prose.join('')).toContain('Before.');
+    expect(prose.join('')).toContain('After.');
+    const completed = patches.filter((p) => p.isComplete);
+    expect(completed.length).toBe(1);
   });
 });

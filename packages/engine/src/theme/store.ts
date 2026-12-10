@@ -6,6 +6,7 @@ import {
   appearanceStateSchema,
   BUILTIN_THEMES,
   builtinThemeForSlot,
+  COLOR_TOKEN_VARS,
   DEFAULT_APPEARANCE_SETTINGS,
   evaluateThemeContrast,
   LOCKED_SAFETY_TOKENS,
@@ -15,6 +16,12 @@ import {
   type ThemeSnapshot,
   themeSnapshotSchema,
 } from '@usagii/shared';
+
+const THEME_SLOT_KINDS: readonly ThemeSlotKind[] = ['light', 'dark', 'hc-light', 'hc-dark'];
+
+function isThemeSlotKind(value: unknown): value is ThemeSlotKind {
+  return typeof value === 'string' && (THEME_SLOT_KINDS as readonly string[]).includes(value);
+}
 
 /** Stable validation error codes thrown by {@link SqliteAppearanceStore} for caller input errors. */
 export type AppearanceStoreErrorCode = 'invalid_settings' | 'invalid_theme';
@@ -83,6 +90,33 @@ function isCompatibleSlotValue(
   return theme !== undefined && isCompatibleSlotKind(slot, theme.slotKind);
 }
 
+/**
+ * Upgrades a persisted snapshot written before a color token existed: fills only the tokens
+ * missing from `tokens` with the matching built-in palette (`builtinThemeForSlot(slotKind)`),
+ * never overwriting a stored color. Anything malformed is returned as-is for the schema to reject.
+ */
+function backfillMissingTokens(raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
+  const record = raw as Record<string, unknown>;
+  const slotKind = record.slotKind;
+  const tokens = record.tokens;
+  if (
+    !isThemeSlotKind(slotKind) ||
+    typeof tokens !== 'object' ||
+    tokens === null ||
+    Array.isArray(tokens)
+  ) {
+    return raw;
+  }
+  const stored = tokens as Record<string, unknown>;
+  const builtin = BUILTIN_THEMES[builtinThemeForSlot(slotKind)];
+  const missing = COLOR_TOKEN_VARS.filter((name) => !Object.hasOwn(stored, name));
+  if (missing.length === 0) return raw;
+  const filled: Record<string, unknown> = { ...stored };
+  for (const name of missing) filled[name] = builtin[name];
+  return { ...record, tokens: filled };
+}
+
 function normalizeSnapshot(snapshot: ThemeSnapshot): ThemeSnapshot {
   const builtinTokens = BUILTIN_THEMES[builtinThemeForSlot(snapshot.slotKind)];
   const normalizedTokens: ThemeColorMap = { ...snapshot.tokens };
@@ -111,6 +145,15 @@ function normalizeSnapshot(snapshot: ThemeSnapshot): ThemeSnapshot {
 /**
  * Worker-side SQLite store for per-profile appearance settings and imported theme snapshots.
  * Validates all inputs before writing and all persisted rows before returning.
+ * @primitive SqliteAppearanceStore
+ * @invariants
+ * - Every write and every persisted row is validated against the `@usagii/shared` schemas.
+ * - A stored snapshot missing color tokens added after it was imported is upgraded on read: only
+ *   the missing tokens are filled from the built-in palette for its `slotKind`; stored colors are
+ *   never overwritten.
+ * - Slot assignments that become incompatible (theme deleted or `slotKind` changed) reset to the
+ *   built-in defaults in the same transaction.
+ * @consumers `AppearanceService` (appearance worker), `packages/engine/test/appearance-store.test.ts`
  */
 export class SqliteAppearanceStore implements AppearanceStore {
   private readonly db: Database;
@@ -293,7 +336,7 @@ export class SqliteAppearanceStore implements AppearanceStore {
   }
 
   private decodeThemeRow(row: ThemeSnapshotRow): ThemeSnapshot {
-    const parsed = parseJson(row.snapshot_json, 'theme snapshot');
+    const parsed = backfillMissingTokens(parseJson(row.snapshot_json, 'theme snapshot'));
     const checked = themeSnapshotSchema.safeParse(parsed);
     if (!checked.success) {
       throw new Error('Persisted theme snapshot failed validation');

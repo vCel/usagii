@@ -8,6 +8,23 @@ export {
   type DataTableProps,
   type DataTableSort,
 } from './DataTable';
+export {
+  InfoCardGrid,
+  type InfoCardGridProps,
+  type InfoCardItem,
+  type InfoCardTone,
+} from './InfoCardGrid';
+export {
+  MediaCard,
+  type MediaCardProps,
+  type MediaCardVariant,
+  sanitizeMediaSrc,
+} from './MediaCard';
+export {
+  ProgressBar,
+  type ProgressBarProps,
+  type ProgressBarTone,
+} from './ProgressBar';
 export { SectionCard, type SectionCardProps } from './SectionCard';
 export {
   type SwatchPalette,

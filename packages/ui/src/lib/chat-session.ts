@@ -2,6 +2,9 @@ import {
   type AhpEnvelope,
   type AhpErrorCode,
   type ApprovalDecision,
+  AUTO_VERIFY_ROW_KIND,
+  type AutoVerifyStatus,
+  autoVerifyResultPayloadSchema,
   type BlobMediaType,
   type ChecklistItem,
   type CommittedRow,
@@ -116,6 +119,17 @@ export interface HydratedHandoffNotice {
   readonly targetHarnessId: string | null;
 }
 
+/** Latest `auto_verify.result` receipt of one verification attempt (running → passed/failed). */
+export interface HydratedAutoVerifyReceipt {
+  readonly status: AutoVerifyStatus;
+  readonly passed: boolean;
+  readonly attempt: number;
+  readonly maxRetries: number;
+  readonly command: string;
+  readonly summary: string;
+  readonly willRetry?: boolean;
+}
+
 export interface HydratedTurn {
   readonly turnId: string;
   readonly presetId: 'builder' | 'reviewer';
@@ -137,6 +151,8 @@ export interface HydratedTurn {
   readonly activity: readonly HydratedActivity[];
   readonly plan: readonly HydratedPlanEntry[];
   readonly approvals: readonly HydratedApprovalEvent[];
+  /** `Stop` Auto-Verify receipts, one per verification attempt (absent on older turns). */
+  readonly autoVerify?: readonly HydratedAutoVerifyReceipt[];
   readonly handoffs: readonly HydratedHandoffNotice[];
   readonly genUiBlocks?: readonly GenUiBlockState[];
   readonly unknownVariants: readonly string[];
@@ -293,7 +309,8 @@ function toolActivityMetadata(payload: Record<string, unknown>, previous?: ToolA
   };
 }
 
-function parseRowsIntoTurns(
+/** Folds committed journal rows into hydrated turns (exported for tests). */
+export function parseRowsIntoTurns(
   rows: readonly CommittedRow[],
   partsByTurn: ReadonlyMap<string, readonly HydratedMessagePart[]>,
   threadId = '',
@@ -323,6 +340,7 @@ function parseRowsIntoTurns(
     plan: HydratedPlanEntry[];
     approvalOrder: string[];
     approvals: Map<string, HydratedApprovalEvent>;
+    autoVerify: Map<number, HydratedAutoVerifyReceipt>;
     handoffs: HydratedHandoffNotice[];
     genUiOrder: string[];
     genUiBlocks: Map<string, GenUiBlockState>;
@@ -388,6 +406,7 @@ function parseRowsIntoTurns(
         plan: existing?.plan ?? [],
         approvalOrder: existing?.approvalOrder ?? [],
         approvals: existing?.approvals ?? new Map(),
+        autoVerify: existing?.autoVerify ?? new Map(),
         handoffs: existing?.handoffs ?? [],
         genUiOrder: existing?.genUiOrder ?? [],
         genUiBlocks: existing?.genUiBlocks ?? new Map(),
@@ -491,6 +510,20 @@ function parseRowsIntoTurns(
         updatedAt: row.createdAt ?? previousTool?.updatedAt,
       });
       turn.lastActivityId = id;
+    } else if (row.kind === AUTO_VERIFY_ROW_KIND) {
+      const parsed = autoVerifyResultPayloadSchema.safeParse(payload);
+      if (parsed.success) {
+        const r = parsed.data;
+        turn.autoVerify.set(r.attempt, {
+          status: r.status,
+          passed: r.passed,
+          attempt: r.attempt,
+          maxRetries: r.maxRetries,
+          command: r.command,
+          summary: r.summary,
+          ...(r.willRetry !== undefined ? { willRetry: r.willRetry } : {}),
+        });
+      }
     } else if (row.kind === 'plan.update' && Array.isArray(payload.entries)) {
       turn.plan = payload.entries
         .filter((e): e is Record<string, unknown> => Boolean(e) && typeof e === 'object')
@@ -662,6 +695,9 @@ function parseRowsIntoTurns(
       activity: [...t.activity.values()],
       plan: t.plan,
       approvals,
+      ...(t.autoVerify.size > 0
+        ? { autoVerify: [...t.autoVerify.values()].sort((a, b) => a.attempt - b.attempt) }
+        : {}),
       handoffs: t.handoffs,
       genUiBlocks: t.genUiOrder
         .map((id) => t.genUiBlocks.get(id))
@@ -774,7 +810,9 @@ export interface ChatSession {
     readonly label: string;
     readonly pos?: DraftPosition;
   }) => Promise<void>;
-  readonly sendCurrentDraft: (effortOverride?: ReasoningEffort) => Promise<void>;
+  readonly sendCurrentDraft: (
+    effortOverride?: ReasoningEffort,
+  ) => Promise<'accepted' | 'rejected' | 'unknown' | undefined>;
   readonly sendMidStream: (mode: SendQueueMode, prompt: string) => Promise<boolean>;
   readonly queuedItems: () => readonly QueuedFollowUpItem[];
   /**
@@ -1633,21 +1671,22 @@ export function createChatSession(
   };
 
   const sendCurrentDraft: ChatSession['sendCurrentDraft'] = async (effortOverride) => {
-    if (sendingDraft) return;
+    if (sendingDraft) return 'rejected';
     const keyBefore = draftKey();
     const draft = getDraftForKey(keyBefore);
     const prompt = toPlainPrompt(draft);
-    if (!prompt) return;
+    if (!prompt) return 'rejected';
 
     let parts: ReturnType<typeof toWireParts>;
     try {
       parts = toWireParts(draft);
     } catch {
       setErrorCode('pending_images');
-      return;
+      return 'rejected';
     }
 
     sendingDraft = true;
+    let settledOutcome: 'accepted' | 'unknown' | null = null;
     try {
       setErrorCode(null);
       const selection = turnSelection(effortOverride);
@@ -1669,7 +1708,7 @@ export function createChatSession(
             targetProviderId: selection.providerId,
           }))
         ) {
-          return;
+          return 'rejected';
         }
       }
       if (!targetThreadId) {
@@ -1687,13 +1726,14 @@ export function createChatSession(
         });
         if (result.status === 'rejected') {
           setErrorCode(AHP_ERROR_CODE[result.errorCode]);
-          return;
+          return 'rejected';
         }
         // No ACK in time: the turn may already have started, so never resend it over v1.
         if (result.status === 'timeout') {
           setErrorCode('ahp_timeout');
+          settledOutcome = 'unknown';
           await hydrateThread(targetThreadId);
-          return;
+          return 'unknown';
         }
         sentViaAhp = result.status === 'ok';
       }
@@ -1707,6 +1747,7 @@ export function createChatSession(
         });
         turnId = res.turnId;
       }
+      settledOutcome = 'accepted';
       drafts.set(keyBefore, createOrderedDraft());
       drafts.set(targetThreadId, createOrderedDraft());
       setDraftVersion((v) => v + 1);
@@ -1716,8 +1757,10 @@ export function createChatSession(
       }
       await refreshThreads();
       await hydrateThread(targetThreadId);
+      return 'accepted';
     } catch (err) {
       captureError(err);
+      return settledOutcome ?? 'rejected';
     } finally {
       sendingDraft = false;
     }
