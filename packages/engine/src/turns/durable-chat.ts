@@ -43,6 +43,7 @@ import {
   type SubagentOrchestrationSettings,
   type SubagentProfile,
   type SubagentRunState,
+  type SubagentToolPolicy,
   type SwitchPreflight,
   type SwitchReplayMode,
   type ThreadFilter,
@@ -192,6 +193,7 @@ import type { ProcessRunner } from '../process/process-runner';
 import { buildEndpointLaunch, isLocalEndpoint } from '../providers/endpoint';
 import { OPENROUTER_PROVIDER_ID, ProviderKeyStore } from '../providers/key-store';
 import {
+  canonicalPermissionToolName,
   isMutatingPermissionTool,
   loadPermissionRules,
   type PermissionRuleVerdict,
@@ -509,6 +511,27 @@ export function subagentProfileRunsHookCommands(profile: {
   );
 }
 
+const TOOL_POLICY_STRENGTH: Readonly<Record<SubagentToolPolicy, number>> = {
+  inherit: 0,
+  allow: 1,
+  ask: 2,
+  deny: 3,
+};
+
+/** The stricter of two subagent tool policies (`deny` > `ask` > `allow` > `inherit`). */
+function strongestToolPolicy(a: SubagentToolPolicy, b: SubagentToolPolicy): SubagentToolPolicy {
+  return TOOL_POLICY_STRENGTH[a] >= TOOL_POLICY_STRENGTH[b] ? a : b;
+}
+
+/**
+ * Candidate names a declarative-rule call is looked up under in a profile's `toolPolicies`: the
+ * raw name and its permission-rule canonical name (`fs/read_text_file` -> `Read` -> `read_file`).
+ */
+export function subagentPolicyNamesForCall(call: PermissionToolCall): readonly string[] {
+  const canonical = canonicalPermissionToolName(call.toolName);
+  return canonical === call.toolName ? [call.toolName] : [call.toolName, canonical];
+}
+
 /**
  * @primitive SubagentApprovalScope
  * @invariants A write subagent's approvals go through its PARENT turn's `ApprovalPolicyEngine`:
@@ -520,16 +543,30 @@ export function subagentProfileRunsHookCommands(profile: {
  * overrides a deny (a `deny` rule, a `read_only` ceiling or a refusing gate still rejects). Child ids never collide with the parent's: `sessionId` becomes
  * `subagent:<runId>`, `toolCallId` `subagent:<runId>:<id>`, `requestId` `apr-sub-<runId>-<uuid>`.
  * `cancelAllPending` (child stop/dispose) rejects only this child's own open requests, never the
- * parent's. With `readOnly: true` (read-only subagents) it is a `deny` engine with one exception:
- * a recognised non-mutating call (`permissionCall` present and `!isMutatingPermissionTool`) whose
- * gate answers `requireApproval` (profile `toolPolicies` `ask`, e.g. `read_file: ask`) is
- * forwarded to the parent with `forceAsk`. Every mutating or unrecognised request, and every other
- * non-mutating one, is still refused without reaching the parent (`policy_deny`, or the gate's
- * reason); `isReadOnly` is `true`, and its own declarative rules stay empty (reads stay ungated).
- * @consumers `DurableChatService.handleSubagentSpawn`, `packages/engine/test/durable-chat-subagents.integration.test.ts`
+ * parent's, and refuses (`stop`) every request whose async gate settles afterwards, so a stopped
+ * child never opens a parent card; `cancelRequest(id)` cancels one of the child's own forwarded
+ * requests on the parent and answers `false` for any other id. A write child's `evaluateRules` is
+ * the parent's verdict tightened by the profile's explicit tool policy (`deny` refuses, `ask`
+ * prompts), and its forwarded requests carry the same tightening, so a profile's `Read` restriction
+ * is authoritative on the direct ACP `fs/read_text_file` path. With `readOnly: true` (read-only subagents), `isReadOnly` is `true` and:
+ * - Ceiling: every mutating or unclassifiable request (no `permissionCall`, or
+ *   `isMutatingPermissionTool`) is refused (`policy_deny`) before any gate or parent sees it;
+ *   `evaluateRules` answers `deny` for a mutating call and `hasThreadGrant` is `false` for a
+ *   mutating tool key. Nothing (parent `full`, an `allow` rule, a grant) lets the child mutate.
+ * - A non-mutating call first passes the gate (a refusal keeps the gate's reason), then follows
+ *   the role's effective `toolPolicies` entry (stricter of the gate's `policy` and the sync
+ *   `toolPolicy` lookup): `deny` refuses (`tool_policy_deny`); `ask` is forwarded with `forceAsk`
+ *   (a card on the parent); `allow` is allowed at once (`tool_policy_allow`) without the parent's
+ *   rules, mode or grants; `inherit` / unlisted is forwarded unchanged, so the parent's `deny` /
+ *   `ask` / `allow` rules, approval mode and thread grants decide exactly as for a write child.
+ *   `evaluateRules` mirrors this for callers that cannot await (the ACP `fs/read_text_file` rule
+ *   gate): the explicit policy as the verdict, else the parent's rules.
+ * @consumers `DurableChatService.handleSubagentSpawn`, `packages/engine/test/subagent-approval-scope.test.ts`, `packages/engine/test/durable-chat-subagents.integration.test.ts`
  */
 export class SubagentApprovalScope extends ApprovalPolicyEngine {
   private readonly ownRequestIds = new Set<string>();
+  /** Bumped by `cancelAllPending`; a request whose gate settles under a newer epoch is refused. */
+  private cancelEpoch = 0;
 
   constructor(
     private readonly parent: ApprovalPolicyEngine,
@@ -546,17 +583,39 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
       readonly allowed: boolean;
       readonly reason?: string;
       readonly requireApproval?: boolean;
+      /** The profile's `toolPolicies` entry; absent is treated as `inherit`. */
+      readonly policy?: SubagentToolPolicy;
     }>,
-    /** Read-only subagent: deny everything except an explicit `ask` on a non-mutating call. */
-    private readonly options: { readonly readOnly?: boolean } = {},
+    private readonly options: {
+      /**
+       * Read-only subagent: every mutating or unclassifiable call is refused; a non-mutating one
+       * follows its explicit tool policy (`allow` / `ask` / `deny`) or, for `inherit` / unlisted,
+       * the parent's rules, mode and grants.
+       */
+      readonly readOnly?: boolean;
+      /**
+       * Sync tool-policy lookup for a declarative-rule call (the run's
+       * `AgentHookRunner.toolPolicyFor`), used where the async gate cannot run (`evaluateRules`).
+       * Absent means every tool inherits.
+       */
+      readonly toolPolicy?: (call: PermissionToolCall) => SubagentToolPolicy;
+    } = {},
   ) {
     super({ defaultMode: 'deny' });
   }
 
+  /** The profile's explicit tool policy for a declarative-rule call; `inherit` when unlisted. */
+  private profilePolicy(call: PermissionToolCall): SubagentToolPolicy {
+    return this.options.toolPolicy?.(call) ?? 'inherit';
+  }
+
+  /**
+   * Shares the parent's thread grants. A read-only child sees them only for non-mutating tool keys
+   * (an inherited read uses the parent's grants; a grant never reports a mutation as granted).
+   */
   override hasThreadGrant(toolKey: string): boolean {
-    return this.options.readOnly
-      ? super.hasThreadGrant(toolKey)
-      : this.parent.hasThreadGrant(toolKey);
+    if (this.options.readOnly && isMutatingPermissionTool(toolKey)) return false;
+    return this.parent.hasThreadGrant(toolKey);
   }
 
   override listPending(threadId?: string): PendingApprovalRecord[] {
@@ -567,8 +626,29 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
     return this.options.readOnly === true || this.parent.isReadOnly;
   }
 
+  /**
+   * Write child: the parent's rules, tightened by the profile's explicit tool policy (`deny` wins;
+   * `ask` raises anything but a parent `deny` to `ask`; `allow` / `inherit` keep the parent's
+   * verdict), so a profile restriction is authoritative on the direct ACP read path too.
+   * Read-only child: a mutating call is always `deny` (fail closed); a non-mutating one gets its
+   * explicit tool policy as the verdict, or the parent's rules when the policy is `inherit` /
+   * unlisted.
+   */
   override evaluateRules(call: PermissionToolCall): PermissionRuleVerdict {
-    return this.options.readOnly ? super.evaluateRules(call) : this.parent.evaluateRules(call);
+    if (!this.options.readOnly) {
+      const parentVerdict = this.parent.evaluateRules(call);
+      const policy = this.profilePolicy(call);
+      if (policy === 'deny') return { decision: 'deny', rule: null };
+      if (policy === 'ask' && parentVerdict.decision !== 'deny') {
+        return { decision: 'ask', rule: null };
+      }
+      return parentVerdict;
+    }
+    if (isMutatingPermissionTool(call.toolName)) return { decision: 'deny', rule: null };
+    const policy = this.profilePolicy(call);
+    return policy === 'inherit'
+      ? this.parent.evaluateRules(call)
+      : { decision: policy, rule: null };
   }
 
   override requestApproval(
@@ -579,43 +659,95 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
     },
   ): Promise<ApprovalResolution> {
     const gate = this.gate;
+    // A child stop / dispose (`cancelAllPending`) while the async gate runs has no forwarded id to
+    // cancel yet; the epoch check refuses the request instead of opening a card afterwards.
+    const epoch = this.cancelEpoch;
+    const cancelled: ApprovalResolution = {
+      decision: 'reject_once',
+      optionId: null,
+      reason: 'stop',
+    };
     if (this.options.readOnly) {
       const call = input.permissionCall;
       // Mutations (and calls we cannot classify) are refused before any gate or parent sees them.
-      if (!gate || !call || isMutatingPermissionTool(call.toolName)) {
-        return super.requestApproval(input, callbacks);
+      // The call is stripped so the refusal is the `read_only` ceiling (`policy_deny`), never a rule.
+      if (!call || isMutatingPermissionTool(call.toolName)) {
+        const { permissionCall: _omit, forceAsk: _force, ...refused } = input;
+        return super.requestApproval(refused, callbacks);
       }
-      return gate(input).then(
-        (decision) => {
-          if (!decision.allowed) {
-            return {
-              decision: 'reject_once',
-              optionId: null,
-              reason: decision.reason ?? 'blocked_by_hook',
-            } satisfies ApprovalResolution;
-          }
-          return decision.requireApproval
-            ? this.forwardToParent({ ...input, forceAsk: true }, callbacks)
-            : super.requestApproval(input, callbacks);
-        },
-        () => ({ decision: 'reject_once', optionId: null, reason: 'hook_gate_failed' }),
-      );
+      const decide = (decision: {
+        readonly allowed: boolean;
+        readonly reason?: string;
+        readonly requireApproval?: boolean;
+        readonly policy?: SubagentToolPolicy;
+      }): Promise<ApprovalResolution> | ApprovalResolution => {
+        if (!decision.allowed) {
+          return {
+            decision: 'reject_once',
+            optionId: null,
+            reason: decision.reason ?? 'blocked_by_hook',
+          };
+        }
+        if (this.cancelEpoch !== epoch) return cancelled;
+        const policy = strongestToolPolicy(
+          decision.requireApproval ? 'ask' : (decision.policy ?? 'inherit'),
+          this.profilePolicy(call),
+        );
+        if (policy === 'deny') {
+          return { decision: 'reject_once', optionId: null, reason: 'tool_policy_deny' };
+        }
+        if (policy === 'ask') return this.forwardToParent({ ...input, forceAsk: true }, callbacks);
+        if (policy === 'allow') {
+          // The child's own explicit `allow` wins over the parent's rules, mode and grants.
+          const res: ApprovalResolution = {
+            decision: 'allow_once',
+            optionId: 'allow_once',
+            reason: 'tool_policy_allow',
+          };
+          callbacks?.onResolved?.(input.requestId ?? `apr-${randomUUID()}`, res);
+          return res;
+        }
+        // `inherit` / unlisted: exactly what the parent would decide for a write child's call.
+        return this.forwardToParent(input, callbacks);
+      };
+      if (!gate) return Promise.resolve(decide({ allowed: true }));
+      return gate(input).then(decide, () => ({
+        decision: 'reject_once',
+        optionId: null,
+        reason: 'hook_gate_failed',
+      }));
     }
-    if (!gate) return this.forwardToParent(input, callbacks);
-    return gate(input).then(
-      (decision) =>
-        decision.allowed
-          ? this.forwardToParent(
-              decision.requireApproval ? { ...input, forceAsk: true } : input,
-              callbacks,
-            )
-          : {
-              decision: 'reject_once',
-              optionId: null,
-              reason: decision.reason ?? 'blocked_by_hook',
-            },
-      () => ({ decision: 'reject_once', optionId: null, reason: 'hook_gate_failed' }),
-    );
+    // Write child: the gate's verdict, tightened by the profile's explicit policy for the
+    // declarative-rule call (the same lookup `evaluateRules` uses), so `deny` / `ask` hold even when
+    // the gate's tool label maps to a different policy name.
+    const decideWrite = (decision: {
+      readonly allowed: boolean;
+      readonly reason?: string;
+      readonly requireApproval?: boolean;
+    }): Promise<ApprovalResolution> | ApprovalResolution => {
+      if (!decision.allowed) {
+        return {
+          decision: 'reject_once',
+          optionId: null,
+          reason: decision.reason ?? 'blocked_by_hook',
+        };
+      }
+      if (this.cancelEpoch !== epoch) return cancelled;
+      const policy = input.permissionCall ? this.profilePolicy(input.permissionCall) : 'inherit';
+      if (policy === 'deny') {
+        return { decision: 'reject_once', optionId: null, reason: 'tool_policy_deny' };
+      }
+      return this.forwardToParent(
+        decision.requireApproval || policy === 'ask' ? { ...input, forceAsk: true } : input,
+        callbacks,
+      );
+    };
+    if (!gate) return Promise.resolve(decideWrite({ allowed: true }));
+    return gate(input).then(decideWrite, () => ({
+      decision: 'reject_once',
+      optionId: null,
+      reason: 'hook_gate_failed',
+    }));
   }
 
   private forwardToParent(
@@ -660,7 +792,24 @@ export class SubagentApprovalScope extends ApprovalPolicyEngine {
     return this.parent.resolveRequest(requestId, decision, threadId);
   }
 
+  /**
+   * Cancels one of this child's own forwarded requests on the parent engine that holds it (an ACP
+   * read / terminal / write gate cancelled by the harness). Ids the child does not own (a
+   * sibling's or the parent's) are left alone and answer `false`.
+   */
+  override cancelRequest(
+    requestId: string,
+    reason: 'stop' | 'switch' | 'shutdown' | 'timeout' = 'stop',
+  ): boolean {
+    if (!this.ownRequestIds.has(requestId)) return false;
+    this.ownRequestIds.delete(requestId);
+    return this.parent.cancelRequest(requestId, reason);
+  }
+
   override cancelAllPending(reason: 'stop' | 'switch' | 'shutdown' | 'timeout' = 'stop'): number {
+    // Requests still inside the async gate are refused when it settles (see `requestApproval`); a
+    // later adapter (a fallback candidate) sharing this scope starts under the new epoch.
+    this.cancelEpoch += 1;
     let count = 0;
     for (const requestId of [...this.ownRequestIds]) {
       if (this.parent.cancelRequest(requestId, reason)) count += 1;
@@ -1181,6 +1330,18 @@ export class DurableChatService implements ContextChatDelegate {
    * once, see {@link cancelPendingSelfHeal}) by `abortAll()` or a thread abort.
    */
   private readonly pendingSelfHealDispatches = new Set<PendingSelfHeal>();
+  /**
+   * Self-heal `thread.send`s dispatched but not yet settled (command id → thread id). While one is
+   * in flight (e.g. awaiting its prompt hooks, before it reserves the thread) the thread's queue
+   * stays held, so a queued follow-up never takes the thread first. Released when the send settles.
+   */
+  private readonly selfHealSendsInFlight = new Map<string, string>();
+  /**
+   * In-flight self-heal sends `abortAll()` cancelled (command ids). Such a send is refused at
+   * admission, also when its prompt hooks return after `abortAll()` finished, and is suppressed
+   * ({@link suppressSelfHeal}) instead of reported as a failed handoff.
+   */
+  private readonly cancelledSelfHealSends = new Set<string>();
   /** Non-zero while `abortAll()` is running; blocks new delayed self-heal registration/dispatch. */
   private abortingAllCount = 0;
   /** Launch / settle / subagent worktree holds (see {@link WorktreeHold}), by hold id. */
@@ -1194,11 +1355,34 @@ export class DurableChatService implements ContextChatDelegate {
   private readonly queuedSendCommandIds = new Set<string>();
   /** Queued send command IDs that returned a no-launch replay and need immediate queue continuation. */
   private readonly replayedNoLaunchCommandIds = new Set<string>();
-  /** Unlaunched open turns retained for same-command queue replay, keyed by queued send command ID. */
+  /**
+   * Unlaunched open turns retained for a same-command replay, keyed by send command ID, with the
+   * prompt-hook result they were admitted with: the replay reuses it instead of re-running the
+   * hooks, so a hook whose rewrite changes between runs cannot make the journal refuse the replay
+   * of the admitted turn, nor launch a prompt other than the one `turn.started` recorded. Filled
+   * when a queued launch finds the thread busy and when a launch fails after admission (setup).
+   * Kept only while the admitted turn can still retry setup: evicted on launch, on retirement, when
+   * a new start on the thread closes it (superseded), or when a replay finds it closed.
+   */
   private readonly retainedQueuedTurns = new Map<
+    string,
+    {
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly hooked: { readonly persisted: string; readonly effective: string };
+    }
+  >();
+  /**
+   * Abandoned queued sends whose turn is being closed ({@link retireRetainedQueuedTurn}) and whose
+   * `finishTurn` has not been confirmed yet, by send command ID. A send with such an id is refused
+   * at admission, so the abandoned send can never launch while the close is retried.
+   */
+  private readonly retiringQueuedTurns = new Map<
     string,
     { readonly threadId: string; readonly turnId: string }
   >();
+  /** Delays before each retry of a failed retirement `finishTurn`. */
+  private readonly retireRetryDelaysMs: readonly number[] = [250, 1_000, 4_000, 15_000];
   /** Threads whose next queued follow-up waits for a rewind to release its reservation. */
   private readonly deferredQueueThreads = new Set<string>();
   /**
@@ -1938,6 +2122,9 @@ export class DurableChatService implements ContextChatDelegate {
         this.dispatchNextQueuedTurn(threadId);
       }
     };
+    // Hold the queue from now until this send settles: the pending entry that held it until the
+    // verifier exited is already gone, and the send awaits hooks before it reserves the thread.
+    this.selfHealSendsInFlight.set(id, threadId);
     void this.handleCommand({
       v: PROTOCOL_VERSION,
       id,
@@ -1952,12 +2139,32 @@ export class DurableChatService implements ContextChatDelegate {
     })
       .then((reply) => {
         this.selfHealAttempts.delete(id);
-        // A refused self-heal send must mark the original turn needs_review and not strand queued follow-ups.
-        if (reply.type === 'error') void onHandoffFailed();
+        this.selfHealSendsInFlight.delete(id);
+        const cancelled = this.cancelledSelfHealSends.delete(id);
+        if (reply.type === 'error' && cancelled) {
+          // Cancelled by `abortAll()` before admission: suppressed like a delayed self-heal.
+          void this.suppressSelfHeal(threadId, origin, context.attempt).catch(() => undefined);
+        } else if (reply.type === 'error') {
+          // A refused self-heal send must mark the original turn needs_review and not strand queued follow-ups.
+          void onHandoffFailed();
+        } else if (
+          // Launched: the healed turn's end drains the queue. If it already ended while this hold
+          // blocked that drain, drain now so the queue never stalls.
+          !this.isThreadOccupied(threadId) &&
+          !this.switchingThreads.has(threadId) &&
+          !this.rewindingThreads.has(threadId)
+        ) {
+          this.dispatchNextQueuedTurn(threadId);
+        }
       })
       .catch(() => {
         this.selfHealAttempts.delete(id);
-        void onHandoffFailed();
+        this.selfHealSendsInFlight.delete(id);
+        if (this.cancelledSelfHealSends.delete(id)) {
+          void this.suppressSelfHeal(threadId, origin, context.attempt).catch(() => undefined);
+        } else {
+          void onHandoffFailed();
+        }
       });
   }
 
@@ -1965,12 +2172,23 @@ export class DurableChatService implements ContextChatDelegate {
    * Sends the next queued follow-up for `threadId` as a fresh `thread.send` (hooks re-run). While
    * a rewind holds the thread nothing is taken from the queue; a send refused with `thread_busy`
    * (e.g. a rewind reserved its worktree meanwhile) is put back at the front of the queue (durable
-   * mirror too) and re-dispatched once the rewind releases its reservation.
+   * mirror too) and re-dispatched once the rewind releases its reservation. While the thread has a
+   * registered delayed Auto-Verify self-heal (waiting for its verifier to exit) nothing is taken
+   * either: the self-heal goes first, and the queue resumes when the healed turn ends, when its
+   * handoff fails (`onHandoffFailed`), or is cleared when it is suppressed. The hold lasts until the
+   * dispatched self-heal send settles (`selfHealSendsInFlight`), not just until the verifier exits,
+   * so a follow-up cannot reserve the thread while that send still awaits its prompt hooks.
    */
   private dispatchNextQueuedTurn(threadId: string): void {
     if (this.rewindingThreads.has(threadId)) {
       this.deferredQueueThreads.add(threadId);
       return;
+    }
+    for (const pending of this.pendingSelfHealDispatches) {
+      if (pending.threadId === threadId && !pending.cancelled) return;
+    }
+    for (const heldThreadId of this.selfHealSendsInFlight.values()) {
+      if (heldThreadId === threadId) return;
     }
     const queued = this.turnQueue.shiftQueuedTurn(threadId);
     const queuedPayload = queued?.metadata?.payload as
@@ -2005,6 +2223,8 @@ export class DurableChatService implements ContextChatDelegate {
         if (reply.type !== 'error' || reply.payload.code !== 'thread_busy') {
           // Admitted (or failed for good): its cap slot is free now.
           this.turnQueue.settleQueuedTurn(threadId, queued);
+          // Failed for good: a turn a busy launch left open for this replay will never launch.
+          if (reply.type === 'error') this.retireRetainedQueuedTurn(cmdId, threadId);
           // When `thread.send` returned a no-launch replay (e.g. a recovered queue item whose turn
           // was already admitted before a restart) or a non-busy error (e.g. `prompt_blocked`), no
           // execution completion handler will run to drain the next queued item: continue while idle.
@@ -2020,7 +2240,10 @@ export class DurableChatService implements ContextChatDelegate {
         }
         // Back at the front in its own slot (no extra reservation). Dropped when its reservation
         // is gone (the queue was cleared by a stop meanwhile): a cancelled prompt never returns.
-        if (!this.turnQueue.unshiftQueuedTurn(queued)) return;
+        if (!this.turnQueue.unshiftQueuedTurn(queued)) {
+          this.retireRetainedQueuedTurn(cmdId, threadId);
+          return;
+        }
         this.deferredQueueThreads.add(threadId);
         // Scope the durable check to this thread and its bound/default root so an unfinished
         // rewind in an unrelated checkout does not stall this thread, while failing closed if the
@@ -2053,7 +2276,10 @@ export class DurableChatService implements ContextChatDelegate {
           this.resumeDeferredQueues();
         }
       })
-      .catch(() => this.turnQueue.settleQueuedTurn(threadId, queued));
+      .catch(() => {
+        this.turnQueue.settleQueuedTurn(threadId, queued);
+        this.retireRetainedQueuedTurn(cmdId, threadId);
+      });
   }
 
   /** Re-dispatches follow-ups deferred by a rewind on threads that are idle again. */
@@ -3067,6 +3293,7 @@ export class DurableChatService implements ContextChatDelegate {
         removedFiles: [],
         skippedFiles: [],
         skippedReasons: { _: 'rewind_registration_failed' },
+        attemptReason: 'rewind_registration_failed',
       };
     }
     try {
@@ -3103,6 +3330,7 @@ export class DurableChatService implements ContextChatDelegate {
         removedFiles: [],
         skippedFiles: [],
         skippedReasons: { _: 'rewind_registration_failed' },
+        attemptReason: 'rewind_registration_failed',
         scope,
         turnsIncluded: 0,
       };
@@ -3193,6 +3421,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkpoint_read_failed' },
+          attemptReason: 'checkpoint_read_failed',
           scope,
           turnsIncluded: 0,
         };
@@ -3204,6 +3433,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkout_unknown' },
+          attemptReason: 'checkout_unknown',
           scope,
           turnsIncluded: 0,
         };
@@ -3275,6 +3505,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkout_unknown' },
+          attemptReason: 'checkout_unknown',
           scope,
           turnsIncluded: 0,
         };
@@ -3289,6 +3520,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'worktree_mismatch' },
+          attemptReason: 'worktree_mismatch',
           scope,
           turnsIncluded: 0,
         };
@@ -3312,6 +3544,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'checkout_unknown' },
+          attemptReason: 'checkout_unknown',
           scope,
           turnsIncluded: 0,
         };
@@ -3327,6 +3560,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'worktree_mismatch' },
+          attemptReason: 'worktree_mismatch',
           scope,
           turnsIncluded: 0,
         };
@@ -3353,6 +3587,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: [],
           skippedFiles: [],
           skippedReasons: { _: 'no_checkpoint' },
+          attemptReason: 'no_checkpoint',
           scope,
           turnsIncluded: 0,
         };
@@ -3373,14 +3608,14 @@ export class DurableChatService implements ContextChatDelegate {
       } catch {
         // A checkpoint read failed while planning (or the bound root's filesystem identity changed
         // under it): refuse before either store writes.
+        const reason = legacyRootStillPinned() ? 'checkpoint_read_failed' : 'worktree_mismatch';
         return {
           rewound: false,
           restoredFiles: [],
           removedFiles: [],
           skippedFiles: [],
-          skippedReasons: {
-            _: legacyRootStillPinned() ? 'checkpoint_read_failed' : 'worktree_mismatch',
-          },
+          skippedReasons: { _: reason },
+          attemptReason: reason,
           scope,
           turnsIncluded: 0,
         };
@@ -3398,6 +3633,7 @@ export class DurableChatService implements ContextChatDelegate {
           // Every path the cleared attempt restored (or may have) loses its retry protection.
           skippedFiles: reset ? rewindResetPaths(plan.priorShadowPaths, plan.priorLegacyPaths) : [],
           skippedReasons: { _: reset ? 'rewind_attempt_reset' : 'rewind_attempt_reset_failed' },
+          attemptReason: reset ? 'rewind_attempt_reset' : 'rewind_attempt_reset_failed',
           scope,
           turnsIncluded: 0,
         };
@@ -3427,6 +3663,7 @@ export class DurableChatService implements ContextChatDelegate {
           removedFiles: shadowResult.removedFiles,
           skippedFiles,
           skippedReasons: shadowResult.skippedReasons,
+          attemptReason: shadowResult.refusal,
           scope,
           turnsIncluded: shadowResult.rewoundTurnIds.length,
         };
@@ -3519,6 +3756,7 @@ export class DurableChatService implements ContextChatDelegate {
         skippedReasons[toShadowCoords(rel)] = reason;
       }
       let rewound = shadowResult.rewound && legacyResult.rewound;
+      let attemptReason: string | undefined;
       // Durable completion marks the checkpoints rewound and drops all progress at once. If it
       // fails, the rewind is reported incomplete with its progress kept: a retry restores nothing
       // again and only finishes the transition.
@@ -3531,9 +3769,11 @@ export class DurableChatService implements ContextChatDelegate {
       ) {
         rewound = false;
         skippedReasons._ = 'completion_failed';
+        attemptReason = 'completion_failed';
       }
       return {
         rewound,
+        ...(attemptReason ? { attemptReason } : {}),
         restoredFiles,
         removedFiles,
         // Built from the per-store file lists, not `skippedReasons` keys: `_` there may be the
@@ -3829,25 +4069,57 @@ export class DurableChatService implements ContextChatDelegate {
   cancelQueuedTurn(threadId: string, itemId: string): boolean {
     const cancelled = this.turnQueue.cancel(threadId, itemId);
     if (cancelled) {
-      const cmdId = DurableChatService.queuedSendCommandId(itemId);
-      const retained = this.retainedQueuedTurns.get(cmdId);
-      if (retained && retained.threadId === threadId) {
-        this.retainedQueuedTurns.delete(cmdId);
-        void this.worker
-          .turn('finishTurn', {
-            principalId: this.principalId,
-            threadId,
-            turnId: retained.turnId,
-            commandId: `${cmdId}:cancel`.slice(0, 64),
-            status: 'stopped',
-            needsReview: false,
-            reason: 'interrupted',
-            usage: null,
-          })
-          .catch(() => undefined);
-      }
+      this.retireRetainedQueuedTurn(DurableChatService.queuedSendCommandId(itemId), threadId);
     }
     return cancelled;
+  }
+
+  /** Drops the retained prompts of `threadId`'s other sends: a new start closed their turns. */
+  private evictRetainedTurnsOfThread(threadId: string, exceptCmdId: string): void {
+    for (const [cmdId, retained] of this.retainedQueuedTurns) {
+      if (cmdId !== exceptCmdId && retained.threadId === threadId) {
+        this.retainedQueuedTurns.delete(cmdId);
+      }
+    }
+  }
+
+  /**
+   * Closes (`stopped`, `interrupted`) the admitted-but-unlaunched turn retained for queued send
+   * `cmdId`, if any: once its delivery is cancelled or settled without a launch, no replay will
+   * ever launch it, so it must not stay open. The retirement stays pending (`retiringQueuedTurns`:
+   * a send with that command id is refused, never launched) until the worker confirms
+   * `finishTurn`; a failed write is retried with the same command id (`retireRetryDelaysMs`). When
+   * every retry fails the send stays refused; engine-start recovery closes the open turn. Idempotent.
+   */
+  private retireRetainedQueuedTurn(cmdId: string, threadId: string): void {
+    const retained = this.retainedQueuedTurns.get(cmdId);
+    if (!retained || retained.threadId !== threadId) return;
+    this.retainedQueuedTurns.delete(cmdId);
+    this.retiringQueuedTurns.set(cmdId, { threadId, turnId: retained.turnId });
+    const attempt = (retry: number): void => {
+      void this.worker
+        .turn('finishTurn', {
+          principalId: this.principalId,
+          threadId,
+          turnId: retained.turnId,
+          commandId: `${cmdId}:cancel`.slice(0, 64),
+          status: 'stopped',
+          needsReview: false,
+          reason: 'interrupted',
+          usage: null,
+        })
+        .then(
+          () => {
+            this.retiringQueuedTurns.delete(cmdId);
+          },
+          () => {
+            const delay = this.retireRetryDelaysMs[retry];
+            if (delay === undefined) return;
+            setTimeout(() => attempt(retry + 1), delay).unref?.();
+          },
+        );
+    };
+    attempt(0);
   }
 
   /** Lists pending buffered `'steer'` and `'queue'` follow-ups for `threadId`. */
@@ -3984,12 +4256,20 @@ export class DurableChatService implements ContextChatDelegate {
     }
   }
 
+  /**
+   * Engine shutdown: stops every active turn, cancels (and suppresses) delayed self-heals, and marks
+   * every dispatched self-heal send still in flight (e.g. awaiting its prompt hooks) cancelled, so
+   * it never admits a turn, also when its hooks return after this resolves.
+   */
   async abortAll(): Promise<void> {
     this.abortingAllCount += 1;
     const cancelPendingSelfHeals = (): void => {
       for (const pending of [...this.pendingSelfHealDispatches]) {
         this.cancelPendingSelfHeal(pending);
       }
+      // A dispatched self-heal still awaiting its prompt hooks could admit a turn once this
+      // returns: mark it cancelled so admission refuses it.
+      for (const id of this.selfHealSendsInFlight.keys()) this.cancelledSelfHealSends.add(id);
     };
     cancelPendingSelfHeals();
     this.subagentBridgeSessions.clear();
@@ -4230,8 +4510,28 @@ export class DurableChatService implements ContextChatDelegate {
           renderMode: msg.payload.renderMode ?? null,
         };
         // `input.receive` hooks: persist the rewritten text, send it plus extension context.
-        // (Already run when a steer note fell through because its turn just ended.)
-        const hooked = preHooked ?? (await this.applyPromptHooks(msg.payload.prompt));
+        // (Already run when a steer note fell through because its turn just ended.) A send
+        // replaying its admitted-but-unlaunched turn reuses that turn's hook result, so a hook
+        // whose rewrite drifts between runs can never launch a prompt the journal didn't record.
+        const retainedForReplay = this.retainedQueuedTurns.get(msg.id);
+        let hooked: { readonly persisted: string; readonly effective: string };
+        if (preHooked) {
+          hooked = preHooked;
+        } else if (retainedForReplay?.threadId === threadId) {
+          // The admitted rewrite is what the journal recorded, so that is what launches. The hooks
+          // still run again for their current authorization decision: one that now blocks or fails
+          // closed refuses the retry (the turn stays open and retained), never a stale allow.
+          const current = await this.applyPromptHooks(msg.payload.prompt);
+          // Extension context was never part of the journaled text: send the current hooks'
+          // context (or none) after the admitted text, never the context captured at admission.
+          const currentContext = current.effective.slice(current.persisted.length);
+          hooked = {
+            persisted: retainedForReplay.hooked.persisted,
+            effective: `${retainedForReplay.hooked.persisted}${currentContext}`,
+          };
+        } else {
+          hooked = await this.applyPromptHooks(msg.payload.prompt);
+        }
         const prompt = hooked.persisted;
         const prepared = await this.prepareTurnLaunch({
           threadId,
@@ -4269,6 +4569,10 @@ export class DurableChatService implements ContextChatDelegate {
         ) {
           throw new DurableChatError('thread_busy');
         }
+        // A self-heal send `abortAll()` cancelled while it awaited its hooks never admits a turn.
+        if (this.cancelledSelfHealSends.has(msg.id)) throw new DurableChatError('thread_busy');
+        // An abandoned queued send whose turn is still being closed never launches.
+        if (this.retiringQueuedTurns.has(msg.id)) throw new DurableChatError('invalid_request');
         const releaseAdmission = this.admitTurnLaunch(
           threadId,
           admittedRoot,
@@ -4287,6 +4591,9 @@ export class DurableChatService implements ContextChatDelegate {
             threadId,
             commandId: msg.id,
             prompt,
+            // The pre-hook input: a retransmission of this command replays its receipt even when
+            // `input.receive` rewrites it differently this time (or after a restart).
+            rawPrompt: msg.payload.prompt,
             presetId,
             route,
             harnessId,
@@ -4294,6 +4601,14 @@ export class DurableChatService implements ContextChatDelegate {
             activeSkillPaths: msg.payload.activeSkillPaths,
             ...controls,
           });
+          if (started.replayed && started.open !== true) {
+            // Its turn is closed: no retry can launch it any more, so drop its retained prompt.
+            this.retainedQueuedTurns.delete(msg.id);
+          } else if (!started.replayed) {
+            // A new start closed every earlier open turn of this thread (synthetic `turn.ended`):
+            // their retained prompts can never launch.
+            this.evictRetainedTurnsOfThread(threadId, msg.id);
+          }
           // The same command already started this turn (a retried frame, or a queued follow-up
           // re-dispatched after a restart that hit between admission and its row's removal). A turn
           // that ended, or that this process already launched, is never started again: the reply
@@ -4321,12 +4636,19 @@ export class DurableChatService implements ContextChatDelegate {
               },
             };
           }
-          await this.persistInitialTurnState({
-            threadId,
-            turnId: started.turnId,
-            prompt,
-            parts,
-          });
+          try {
+            await this.persistInitialTurnState({
+              threadId,
+              turnId: started.turnId,
+              prompt,
+              parts,
+            });
+          } catch (setupErr) {
+            // The turn is admitted and open but never launched: keep its admitted hook result so a
+            // same-command retry finishes setup with the journaled prompt, not a new rewrite.
+            this.retainedQueuedTurns.set(msg.id, { threadId, turnId: started.turnId, hooked });
+            throw setupErr;
+          }
           const autoVerifyAttempt = this.selfHealAttempts.get(msg.id)?.attempt ?? 1;
           this.selfHealAttempts.delete(msg.id);
           const launchResolved = admittedRoot
@@ -4362,7 +4684,7 @@ export class DurableChatService implements ContextChatDelegate {
               launchErr instanceof DurableChatError &&
               launchErr.code === 'thread_busy';
             if (keepOpenForQueueReplay) {
-              this.retainedQueuedTurns.set(msg.id, { threadId, turnId: started.turnId });
+              this.retainedQueuedTurns.set(msg.id, { threadId, turnId: started.turnId, hooked });
             } else {
               await this.worker
                 .turn('finishTurn', {
@@ -5435,7 +5757,9 @@ export class DurableChatService implements ContextChatDelegate {
           Math.min(restored.length, REWIND_FILE_LIST_CAP) < result.restoredFiles.length ||
           Math.min(removed.length, REWIND_FILE_LIST_CAP) < result.removedFiles.length ||
           Math.min(skipped.length, REWIND_FILE_LIST_CAP) < skippedTotal;
-        const refusal = result.skippedReasons?._;
+        // The attempt-level reason, never the `_` key of `skippedReasons`: a file named `_` (e.g.
+        // skipped as `now_a_directory` by a partial attempt) is a per-file skip, not a refusal.
+        const refusal = result.attemptReason;
         const refusedBeforeWrite =
           !result.rewound &&
           refusal !== undefined &&
@@ -6511,10 +6835,11 @@ export class DurableChatService implements ContextChatDelegate {
           }
           const childRoot = ctx.worktreePath ?? bridge.worktreeRoot;
           const readOnlyChild = ctx.route.sandboxPolicy === 'read-only';
-          // Read-only roles deny every mutation (an explicit profile `ask` on a non-mutating call,
-          // e.g. `read_file: ask`, still prompts through the parent); write roles route approvals
-          // through the PARENT turn's engine (ask => parent approval, full => allow) with
-          // collision-free ids.
+          // Write roles route approvals through the PARENT turn's engine (ask => parent approval,
+          // full => allow) with collision-free ids. Read-only roles refuse every mutation; a
+          // non-mutating call follows the profile's explicit tool policy (`allow` allows, `ask`
+          // prompts through the parent, `deny` refuses) and, when `inherit` / unlisted, the
+          // parent's rules, mode and grants exactly as a write role's call would.
           const childApprovals: ApprovalPolicyEngine = new SubagentApprovalScope(
             bridge.approvals,
             {
@@ -6537,7 +6862,10 @@ export class DurableChatService implements ContextChatDelegate {
                 toolTitle: request.title,
               });
             },
-            { readOnly: readOnlyChild },
+            {
+              readOnly: readOnlyChild,
+              toolPolicy: (call) => ctx.hooks.toolPolicyFor(subagentPolicyNamesForCall(call)),
+            },
           );
           // Model / effort / read-only args come from the candidate (primary, then fallbacks). An
           // `'inherit'` candidate runs on the parent's harness, where a model id means nothing; a

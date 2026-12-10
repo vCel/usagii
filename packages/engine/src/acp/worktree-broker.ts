@@ -1,4 +1,5 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -14,6 +15,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve, win32 } from 'node:path';
 import { applyLineEnding, preferredLineEnding } from '../git/line-endings';
+import { buildWslAutoVerifyKillScript } from '../orchestrator/auto-verify';
 import { collapsePassingCheckOutput } from '../tools/output-collapser';
 import type { SessionReadHashTracker } from '../tools/read-hashes';
 import { classifyPath } from '../wsl/paths';
@@ -234,6 +236,122 @@ function clipDetail(detail: string): string {
     : detail;
 }
 
+/** A token whose boundary a space-joined command line cannot preserve. */
+const BOUNDARY_UNSAFE_TOKEN_RE = /[\s"'`]/;
+
+/** A line break: a shell command separator that rule matching normalises into a space. */
+const LINE_BREAK_RE = /[\r\n]/;
+
+/** POSIX shells, matching the wrapper set `permission-rules` unwraps (`(ba|z|da|k|fi|a)?sh`). */
+const POSIX_SHELL_BASE_RE = /^(?:ba|z|da|k|fi|a)?sh$/;
+/** Option flags allowed before the `-c` flag of a provable POSIX shell call (no option values). */
+const POSIX_PRE_FLAG_RE = /^-[eilx]+$/;
+/** The command-source flag of a provable POSIX shell call (`-c`, `-lc`, `-ec`, …). */
+const POSIX_C_FLAG_RE = /^-[eilx]*c[eilx]*$/;
+/**
+ * Characters a native Windows launch cannot carry into an MSYS / Cygwin shell unchanged: the
+ * child re-parses its command line with its own quoting, escaping and glob rules.
+ */
+const NATIVE_WINDOWS_SCRIPT_UNSAFE_RE = /["'\\*?[{~]/;
+/** Options `wsl.exe` takes with a value, mirroring `permission-rules`' `unwrapWsl`. */
+const WSL_VALUE_OPTIONS = new Set(['-d', '--distribution', '-u', '--user', '--cd']);
+
+function boundaryUnsafe(token: string): boolean {
+  return token.length === 0 || BOUNDARY_UNSAFE_TOKEN_RE.test(token);
+}
+
+/**
+ * `sh [-l…] -c <script>` with exactly one argument after the `-c` flag, so the shell's command
+ * source is that single argument and nothing becomes a positional parameter (`$0`, `$1`…). The
+ * joined line `sh -c <script>` then unwraps (permission-rules) to exactly the script the shell
+ * runs. A script that starts with a quote is refused: rule matching strips one outer quote pair.
+ */
+function isProvablePosixShellCall(args: readonly string[], nativeWindows: boolean): boolean {
+  if (args.length < 2) return false;
+  const script = args[args.length - 1] as string;
+  const cFlag = args[args.length - 2] as string;
+  if (!POSIX_C_FLAG_RE.test(cFlag)) return false;
+  if (!args.slice(0, -2).every((flag) => POSIX_PRE_FLAG_RE.test(flag))) return false;
+  const trimmed = script.trim();
+  if (trimmed.length === 0 || trimmed[0] === '"' || trimmed[0] === "'") return false;
+  return !(nativeWindows && NATIVE_WINDOWS_SCRIPT_UNSAFE_RE.test(script));
+}
+
+/**
+ * `pwsh [-flags] -Command|-c <words…>`: PowerShell joins every argument after `-Command` with a
+ * space and parses the result, so the joined line equals its command source as long as each
+ * argument survives the launch's quoting unchanged: nothing before `-Command` is boundary-unsafe
+ * and nothing after it holds a `"` (whitespace-only arguments are wrapped in plain quotes, which
+ * both sides split identically).
+ */
+function isProvablePowerShellCall(args: readonly string[]): boolean {
+  const idx = args.findIndex((arg) => {
+    const lower = arg.toLowerCase();
+    return lower === '-c' || lower === '-command';
+  });
+  if (idx < 0) return !args.some(boundaryUnsafe);
+  if (args.slice(0, idx).some(boundaryUnsafe)) return false;
+  const rest = args.slice(idx + 1);
+  return rest.length > 0 && rest[0] !== '-' && !rest.some((arg) => arg.includes('"'));
+}
+
+/**
+ * True when the space-joined `command args…` line used for permission-rule matching cannot be
+ * proven to equal what the broker actually spawns (no shell; executable and arguments stay
+ * separate argv entries). Such a call is evaluated as opaque, so a scoped `allow` rule never
+ * authorises it (deny / ask still match the joined line). Fail-closed: a call is non-ambiguous
+ * only when
+ * - the executable is non-empty and has no whitespace / quotes, and no argument holds a CR / LF
+ *   (rule matching collapses it to a space, so `sh -c 'echo OK\nrm x'` would read as one `echo`);
+ * - a POSIX shell (`sh`, `bash`, `zsh`, …) has the exact shape `[-flags] -c <script>` with a
+ *   single argument after `-c` (later arguments are positional parameters, not command source,
+ *   so `sh -c ls extra` runs `ls`, not `ls extra`); on native Windows (`nativeWindows`, the
+ *   default) the script also holds no quote, backslash, glob or `~` character, because the MSYS /
+ *   Cygwin runtime re-parses its command line with rules that differ from the joined text;
+ * - `cmd` never gets an exemption for boundary-unsafe arguments: the launch quotes arguments with
+ *   `\"` escapes cmd does not understand, so its command line differs from the joined text;
+ * - `pwsh` / `powershell` follow {@link isProvablePowerShellCall};
+ * - `wsl` has only boundary-safe arguments, recognised options, and an inner argv that is itself
+ *   non-ambiguous (checked as a Linux argv);
+ * - any other executable has only boundary-safe arguments (non-empty, no whitespace / quotes).
+ */
+export function isAmbiguousTerminalArgv(
+  command: string,
+  args: readonly string[],
+  options: { readonly nativeWindows?: boolean } = {},
+): boolean {
+  const nativeWindows = options.nativeWindows ?? true;
+  if (command.length === 0 || BOUNDARY_UNSAFE_TOKEN_RE.test(command)) return true;
+  if (args.some((arg) => LINE_BREAK_RE.test(arg))) return true;
+  const base = (command.split(/[\\/]/).pop() ?? command).toLowerCase().replace(/\.exe$/, '');
+  if (POSIX_SHELL_BASE_RE.test(base)) return !isProvablePosixShellCall(args, nativeWindows);
+  if (base === 'pwsh' || base === 'powershell') return !isProvablePowerShellCall(args);
+  if (args.some(boundaryUnsafe)) return true;
+  if (base === 'wsl') {
+    for (let i = 0; i < args.length; i += 1) {
+      const lower = (args[i] as string).toLowerCase();
+      if (lower === '--' || lower === '-e' || lower === '--exec') {
+        const inner = args.slice(i + 1);
+        return (
+          inner.length > 0 &&
+          isAmbiguousTerminalArgv(inner[0] as string, inner.slice(1), {
+            nativeWindows: false,
+          })
+        );
+      }
+      if (WSL_VALUE_OPTIONS.has(lower)) {
+        i += 1;
+        continue;
+      }
+      if (lower.startsWith('-')) return true;
+      return isAmbiguousTerminalArgv(args[i] as string, args.slice(i + 1), {
+        nativeWindows: false,
+      });
+    }
+  }
+  return false;
+}
+
 export type MutationKind = 'fs.write' | 'terminal.exec';
 
 /**
@@ -253,12 +371,17 @@ export interface WorktreeBrokerOptions {
    * Approval gate. `toolKey` is the stable grant key (`fs/write_text_file`, `terminal/create`);
    * `detail` is the worktree-relative path or the command line, clipped for display in the prompt;
    * `subject` is the same value unclipped, for declarative permission rule matching.
+   * `options.signal` aborts with the harness request (the gate cancels its pending approval);
+   * `options.opaqueSubject` marks a subject that cannot represent the operation exactly (a
+   * terminal argv whose executable / argument boundaries are lost by joining), so a scoped `allow`
+   * rule must never authorise it.
    */
   readonly authorizeMutation: (
     kind: MutationKind,
     toolKey: string,
     detail?: string,
     subject?: string,
+    options?: { readonly signal?: AbortSignal; readonly opaqueSubject?: boolean },
   ) => Promise<boolean>;
   /**
    * Optional read gate (declarative `Read(...)` rules), called with the contained,
@@ -293,7 +416,32 @@ export interface WorktreeBrokerOptions {
   readonly readHashTracker?: SessionReadHashTracker;
   readonly sessionKey?: string;
   readonly collapsePassingChecks?: boolean;
+  /**
+   * Runs `wsl.exe <args>` for the Linux-side teardown sweep of a terminal launched through WSL;
+   * resolves `true` only when it exited 0 in time. Default: `execFile('wsl.exe', …)` (4 s).
+   */
+  readonly runWsl?: (args: readonly string[]) => Promise<boolean>;
+  /**
+   * Delays before each retry of a failed Linux-side sweep. Once spent without a sweep confirming
+   * every tagged Linux process gone, the terminal stays a survivor (rewinds keep waiting).
+   * Default 250 ms … 4 s.
+   */
+  readonly wslSweepRetryDelaysMs?: readonly number[];
 }
+
+/** The variable `buildWslAutoVerifyKillScript` matches in each Linux process's environment. */
+const WSL_RUN_TOKEN_ENV = 'USAGII_AUTO_VERIFY_RUN_ID';
+
+/** A terminal launched through `wsl.exe`: its Linux descendants carry `token` in their env. */
+interface WslTerminalTag {
+  readonly token: string;
+  readonly distro: string | undefined;
+}
+
+const defaultRunWsl = (args: readonly string[]): Promise<boolean> =>
+  new Promise<boolean>((done) => {
+    execFile('wsl.exe', [...args], { timeout: 4_000, windowsHide: true }, (err) => done(!err));
+  });
 
 interface ManagedTerminal {
   readonly id: string;
@@ -308,6 +456,8 @@ interface ManagedTerminal {
   signal: string | null;
   reaping?: boolean;
   readonly exited: Promise<{ exitCode: number | null; signal: string | null }>;
+  /** Set for a launch through `wsl.exe` (a WSL root): the Job Object cannot see Linux children. */
+  readonly wsl?: WslTerminalTag;
 }
 
 const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
@@ -339,6 +489,13 @@ const DEFAULT_MAX_ACTIVE_TERMINALS = 4;
  *   `survivingTerminalCount` until its process exits (or a later reap confirms it), and
  *   `whenNoSurvivingTerminals()` resolves once none is left, so callers (rewind holds) wait for the
  *   last possible writer instead of treating the worktree as quiescent or blocking it forever.
+ * - A terminal launched through `wsl.exe` (WSL root) carries a per-terminal run token in its
+ *   Linux environment (`USAGII_AUTO_VERIFY_RUN_ID`, forwarded via `WSLENV`). From the start of its
+ *   reap it counts as a survivor until a `buildWslAutoVerifyKillScript` sweep taken after the
+ *   `wsl.exe` host exited confirms no tagged Linux process is left (retried per
+ *   `wslSweepRetryDelaysMs`; when every retry fails it stays a survivor). The sweep's documented
+ *   limits apply (it cannot see processes of another user, and a double fork racing both passes
+ *   can escape it).
  * @consumers `AcpAdapter`, `CheckpointManager` (via `DurableChatService` hooks), `TurnCheckpointStore`
  */
 export class WorktreeBroker {
@@ -363,7 +520,14 @@ export class WorktreeBroker {
   private readonly pendingReaps = new Set<Promise<void>>();
   /** Terminals whose process survived its last reap (possible orphans still writing). */
   private readonly survivingTerminals = new Set<ManagedTerminal>();
-  /** Resolvers waiting for `survivingTerminals` to become empty. */
+  /**
+   * WSL terminals being torn down whose Linux descendants no sweep (taken after the `wsl.exe`
+   * host exited) has yet confirmed gone. They count as survivors.
+   */
+  private readonly wslUnswept = new Set<ManagedTerminal>();
+  private readonly runWsl: (args: readonly string[]) => Promise<boolean>;
+  private readonly wslSweepRetryDelaysMs: readonly number[];
+  /** Resolvers waiting for `survivingTerminals` and `wslUnswept` to become empty. */
   private survivorWaiters: (() => void)[] = [];
   private pendingTerminalSlots = 0;
   private disposeEpoch = 0;
@@ -396,6 +560,8 @@ export class WorktreeBroker {
     this.readHashTracker = options.readHashTracker;
     this.sessionKey = options.sessionKey ?? options.worktreeRoot;
     this.collapsePassingChecks = options.collapsePassingChecks ?? false;
+    this.runWsl = options.runWsl ?? defaultRunWsl;
+    this.wslSweepRetryDelaysMs = options.wslSweepRetryDelaysMs ?? [250, 500, 1_000, 2_000, 4_000];
   }
 
   async readTextFile(
@@ -551,6 +717,7 @@ export class WorktreeBroker {
       'fs/write_text_file',
       clipDetail(relPath),
       relPath,
+      options?.signal ? { signal: options.signal } : undefined,
     );
     if (!allowed) {
       throw new WorktreeBrokerError('approval_denied');
@@ -647,13 +814,28 @@ export class WorktreeBroker {
     }
     this.pendingTerminalSlots += 1;
     let proc: ChildProcess;
+    let wslTag: WslTerminalTag | undefined;
     try {
       const commandLine = [input.command, ...(input.args ?? [])].join(' ');
+      // A WSL root launches through `wsl.exe --exec`, which hands the Linux side the exact argv;
+      // anything else (or an unclassifiable root) is treated as a native Windows launch.
+      let nativeWindows = true;
+      try {
+        nativeWindows = classifyPath(targetCwd).kind !== 'wsl';
+      } catch {
+        nativeWindows = true;
+      }
       const allowed = await this.authorizeMutation(
         'terminal.exec',
         'terminal/create',
         clipDetail(commandLine),
         commandLine,
+        {
+          ...(options?.signal ? { signal: options.signal } : {}),
+          ...(isAmbiguousTerminalArgv(input.command, input.args ?? [], { nativeWindows })
+            ? { opaqueSubject: true }
+            : {}),
+        },
       );
       if (!allowed) {
         throw new WorktreeBrokerError('approval_denied');
@@ -670,6 +852,19 @@ export class WorktreeBroker {
           args: input.args ?? [],
         });
         childEnv = buildSafeChildEnv(this.baseEnv, this.envAllowlist);
+        if (spec.kind === 'wsl') {
+          // Tag every Linux descendant (the Windows Job Object cannot see them) so teardown can
+          // sweep them with the auto-verify kill script, which matches this variable.
+          wslTag = { token: `usagii-term-${randomUUID()}`, distro: spec.distro };
+          childEnv[WSL_RUN_TOKEN_ENV] = wslTag.token;
+          const wslEnvKey =
+            Object.keys(childEnv).find((k) => k.toLowerCase() === 'wslenv') ?? 'WSLENV';
+          const entries = (childEnv[wslEnvKey] ?? '').split(':').filter(Boolean);
+          if (!entries.some((entry) => entry.split('/')[0] === WSL_RUN_TOKEN_ENV)) {
+            entries.push(WSL_RUN_TOKEN_ENV);
+          }
+          childEnv[wslEnvKey] = entries.join(':');
+        }
       } catch (err) {
         try {
           await prep?.cancel?.();
@@ -723,6 +918,7 @@ export class WorktreeBroker {
       exitCode: null,
       signal: null,
       exited,
+      ...(wslTag ? { wsl: wslTag } : {}),
     };
 
     // Keep the newest `byteCap` bytes: drop/trim from the head byte-wise, never whole-chunk only.
@@ -854,15 +1050,19 @@ export class WorktreeBroker {
 
   /** Terminals whose process survived termination (they may still write to the worktree). */
   get survivingTerminalCount(): number {
-    return this.survivingTerminals.size;
+    let n = this.survivingTerminals.size;
+    for (const term of this.wslUnswept) if (!this.survivingTerminals.has(term)) n += 1;
+    return n;
   }
 
   /**
    * Resolves once no terminal that survived termination is still alive (immediately when there is
-   * none). A survivor leaves the set when its process later exits, also after it was released.
+   * none). A survivor leaves the set when its process later exits, also after it was released; a
+   * WSL terminal additionally needs a Linux-side sweep, taken after `wsl.exe` exited, that
+   * confirms none of its tagged Linux descendants is left.
    */
   whenNoSurvivingTerminals(): Promise<void> {
-    if (this.survivingTerminals.size === 0) return Promise.resolve();
+    if (this.survivingTerminals.size === 0 && this.wslUnswept.size === 0) return Promise.resolve();
     return new Promise<void>((done) => this.survivorWaiters.push(done));
   }
 
@@ -888,10 +1088,51 @@ export class WorktreeBroker {
   }
 
   private clearSurvivor(term: ManagedTerminal): void {
-    if (!this.survivingTerminals.delete(term) || this.survivingTerminals.size > 0) return;
+    if (!this.survivingTerminals.delete(term)) return;
+    this.releaseSurvivorWaitersIfClear();
+  }
+
+  private releaseSurvivorWaitersIfClear(): void {
+    if (this.survivingTerminals.size > 0 || this.wslUnswept.size > 0) return;
     const waiters = this.survivorWaiters;
     this.survivorWaiters = [];
     for (const done of waiters) done();
+  }
+
+  private sweepWslTerminal(tag: WslTerminalTag): Promise<boolean> {
+    const script = buildWslAutoVerifyKillScript(tag.token);
+    // `--exec`, not `--`: a login shell would expand the script's `$tok` / `$p` / `$$` first.
+    const args = tag.distro
+      ? ['-d', tag.distro, '--exec', 'sh', '-c', script]
+      : ['--exec', 'sh', '-c', script];
+    return this.runWsl(args).catch(() => false);
+  }
+
+  /**
+   * Called once the `wsl.exe` host has exited: sweeps the terminal's tagged Linux descendants and
+   * keeps it in `wslUnswept` until a sweep confirms none is left. The first sweep is awaited; on
+   * failure the retries (`wslSweepRetryDelaysMs`) continue in the background, and once they are
+   * spent the terminal stays a survivor (rewinds of this worktree keep waiting).
+   */
+  private async confirmWslTreeGone(term: ManagedTerminal, tag: WslTerminalTag): Promise<void> {
+    const done = (): void => {
+      if (this.wslUnswept.delete(term)) this.releaseSurvivorWaitersIfClear();
+    };
+    if (await this.sweepWslTerminal(tag)) {
+      done();
+      return;
+    }
+    void (async () => {
+      for (const delay of this.wslSweepRetryDelaysMs) {
+        await new Promise<void>((r) => {
+          setTimeout(r, delay).unref?.();
+        });
+        if (await this.sweepWslTerminal(tag)) {
+          done();
+          return;
+        }
+      }
+    })();
   }
 
   async disposeAll(): Promise<void> {
@@ -905,14 +1146,29 @@ export class WorktreeBroker {
   /** Kills and reaps `term`, tracked in `pendingReaps` until done; records a surviving process. */
   private reap(term: ManagedTerminal): Promise<void> {
     term.reaping = true;
+    const wsl = term.wsl;
+    // `wsl.exe` exiting does not end the Linux children it started: hold the terminal as a
+    // survivor from the start of teardown until a post-exit sweep confirms them gone.
+    if (wsl) this.wslUnswept.add(term);
     const run = killAndReapProcess(term.proc, { job: term.job, label: 'acp-terminal' })
-      .then((res) => {
+      .then(async (res) => {
         if (res.exited) this.clearSurvivor(term);
         else this.markSurvivor(term);
+        if (!wsl) return;
+        const hostGone = !this.survivingTerminals.has(term);
+        if (hostGone) {
+          await this.confirmWslTreeGone(term, wsl);
+          return;
+        }
+        // Kill what is reachable now; confirm only with a fresh sweep once the host exited.
+        void this.sweepWslTerminal(wsl);
+        term.proc.once('exit', () => void this.confirmWslTreeGone(term, wsl));
       })
       .catch(() => {
         // killAndReapProcess never throws; treat an unexpected failure as a possible survivor.
         this.markSurvivor(term);
+        if (wsl && !this.survivingTerminals.has(term)) void this.confirmWslTreeGone(term, wsl);
+        else if (wsl) term.proc.once('exit', () => void this.confirmWslTreeGone(term, wsl));
       })
       .finally(() => {
         this.pendingReaps.delete(run);

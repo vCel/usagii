@@ -1,8 +1,9 @@
 import type { Database } from 'bun:sqlite';
-import type { PermissionLevel, ReasoningEffort } from '@usagii/shared';
+import type { PermissionLevel, ReasoningEffort, UiRenderMode } from '@usagii/shared';
 import { DbError } from './errors';
 import { isCanonicalCursor, SqliteEventJournal } from './event-journal';
 import { detectAutoPin, estimateEventTokens, hasEventMetadataColumns } from './event-metadata';
+import { projectTextRangeByteEnd, textRangeByteEnd } from './turn-byte-end';
 
 /**
  * Durable turn store (S2.15). All state changes are appended as strict,
@@ -49,6 +50,12 @@ export interface TurnStorePort {
     threadId: string;
     commandId: string;
     prompt: string;
+    /**
+     * The sender's input before `input.receive` hooks rewrote it into `prompt`. When given, the
+     * journaled `turn.started` records its digest (`inputSha256`) and a replay of `commandId` is
+     * matched on that digest instead of on the (possibly differently) rewritten `prompt`.
+     */
+    rawPrompt?: string | null;
     presetId: 'builder' | 'reviewer';
     route: 'fake' | 'openrouter' | 'acp';
     harnessId?: string | null;
@@ -58,6 +65,12 @@ export interface TurnStorePort {
     providerId?: string | null;
     effort?: ReasoningEffort | null;
     permission?: PermissionLevel | null;
+    /**
+     * GenUI render mode the turn is prepared and launched with; normalised (`null` / absent →
+     * `'auto'`) and journaled as `agent.renderMode`, so it is part of the replay identity. A legacy
+     * `turn.started` without it is matched whatever mode the retransmission carries.
+     */
+    renderMode?: UiRenderMode | null;
   }): Promise<{
     turnId: string;
     receipt: Receipt;
@@ -136,6 +149,51 @@ function uuid(input: string): string {
   );
 }
 
+/**
+ * True when a journaled `turn.started` payload stands for the same start request as `next`. With a
+ * recorded raw-input digest (`inputSha256`) on both sides, the digests must match and the rest of
+ * the payload must be identical, whatever `prompt` the hooks rewrote to. A legacy row without a
+ * digest is compared exactly, ignoring only the incoming digest (it records the same raw input).
+ * A legacy row without `agent.renderMode` ignores the incoming render mode (it never recorded one).
+ */
+function sameTurnStart(storedJson: string, nextPayload: Record<string, unknown>): boolean {
+  let next = nextPayload;
+  if (storedJson === JSON.stringify(next)) return true;
+  let stored: unknown;
+  try {
+    stored = JSON.parse(storedJson);
+  } catch {
+    return false;
+  }
+  if (typeof stored !== 'object' || stored === null) return false;
+  const s = stored as Record<string, unknown>;
+  // A legacy start journaled no render mode: it cannot be told apart, so the incoming one is
+  // ignored (an unchanged retransmission of such a turn stays replayable).
+  const storedAgent = s.agent;
+  const nextAgent = next.agent;
+  if (
+    typeof storedAgent === 'object' &&
+    storedAgent !== null &&
+    !('renderMode' in storedAgent) &&
+    typeof nextAgent === 'object' &&
+    nextAgent !== null &&
+    'renderMode' in nextAgent
+  ) {
+    const { renderMode: _rm, ...agentRest } = nextAgent as Record<string, unknown>;
+    next = { ...next, agent: agentRest };
+    if (storedJson === JSON.stringify(next)) return true;
+  }
+  if (typeof s.inputSha256 !== 'string') {
+    const { inputSha256: _nextSha, ...nextRest } = next;
+    return JSON.stringify(s) === JSON.stringify(nextRest);
+  }
+  if (typeof next.inputSha256 !== 'string') return false;
+  if (s.inputSha256 !== next.inputSha256) return false;
+  const { prompt: _sp, ...storedRest } = s;
+  const { prompt: _np, ...nextRest } = next;
+  return JSON.stringify(storedRest) === JSON.stringify(nextRest);
+}
+
 function utf8Length(s: string): number {
   return new TextEncoder().encode(s).length;
 }
@@ -145,7 +203,18 @@ function utf8Length(s: string): number {
  * @invariants Every state change is a canonical lifecycle event appended to the append-only
  * `event_log` with one `command_receipt` per command, mirrored into the projections in the same
  * transaction; a replayed `commandId` with the same request returns its stored receipt and a
- * different request is a `journal_conflict`. Per-thread scans (`allEvents`: byte ends, checklist
+ * different request is a `journal_conflict`. `startTurn` checks a replay against the journaled
+ * `turn.started` (same thread, preset and payload: prompt, retry link, agent/controls), not the
+ * receipt digest, whose synthetic `turn.ended` entries depend on the turns open at the time; an
+ * identical retry replays the original receipt even after that turn ended. A start given its
+ * pre-hook `rawPrompt` journals that input's digest (`inputSha256`), and its replay is matched on
+ * the digest plus the rest of the payload, never on the hook-rewritten `prompt`. The normalised
+ * `renderMode` (`agent.renderMode`, absent → `'auto'`) is part of that payload; a legacy row
+ * without it matches any mode. The replay check runs before the 16,384-byte limit on `prompt`
+ * (which only a new turn must meet), and also when a concurrent start of the same command
+ * committed while this one was hashing (its `journal_conflict` is re-checked the same way).
+ * `appendText` reads the byte end from the `turn.committed_byte_end` projection (reconciled once
+ * per turn with the journal). Per-thread scans (`allEvents`: checklist
  * revisions, rebuild) page through the whole journal in 128-event pages, never just the first
  * page. Open turns (`turn.started` without `turn.ended`) are read straight from `event_log` in
  * one grouped query, so a long thread never hides a `turn.ended`.
@@ -194,6 +263,21 @@ export function createTurnStore(
     return getReceipt.get(principal, commandId)?.requestDigest;
   }
 
+  /** The journaled `turn.started` of `turnId` (thread, preset, raw payload JSON), if any. */
+  function storedTurnStart(
+    turnId: string,
+  ): { threadId: string; presetId: string; payloadJson: string } | undefined {
+    return (
+      db
+        .query<{ threadId: string; presetId: string; payloadJson: string }, [string]>(
+          `SELECT thread_id AS threadId, preset_id AS presetId, payload_json AS payloadJson
+             FROM event_log WHERE turn_id = ?1 AND kind = 'turn.started'
+            ORDER BY seq ASC LIMIT 1`,
+        )
+        .get(turnId) ?? undefined
+    );
+  }
+
   interface BroadRow {
     seq: string;
     eventId: string;
@@ -217,14 +301,55 @@ export function createTurnStore(
     return out;
   }
 
+  /**
+   * The turn's committed text byte end, read from the `turn.committed_byte_end` projection that
+   * every `text.range` writer raises in the same transaction (`projectTextRangeByteEnd`: this
+   * store and `SqliteEventJournal`; O(1) per flush instead of a scan of the whole
+   * thread journal). Without a turn row (no projected `turn.started`) it falls back to
+   * the turn-scoped journal scan below. A database written by an older engine can hold
+   * `text.range` rows its batch writer never projected, so the first read of each turn in this
+   * store reconciles the row with that scan (raising it, never lowering it); later reads are O(1).
+   */
+  const reconciledByteEndTurns = new Set<string>();
   function currentByteEnd(threadId: string, turnId: string): number {
+    const row = db
+      .query<{ end: number }, [string, string]>(
+        'SELECT committed_byte_end AS end FROM turn WHERE turn_id = ?1 AND thread_id = ?2',
+      )
+      .get(turnId, threadId);
+    if (row && reconciledByteEndTurns.has(turnId)) return row.end;
+    const scanned = journalByteEnd(threadId, turnId);
+    if (!row) return scanned;
+    if (scanned > row.end) {
+      db.run(
+        `UPDATE turn SET committed_byte_end = MAX(committed_byte_end, ?3)
+          WHERE turn_id = ?1 AND thread_id = ?2`,
+        [turnId, threadId, scanned],
+      );
+    }
+    reconciledByteEndTurns.add(turnId);
+    return Math.max(row.end, scanned);
+  }
+
+  /** The turn's text byte end from a turn-scoped scan of its journaled `text.range` rows. */
+  function journalByteEnd(threadId: string, turnId: string): number {
     let end = 0;
-    for (const row of allEvents(threadId)) {
-      if (row.turnId !== turnId || row.kind !== 'text.range') continue;
-      const p = row.payload as { startByte?: unknown; text?: unknown };
-      if (typeof p.startByte === 'number' && typeof p.text === 'string') {
-        end = Math.max(end, p.startByte + utf8Length(p.text));
+    const texts = db
+      .query<{ payloadJson: string }, [string, string]>(
+        `SELECT payload_json AS payloadJson FROM event_log
+          WHERE thread_id = ?1 AND turn_id = ?2 AND kind = 'text.range'`,
+      )
+      .all(threadId, turnId);
+    for (const { payloadJson } of texts) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(payloadJson);
+      } catch {
+        continue;
       }
+      // Malformed rows (e.g. a fractional `startByte`) are skipped, as the projection skips them.
+      const rowEnd = textRangeByteEnd(parsed);
+      if (rowEnd !== null) end = Math.max(end, rowEnd);
     }
     return end;
   }
@@ -314,13 +439,7 @@ export function createTurnStore(
         now(),
       ]);
     } else if (kind === 'text.range') {
-      if (turnId !== null) {
-        const end = (payload.startByte as number) + utf8Length(payload.text as string);
-        db.run(
-          'UPDATE turn SET committed_byte_end = MAX(committed_byte_end, ?2) WHERE turn_id = ?1',
-          [turnId, end],
-        );
-      }
+      projectTextRangeByteEnd(db, kind, threadId, turnId, payload);
     } else if (kind === 'checklist.changed') {
       if (turnId !== null) {
         const itemId = payload.itemId as string;
@@ -575,6 +694,7 @@ export function createTurnStore(
       threadId,
       commandId,
       prompt,
+      rawPrompt,
       presetId,
       route,
       harnessId,
@@ -584,30 +704,82 @@ export function createTurnStore(
       providerId,
       effort,
       permission,
+      renderMode,
     }) {
       assertOwner(principalId, threadId);
+      if (typeof prompt !== 'string') throw invalid();
+      if (commandId.startsWith(INTERNAL_PREFIX)) throw invalid();
+      if (rawPrompt !== undefined && rawPrompt !== null && typeof rawPrompt !== 'string') {
+        throw invalid();
+      }
+      const normalizedRenderMode = renderMode ?? 'auto';
       if (
-        typeof prompt !== 'string' ||
-        utf8Length(prompt) < 1 ||
-        utf8Length(prompt) > 16_384 ||
-        !prompt.trim()
+        normalizedRenderMode !== 'auto' &&
+        normalizedRenderMode !== 'cards' &&
+        normalizedRenderMode !== 'text-only'
       ) {
         throw invalid();
       }
-      if (commandId.startsWith(INTERNAL_PREFIX)) throw invalid();
-      if (storedReceipt(principalId, commandId)) {
-        const r = storedReceipt(principalId, commandId);
-        if (r) {
-          const replayedTurnId = uuid(`turn:${principalId}:${commandId}`);
-          return {
-            turnId: replayedTurnId,
-            receipt: r,
-            replayed: true,
-            open: isTurnOpen(threadId, replayedTurnId),
-          };
-        }
-      }
       const turnId = uuid(`turn:${principalId}:${commandId}`);
+      const inputSha256 =
+        typeof rawPrompt === 'string' ? await digest(['turn-input-v1', rawPrompt]) : undefined;
+      // The stable part of the request: independent of which turns happen to be open, so a replay
+      // can be checked against it after the synthetic `turn.ended` entries changed the digest.
+      const startedPayload: Record<string, unknown> = {
+        prompt,
+        ...(inputSha256 ? { inputSha256 } : {}),
+        retryOf: retryOf ?? null,
+        agent: {
+          instructions:
+            presetId === 'builder'
+              ? 'Answer as Builder. Provide practical implementation guidance in chat only.'
+              : 'Answer as Reviewer. Review for defects and risks in chat only.',
+          instructionsSha256: await digest([presetId]),
+          mode: presetId === 'builder' ? 'build' : 'review',
+          route,
+          model:
+            modelId ??
+            (route === 'openrouter'
+              ? 'openai/gpt-4.1-mini'
+              : route === 'acp'
+                ? (harnessId ?? 'acp')
+                : 'fake-v1'),
+          ...(modelId ? { modelId } : {}),
+          ...(activeSkillPaths?.length ? { activeSkillPaths } : {}),
+          ...(providerId ? { providerId } : {}),
+          ...(effort ? { effort } : {}),
+          ...(permission ? { permission } : {}),
+          ...(harnessId ? { harnessId } : {}),
+          renderMode: normalizedRenderMode,
+          permissions: route === 'acp' ? 'acp-broker' : 'chat-only',
+          maxSteps: 1,
+          tools: [],
+          delegation: [],
+        },
+      };
+      // Only an identical start (same thread, preset and `turn.started` payload) replays the
+      // receipt, also after that turn ended; any other reuse of the command id is a conflict.
+      // A start that recorded its raw (pre-hook) input is matched on that input's digest instead
+      // of the rewritten prompt, so a hook whose rewrite changed never refuses a retransmission.
+      const replayStart = (receipt: Receipt) => {
+        const stored = storedTurnStart(turnId);
+        if (
+          !stored ||
+          stored.threadId !== threadId ||
+          stored.presetId !== presetId ||
+          !sameTurnStart(stored.payloadJson, startedPayload)
+        ) {
+          throw conflict();
+        }
+        return { turnId, receipt, replayed: true, open: isTurnOpen(threadId, turnId) };
+      };
+      const r = storedReceipt(principalId, commandId);
+      // Checked before the persistence limit: a retransmission matched on its raw input replays
+      // even when this run's rewrite of that input is too long to journal.
+      if (r) return replayStart(r);
+      if (utf8Length(prompt) < 1 || utf8Length(prompt) > 16_384 || !prompt.trim()) {
+        throw invalid();
+      }
       const entries: Entry[] = [];
       for (const open of openTurns(threadId)) {
         entries.push({
@@ -621,47 +793,28 @@ export function createTurnStore(
           },
         });
       }
-      entries.push({
-        kind: 'turn.started',
-        turnId,
-        payload: {
-          prompt,
-          retryOf: retryOf ?? null,
-          agent: {
-            instructions:
-              presetId === 'builder'
-                ? 'Answer as Builder. Provide practical implementation guidance in chat only.'
-                : 'Answer as Reviewer. Review for defects and risks in chat only.',
-            instructionsSha256: await digest([presetId]),
-            mode: presetId === 'builder' ? 'build' : 'review',
-            route,
-            model:
-              modelId ??
-              (route === 'openrouter'
-                ? 'openai/gpt-4.1-mini'
-                : route === 'acp'
-                  ? (harnessId ?? 'acp')
-                  : 'fake-v1'),
-            ...(modelId ? { modelId } : {}),
-            ...(activeSkillPaths?.length ? { activeSkillPaths } : {}),
-            ...(providerId ? { providerId } : {}),
-            ...(effort ? { effort } : {}),
-            ...(permission ? { permission } : {}),
-            ...(harnessId ? { harnessId } : {}),
-            permissions: route === 'acp' ? 'acp-broker' : 'chat-only',
-            maxSteps: 1,
-            tools: [],
-            delegation: [],
-          },
-        },
-      });
-      const { receipt, reused } = await appendDetailed(
-        principalId,
-        commandId,
-        threadId,
-        { id: presetId, version: 1 },
-        entries,
-      );
+      entries.push({ kind: 'turn.started', turnId, payload: startedPayload });
+      let appended: { receipt: Receipt; reused: boolean };
+      try {
+        appended = await appendDetailed(
+          principalId,
+          commandId,
+          threadId,
+          { id: presetId, version: 1 },
+          entries,
+        );
+      } catch (err) {
+        // A concurrent start of this command committed while this one was hashing: its digest
+        // covers a different rewrite (or other open turns), so apply the same stable start check
+        // as the early lookup instead of the full-entry digest.
+        const late =
+          err instanceof DbError && err.code === 'journal_conflict'
+            ? storedReceipt(principalId, commandId)
+            : undefined;
+        if (late) return replayStart(late);
+        throw err;
+      }
+      const { receipt, reused } = appended;
       // A concurrent identical call committed first while this one was hashing: a replay too.
       if (reused) {
         return { turnId, receipt, replayed: true, open: isTurnOpen(threadId, turnId) };

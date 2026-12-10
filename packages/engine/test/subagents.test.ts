@@ -988,7 +988,8 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
     expect(exploreDefault.checkBuiltins('think', 'observed').allowed).toBe(true);
     expect(exploreDefault.checkBuiltins('Bash', 'observed').allowed).toBe(false);
 
-    // toolPolicies: deny refuses, ask requires approval, inherit/allow and unlisted tools pass through.
+    // toolPolicies: deny refuses, ask requires approval, inherit/allow and unlisted tools pass
+    // through; `policy` tells an explicit `allow` from an inherited (or unlisted) tool.
     const policed = new AgentHookRunner({
       profile: {
         ...getDefaultProfile('implement'),
@@ -1003,13 +1004,35 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       executor: fakeExecutor({}).executor,
     });
     expect(policed.checkBuiltins('web_fetch', 'permission').allowed).toBe(false);
+    expect(policed.checkBuiltins('web_fetch', 'permission').policy).toBe('deny');
     expect(policed.checkBuiltins('write_file', 'permission')).toEqual({
       allowed: true,
       requireApproval: true,
+      policy: 'ask',
     });
-    expect(policed.checkBuiltins('read_file', 'permission')).toEqual({ allowed: true });
-    expect(policed.checkBuiltins('grep_search', 'permission')).toEqual({ allowed: true });
-    expect(policed.checkBuiltins('list_files', 'permission')).toEqual({ allowed: true });
+    expect(policed.checkBuiltins('write_file', 'observed')).toEqual({
+      allowed: true,
+      policy: 'ask',
+    });
+    expect(policed.checkBuiltins('read_file', 'permission')).toEqual({
+      allowed: true,
+      policy: 'inherit',
+    });
+    expect(policed.checkBuiltins('grep_search', 'permission')).toEqual({
+      allowed: true,
+      policy: 'allow',
+    });
+    // Aliases resolve to the canonical entry; the beforeToolCall result carries it too.
+    expect(policed.checkBuiltins('Grep', 'permission').policy).toBe('allow');
+    expect((await policed.beforeToolCall('search', { callId: 'c1' })).policy).toBe('allow');
+    expect(policed.checkBuiltins('list_files', 'permission')).toEqual({
+      allowed: true,
+      policy: 'inherit',
+    });
+    expect(policed.toolPolicyFor(['fs/read_text_file', 'Read'])).toBe('inherit');
+    expect(policed.toolPolicyFor(['Grep'])).toBe('allow');
+    expect(policed.toolPolicyFor(['grep_search', 'web_fetch'])).toBe('deny');
+    expect(policed.toolPolicyFor(['mystery_tool'])).toBe('inherit');
 
     // `setMutations` (worktree diff) replaces tool-reported labels.
     const writer = new AgentHookRunner({

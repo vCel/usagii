@@ -2749,7 +2749,7 @@ mod tests {
                 kind,
                 &format!(r#"{{"threadId":"{t}","itemId":"{}"}}"#, "i".repeat(129)),
             );
-            rejects(kind, &format!(r#"{{"threadId":"nope","itemId":"q-1"}}"#));
+            rejects(kind, r#"{"threadId":"nope","itemId":"q-1"}"#);
         }
     }
 
@@ -3286,15 +3286,11 @@ mod tests {
         );
         accepts(
             "subagents.repoAgents.import",
-            &format!(
-                r#"{{"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8,"instructions":"Be brief","sourcePath":".usagii/agents/explore.md"}}]}}"#
-            ),
+            r#"{"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8,"instructions":"Be brief","sourcePath":".usagii/agents/explore.md"}]}"#,
         );
         rejects(
             "subagents.repoAgents.import",
-            &format!(
-                r#"{{"profiles":[{{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8,"sourcePath":"  "}}]}}"#
-            ),
+            r#"{"profiles":[{"id":"explore","name":"Explore","role":"Scan","harnessId":"opencode","providerId":"openai","modelId":"gpt-4.1-mini","reasoningEffort":"low","workspaceMode":"read_only","maxTurns":8,"sourcePath":"  "}]}"#,
         );
     }
 

@@ -4,6 +4,7 @@ import {
   inferSubagentRoleKind,
   type SandboxPolicy,
   type SubagentProfile,
+  type SubagentToolPolicy,
 } from '@usagii/shared';
 import { buildSafeChildEnv, terminateProcessTree } from '../acp/transport/process-tree';
 import {
@@ -47,6 +48,12 @@ export interface HookToolDecision {
   readonly ruleIndex?: number;
   /** True when an explicit `ask` tool policy requires user approval rather than auto-allow. */
   readonly requireApproval?: boolean;
+  /**
+   * The profile's effective `toolPolicies` entry for the call (strongest over the raw name, title
+   * and their canonical ids: `deny` > `ask` > `allow` > `inherit`). `inherit` also covers unlisted
+   * tools. Absent on built-in refusals and when built-ins were skipped.
+   */
+  readonly policy?: SubagentToolPolicy;
 }
 
 export interface HookRunRecord {
@@ -312,7 +319,10 @@ export const defaultHookCommandExecutor: HookCommandExecutor = async (input) => 
  *   (`maxDepth = 1`, MCP-qualified names included); read-only / `explore` profiles are refused
  *   every write or shell tool under any alias (unknown mutation-looking names fail closed). Then
  *   `toolPolicies` (raw and canonical name): `deny` refuses, `ask` requires approval on the
- *   permission path; `allow`, `inherit` and unlisted tools follow the parent thread's policy.
+ *   permission path; `allow`, `inherit` and unlisted tools pass. Every allowed decision carries
+ *   `policy` (the effective entry, `deny` > `ask` > `allow` > `inherit`; `toolPolicyFor` gives the
+ *   same answer synchronously) so a read-only child can tell an explicit `allow` from an inherited
+ *   tool; write children treat both as "follow the parent thread's policy".
  * - `onBeforeToolCall`: `block` refuses; `command` refuses on a non-zero exit; `auto-fix` runs and
  *   never refuses; with a `callId` the rule part runs once per call. `onFileMutated` (queued by
  *   `recordFileMutation`, or replaced wholesale by `setMutations` from the authoritative worktree
@@ -332,6 +342,7 @@ export class AgentHookRunner {
   private readonly signal?: AbortSignal;
   private readonly denied: ReadonlySet<string>;
   private readonly askTools: ReadonlySet<string>;
+  private readonly allowTools: ReadonlySet<string>;
   private readonly pending: string[] = [];
   private readonly pendingSet = new Set<string>();
   private readonly allChanged = new Set<string>();
@@ -348,22 +359,39 @@ export class AgentHookRunner {
 
     const denied = new Set<string>();
     const ask = new Set<string>();
+    const allow = new Set<string>();
     const policies = options.profile.toolPolicies;
     if (policies) {
       for (const [rawName, policy] of Object.entries(policies)) {
-        const lower = rawName.toLowerCase();
+        const target =
+          policy === 'deny' ? denied : policy === 'ask' ? ask : policy === 'allow' ? allow : null;
+        if (!target) continue;
+        target.add(rawName.toLowerCase());
         const canonical = canonicalizeToolName(rawName);
-        if (policy === 'deny') {
-          denied.add(lower);
-          if (canonical) denied.add(canonical);
-        } else if (policy === 'ask') {
-          ask.add(lower);
-          if (canonical) ask.add(canonical);
-        }
+        if (canonical) target.add(canonical);
       }
     }
     this.denied = denied;
     this.askTools = ask;
+    this.allowTools = allow;
+  }
+
+  /**
+   * The profile's effective `toolPolicies` entry over every candidate name (raw, lowercased and
+   * canonical id): `deny` > `ask` > `allow` > `inherit` (`inherit` also for unlisted). Sync, pure,
+   * and free of built-in rules, so callers that cannot await the gate (the declarative-rule path of
+   * a read-only child) see the same explicit-vs-inherited answer as `beforeToolCall`.
+   */
+  toolPolicyFor(names: readonly string[]): SubagentToolPolicy {
+    const has = (set: ReadonlySet<string>): boolean =>
+      names.some((name) => {
+        const canonical = canonicalizeToolName(name);
+        return set.has(name.toLowerCase()) || (canonical !== null && set.has(canonical));
+      });
+    if (has(this.denied)) return 'deny';
+    if (has(this.askTools)) return 'ask';
+    if (has(this.allowTools)) return 'allow';
+    return 'inherit';
   }
 
   /** True when the built-in read-only block applies to this profile. */
@@ -411,6 +439,7 @@ export class AgentHookRunner {
     } = {},
   ): Promise<HookToolDecision> {
     let requireApproval = false;
+    let policy: SubagentToolPolicy | undefined;
     if (options.builtins !== false) {
       const builtin = this.checkBuiltins(
         toolName,
@@ -419,6 +448,7 @@ export class AgentHookRunner {
       );
       if (!builtin.allowed) return builtin;
       requireApproval = builtin.requireApproval === true;
+      policy = builtin.policy;
     }
     const ruleDecision =
       options.callId === undefined
@@ -432,9 +462,12 @@ export class AgentHookRunner {
             }
             return pending;
           })();
-    return requireApproval && ruleDecision.allowed
-      ? { ...ruleDecision, requireApproval: true }
-      : ruleDecision;
+    if (!ruleDecision.allowed) return ruleDecision;
+    return {
+      ...ruleDecision,
+      ...(requireApproval ? { requireApproval: true } : {}),
+      ...(policy ? { policy } : {}),
+    };
   }
 
   /** Built-in engine-boundary refusals (spawning tools, read-only write/shell) then `toolPolicies`. Sync, pure. */
@@ -507,26 +540,23 @@ export class AgentHookRunner {
       }
     }
     for (const candidate of candidates) {
-      const lower = candidate.toLowerCase();
-      const canonical = canonicalizeToolName(candidate);
-      if (this.denied.has(lower) || (canonical !== null && this.denied.has(canonical))) {
+      if (this.toolPolicyFor([candidate]) === 'deny') {
         return {
           allowed: false,
           reason: `${candidate} is denied by profile ${this.profile.id}'s tool policy`,
+          policy: 'deny',
         };
       }
     }
-    for (const candidate of candidates) {
-      const lower = candidate.toLowerCase();
-      const canonical = canonicalizeToolName(candidate);
-      if (this.askTools.has(lower) || (canonical !== null && this.askTools.has(canonical))) {
-        return phase === 'permission'
-          ? { allowed: true, requireApproval: true }
-          : { allowed: true };
-      }
+    const policy = this.toolPolicyFor(candidates);
+    if (policy === 'ask') {
+      return phase === 'permission'
+        ? { allowed: true, requireApproval: true, policy }
+        : { allowed: true, policy };
     }
-    // `allow`, `inherit` and unlisted tools follow the parent thread's policy.
-    return { allowed: true };
+    // `allow`, `inherit` and unlisted tools follow the parent thread's policy for write children;
+    // `policy` lets a read-only child tell an explicit `allow` from an inherited one.
+    return { allowed: true, policy };
   }
 
   private async runToolRules(toolName: string): Promise<HookToolDecision> {

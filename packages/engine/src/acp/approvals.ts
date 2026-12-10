@@ -78,6 +78,8 @@ export interface ApprovalPolicyOptions {
  *   4. a matching `allow` rule auto-allows (`rule_allow`);
  *   5. otherwise the existing thread-grant / mode policy applies unchanged.
  * - Ids resolve exactly once; unknown/stale ids fail closed.
+ * - The observer's `onPending` fires only for a request still awaiting a decision after
+ *   `onRequested` ran (one that callback cancelled gets `onSettled` alone).
  * @consumers `AcpAdapter`, `WorktreeBroker` (via `AcpAdapter`), `SubagentApprovalScope`,
  *   `DurableChatService`, `packages/engine/test/permission-rules.test.ts`
  */
@@ -207,7 +209,11 @@ export class ApprovalPolicyEngine {
 
       this.pending.set(requestId, entry);
       callbacks?.onRequested?.(record);
-      this.notify(() => this.observer?.onPending?.(record));
+      // `onRequested` may cancel the request at once (a harness cancel that raced the parent
+      // assigning its id): observers then already saw `onSettled`, never announce it as pending.
+      if (this.pending.get(requestId) === entry && !entry.settled) {
+        this.notify(() => this.observer?.onPending?.(record));
+      }
     });
   }
 

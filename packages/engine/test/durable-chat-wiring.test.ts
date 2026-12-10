@@ -520,6 +520,232 @@ describe('DurableChatService wiring: hooks, rewind capture, durable queue', () =
     expect(chat.listQueuedTurns(threadId).steer).toHaveLength(0);
   });
 
+  test('retained prompts are evicted once their turn is superseded or replays closed (PR #49 R16)', async () => {
+    const { chat, captured } = await setup([{}, {}]);
+    const internals = chat as unknown as {
+      retainedQueuedTurns: Map<string, unknown>;
+      persistInitialTurnState: (input: unknown) => Promise<void>;
+    };
+    const realPersist = internals.persistInitialTurnState.bind(chat);
+    let failSetup = true;
+    internals.persistInitialTurnState = async (input) => {
+      if (failSetup) throw new Error('setup failed');
+      return realPersist(input);
+    };
+    const threadId = await newThread(chat);
+    const sendAs = (id: string, prompt: string) =>
+      chat.handleCommand({
+        v: 1,
+        id,
+        type: 'thread.send',
+        payload: { threadId, prompt, presetId: 'builder', route: 'acp', harnessId: 'gemini-cli' },
+      } as unknown as DurableInboundMessage);
+    const failedId = randomUUID();
+    expect((await sendAs(failedId, 'first')).type).toBe('error');
+    expect(internals.retainedQueuedTurns.has(failedId)).toBe(true);
+    // A later send starts a new turn, which closes the earlier open one: its prompt is released.
+    failSetup = false;
+    accepted(await sendAs(randomUUID(), 'second'));
+    expect(internals.retainedQueuedTurns.has(failedId)).toBe(false);
+    await waitFor(() => captured.length === 1 && idle(chat), 'second turn done');
+
+    // A replay that finds its turn closed releases the retained prompt too.
+    failSetup = true;
+    const otherId = randomUUID();
+    expect((await sendAs(otherId, 'third')).type).toBe('error');
+    expect(internals.retainedQueuedTurns.has(otherId)).toBe(true);
+    const turnId = (internals.retainedQueuedTurns.get(otherId) as { turnId: string }).turnId;
+    await (chat as unknown as { worker: SqliteWorkerClient }).worker.turn('finishTurn', {
+      principalId: 'principal-wiring',
+      threadId,
+      turnId,
+      commandId: `${otherId}:test-close`.slice(0, 64),
+      status: 'stopped',
+      needsReview: false,
+      reason: 'interrupted',
+      usage: null,
+    });
+    failSetup = false;
+    accepted(await sendAs(otherId, 'third'));
+    expect(internals.retainedQueuedTurns.has(otherId)).toBe(false);
+    expect(captured).toHaveLength(1);
+  });
+
+  test('a queued-turn retirement stays pending and retried until finishTurn commits (PR #49 R15)', async () => {
+    const { chat, captured, worker } = await setup([{}, {}]);
+    const internals = chat as unknown as {
+      retainedQueuedTurns: Map<string, { turnId: string }>;
+      retiringQueuedTurns: Map<string, unknown>;
+      retireRetryDelaysMs: number[];
+      persistInitialTurnState: (input: unknown) => Promise<void>;
+      retireRetainedQueuedTurn: (cmdId: string, threadId: string) => void;
+    };
+    internals.retireRetryDelaysMs = [30];
+    const realPersist = internals.persistInitialTurnState.bind(chat);
+    let failSetup = true;
+    internals.persistInitialTurnState = async (input) => {
+      if (failSetup) throw new Error('setup failed');
+      return realPersist(input);
+    };
+    const threadId = await newThread(chat);
+    const id = randomUUID();
+    const sendAs = () =>
+      chat.handleCommand({
+        v: 1,
+        id,
+        type: 'thread.send',
+        payload: {
+          threadId,
+          prompt: 'p',
+          presetId: 'builder',
+          route: 'acp',
+          harnessId: 'gemini-cli',
+        },
+      } as unknown as DurableInboundMessage);
+    expect((await sendAs()).type).toBe('error');
+    failSetup = false;
+    const realTurn = worker.turn.bind(worker);
+    let failFinish = 1;
+    let finishAttempts = 0;
+    // The retry's finishTurn waits on this gate, so the assertions below never race the retry
+    // timer (on a slow runner the in-between send can outlast the retry delay).
+    let releaseRetry!: () => void;
+    const retryGate = new Promise<void>((r) => {
+      releaseRetry = r;
+    });
+    (worker as unknown as { turn: typeof worker.turn }).turn = (async (
+      method: string,
+      input: unknown,
+    ) => {
+      if (method === 'finishTurn') {
+        finishAttempts += 1;
+        if (failFinish > 0) {
+          failFinish -= 1;
+          throw new Error('SQLITE_BUSY');
+        }
+        await retryGate;
+      }
+      return realTurn(method as never, input as never);
+    }) as typeof worker.turn;
+    internals.retireRetainedQueuedTurn(id, threadId);
+    // The first finishTurn failed and the retry is parked on the gate: still retiring, and the
+    // abandoned send can never launch.
+    await waitFor(() => finishAttempts >= 2, 'retirement retried');
+    expect(internals.retiringQueuedTurns.has(id)).toBe(true);
+    expect((await sendAs()).type).toBe('error');
+    expect(captured).toHaveLength(0);
+    releaseRetry();
+    await waitFor(() => !internals.retiringQueuedTurns.has(id), 'retirement committed');
+    // Closed now: a resend only repeats the acceptance.
+    accepted(await sendAs());
+    await Bun.sleep(50);
+    expect(captured).toHaveLength(0);
+  });
+
+  test('abortAll cancels a self-heal send still awaiting its prompt hooks (PR #49 R14)', async () => {
+    const { chat, captured, send } = await setup([{}, {}]);
+    let releaseHook!: () => void;
+    const hookGate = new Promise<void>((r) => {
+      releaseHook = r;
+    });
+    let hookEntered = false;
+    const host = new ExtensionHost();
+    host.registerHook({
+      pluginId: 'slow',
+      point: 'input.receive',
+      handler: async (p) => {
+        if (p.text === 'HEAL') {
+          hookEntered = true;
+          await hookGate;
+        }
+        return { decision: 'continue' } as never;
+      },
+    });
+    chat.setExtensionHost(host);
+    const threadId = await newThread(chat);
+    accepted(await send(threadId, 'turn 1'));
+    await waitFor(() => captured.length === 1 && idle(chat), 'turn 1 done');
+    const origin = captured[0]?.turnId ?? '';
+    const suppressed: string[] = [];
+    const internals = chat as unknown as {
+      suppressSelfHeal: (threadId: string, origin: { turnId: string }) => Promise<void>;
+      dispatchSelfHealTurn: (
+        threadId: string,
+        origin: { turnId: string; presetId: string; worktreeRootKey: string | null },
+        context: { attempt: number; sendPayload: Record<string, unknown> },
+        prompt: string,
+      ) => void;
+    };
+    internals.suppressSelfHeal = async (_t, o) => {
+      suppressed.push(o.turnId);
+    };
+    internals.dispatchSelfHealTurn(
+      threadId,
+      { turnId: origin, presetId: 'builder', worktreeRootKey: null },
+      {
+        attempt: 1,
+        sendPayload: {
+          threadId,
+          prompt: 'turn 1',
+          presetId: 'builder',
+          route: 'acp',
+          harnessId: 'gemini-cli',
+        },
+      },
+      'HEAL',
+    );
+    await waitFor(() => hookEntered, 'self-heal hook running');
+    await chat.abortAll();
+    releaseHook();
+    await waitFor(() => suppressed.length === 1, 'self-heal suppressed');
+    await Bun.sleep(50);
+    // No turn was admitted after shutdown began.
+    expect(captured).toHaveLength(1);
+    expect(suppressed).toEqual([origin]);
+  });
+
+  test('turn.rewind reads the attempt-level reason, never a skipped file named `_` (PR #49 R17)', async () => {
+    const { chat } = await setup([{}]);
+    const threadId = await newThread(chat);
+    let next: Record<string, unknown> = {};
+    (chat as unknown as { rewindThreadFromTurn: unknown }).rewindThreadFromTurn = async () => next;
+    const rewind = async () => {
+      const reply = await chat.handleCommand(
+        cmd('turn.rewind', { threadId, turnId: '11111111-1111-4111-8111-111111111111' }),
+      );
+      if (reply.type !== 'turn.rewind.result') throw new Error(reply.type);
+      return reply.payload;
+    };
+    // A retry that wrote nothing new and still skips a file literally named `_`.
+    next = {
+      rewound: false,
+      restoredFiles: [],
+      removedFiles: [],
+      skippedFiles: ['_'],
+      skippedReasons: { _: 'now_a_directory' },
+      scope: 'code',
+      turnsIncluded: 1,
+    };
+    const partial = await rewind();
+    expect(partial.outcome).toBe('partial');
+    expect(partial.refusalReason).toBeUndefined();
+    expect(partial.skippedFiles).toEqual(['_']);
+    // A genuine pre-write refusal is still reported as one.
+    next = {
+      rewound: false,
+      restoredFiles: [],
+      removedFiles: [],
+      skippedFiles: [],
+      skippedReasons: { _: 'no_checkpoint' },
+      attemptReason: 'no_checkpoint',
+      scope: 'code',
+      turnsIncluded: 0,
+    };
+    const refused = await rewind();
+    expect(refused.outcome).toBe('refused');
+    expect(refused.refusalReason).toBe('no_checkpoint');
+  });
+
   test('turn.rewind never forwards the conversation scope (code is always restored)', async () => {
     const { chat } = await setup([{}]);
     const threadId = await newThread(chat);

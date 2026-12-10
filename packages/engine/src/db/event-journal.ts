@@ -8,6 +8,7 @@ import {
 } from '@usagii/shared';
 import { DbError } from './errors';
 import { detectAutoPin, estimateEventTokens, hasEventMetadataColumns } from './event-metadata';
+import { projectTextRangeByteEnd } from './turn-byte-end';
 
 export interface JournalAppendResult {
   firstSeq: string;
@@ -93,6 +94,8 @@ export interface AppendEventResult {
  *   heuristic (`is_estimated = 1` above `8,192` chars) with `1.15x` Claude multiplier, and auto-tags
  *   `is_pinned = 1, pin_kind = 'plan'` on high-signal `Plan`-mode turns, `PLAN.md`/`SPEC.md`/`docs/*.md` writes,
  *   and checklist/roadmap milestones so downstream compaction strictly filters `WHERE is_pinned = 0`.
+ * - Every `text.range` it appends (`appendEvent`, `appendBatch`) raises `turn.committed_byte_end`
+ *   in the same transaction (`projectTextRangeByteEnd`), keeping `appendText`'s byte end exact.
  * @consumers `DurableChatService`, `HandoffCompiler`, `BackgroundCompactor`, `recall_thread_history`
  */
 export class SqliteEventJournal {
@@ -205,6 +208,7 @@ export class SqliteEventJournal {
                 createdAt,
               );
         if (!inserted) throw journalFailure();
+        projectTextRangeByteEnd(this.db, input.kind, input.threadId, input.turnId, input.payload);
         return {
           seq: inserted.seq,
           tokenCount: tokenInfo.tokenCount,
@@ -455,6 +459,7 @@ export class SqliteEventJournal {
           ) ?? null;
       }
       if (!inserted) throw journalFailure();
+      projectTextRangeByteEnd(this.db, entry.kind, threadId, entry.turnId, entry.payload);
       firstSeq ??= inserted.seq;
       lastSeq = inserted.seq;
     }
