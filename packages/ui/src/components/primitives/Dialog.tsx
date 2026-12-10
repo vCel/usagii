@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createTrackedEffect, Show } from 'solid-js';
+import { createEffect, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -55,29 +55,31 @@ export function Dialog(props: DialogProps): JSX.Element {
     restoreTarget?.focus();
   };
 
-  createTrackedEffect(() => {
-    const openNow = props.open;
-    if (openNow && !wasOpen) {
-      previousActive =
-        props.triggerEl ??
-        (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    }
-    wasOpen = openNow;
-
-    if (!openNow) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && props.closeOnEscape !== false) {
-        event.preventDefault();
-        handleClose();
+  createEffect(
+    () => ({ openNow: props.open, triggerEl: props.triggerEl }),
+    ({ openNow, triggerEl }) => {
+      if (openNow && !wasOpen) {
+        previousActive =
+          triggerEl ??
+          (document.activeElement instanceof HTMLElement ? document.activeElement : null);
       }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  });
+      wasOpen = openNow;
+
+      if (!openNow) {
+        return;
+      }
+      const handleKeyDown = (event: KeyboardEvent): void => {
+        if (event.key === 'Escape' && props.closeOnEscape !== false) {
+          event.preventDefault();
+          handleClose();
+        }
+      };
+      document.addEventListener('keydown', handleKeyDown);
+      return () => {
+        document.removeEventListener('keydown', handleKeyDown);
+      };
+    },
+  );
 
   return (
     <Show when={props.open}>

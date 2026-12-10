@@ -1,4 +1,5 @@
 import { type Component, createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL } from '../lib/sync-signal';
 
 /** Stream-embedded inline card block kinds (including SEP-1865 `ui://` MCP App resources). */
 export type InlineBlockKind =
@@ -55,7 +56,7 @@ export function createInlineBlockRegistry(
   const entries = new Map<InlineBlockKind, InlineBlockRegistration>(
     initialEntries.map((entry) => [entry.kind, entry]),
   );
-  const [version, setVersion] = createSignal(0);
+  const [version, setVersion] = createSignal(0, EXTERNAL_STORE_SIGNAL);
   const bump = (): void => {
     setVersion((v) => (v + 1) % 1_000_000);
   };

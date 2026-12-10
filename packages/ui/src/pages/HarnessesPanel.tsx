@@ -105,7 +105,11 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
       }
     }
   };
-  onCleanup(() => endWindowDrag(false));
+  // On disposal only detach the window listeners; the drag signals die with the component.
+  onCleanup(() => {
+    cleanupDragListeners?.();
+    cleanupDragListeners = null;
+  });
 
   const startWindowDrag = (rowId: string, pickerId: string, startY: number): void => {
     endWindowDrag();

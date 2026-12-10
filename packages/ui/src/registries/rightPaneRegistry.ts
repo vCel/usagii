@@ -1,5 +1,6 @@
 import type { JSX } from '@solidjs/web';
-import { type Component, createSignal, flush } from 'solid-js';
+import { type Component, createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from '../lib/sync-signal';
 
 /**
  * Built-in and plugin-extensible right split pane kinds.
@@ -65,8 +66,9 @@ export function createRightPaneRegistry(
 ): RightPaneRegistry {
   const [entries, rawSetEntries] = createSignal<ReadonlyMap<RightPaneKind, RightPaneRegistration>>(
     new Map(initialEntries.map((entry) => [entry.kind, entry])),
+    EXTERNAL_STORE_SIGNAL,
   );
-  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
+  const setEntries: typeof rawSetEntries = (next) => syncFlush(() => rawSetEntries(next));
 
   return {
     register(entry) {

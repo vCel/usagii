@@ -286,7 +286,12 @@ export function DetentSlider(props: DetentSliderProps): JSX.Element {
       root.style.setProperty(WIDTH_RATIO, String(wr));
     },
   );
-  onCleanup(clearSnapLatch);
+  // On unmount only cancel the timer: `snapping` dies with the component, and writing it during
+  // disposal is a dev-mode error.
+  onCleanup(() => {
+    if (snapTimer !== undefined) clearTimeout(snapTimer);
+    snapTimer = undefined;
+  });
 
   return view;
 }

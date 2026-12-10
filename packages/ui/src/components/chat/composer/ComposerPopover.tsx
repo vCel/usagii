@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createTrackedEffect, Show, untrack } from 'solid-js';
+import { createEffect, createSignal, Show, untrack } from 'solid-js';
 import { cn } from '../../../lib/cn';
 import {
   createPopoverBloom,
@@ -40,37 +40,38 @@ export function ComposerPopover(props: ComposerPopoverProps): JSX.Element {
 
 function PopoverSurface(props: ComposerPopoverProps & { bloom: PopoverBloom }): JSX.Element {
   const [panel, setPanel] = createSignal<HTMLDivElement>();
-  createTrackedEffect(() => {
-    if (!props.open) return;
-    const surface = panel();
-    if (!surface) return;
-    const doc = surface.ownerDocument;
-    const dismissOutside = (event: PointerEvent) => {
-      const target = event.target;
-      if (
-        target instanceof Node &&
-        !surface.contains(target) &&
-        !props.anchor?.()?.contains(target)
-      ) {
-        const restoreFocus = surface.contains(doc.activeElement);
+  createEffect(
+    () => (props.open ? panel() : undefined),
+    (surface) => {
+      if (!surface) return;
+      const doc = surface.ownerDocument;
+      const dismissOutside = (event: PointerEvent) => {
+        const target = event.target;
+        if (
+          target instanceof Node &&
+          !surface.contains(target) &&
+          !props.anchor?.()?.contains(target)
+        ) {
+          const restoreFocus = surface.contains(doc.activeElement);
+          props.onClose();
+          if (restoreFocus) props.anchor?.()?.focus({ preventScroll: true });
+        }
+      };
+      const dismissOnEscape = (event: KeyboardEvent) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        event.preventDefault();
         props.onClose();
-        if (restoreFocus) props.anchor?.()?.focus({ preventScroll: true });
-      }
-    };
-    const dismissOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault();
-      props.onClose();
-      props.anchor?.()?.focus();
-    };
-    doc.addEventListener('pointerdown', dismissOutside);
-    doc.addEventListener('keydown', dismissOnEscape);
-    untrack(() => props.focusFirst?.(surface));
-    return () => {
-      doc.removeEventListener('pointerdown', dismissOutside);
-      doc.removeEventListener('keydown', dismissOnEscape);
-    };
-  });
+        props.anchor?.()?.focus();
+      };
+      doc.addEventListener('pointerdown', dismissOutside);
+      doc.addEventListener('keydown', dismissOnEscape);
+      untrack(() => props.focusFirst?.(surface));
+      return () => {
+        doc.removeEventListener('pointerdown', dismissOutside);
+        doc.removeEventListener('keydown', dismissOnEscape);
+      };
+    },
+  );
 
   const attributes = {
     ref: (element: HTMLDivElement) => {

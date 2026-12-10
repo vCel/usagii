@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL } from '../lib/sync-signal';
 
 /** A heading in the composer `/` menu; entries of one group render together, groups by `order`. */
 export interface SlashCommandGroup {
@@ -91,7 +92,7 @@ export function createSlashCommandRegistry(
   initialEntries: readonly SlashCommandRegistration[] = [],
 ): SlashCommandRegistry {
   const entries = new Map<string, SlashCommandRegistration>(initialEntries.map((e) => [e.id, e]));
-  const [version, setVersion] = createSignal(0);
+  const [version, setVersion] = createSignal(0, EXTERNAL_STORE_SIGNAL);
   const bump = (): void => {
     setVersion((v) => (v + 1) % 1_000_000);
   };

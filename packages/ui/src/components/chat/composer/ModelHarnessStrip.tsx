@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal, createTrackedEffect, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import { ChevronLeft, ChevronRight } from '../../../primitives/icon';
 import { createFlipList } from '../../../primitives/motion';
 import { usePrimitiveTranslate } from '../../primitives/shared';
@@ -98,12 +98,17 @@ export function ModelHarnessStrip(props: ModelHarnessStripProps): JSX.Element {
       };
     },
   );
-  createTrackedEffect(() => {
-    const active = props.harnesses.findIndex((harness) => harness.id === props.activeHarnessId);
-    const tab = strip.querySelectorAll<HTMLButtonElement>('[role="tab"]')[active];
-    if (tab) reveal(tab);
-    else sync();
-  });
+  createEffect(
+    // Fresh object: re-reveal whenever the harness list or active id changes, even at the same index.
+    () => ({
+      active: props.harnesses.findIndex((harness) => harness.id === props.activeHarnessId),
+    }),
+    ({ active }) => {
+      const tab = strip.querySelectorAll<HTMLButtonElement>('[role="tab"]')[active];
+      if (tab) reveal(tab);
+      else sync();
+    },
+  );
 
   function nudge(direction: -1 | 1) {
     strip.scrollLeft += (direction * strip.clientWidth) / VISIBLE_SLOTS;

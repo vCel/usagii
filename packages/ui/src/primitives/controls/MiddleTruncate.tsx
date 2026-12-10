@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal, createTrackedEffect } from 'solid-js';
+import { createEffect, createSignal, untrack } from 'solid-js';
 import { cn } from '../../lib/cn';
 
 /** Props for {@link MiddleTruncate}. */
@@ -42,8 +42,7 @@ export function MiddleTruncate(props: MiddleTruncateProps): JSX.Element {
   let measureEl: HTMLSpanElement | undefined;
   const [display, setDisplay] = createSignal(props.text);
 
-  const recompute = (): void => {
-    const full = props.text;
+  const recompute = (full: string = untrack(() => props.text)): void => {
     const host = hostEl;
     const measure = measureEl;
     if (!host || !measure) {
@@ -78,11 +77,11 @@ export function MiddleTruncate(props: MiddleTruncateProps): JSX.Element {
     setDisplay(best);
   };
 
-  createTrackedEffect(() => {
+  createEffect(
     // Track text changes synchronously.
-    void props.text;
-    recompute();
-  });
+    () => props.text,
+    (text) => recompute(text),
+  );
 
   createEffect(
     () => undefined,

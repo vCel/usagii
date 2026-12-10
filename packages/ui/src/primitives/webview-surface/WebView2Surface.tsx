@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createMemo, createSignal, createTrackedEffect, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, untrack } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { LAYOUT_MOTION_END_EVENT, layoutMotionCount } from '../motion/animate';
 import {
@@ -676,9 +676,10 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     },
   );
 
-  createTrackedEffect(() => {
-    syncBackgroundColor(props.targetLabel);
-  });
+  createEffect(
+    () => props.targetLabel,
+    (target) => syncBackgroundColor(target),
+  );
 
   createEffect(intersection, (state) => {
     props.onIntersectionChange?.({ active: state.active, mode: state.mode });
@@ -1104,13 +1105,17 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     },
   );
 
+  // Shared compute for the cutout/screencast effects below: a fresh object, so each re-runs on every change.
+  const trackedCutoutInputs = () => ({
+    isSwapped: swapped(),
+    state: intersection(),
+    rect: slotRect(),
+    inset: props.viewportInset,
+  });
+
   // Sync native SetWindowRgn cutouts per-frame while any JS origin bloom overlay is actively animating,
   // then settle once onto the resting rect so native WebView2 stays crisp outside the menu.
-  createTrackedEffect(() => {
-    const isSwapped = swapped();
-    const state = intersection();
-    const rect = slotRect();
-    const inset = props.viewportInset;
+  createEffect(trackedCutoutInputs, ({ isSwapped, state, rect, inset }) => {
     const sess = activeSession;
     if (
       !isSwapped ||
@@ -1162,11 +1167,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
   });
 
   // Keep per-popover cutout region synced if popover bounds, slot rect, or mobile inset change while open.
-  createTrackedEffect(() => {
-    const isSwapped = swapped();
-    const state = intersection();
-    const rect = slotRect();
-    const inset = props.viewportInset;
+  createEffect(trackedCutoutInputs, ({ isSwapped, state, rect, inset }) => {
     const sess = activeSession;
     if (
       !isSwapped ||
@@ -1196,11 +1197,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
   });
 
   // Update CDP screencast scale/dimensions if overlay mode flips, inset changes, or container resizes while active.
-  createTrackedEffect(() => {
-    const isSwapped = swapped();
-    const state = intersection();
-    const rect = slotRect();
-    const inset = props.viewportInset;
+  createEffect(trackedCutoutInputs, ({ isSwapped, state, rect, inset }) => {
     const sess = activeSession;
     if (
       !isSwapped ||
@@ -1376,8 +1373,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
   });
 
   let mirrorPump: BloomFramePump | undefined;
-  createTrackedEffect(() => {
-    const source = bloomSource();
+  createEffect(bloomSource, (source) => {
     const wrapper = cutoutRef;
     if (!source || !wrapper) return;
     const mirror = (): void => {

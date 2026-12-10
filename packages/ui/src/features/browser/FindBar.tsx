@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createTrackedEffect, Show } from 'solid-js';
+import { createEffect, createSignal, Show } from 'solid-js';
 import {
   UNIVERSAL_BARE_INPUT_CLASS,
   UNIVERSAL_PILL_FIELD_CLASS,
@@ -31,9 +31,12 @@ export function FindBar(props: {
   const unavailable = () => props.session.errorCode() === 'find_unsupported';
   let inputEl: HTMLInputElement | undefined;
 
-  createTrackedEffect(() => {
-    if (props.open) inputEl?.focus();
-  });
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open) inputEl?.focus();
+    },
+  );
 
   function find(backwards = false): void {
     const tabId = props.session.activeTabId();

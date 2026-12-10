@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createTrackedEffect, Show } from 'solid-js';
+import { createEffect, createSignal, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -63,8 +63,8 @@ export function Tooltip(props: TooltipProps): JSX.Element {
     props.onOpenChange?.(next);
   };
 
-  createTrackedEffect(() => {
-    if (!isOpen()) {
+  createEffect(isOpen, (open) => {
+    if (!open) {
       return;
     }
     const handleKeyDown = (event: KeyboardEvent): void => {

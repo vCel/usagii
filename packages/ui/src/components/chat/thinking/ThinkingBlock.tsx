@@ -4,7 +4,6 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  createTrackedEffect,
   createUniqueId,
   For,
   Match,
@@ -176,76 +175,72 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
     finishLayoutMotion();
   });
 
-  (() => {
-    let _ran = false;
-    createEffect(toolsExpanded, (v) => {
-      if (!_ran) {
-        _ran = true;
+  // Deferred: skip the initial value; only later `toolsExpanded` changes morph the card width.
+  createEffect(
+    toolsExpanded,
+    (open) => {
+      const card = cardRef;
+      if (!card) {
+        setCardCompact(!open);
         return;
       }
-      ((open) => {
-        const card = cardRef;
-        if (!card) {
-          setCardCompact(!open);
-          return;
-        }
-        const fromW = card.getBoundingClientRect().width;
-        if (cardWidthAnim) {
-          cardWidthAnim.cancel();
+      const fromW = card.getBoundingClientRect().width;
+      if (cardWidthAnim) {
+        cardWidthAnim.cancel();
+        cardWidthAnim = undefined;
+      }
+      finishLayoutMotion();
+      if (typeof card.animate !== 'function' || isInstantMotion()) {
+        card.style.removeProperty('width');
+        setCardCompact(!open);
+        return;
+      }
+      // Keep card in flex-start mode during morph so explicit width controls the transition cleanly.
+      setCardCompact(true);
+      const parentW = card.parentElement?.clientWidth ?? 0;
+      let toW = open ? (parentW > 0 ? parentW : fromW) : fromW;
+      if (!open && hdrRef && hdrLeftRef && hdrRightRef) {
+        const leftW = hdrLeftRef.getBoundingClientRect().width;
+        const rightW = hdrRightRef.getBoundingClientRect().width;
+        const cs = typeof getComputedStyle === 'function' ? getComputedStyle(hdrRef) : undefined;
+        const pad =
+          (Number.parseFloat(cs?.paddingLeft ?? '8') || 8) +
+          (Number.parseFloat(cs?.paddingRight ?? '8') || 8);
+        const gap = Number.parseFloat(cs?.columnGap ?? cs?.gap ?? '12') || 12;
+        const natural = Math.ceil(leftW + rightW + pad + gap + 2);
+        toW = parentW > 0 ? Math.min(parentW, natural) : natural;
+      }
+      if (Math.abs(fromW - toW) <= 1) {
+        card.style.removeProperty('width');
+        setCardCompact(!open);
+        return;
+      }
+      const anim = card.animate([{ width: `${fromW}px` }, { width: `${toW}px` }], {
+        duration:
+          (open ? ACCORDION_OPEN_DURATION_MS : ACCORDION_CLOSE_DURATION_MS) * motionTimeScale(),
+        easing: ACCORDION_EASE,
+        fill: 'forwards',
+      });
+      cardWidthAnim = anim;
+      endLayoutMotion = trackLayoutMotion();
+      void anim.finished
+        .then(() => {
+          if (cardWidthAnim !== anim) return;
+          card.style.removeProperty('width');
+          anim.cancel();
           cardWidthAnim = undefined;
-        }
-        finishLayoutMotion();
-        if (typeof card.animate !== 'function' || isInstantMotion()) {
-          card.style.removeProperty('width');
+          finishLayoutMotion();
           setCardCompact(!open);
-          return;
-        }
-        // Keep card in flex-start mode during morph so explicit width controls the transition cleanly.
-        setCardCompact(true);
-        const parentW = card.parentElement?.clientWidth ?? 0;
-        let toW = open ? (parentW > 0 ? parentW : fromW) : fromW;
-        if (!open && hdrRef && hdrLeftRef && hdrRightRef) {
-          const leftW = hdrLeftRef.getBoundingClientRect().width;
-          const rightW = hdrRightRef.getBoundingClientRect().width;
-          const cs = typeof getComputedStyle === 'function' ? getComputedStyle(hdrRef) : undefined;
-          const pad =
-            (Number.parseFloat(cs?.paddingLeft ?? '8') || 8) +
-            (Number.parseFloat(cs?.paddingRight ?? '8') || 8);
-          const gap = Number.parseFloat(cs?.columnGap ?? cs?.gap ?? '12') || 12;
-          const natural = Math.ceil(leftW + rightW + pad + gap + 2);
-          toW = parentW > 0 ? Math.min(parentW, natural) : natural;
-        }
-        if (Math.abs(fromW - toW) <= 1) {
-          card.style.removeProperty('width');
-          setCardCompact(!open);
-          return;
-        }
-        const anim = card.animate([{ width: `${fromW}px` }, { width: `${toW}px` }], {
-          duration:
-            (open ? ACCORDION_OPEN_DURATION_MS : ACCORDION_CLOSE_DURATION_MS) * motionTimeScale(),
-          easing: ACCORDION_EASE,
-          fill: 'forwards',
-        });
-        cardWidthAnim = anim;
-        endLayoutMotion = trackLayoutMotion();
-        void anim.finished
-          .then(() => {
-            if (cardWidthAnim !== anim) return;
-            card.style.removeProperty('width');
-            anim.cancel();
+        })
+        .catch(() => {
+          if (cardWidthAnim === anim) {
             cardWidthAnim = undefined;
             finishLayoutMotion();
-            setCardCompact(!open);
-          })
-          .catch(() => {
-            if (cardWidthAnim === anim) {
-              cardWidthAnim = undefined;
-              finishLayoutMotion();
-            }
-          });
-      })(v);
-    });
-  })();
+          }
+        });
+    },
+    { defer: true },
+  );
 
   // A brand-new pending approval must reveal the approval controls even when the
   // user had manually collapsed the tool card. Remember which approvals we have
@@ -253,20 +248,23 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
   // against the user's choice, and prune IDs for approvals that have resolved so
   // future approvals (including a reused ID) behave cleanly.
   const seenApprovalIds = new Set<string>();
-  createTrackedEffect(() => {
-    const currentIds = new Set(pendingApprovals().map((item) => item.requestId));
-    for (const id of seenApprovalIds) {
-      if (!currentIds.has(id)) seenApprovalIds.delete(id);
-    }
-    let hasNewApproval = false;
-    for (const id of currentIds) {
-      if (!seenApprovalIds.has(id)) {
-        seenApprovalIds.add(id);
-        hasNewApproval = true;
+  createEffect(
+    () => pendingApprovals().map((item) => item.requestId),
+    (requestIds) => {
+      const currentIds = new Set(requestIds);
+      for (const id of seenApprovalIds) {
+        if (!currentIds.has(id)) seenApprovalIds.delete(id);
       }
-    }
-    if (hasNewApproval) setToolsOverride(undefined);
-  });
+      let hasNewApproval = false;
+      for (const id of currentIds) {
+        if (!seenApprovalIds.has(id)) {
+          seenApprovalIds.add(id);
+          hasNewApproval = true;
+        }
+      }
+      if (hasNewApproval) setToolsOverride(undefined);
+    },
+  );
 
   const start = () =>
     props.startedAt ?? effectiveActivity().find((item) => item.createdAt !== undefined)?.createdAt;
@@ -600,13 +598,15 @@ function FullOutputBlock(props: {
   // Reset the revealed/cache state whenever the step identity or blob refs
   // change (a new inline output supersedes the previous refs and vice versa).
   let lastResetKey: string | undefined;
-  createTrackedEffect(() => {
-    const key = JSON.stringify([props.step.id, refs().map((ref) => ref.digest)]);
-    if (lastResetKey === key) return;
-    lastResetKey = key;
-    setInlineOpen(false);
-    setRefStates({});
-  });
+  createEffect(
+    () => JSON.stringify([props.step.id, refs().map((ref) => ref.digest)]),
+    (key) => {
+      if (lastResetKey === key) return;
+      lastResetKey = key;
+      setInlineOpen(false);
+      setRefStates({});
+    },
+  );
 
   const refState = (ref: ToolOutputRef): RefFullOutputState =>
     refStates()[ref.digest] ?? DEFAULT_REF_STATE;

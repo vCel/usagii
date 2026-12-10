@@ -1,14 +1,12 @@
 import type { JSX } from '@solidjs/web';
 import type { QueuedFollowUpItem, TimeFormat } from '@usagii/shared';
 import {
+  createEffect,
   createMemo,
-  createRenderEffect,
+  createProjection,
   createSignal,
-  createStore,
-  createTrackedEffect,
   For,
   onCleanup,
-  reconcile,
   Show,
 } from 'solid-js';
 import {
@@ -178,13 +176,12 @@ export function Timeline(props: TimelineProps): JSX.Element {
     continuationChain = run;
     return run;
   };
-  const [rendered, setRendered] = createStore<{ turns: readonly HydratedTurn[] }>({ turns: [] });
-  // Hydration refreshes snapshots during streaming. Keep each turn's DOM and disclosure state.
-  createRenderEffect(
-    () => turns(),
-    (nextTurns) => {
-      setRendered(reconcile({ turns: nextTurns }, 'turnId'));
-    },
+  // Hydration refreshes snapshots during streaming. A projection reconciles each answer by `turnId`,
+  // so every turn keeps its DOM and disclosure state, without writing a store from a render effect.
+  const rendered = createProjection<{ turns: readonly HydratedTurn[] }>(
+    () => ({ turns: turns() }),
+    null,
+    { key: 'turnId' },
   );
   const toolTurnIds = createMemo(
     () =>
@@ -317,14 +314,16 @@ export function Timeline(props: TimelineProps): JSX.Element {
   };
 
   let lastThreadId: string | null = null;
-  createTrackedEffect(() => {
-    const threadId = props.session.activeThread()?.threadId ?? null;
-    if (threadId !== lastThreadId) {
-      lastThreadId = threadId;
-      wasAtTail = true;
-      setShowJumpToNew(false);
-    }
-  });
+  createEffect(
+    () => props.session.activeThread()?.threadId ?? null,
+    (threadId) => {
+      if (threadId !== lastThreadId) {
+        lastThreadId = threadId;
+        wasAtTail = true;
+        setShowJumpToNew(false);
+      }
+    },
+  );
 
   const handleScroll = (): void => {
     if (!scrollEl) return;
@@ -341,41 +340,48 @@ export function Timeline(props: TimelineProps): JSX.Element {
     }
   };
 
-  createTrackedEffect(() => {
-    const list = turns();
-    const live = props.session.streamingTextByTurn();
-    const totalSize = virtualizer.getTotalSize();
-    const open = list.find((item) => item.status === 'open');
-    const length = open ? (live[open.turnId] ?? open.assistantText).length : 0;
-    if (open && length > 0) {
-      setLiveStatusAnnouncement(t('chat.timeline.liveStatus'));
-      const now = performance.now();
-      if (!sample || sample.turnId !== open.turnId || sample.length > length) {
-        sample = { turnId: open.turnId, length, at: now };
+  createEffect(
+    // Fresh object: re-run on every stream/layout pulse, even when the derived values are equal.
+    () => ({
+      list: turns(),
+      live: props.session.streamingTextByTurn(),
+      totalSize: virtualizer.getTotalSize(),
+      follow: shouldFollowStreaming(),
+      liveStatus: t('chat.timeline.liveStatus'),
+    }),
+    ({ list, live, totalSize, follow, liveStatus }) => {
+      const open = list.find((item) => item.status === 'open');
+      const length = open ? (live[open.turnId] ?? open.assistantText).length : 0;
+      if (open && length > 0) {
+        setLiveStatusAnnouncement(liveStatus);
+        const now = performance.now();
+        if (!sample || sample.turnId !== open.turnId || sample.length > length) {
+          sample = { turnId: open.turnId, length, at: now };
+          setThroughput(undefined);
+        } else if (length > sample.length && now > sample.at) {
+          // Display deltas are text, not tokenizer output; estimate from observed growth.
+          setThroughput(
+            Math.max(1, Math.round(((length - sample.length) * 250) / (now - sample.at))),
+          );
+          sample = { turnId: open.turnId, length, at: now };
+        }
+      } else {
+        sample = undefined;
         setThroughput(undefined);
-      } else if (length > sample.length && now > sample.at) {
-        // Display deltas are text, not tokenizer output; estimate from observed growth.
-        setThroughput(
-          Math.max(1, Math.round(((length - sample.length) * 250) / (now - sample.at))),
-        );
-        sample = { turnId: open.turnId, length, at: now };
       }
-    } else {
-      sample = undefined;
-      setThroughput(undefined);
-    }
-    if (!scrollEl) return;
-    void totalSize;
-    const canScroll = scrollEl.scrollHeight > scrollEl.clientHeight + 24;
-    if (wasAtTail && shouldFollowStreaming()) {
-      scrollToTail();
-      setShowJumpToNew(false);
-    } else if (list.length > 0 && canScroll && (!wasAtTail || Boolean(open))) {
-      setShowJumpToNew(true);
-    } else if (!canScroll) {
-      setShowJumpToNew(false);
-    }
-  });
+      if (!scrollEl) return;
+      void totalSize;
+      const canScroll = scrollEl.scrollHeight > scrollEl.clientHeight + 24;
+      if (wasAtTail && follow) {
+        scrollToTail();
+        setShowJumpToNew(false);
+      } else if (list.length > 0 && canScroll && (!wasAtTail || Boolean(open))) {
+        setShowJumpToNew(true);
+      } else if (!canScroll) {
+        setShowJumpToNew(false);
+      }
+    },
+  );
 
   const effectiveReplyText = (turn: HydratedTurn): string => {
     if (turn.status === 'open') {

@@ -1,4 +1,5 @@
-import { createSignal, flush } from 'solid-js';
+import { createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from '../lib/sync-signal';
 
 /** Built-in and extensible composer `@`-mention triggers. */
 export type MentionTrigger =
@@ -59,8 +60,8 @@ export function createMentionProviderRegistry(
 ): MentionProviderRegistry {
   const [entries, rawSetEntries] = createSignal<
     ReadonlyMap<MentionTrigger, MentionProviderRegistration>
-  >(new Map(initialEntries.map((entry) => [entry.trigger, entry])));
-  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
+  >(new Map(initialEntries.map((entry) => [entry.trigger, entry])), EXTERNAL_STORE_SIGNAL);
+  const setEntries: typeof rawSetEntries = (next) => syncFlush(() => rawSetEntries(next));
 
   return {
     register(entry) {

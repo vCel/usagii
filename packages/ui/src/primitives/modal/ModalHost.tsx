@@ -4,7 +4,6 @@ import {
   createMemo,
   createRenderEffect,
   createSignal,
-  createTrackedEffect,
   For,
   Show,
   untrack,
@@ -52,7 +51,11 @@ export function ModalHost(props: ModalHostProps): JSX.Element {
   );
   // Last entry seen per instance, so an exiting modal keeps rendering its final payload.
   const lastEntries = new Map<string, ActiveModalEntry>();
-  const [renderedIds, setRenderedIds] = createSignal<readonly string[]>([]);
+  // Seeded from the initial stack: the render effect's first run executes inside this component's
+  // owner, where Solid 2.0 forbids writing component-owned signals.
+  const [renderedIds, setRenderedIds] = createSignal<readonly string[]>(
+    untrack(() => props.stack.map((entry) => entry.instanceId)),
+  );
 
   createRenderEffect(live, (current) => {
     for (const [id, entry] of current) lastEntries.set(id, entry);
@@ -93,9 +96,12 @@ export function ModalHost(props: ModalHostProps): JSX.Element {
                 const current = entry();
                 return current ? props.registry.get(current.modalId) : undefined;
               };
-              createTrackedEffect(() => {
-                if (!open() && !registration()) release(id);
-              });
+              createEffect(
+                () => !open() && !registration(),
+                (orphaned) => {
+                  if (orphaned) release(id);
+                },
+              );
               return (
                 <Show when={registration()} keyed>
                   {(reg) => {

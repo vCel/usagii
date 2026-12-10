@@ -179,10 +179,10 @@ export function Collapse(props: CollapseProps): JSX.Element {
       ref={(node) => {
         el = node;
         // Set initial hidden imperatively so Solid's spread() never overwrites it on reactive updates.
-        node.hidden = !untrack(() => Boolean(props.open));
+        node.hidden = !untrack(isOpen);
         if (typeof props.ref === 'function') (props.ref as (n: HTMLDivElement) => void)(node);
       }}
-      data-collapse-open={props.open ? 'true' : 'false'}
+      data-collapse-open={isOpen() ? 'true' : 'false'}
     >
       {props.children}
     </div>

@@ -110,7 +110,12 @@ export function ReorderList<T>(props: ReorderListProps<T>): JSX.Element {
       }
     }
   };
-  onCleanup(() => endDrag(false));
+  // On unmount only remove the window listeners: the drag signals die with the component, and
+  // writing them during disposal is a dev-mode error.
+  onCleanup(() => {
+    cleanupDragListeners?.();
+    cleanupDragListeners = null;
+  });
 
   const startDrag = (id: string, startY: number): void => {
     endDrag();

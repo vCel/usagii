@@ -12,7 +12,6 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  createTrackedEffect,
   createUniqueId,
   For,
   onCleanup,
@@ -268,11 +267,14 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
 
   const isRunning = (): boolean => props.run.status === 'running' || props.run.status === 'pending';
 
-  createTrackedEffect(() => {
-    if (!isRunning()) return;
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(id);
-  });
+  createEffect(
+    () => isRunning(),
+    (running) => {
+      if (!running) return;
+      const id = setInterval(() => setNowMs(Date.now()), 1000);
+      return () => clearInterval(id);
+    },
+  );
 
   onCleanup(() => {
     if (closeTimer !== undefined) clearTimeout(closeTimer);
@@ -672,11 +674,14 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
                 // Pending segments are inert: unfocusable, unclickable, and never open the tooltip.
                 const interactive = () => state() !== 'pending';
                 let segRef: HTMLDivElement | undefined;
-                createTrackedEffect(() => {
-                  if (!interactive() && segRef && popoverTarget()?.anchor === segRef) {
-                    closePopoverNow();
-                  }
-                });
+                createEffect(
+                  () => ({ inert: !interactive(), anchor: popoverTarget()?.anchor }),
+                  ({ inert, anchor }) => {
+                    if (inert && segRef && anchor === segRef) {
+                      closePopoverNow();
+                    }
+                  },
+                );
                 return (
                   <div
                     ref={segRef}
@@ -724,22 +729,23 @@ export function SubagentInspectorCard(props: SubagentInspectorCardProps): JSX.El
                     inferSubagentStepToolKind(step().label, undefined, step().status);
                   let rowRef: HTMLLIElement | undefined;
                   // Keep the hovered step tooltip synced if `recentFinishedSteps` shifts under this row.
-                  createTrackedEffect(() => {
-                    const currentStepIndex = step().index;
-                    const target = popoverTarget();
-                    if (
-                      rowRef &&
-                      target?.kind === 'step' &&
-                      target.anchor === rowRef &&
-                      target.stepIndex !== currentStepIndex
-                    ) {
-                      setPopoverTarget({
-                        kind: 'step',
-                        stepIndex: currentStepIndex,
-                        anchor: rowRef,
-                      });
-                    }
-                  });
+                  createEffect(
+                    () => ({ currentStepIndex: step().index, target: popoverTarget() }),
+                    ({ currentStepIndex, target }) => {
+                      if (
+                        rowRef &&
+                        target?.kind === 'step' &&
+                        target.anchor === rowRef &&
+                        target.stepIndex !== currentStepIndex
+                      ) {
+                        setPopoverTarget({
+                          kind: 'step',
+                          stepIndex: currentStepIndex,
+                          anchor: rowRef,
+                        });
+                      }
+                    },
+                  );
                   return (
                     <li
                       ref={rowRef}

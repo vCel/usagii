@@ -392,9 +392,19 @@ export function createWorkspaceSession(
     }
   };
 
+  // Each loadLog call takes a generation; a reply is applied only while it is still the newest call
+  // and the project / worktree it was requested for is still selected.
+  let logRequest = 0;
   const loadLog = async (filePath?: string): Promise<void> => {
     const repoPath = activeWorktreePath();
     if (!repoPath) return;
+    const projectId = activeProjectId();
+    const request = ++logRequest;
+    const isCurrentLogRequest = (): boolean =>
+      !disposed &&
+      request === logRequest &&
+      repoPath === activeWorktreePath() &&
+      projectId === activeProjectId();
     try {
       setErrorCode(null);
       const res = await ipc.getGitLog({
@@ -403,11 +413,11 @@ export function createWorkspaceSession(
         ...(filePath ? { filePath } : {}),
         ...(activeDistro() ? { distro: activeDistro() } : {}),
       });
-      if (!disposed) {
+      if (isCurrentLogRequest()) {
         setCommits(res.commits);
       }
     } catch (err) {
-      captureError(err);
+      if (isCurrentLogRequest()) captureError(err);
     }
   };
 

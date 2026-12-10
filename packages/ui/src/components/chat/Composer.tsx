@@ -5,7 +5,7 @@ import type {
   ProviderRecord,
   SendQueueMode,
 } from '@usagii/shared';
-import { createEffect, createMemo, createSignal, createTrackedEffect, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import {
   formatQuotedReferencesForPrompt,
   type GenUiQuotedReference,
@@ -179,41 +179,49 @@ export function Composer(props: ComposerProps): JSX.Element {
     props.session.route() === 'acp' && selectedAvailableHarness() === null;
   const canSendCurrent = () => canSendDraft(draft()) && !isAcpUnavailable();
 
-  createTrackedEffect(() => {
-    const ctx = props.contextSession;
-    if (!ctx) return;
-    const thread = props.session.activeThread();
-    if (!thread || thread.turns.length === 0) {
-      ctx.clearPreflight();
-      return;
-    }
-    const lastTurn = thread.turns.at(-1);
-    const handoff = lastTurn?.handoffs.at(-1);
-    const currentRoute = handoff?.targetRoute ?? lastTurn?.route;
-    const currentHarnessId = handoff ? handoff.targetHarnessId : lastTurn?.harnessId;
-    const targetRoute = props.session.route();
-    const targetHarnessId = targetRoute === 'acp' ? props.session.selectedHarnessId() : null;
-    if (
-      !currentRoute ||
-      (currentRoute === targetRoute &&
-        (targetRoute !== 'acp' || currentHarnessId === targetHarnessId))
-    ) {
-      ctx.clearPreflight();
-      return;
-    }
-    void ctx.computePreflight({
-      threadId: thread.threadId,
-      targetRoute,
-      targetHarnessId: targetHarnessId ?? null,
-      ...(props.session.modelId() ? { targetModelId: props.session.modelId() ?? undefined } : {}),
-      ...(props.session.providerId()
-        ? { targetProviderId: props.session.providerId() ?? undefined }
-        : {}),
-      ...(props.session.switchReplayOverride()
-        ? { replayMode: props.session.switchReplayOverride() ?? undefined }
-        : {}),
-    });
-  });
+  createEffect(
+    () => {
+      const ctx = props.contextSession;
+      if (!ctx) return null;
+      const thread = props.session.activeThread();
+      if (!thread || thread.turns.length === 0) return { ctx, request: null };
+      const lastTurn = thread.turns.at(-1);
+      const handoff = lastTurn?.handoffs.at(-1);
+      const currentRoute = handoff?.targetRoute ?? lastTurn?.route;
+      const currentHarnessId = handoff ? handoff.targetHarnessId : lastTurn?.harnessId;
+      const targetRoute = props.session.route();
+      const targetHarnessId = targetRoute === 'acp' ? props.session.selectedHarnessId() : null;
+      if (
+        !currentRoute ||
+        (currentRoute === targetRoute &&
+          (targetRoute !== 'acp' || currentHarnessId === targetHarnessId))
+      ) {
+        return { ctx, request: null };
+      }
+      const modelId = props.session.modelId();
+      const providerId = props.session.providerId();
+      const replayMode = props.session.switchReplayOverride();
+      return {
+        ctx,
+        request: {
+          threadId: thread.threadId,
+          targetRoute,
+          targetHarnessId: targetHarnessId ?? null,
+          ...(modelId ? { targetModelId: modelId ?? undefined } : {}),
+          ...(providerId ? { targetProviderId: providerId ?? undefined } : {}),
+          ...(replayMode ? { replayMode: replayMode ?? undefined } : {}),
+        },
+      };
+    },
+    (preflight) => {
+      if (!preflight) return;
+      if (!preflight.request) {
+        preflight.ctx.clearPreflight();
+        return;
+      }
+      void preflight.ctx.computePreflight(preflight.request);
+    },
+  );
 
   // ---- Model picker / effort (spec R4, R5) ----
   const [pickerOpen, setPickerOpen] = createSignal(false);

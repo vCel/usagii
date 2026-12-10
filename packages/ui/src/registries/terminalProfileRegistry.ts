@@ -1,5 +1,6 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, flush } from 'solid-js';
+import { createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from '../lib/sync-signal';
 
 /**
  * A shell profile id as reported by the engine (`terminal.profiles`). Kept as a string here so plugins and
@@ -37,8 +38,8 @@ export function createTerminalProfileRegistry(
 ): TerminalProfileRegistry {
   const [entries, rawSetEntries] = createSignal<
     ReadonlyMap<TerminalProfileKey, TerminalProfileRegistration>
-  >(new Map(initialEntries.map((entry) => [entry.id, entry])));
-  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
+  >(new Map(initialEntries.map((entry) => [entry.id, entry])), EXTERNAL_STORE_SIGNAL);
+  const setEntries: typeof rawSetEntries = (next) => syncFlush(() => rawSetEntries(next));
 
   return {
     register(entry) {

@@ -1,6 +1,6 @@
 import type { JSX } from '@solidjs/web';
 import type { SubagentProfile, SubagentRunState } from '@usagii/shared';
-import { createSignal, createTrackedEffect, Show } from 'solid-js';
+import { createEffect, createSignal, Show } from 'solid-js';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { ChatSession } from '../../lib/chat-session';
 import type { WorkspaceSession } from '../../lib/workspace-session';
@@ -35,11 +35,14 @@ export function InspectorTitlebarButton(props: InspectorTitlebarButtonProps): JS
   const [open, setOpen] = createSignal(false);
   let buttonRef: HTMLButtonElement | undefined;
 
-  createTrackedEffect(() => {
-    if (!narrow()) {
-      setOpen(false);
-    }
-  });
+  createEffect(
+    () => narrow(),
+    (isNarrow) => {
+      if (!isNarrow) {
+        setOpen(false);
+      }
+    },
+  );
 
   return (
     <Show when={narrow()}>

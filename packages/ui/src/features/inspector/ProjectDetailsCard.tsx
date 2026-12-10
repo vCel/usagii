@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { Button } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { ChatSession } from '../../lib/chat-session';
@@ -84,8 +84,9 @@ export function ProjectDetailsCard(props: ProjectDetailsCardProps): JSX.Element 
     () =>
       `${props.workspaceSession?.activeProjectId() ?? ''}|${activeWorktreePath() ?? ''}|${props.workspaceSession?.gitStatus()?.branch ?? ''}`,
     () => {
-      if (!props.workspaceSession?.activeProjectId()) return;
-      void props.workspaceSession?.loadLog?.();
+      const workspaceSession = untrack(() => props.workspaceSession);
+      if (!workspaceSession || !untrack(workspaceSession.activeProjectId)) return;
+      void workspaceSession.loadLog?.();
     },
   );
 

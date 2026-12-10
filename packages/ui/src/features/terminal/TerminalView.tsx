@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createMemo, createTrackedEffect, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, For, onCleanup, Show, untrack } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { PillButton } from '../../primitives/controls/PillButton';
 import { LAYOUT_MOTION_END_EVENT, layoutMotionCount } from '../../primitives/motion/animate';
@@ -117,12 +117,14 @@ export function TerminalView(props: TerminalViewProps): JSX.Element {
     resizeRaf = undefined;
   });
 
-  createTrackedEffect(() => {
-    const hidden = Boolean(props.hidden?.());
-    if (!hidden && layoutMotionCount() === 0) {
-      scheduleFit();
-    }
-  });
+  createEffect(
+    () => !props.hidden?.() && layoutMotionCount() === 0,
+    (ready) => {
+      if (ready) {
+        untrack(scheduleFit);
+      }
+    },
+  );
 
   createEffect(
     () => undefined,

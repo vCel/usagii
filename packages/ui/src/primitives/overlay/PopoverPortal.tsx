@@ -6,7 +6,6 @@ import {
   createMemo,
   createRenderEffect,
   createSignal,
-  createTrackedEffect,
   onCleanup,
   Show,
   untrack,
@@ -282,7 +281,9 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
     },
   );
 
-  const shown = (): boolean => Boolean(props.open) || (props.bloom?.present() ?? false);
+  // Hoisted so the lazy memo behind an expression `open` prop is created here, not in an effect.
+  const isOpen = createMemo(() => Boolean(props.open));
+  const shown = (): boolean => isOpen() || (props.bloom?.present() ?? false);
 
   const markedPanel = createMemo(() => {
     const bloom = props.bloom;
@@ -312,110 +313,125 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
     return resolvedMount() as Element | ShadowRoot | undefined;
   };
 
+  const positionOpts = createMemo(() => ({
+    placement: props.placement ?? 'down',
+    align: props.align ?? 'start',
+    matchAnchorWidth: Boolean(props.matchAnchorWidth),
+    offsetPx: props.offsetPx ?? DEFAULT_OFFSET_PX,
+  }));
+
   const syncPosition = (panel: HTMLElement): void => {
-    syncAnchoredPopoverPosition(props.anchorEl?.(), panel, {
-      placement: props.placement ?? 'down',
-      align: props.align ?? 'start',
-      matchAnchorWidth: Boolean(props.matchAnchorWidth),
-      offsetPx: props.offsetPx ?? DEFAULT_OFFSET_PX,
-    });
+    syncAnchoredPopoverPosition(
+      untrack(() => props.anchorEl?.()),
+      panel,
+      untrack(positionOpts),
+    );
   };
 
-  createTrackedEffect(() => {
-    if (!shown()) return;
-    const panel = props.panelEl?.();
-    const anchor = props.anchorEl?.();
-    if (!panel || typeof window === 'undefined') return;
+  createEffect(
+    () =>
+      shown()
+        ? { panel: props.panelEl?.(), anchor: props.anchorEl?.(), opts: positionOpts() }
+        : null,
+    (tracked) => {
+      if (!tracked) return;
+      const { panel, anchor } = tracked;
+      if (!panel || typeof window === 'undefined') return;
 
-    let rafId: number | undefined;
-    const scheduleNotify = (): void => {
-      if (typeof requestAnimationFrame !== 'function') {
-        notifyOverlayBoundsChanged();
-        return;
-      }
-      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId);
-      }
-      rafId = requestAnimationFrame(() => {
-        rafId = undefined;
+      let rafId: number | undefined;
+      const scheduleNotify = (): void => {
+        if (typeof requestAnimationFrame !== 'function') {
+          notifyOverlayBoundsChanged();
+          return;
+        }
+        if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
+        rafId = requestAnimationFrame(() => {
+          rafId = undefined;
+          syncPosition(panel);
+          notifyOverlayBoundsChanged();
+        });
+      };
+
+      const updateNow = (): void => {
         syncPosition(panel);
         notifyOverlayBoundsChanged();
-      });
-    };
+        scheduleNotify();
+      };
 
-    const updateNow = (): void => {
-      syncPosition(panel);
-      notifyOverlayBoundsChanged();
-      scheduleNotify();
-    };
-
-    updateNow();
-
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateNow) : null;
-    ro?.observe(panel);
-    if (anchor) {
-      ro?.observe(anchor);
-    }
-
-    const onViewportChange = (): void => updateNow();
-    const onScroll = (ev: Event): void => {
-      const target = ev.target;
-      if (target instanceof Node && panel.contains(target)) {
-        return;
-      }
       updateNow();
-    };
 
-    window.addEventListener('resize', onViewportChange);
-    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
-
-    return () => {
-      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId);
+      const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateNow) : null;
+      ro?.observe(panel);
+      if (anchor) {
+        ro?.observe(anchor);
       }
-      ro?.disconnect();
-      window.removeEventListener('resize', onViewportChange);
-      document.removeEventListener('scroll', onScroll, { capture: true });
-    };
-  });
+
+      const onViewportChange = (): void => updateNow();
+      const onScroll = (ev: Event): void => {
+        const target = ev.target;
+        if (target instanceof Node && panel.contains(target)) {
+          return;
+        }
+        updateNow();
+      };
+
+      window.addEventListener('resize', onViewportChange);
+      document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+
+      return () => {
+        if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
+        ro?.disconnect();
+        window.removeEventListener('resize', onViewportChange);
+        document.removeEventListener('scroll', onScroll, { capture: true });
+      };
+    },
+  );
 
   let bloomPanel: HTMLElement | undefined;
   let bloomOpen: boolean | undefined;
 
-  createTrackedEffect(() => {
-    const driver = props.bloom ? bloomDrivers.get(props.bloom) : undefined;
-    if (!driver) return;
-    const open = Boolean(props.open);
-    const panel = props.panelEl?.();
-    if (panel !== bloomPanel) {
-      bloomPanel = panel;
-      bloomOpen = undefined;
-    }
-    if (!panel || (!open && bloomOpen === undefined)) {
-      if (!open) driver.finishExit(driver.beginExit());
-      return;
-    }
-    if (open === bloomOpen) return;
-    bloomOpen = open;
-    untrack(() => {
-      if (open) {
-        setBloomExiting(panel, false);
-        // Position first: the origin comes from the untransformed resting box the sync writes inline,
-        // which stays correct when reversing an exit that left the panel scaled down.
-        syncPosition(panel);
-        if (canAnimate(panel)) animateOriginBloom(panel, { open: true });
+  createEffect(
+    () => {
+      const driver = props.bloom ? bloomDrivers.get(props.bloom) : undefined;
+      return driver ? { driver, open: isOpen(), panel: props.panelEl?.() } : null;
+    },
+    (tracked) => {
+      if (!tracked) return;
+      const { driver, open, panel } = tracked;
+      if (panel !== bloomPanel) {
+        bloomPanel = panel;
+        bloomOpen = undefined;
+      }
+      if (!panel || (!open && bloomOpen === undefined)) {
+        if (!open) driver.finishExit(driver.beginExit());
         return;
       }
-      const token = driver.beginExit();
-      if (!canAnimate(panel)) {
-        driver.finishExit(token);
-        return;
-      }
-      setBloomExiting(panel, true);
-      const handle = animateOriginBloom(panel, { open: false });
-      void handle.finished.then(() => driver.finishExit(token));
-    });
-  });
+      if (open === bloomOpen) return;
+      bloomOpen = open;
+      untrack(() => {
+        if (open) {
+          setBloomExiting(panel, false);
+          // Position first: the origin comes from the untransformed resting box the sync writes inline,
+          // which stays correct when reversing an exit that left the panel scaled down.
+          syncPosition(panel);
+          if (canAnimate(panel)) animateOriginBloom(panel, { open: true });
+          return;
+        }
+        const token = driver.beginExit();
+        if (!canAnimate(panel)) {
+          driver.finishExit(token);
+          return;
+        }
+        setBloomExiting(panel, true);
+        const handle = animateOriginBloom(panel, { open: false });
+        void handle.finished.then(() => driver.finishExit(token));
+      });
+    },
+  );
 
   onCleanup(() => {
     if (bloomPanel) stopMotion(bloomPanel);

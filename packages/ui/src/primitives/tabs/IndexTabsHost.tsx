@@ -10,6 +10,7 @@ import {
   Show,
   useContext,
 } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL } from '../../lib/sync-signal';
 import { SmartScrollArea } from '../controls/SmartScrollArea';
 import { ChevronDown, Search, X } from '../icon';
 import { VerticalTabList } from './VerticalTabList';
@@ -213,7 +214,8 @@ export function IndexTabsHost<TId extends string = string>(
   };
   // goToSection needs the sub-page signal, so the API is handed out once that exists (below).
 
-  const [subpage, setSubpage] = createSignal<IndexSubpage | null>(null);
+  // Cross-component channel: child sections write it through IndexSubpageContext, including on unmount.
+  const [subpage, setSubpage] = createSignal<IndexSubpage | null>(null, EXTERNAL_STORE_SIGNAL);
   props.leaveGuardRef?.({
     requestLeave,
     goToSection: (id) =>

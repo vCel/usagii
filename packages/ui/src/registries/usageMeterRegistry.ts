@@ -1,4 +1,5 @@
-import { type Accessor, createSignal, flush } from 'solid-js';
+import { type Accessor, createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from '../lib/sync-signal';
 import type { UsageMeterBilling } from '../primitives/display/UsageMeter';
 
 /** What a usage source measures: a provider subscription quota or a prepaid credit balance. */
@@ -72,8 +73,9 @@ export function createUsageMeterRegistry(
 ): UsageMeterRegistry {
   const [entries, rawSetEntries] = createSignal<ReadonlyMap<string, UsageMeterRegistration>>(
     new Map(initialEntries.map((entry) => [entry.id, entry])),
+    EXTERNAL_STORE_SIGNAL,
   );
-  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
+  const setEntries: typeof rawSetEntries = (next) => syncFlush(() => rawSetEntries(next));
 
   return {
     register(entry) {

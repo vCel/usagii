@@ -29,15 +29,7 @@ import {
   type SubagentToolPolicy,
   USAGII_CANONICAL_TOOL_IDS,
 } from '@usagii/shared';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createTrackedEffect,
-  For,
-  onCleanup,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { effortIdAt, effortIndexOf } from '../components/chat/composer/effort-levels';
 import { HarnessIcon } from '../components/chat/composer/harness-icons';
 import { ModelEffortCapsule } from '../components/chat/composer/ModelEffortCapsule';
@@ -789,36 +781,44 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   const [instEditing, setInstEditing] = createSignal(false);
 
   // Sync drafts when profile changes externally (e.g. hydration or Restore defaults).
-  createTrackedEffect(() => {
-    const incoming = props.profile.name;
-    if (!nameEditing()) setNameDraft(incoming);
-  });
-  createTrackedEffect(() => {
-    const incoming = props.profile.role;
-    if (!descEditing()) setDescDraft(incoming);
-  });
-  createTrackedEffect(() => {
-    const incoming = props.profile.instructions ?? '';
-    if (!instEditing()) setInstructionsDraft(incoming);
-  });
+  createEffect(
+    () => (nameEditing() ? null : props.profile.name),
+    (incoming) => {
+      if (incoming !== null) setNameDraft(incoming);
+    },
+  );
+  createEffect(
+    () => (descEditing() ? null : props.profile.role),
+    (incoming) => {
+      if (incoming !== null) setDescDraft(incoming);
+    },
+  );
+  createEffect(
+    () => (instEditing() ? null : (props.profile.instructions ?? '')),
+    (incoming) => {
+      if (incoming !== null) setInstructionsDraft(incoming);
+    },
+  );
 
   let nameTimer: ReturnType<typeof setTimeout> | undefined;
   let descTimer: ReturnType<typeof setTimeout> | undefined;
   let instructionsTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const commitName = (raw: string): void => {
+  // `resetEmptyDraft: false` on unmount: the draft dies with the editor, and writing it during disposal is
+  // a forbidden owned write in Solid 2.0.
+  const commitName = (raw: string, resetEmptyDraft = true): void => {
     const next = raw.trim();
     if (next.length > 0 && next !== props.profile.name) {
       props.onPatch({ name: next });
-    } else if (next.length === 0) {
+    } else if (next.length === 0 && resetEmptyDraft) {
       setNameDraft(props.profile.name);
     }
   };
-  const commitDesc = (raw: string): void => {
+  const commitDesc = (raw: string, resetEmptyDraft = true): void => {
     const next = raw.trim().slice(0, SUBAGENT_MAX_DESCRIPTION_CHARS);
     if (next.length > 0 && next !== props.profile.role) {
       props.onPatch({ role: next });
-    } else if (next.length === 0) {
+    } else if (next.length === 0 && resetEmptyDraft) {
       setDescDraft(props.profile.role);
     }
   };
@@ -831,11 +831,11 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   onCleanup(() => {
     if (nameTimer !== undefined) {
       clearTimeout(nameTimer);
-      commitName(nameDraft());
+      commitName(nameDraft(), false);
     }
     if (descTimer !== undefined) {
       clearTimeout(descTimer);
-      commitDesc(descDraft());
+      commitDesc(descDraft(), false);
     }
     if (instructionsTimer !== undefined) {
       clearTimeout(instructionsTimer);
@@ -933,16 +933,18 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   const [fallbackSlotIds, setFallbackSlotIds] = createSignal<readonly string[]>(
     fallbacks().map(() => makeSlotId()),
   );
-  createTrackedEffect(() => {
-    const targetLen = fallbacks().length;
-    setFallbackSlotIds((prev) => {
-      if (prev.length === targetLen) return prev;
-      if (prev.length < targetLen) {
-        return [...prev, ...Array.from({ length: targetLen - prev.length }, makeSlotId)];
-      }
-      return prev.slice(0, targetLen);
-    });
-  });
+  createEffect(
+    () => fallbacks().length,
+    (targetLen) => {
+      setFallbackSlotIds((prev) => {
+        if (prev.length === targetLen) return prev;
+        if (prev.length < targetLen) {
+          return [...prev, ...Array.from({ length: targetLen - prev.length }, makeSlotId)];
+        }
+        return prev.slice(0, targetLen);
+      });
+    },
+  );
   const setFallbacks = (next: readonly SubagentModelRef[]): void => {
     props.onPatch({ fallbackModels: next.length > 0 ? [...next] : undefined });
   };
@@ -1073,12 +1075,12 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   };
 
   // Cancel open edit draft if the target rule disappears (e.g. Restore defaults or deleting the edited rule).
-  createTrackedEffect(() => {
-    if (hookFormMode() !== 'edit') return;
-    if (findTargetHookIndex(hooks(), editingHookTarget()) < 0) {
-      resetHookForm();
-    }
-  });
+  createEffect(
+    () => hookFormMode() === 'edit' && findTargetHookIndex(hooks(), editingHookTarget()) < 0,
+    (targetGone) => {
+      if (targetGone) resetHookForm();
+    },
+  );
 
   const openNewHookForm = (): void => {
     setHookFormMode('new');

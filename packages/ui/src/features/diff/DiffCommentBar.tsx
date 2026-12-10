@@ -4,7 +4,7 @@ import {
   type DiffLineComment,
   diffLineCommentBatchSchema,
 } from '@usagii/shared';
-import { createTrackedEffect } from 'solid-js';
+import { createEffect } from 'solid-js';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { PillButton } from '../../primitives/controls/PillButton';
 import { StickyActionBar } from '../../primitives/form/StickyActionBar';
@@ -46,21 +46,24 @@ export function DiffCommentBar(props: DiffCommentBarProps): JSX.Element {
     props.onSend(parsed.data);
   };
 
-  createTrackedEffect(() => {
-    if (count() === 0 || typeof window === 'undefined') return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      // Enter that commits an IME composition must never send the batch.
-      if (event.isComposing) return;
-      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && canSend()) {
-        event.preventDefault();
-        submit();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  });
+  createEffect(
+    () => count() > 0,
+    (hasComments) => {
+      if (!hasComments || typeof window === 'undefined') return;
+      const onKeyDown = (event: KeyboardEvent): void => {
+        // Enter that commits an IME composition must never send the batch.
+        if (event.isComposing) return;
+        if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && canSend()) {
+          event.preventDefault();
+          submit();
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown);
+      };
+    },
+  );
 
   const statusLabel = (): string =>
     count() === 1

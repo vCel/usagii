@@ -1,4 +1,5 @@
-import { type Accessor, createSignal, flush } from 'solid-js';
+import { type Accessor, createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from '../lib/sync-signal';
 import { EN_CATALOG } from './locales/en';
 import { JA_CATALOG } from './locales/ja';
 import { ZH_HANS_CATALOG } from './locales/zh-Hans';
@@ -97,12 +98,12 @@ function syncDocumentLang(locale: SupportedLocale): void {
  */
 export function createI18n(initialLocale: SupportedLocale = 'en'): I18nInstance {
   const initial = resolveLocale(initialLocale);
-  const [locale, setLocaleSignal] = createSignal<SupportedLocale>(initial);
+  const [locale, setLocaleSignal] = createSignal<SupportedLocale>(initial, EXTERNAL_STORE_SIGNAL);
   syncDocumentLang(initial);
 
   const setLocale = (next: SupportedLocale | string): SupportedLocale => {
     const resolved = resolveLocale(next);
-    flush(() => setLocaleSignal(resolved));
+    syncFlush(() => setLocaleSignal(resolved));
     syncDocumentLang(resolved);
     return resolved;
   };

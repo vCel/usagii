@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL } from '../../lib/sync-signal';
 import {
   notifyOverlayBoundsChanged,
   registerOverlayBounds,
@@ -9,9 +10,9 @@ let currentCount = 0;
 let popoverCount = 0;
 const popoverElements = new Map<HTMLElement, () => void>();
 let unregisterGlobalModalOverlay: (() => void) | null = null;
-const [activeOverlayCount, setActiveOverlayCount] = createSignal(0);
-const [activePopoverCount, setActivePopoverCount] = createSignal(0);
-const [popoverGeometryVersion, setPopoverGeometryVersion] = createSignal(0);
+const [activeOverlayCount, setActiveOverlayCount] = createSignal(0, EXTERNAL_STORE_SIGNAL);
+const [activePopoverCount, setActivePopoverCount] = createSignal(0, EXTERNAL_STORE_SIGNAL);
+const [popoverGeometryVersion, setPopoverGeometryVersion] = createSignal(0, EXTERNAL_STORE_SIGNAL);
 const listeners = new Set<(active: boolean) => void>();
 
 export interface PopoverCutoutRect {

@@ -1,5 +1,6 @@
 import type { JSX } from '@solidjs/web';
-import { type Component, createSignal, flush } from 'solid-js';
+import { type Component, createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from '../lib/sync-signal';
 
 /** Left activity rail / secondary drawer IDs. */
 export type DrawerId =
@@ -50,8 +51,9 @@ export function createDrawerRegistry(
 ): DrawerRegistry {
   const [entries, rawSetEntries] = createSignal<ReadonlyMap<DrawerId, DrawerRegistration>>(
     new Map(initialEntries.map((entry) => [entry.id, entry])),
+    EXTERNAL_STORE_SIGNAL,
   );
-  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
+  const setEntries: typeof rawSetEntries = (next) => syncFlush(() => rawSetEntries(next));
 
   return {
     register(entry) {

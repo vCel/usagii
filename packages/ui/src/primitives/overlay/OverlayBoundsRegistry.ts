@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL } from '../../lib/sync-signal';
 
 /** Layer kind reported to `<WebView2Surface />` for adaptive WGC resolution selection. */
 export type OverlayKind = 'modal' | 'popover';
@@ -101,7 +102,7 @@ const surfaces = new Map<string, () => DOMRectReadOnly | null>();
 const pendingSurfaces = new Set<string>();
 const taggedElements = new Set<HTMLElement>();
 const pendingElements = new Set<HTMLElement>();
-const [overlayVersion, setOverlayVersion] = createSignal(0);
+const [overlayVersion, setOverlayVersion] = createSignal(0, EXTERNAL_STORE_SIGNAL);
 
 function bumpOverlayVersion(): void {
   setOverlayVersion((value) => (value + 1) % 1_000_000);

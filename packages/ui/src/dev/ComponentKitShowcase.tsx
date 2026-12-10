@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createTrackedEffect, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import {
   Button,
   type ButtonSize,
@@ -91,9 +91,9 @@ export function ComponentKitShowcase(): JSX.Element {
 
   let popoverTriggerEl: HTMLButtonElement | undefined;
 
-  createTrackedEffect(() => {
+  createEffect(mode, (currentMode) => {
     if (typeof document !== 'undefined') {
-      document.documentElement.setAttribute('data-mode', mode());
+      document.documentElement.setAttribute('data-mode', currentMode);
     }
   });
 

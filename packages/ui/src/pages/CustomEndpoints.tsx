@@ -9,15 +9,7 @@ import {
   type ProviderRecord,
   providerBindingsOf,
 } from '@usagii/shared';
-import {
-  createMemo,
-  createSignal,
-  createTrackedEffect,
-  createUniqueId,
-  For,
-  flush,
-  Show,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, For, flush, Show } from 'solid-js';
 import { Badge, Button, Input, Select } from '../components/primitives';
 import { Switch } from '../components/primitives/Switch';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
@@ -423,8 +415,8 @@ function ReasoningChipInput(props: {
   };
 
   // Close cleanly on outside pointerdown without blur-timeout race conditions.
-  createTrackedEffect(() => {
-    if (!open() || typeof document === 'undefined') return;
+  createEffect(open, (isOpen) => {
+    if (!isOpen || typeof document === 'undefined') return;
     const onPointerDown = (event: PointerEvent): void => {
       const target = event.target;
       if (target instanceof Node && wrapRef?.contains(target)) return;

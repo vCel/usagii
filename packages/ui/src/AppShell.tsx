@@ -5,7 +5,6 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  createTrackedEffect,
   Loading,
   lazy,
   onCleanup,
@@ -541,7 +540,27 @@ export function AppShell(props: AppShellProps): JSX.Element {
   });
   const [previewFindOpen, setPreviewFindOpen] = createSignal(false);
   let focusPreviewAddress = (): void => undefined;
-  const [resolved, setResolved] = createSignal<ResolvedAppearance | null>(null);
+  // The controller applies the theme synchronously on start (inside this component's owner, where Solid 2.0
+  // forbids writing component signals), so its first result seeds `resolved`; later results are written.
+  let initialResolved: ResolvedAppearance | null = null;
+  let publishResolved: ((next: ResolvedAppearance) => void) | undefined;
+  const controller = startThemeController(
+    props.themeRoot,
+    appearanceSession.state(),
+    props.mediaPort,
+    (next) => {
+      if (publishResolved) publishResolved(next);
+      else initialResolved = next;
+      syncNativeWindowBackground(props.themeRoot);
+      try {
+        localStorage.setItem('usagii.theme.mode.v1', next.mode);
+      } catch {
+        // Ignore storage unavailability in sandboxed/test hosts.
+      }
+    },
+  );
+  const [resolved, setResolved] = createSignal<ResolvedAppearance | null>(initialResolved);
+  publishResolved = (next) => setResolved(next);
   const layout = createWorkspaceLayout({
     storage: props.layoutStorage ?? createLocalStorageLayoutPort(),
     restoreSplitOpen: props.restoreSidePaneOnLaunch === true,
@@ -553,11 +572,12 @@ export function AppShell(props: AppShellProps): JSX.Element {
   const [resizing, setResizing] = createSignal(false);
   const [narrowWindow, setNarrowWindow] = createSignal(false);
   const [splitExpanded, setSplitExpanded] = createSignal(false);
-  createTrackedEffect(() => {
-    if (!layout.splitOpen() || narrowWindow()) {
-      setSplitExpanded(false);
-    }
-  });
+  createEffect(
+    () => !layout.splitOpen() || narrowWindow(),
+    (mustCollapse) => {
+      if (mustCollapse) setSplitExpanded(false);
+    },
+  );
   createEffect(
     () => undefined,
     () => {
@@ -581,10 +601,13 @@ export function AppShell(props: AppShellProps): JSX.Element {
   const isPrimaryPane = (paneId: string): boolean => paneId === primaryPaneKey();
   const secondaryPaneKey = (): 'primary' | 'secondary' =>
     primaryPaneKey() === 'primary' ? 'secondary' : 'primary';
-  createTrackedEffect(() => {
-    // Once the first column is gone and nothing else is open, start fresh with the canonical ids.
-    if (!layout.splitOpen() && !extraRightPane()) setPrimaryPaneKey('primary');
-  });
+  createEffect(
+    () => !layout.splitOpen() && !extraRightPane(),
+    (allClosed) => {
+      // Once the first column is gone and nothing else is open, start fresh with the canonical ids.
+      if (allClosed) setPrimaryPaneKey('primary');
+    },
+  );
   const [rightSplitDirection, setRightSplitDirection] = createSignal<'horizontal' | 'vertical'>(
     'horizontal',
   );
@@ -912,19 +935,21 @@ export function AppShell(props: AppShellProps): JSX.Element {
     }
   };
 
-  createTrackedEffect(() => {
-    const primaryActive = isPanePreviewActive('primary');
-    const secondaryActive = isPanePreviewActive('secondary');
-    if (!primaryActive) {
-      previewTabSession.setCovered(true);
-    }
-    if (!secondaryActive) {
-      secondaryPreviewTabSession.setCovered(true);
-    }
-    if (!primaryActive && !secondaryActive) {
-      previewSession.setCoveredByOverlay(true);
-    }
-  });
+  // Session setters flush synchronously, so they run in the apply phase, never in a tracked callback.
+  createEffect(
+    () => [isPanePreviewActive('primary'), isPanePreviewActive('secondary')] as const,
+    ([primaryActive, secondaryActive]) => {
+      if (!primaryActive) {
+        previewTabSession.setCovered(true);
+      }
+      if (!secondaryActive) {
+        secondaryPreviewTabSession.setCovered(true);
+      }
+      if (!primaryActive && !secondaryActive) {
+        previewSession.setCoveredByOverlay(true);
+      }
+    },
+  );
 
   createEffect(
     () => [layout.splitOpen(), layout.splitTab()] as const,
@@ -2102,8 +2127,8 @@ export function AppShell(props: AppShellProps): JSX.Element {
         setExtraRightPane(null);
         setPrimaryExtraTabs(rest);
         if (promoted) {
-          layout.openSplit(promoted.kind as 'preview' | 'git' | 'parallel' | 'side-chat');
           setPrimaryActiveTabId('primary-root');
+          layout.openSplit(promoted.kind as 'preview' | 'git' | 'parallel' | 'side-chat');
         }
       } else {
         setPrimaryExtraTabs([]);
@@ -2333,21 +2358,6 @@ export function AppShell(props: AppShellProps): JSX.Element {
     }
     return items;
   };
-
-  const controller = startThemeController(
-    props.themeRoot,
-    appearanceSession.state(),
-    props.mediaPort,
-    (next) => {
-      setResolved(next);
-      syncNativeWindowBackground(props.themeRoot);
-      try {
-        localStorage.setItem('usagii.theme.mode.v1', next.mode);
-      } catch {
-        // Ignore storage unavailability in sandboxed/test hosts.
-      }
-    },
-  );
 
   let initializedAppearance = false;
   createEffect(appearanceSession.state, (state) => {

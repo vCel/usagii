@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal } from 'solid-js';
+import { createEffect, createMemo, createSignal } from 'solid-js';
 import { clampFloatingPopover, POPOVER_SURFACE_CLASS } from '../../components/primitives/shared';
 import { cn } from '../../lib/cn';
 import {
@@ -61,10 +61,13 @@ export interface GlassPopoverProps {
  */
 export function GlassPopover(props: GlassPopoverProps): JSX.Element {
   const [panelEl, setPanelEl] = createSignal<HTMLDivElement>();
-  const bloom = createPopoverBloom(() => props.open);
+  // Read `open` once, in the owned body: an expression prop compiles to a lazy memo, which must not be
+  // created first inside an effect or ref callback (Solid 2.0 PRIMITIVE_IN_*_SCOPE).
+  const isOpen = createMemo(() => Boolean(props.open));
+  const bloom = createPopoverBloom(isOpen);
   const jsBloom = (): boolean => props.originBloom !== false;
   // Registration outlives `open` through the exit bloom so native views keep their cutout until it ends.
-  const present = (): boolean => (jsBloom() ? bloom.present() : props.open);
+  const present = (): boolean => (jsBloom() ? bloom.present() : isOpen());
 
   createEffect(
     () => [present(), panelEl()] as const,
@@ -91,46 +94,43 @@ export function GlassPopover(props: GlassPopoverProps): JSX.Element {
     },
   );
 
-  createEffect(
-    () => props.open,
-    (isOpen) => {
-      if (!isOpen) return undefined;
-      if (typeof document === 'undefined') return undefined;
+  createEffect(isOpen, (openNow) => {
+    if (!openNow) return undefined;
+    if (typeof document === 'undefined') return undefined;
 
-      const handlePointerDown = (event: PointerEvent): void => {
-        const target = event.target;
-        if (!(target instanceof Node)) return;
-        if (panelEl()?.contains(target) || props.anchorEl?.()?.contains(target)) {
-          return;
-        }
+    const handlePointerDown = (event: PointerEvent): void => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (panelEl()?.contains(target) || props.anchorEl?.()?.contains(target)) {
+        return;
+      }
+      props.onClose();
+    };
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
         props.onClose();
-      };
+      }
+    };
 
-      const handleKeyDown = (event: KeyboardEvent): void => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          props.onClose();
-        }
-      };
+    const handleWindowBlur = (): void => {
+      props.onClose();
+    };
 
-      const handleWindowBlur = (): void => {
-        props.onClose();
-      };
-
-      document.addEventListener('pointerdown', handlePointerDown);
-      document.addEventListener('keydown', handleKeyDown);
-      window.addEventListener('blur', handleWindowBlur);
-      return () => {
-        document.removeEventListener('pointerdown', handlePointerDown);
-        document.removeEventListener('keydown', handleKeyDown);
-        window.removeEventListener('blur', handleWindowBlur);
-      };
-    },
-  );
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  });
 
   return (
     <PopoverPortal
-      open={props.open}
+      open={isOpen()}
       anchorEl={props.anchorEl}
       panelEl={panelEl}
       placement={props.placement}

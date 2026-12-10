@@ -1,5 +1,6 @@
 import type { JSX } from '@solidjs/web';
-import { type Component, createSignal, flush } from 'solid-js';
+import { type Component, createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from '../lib/sync-signal';
 
 /** One of the seven themed tints of the retired binder layout; accepted but no longer drawn. */
 export type SettingsSectionTint = 1 | 2 | 3 | 4 | 5 | 6 | 7;
@@ -67,9 +68,11 @@ const normalize = (value: string): string => value.toLocaleLowerCase().trim();
 export function createSettingsRegistry<TId extends string = string>(
   initialEntries: readonly SettingsSectionRegistration<TId>[] = [],
 ): SettingsRegistry<TId> {
-  const [entries, rawSetEntries] =
-    createSignal<readonly SettingsSectionRegistration<TId>[]>(initialEntries);
-  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
+  const [entries, rawSetEntries] = createSignal<readonly SettingsSectionRegistration<TId>[]>(
+    initialEntries,
+    EXTERNAL_STORE_SIGNAL,
+  );
+  const setEntries: typeof rawSetEntries = (next) => syncFlush(() => rawSetEntries(next));
 
   return {
     register(entry) {

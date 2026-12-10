@@ -13,7 +13,6 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  createTrackedEffect,
   For,
   flush,
   onCleanup,
@@ -161,20 +160,31 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
     props.session.providers().find((provider) => provider.providerId === id);
 
   // Honor a cross-section jump (e.g. clicking a provider pill inside Harnesses).
-  createTrackedEffect(() => {
-    const targetId = props.initialProviderId;
-    if (targetId && providerById(targetId)) {
-      setView({ kind: 'provider', id: targetId });
-      props.onConsumedInitialProvider?.();
-    }
-  });
+  createEffect(
+    () => {
+      const targetId = props.initialProviderId;
+      // A fresh object re-applies whenever the providers list changes while a target is pending.
+      return targetId && providerById(targetId)
+        ? { targetId, onConsumed: props.onConsumedInitialProvider }
+        : null;
+    },
+    (target) => {
+      if (!target) return;
+      setView({ kind: 'provider', id: target.targetId });
+      target.onConsumed?.();
+    },
+  );
 
   // A deleted provider has no page to stay on.
-  createTrackedEffect(() => {
-    const current = view();
-    if (current.kind === 'provider' && providerById(current.id) === undefined)
-      setView({ kind: 'grid' });
-  });
+  createEffect(
+    () => {
+      const current = view();
+      return current.kind === 'provider' && providerById(current.id) === undefined;
+    },
+    (deleted) => {
+      if (deleted) setView({ kind: 'grid' });
+    },
+  );
 
   const announceSubpage = useIndexSubpage();
   createEffect(view, (current) =>

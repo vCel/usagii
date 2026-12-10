@@ -1,4 +1,5 @@
-import { type Component, createSignal, flush } from 'solid-js';
+import { type Component, createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from '../lib/sync-signal';
 import type { ModalShellLayout, ModalShellSize } from '../primitives/modal/ModalShell';
 
 /**
@@ -60,8 +61,9 @@ export function createModalRegistry(
 ): ModalRegistry {
   const [entries, rawSetEntries] = createSignal<ReadonlyMap<ModalId, ModalRegistration>>(
     new Map(initialEntries.map((entry) => [entry.id, entry])),
+    EXTERNAL_STORE_SIGNAL,
   );
-  const setEntries: typeof rawSetEntries = (next) => flush(() => rawSetEntries(next));
+  const setEntries: typeof rawSetEntries = (next) => syncFlush(() => rawSetEntries(next));
 
   return {
     register<TPayload = unknown>(entry: ModalRegistration<TPayload>) {

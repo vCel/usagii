@@ -1,14 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createTrackedEffect,
-  createUniqueId,
-  onCleanup,
-  Show,
-  untrack,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, onCleanup, Show } from 'solid-js';
 import { Badge, Button, Input, Select, Sheet } from '../components/primitives';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
 import { BrowserOverflowMenu } from '../features/browser/BrowserOverflowMenu';
@@ -29,6 +20,7 @@ import {
   UI_DEVICE_PRESETS,
 } from '../lib/preview-session';
 import type { createPreviewTabSession } from '../lib/preview-tab-session';
+import { withoutSyncFlush } from '../lib/sync-signal';
 import { PenLine, ShieldAlert, ShieldCheck, Smartphone } from '../primitives/icon';
 import {
   hasUntrackedPopoverOverlay,
@@ -312,8 +304,11 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
   };
 
   onCleanup(() => {
-    if (props.chrome) props.chrome.session.setCovered(true);
-    else props.session.setCoveredByOverlay(true);
+    // Disposal: cover the native view without forcing a flush mid-teardown (see withoutSyncFlush).
+    withoutSyncFlush(() => {
+      if (props.chrome) props.chrome.session.setCovered(true);
+      else props.session.setCoveredByOverlay(true);
+    });
   });
 
   createEffect(
@@ -424,45 +419,50 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
     },
   );
 
-  createTrackedEffect(() => {
-    const tabs = props.chrome?.session;
-    const tabId = tabs?.activeTabId();
-    if (!tabs || !tabId || isBlocked()) return;
-    const device = props.session.device();
-    const scale = fitScale();
-    const pane = paneSize();
-    const metrics =
-      emulationOpen() && !isResponsive()
-        ? {
-            width: device.viewportWidth,
-            height: device.viewportHeight,
-            scale,
-            deviceScaleFactor: device.deviceScaleFactor,
-            mobile: device.isMobile,
-            touch: device.hasTouch,
-            landscape: device.orientation === 'landscape',
-            screenWidth: device.viewportWidth,
-            screenHeight: device.viewportHeight,
-            positionX: 0,
-            positionY: 0,
-          }
-        : emulationOpen() && device.hasTouch && pane && pane.width > 0 && pane.height > 0
+  createEffect(
+    () => {
+      const tabs = props.chrome?.session;
+      const tabId = tabs?.activeTabId();
+      if (!tabs || !tabId || isBlocked()) return null;
+      const device = props.session.device();
+      const scale = fitScale();
+      const pane = paneSize();
+      const metrics =
+        emulationOpen() && !isResponsive()
           ? {
-              width: pane.width,
-              height: pane.height,
-              scale: 1,
-              deviceScaleFactor: 1,
-              mobile: false,
-              touch: true,
-              landscape: pane.width >= pane.height,
-              screenWidth: Math.round(pane.width),
-              screenHeight: Math.round(pane.height),
+              width: device.viewportWidth,
+              height: device.viewportHeight,
+              scale,
+              deviceScaleFactor: device.deviceScaleFactor,
+              mobile: device.isMobile,
+              touch: device.hasTouch,
+              landscape: device.orientation === 'landscape',
+              screenWidth: device.viewportWidth,
+              screenHeight: device.viewportHeight,
               positionX: 0,
               positionY: 0,
             }
-          : null;
-    untrack(() => tabs.setDeviceMetrics(tabId, metrics));
-  });
+          : emulationOpen() && device.hasTouch && pane && pane.width > 0 && pane.height > 0
+            ? {
+                width: pane.width,
+                height: pane.height,
+                scale: 1,
+                deviceScaleFactor: 1,
+                mobile: false,
+                touch: true,
+                landscape: pane.width >= pane.height,
+                screenWidth: Math.round(pane.width),
+                screenHeight: Math.round(pane.height),
+                positionX: 0,
+                positionY: 0,
+              }
+            : null;
+      return { tabs, tabId, metrics };
+    },
+    (next) => {
+      if (next) next.tabs.setDeviceMetrics(next.tabId, next.metrics);
+    },
+  );
 
   createEffect(
     () => (props.chrome ? isTabCovered() : isCovered()),

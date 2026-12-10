@@ -4,15 +4,14 @@ import {
   createContext,
   createEffect,
   createSignal,
-  createTrackedEffect,
   For,
-  flush,
   Show,
   useContext,
 } from 'solid-js';
 import { type I18nInstance, resolveLocale, translate } from '../../i18n/catalog';
 import type { CatalogKey, CatalogParams, SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from '../../lib/sync-signal';
 // Direct-file import (not the `primitives/controls` barrel) so shared <-> ErrorBoundaryCard never cycles.
 import { ErrorIcon, InlineAlert, WarningIcon } from '../../primitives/controls/InlineAlert';
 import { createFlipList } from '../../primitives/motion';
@@ -700,8 +699,7 @@ export function GlobalGlassTooltip(): JSX.Element {
     },
   );
 
-  createTrackedEffect(() => {
-    const current = active();
+  createEffect(active, (current) => {
     const el = tooltipRef;
     if (!current || !el || typeof window === 'undefined') return;
 
@@ -802,8 +800,12 @@ interface ToastEntry {
 }
 
 let nextToastId = 0;
-const [globalToasts, rawSetGlobalToasts] = createSignal<readonly ToastEntry[]>([]);
-const setGlobalToasts: typeof rawSetGlobalToasts = (next) => flush(() => rawSetGlobalToasts(next));
+const [globalToasts, rawSetGlobalToasts] = createSignal<readonly ToastEntry[]>(
+  [],
+  EXTERNAL_STORE_SIGNAL,
+);
+const setGlobalToasts: typeof rawSetGlobalToasts = (next) =>
+  syncFlush(() => rawSetGlobalToasts(next));
 const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
 function clearToastTimer(id: number): void {

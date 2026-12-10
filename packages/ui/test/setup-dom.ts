@@ -51,6 +51,8 @@ const ICON_URLS_FILE_RE =
 const SOLID_SERVER_FILE_RE = /[\\/]node_modules[\\/]solid-js[\\/]dist[\\/]server(?:\.dev)?\.js$/;
 const SOLID_WEB_SERVER_FILE_RE =
   /[\\/]node_modules[\\/]@solidjs[\\/]web[\\/]dist[\\/]server(?:\.dev)?\.js$/;
+const SOLID_SIGNALS_PROD_FILE_RE =
+  /[\\/]node_modules[\\/]@solidjs[\\/]signals[\\/]dist[\\/]prod[\\/]index\.js$/;
 const SOLID_TESTING_LIBRARY_RE =
   /[\\/]node_modules[\\/]@solidjs[\\/]testing-library[\\/]dist[\\/]index\.js$/;
 
@@ -110,12 +112,18 @@ function registerSolidPlugin(): void {
     name: 'usagii-solid-dom-test',
     setup(build) {
       // Bun 1.4 skips onResolve for Solid's exports and test conditions still select SSR.
+      // Load the *dev* client builds: Solid 2.0's ownership/flush/cleanup guards only exist there,
+      // so production builds would let dev-only crashes pass the suite.
+      build.onLoad({ filter: SOLID_SIGNALS_PROD_FILE_RE }, () => ({
+        contents: 'export * from "../dev.js";',
+        loader: 'js',
+      }));
       build.onLoad({ filter: SOLID_SERVER_FILE_RE }, () => ({
-        contents: 'export * from "./solid.js";',
+        contents: 'export * from "./solid.dev.js";',
         loader: 'js',
       }));
       build.onLoad({ filter: SOLID_WEB_SERVER_FILE_RE }, () => ({
-        contents: 'export * from "./web.js";',
+        contents: 'export * from "./web.dev.js";',
         loader: 'js',
       }));
       // Solid 2.0 batches signal updates asynchronously; flush after fireEvent like RTL's act().

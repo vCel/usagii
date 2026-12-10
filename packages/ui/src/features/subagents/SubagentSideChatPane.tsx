@@ -5,7 +5,7 @@ import type {
   SubagentRunState,
   SubagentStep,
 } from '@usagii/shared';
-import { createMemo, createSignal, createTrackedEffect, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Button, Input } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { SmartScrollArea } from '../../primitives/controls/SmartScrollArea';
@@ -88,11 +88,14 @@ export function SubagentSideChatPane(props: SubagentSideChatPaneProps): JSX.Elem
     return status === 'running' || status === 'pending';
   };
 
-  createTrackedEffect(() => {
-    if (!isRunning()) return;
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(id);
-  });
+  createEffect(
+    () => isRunning(),
+    (running) => {
+      if (!running) return;
+      const id = setInterval(() => setNowMs(Date.now()), 1000);
+      return () => clearInterval(id);
+    },
+  );
 
   const displayStatus = createMemo((): SubagentDisplayStatus => {
     if (pendingApproval()) return 'needs_you';

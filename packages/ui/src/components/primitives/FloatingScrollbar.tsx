@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal, createTrackedEffect } from 'solid-js';
+import { createEffect, createSignal, untrack } from 'solid-js';
 
 /** Overlay for a native vertical scroller; scrolling by wheel, touch and keyboard stays native. */
 export function FloatingScrollbar(props: {
@@ -52,11 +52,17 @@ export function FloatingScrollbar(props: {
     },
   );
 
-  createTrackedEffect(() => {
-    if (!props.watch) return;
-    props.watch();
-    sync();
-  });
+  createEffect(
+    () => {
+      if (!props.watch) return undefined;
+      // Fresh object per pulse: re-sync on every `watch()` change, even when the value is unchanged.
+      return { watched: props.watch(), viewport: props.viewport() };
+    },
+    (pulse) => {
+      if (!pulse) return;
+      untrack(sync);
+    },
+  );
 
   const stopDrag = () => {
     drag = undefined;
