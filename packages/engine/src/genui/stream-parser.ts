@@ -39,8 +39,18 @@ const DANGEROUS_BLOCK_RE =
   /<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>|<(script|style|iframe|object|embed)\b[^>]*\/?>/gi;
 const RAW_HTML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?>/g;
 
+/**
+ * Removes dangerous blocks and raw tags until none remain. A single pass is bypassable: removing
+ * an inner tag can join its neighbours into a new one (`<scr<b>ipt>` -> `<script>`). Every pass
+ * that changes the text makes it shorter, so the loop always terminates.
+ */
 function stripHtmlFromPlainSegment(segment: string): string {
-  return segment.replace(DANGEROUS_BLOCK_RE, '').replace(RAW_HTML_TAG_RE, '');
+  let current = segment;
+  for (;;) {
+    const next = current.replace(DANGEROUS_BLOCK_RE, '').replace(RAW_HTML_TAG_RE, '');
+    if (next === current) return next;
+    current = next;
+  }
 }
 
 /** Strips raw HTML tags outside inline backtick code spans while preserving prose and code. */

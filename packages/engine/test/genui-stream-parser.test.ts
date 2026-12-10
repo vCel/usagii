@@ -185,6 +185,27 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
     expect(out).toContain('const el = "<div>code</div>";');
   });
 
+  test('stripping repeats until stable, so nested tags cannot re-form a tag', () => {
+    const prose: string[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-nested',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: () => undefined,
+    });
+
+    transformer.push(
+      'A <scr<b>ipt>alert(1)</scr<b>ipt> B <img<b> src=x onerror=alert(2)> C <<i>iframe src=x></iframe> D\n',
+    );
+    transformer.flush();
+
+    const out = prose.join('');
+    expect(out).not.toMatch(/<\/?[a-zA-Z]/);
+    expect(out).not.toContain('onerror=alert(2)>');
+    expect(out).toContain('A ');
+    expect(out).toContain(' D');
+  });
+
   test('normalizes SEP-1865 MCP _meta.ui.resourceUri into a sandboxed descriptor without executing HTML', () => {
     const descriptor = extractMcpUiResource({
       _meta: { ui: { resourceUri: 'ui://github/pr-diff', html: '<script>evil()</script>' } },
