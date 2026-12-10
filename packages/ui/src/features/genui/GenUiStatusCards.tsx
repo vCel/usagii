@@ -1,7 +1,9 @@
 import { For, type JSX, Show } from 'solid-js';
+import { Badge } from '../../components/primitives';
 import { sanitizeExternalHref } from '../../lib/markdown';
 import { ExternalLink } from '../../primitives/icon';
-import type { GenUiVisualTone } from './GenUiArchitectureStack';
+import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
+import { type GenUiVisualTone, toGenUiBadgeTone } from './GenUiArchitectureStack';
 
 export interface GenUiStatusCardItem {
   readonly title: string;
@@ -16,16 +18,16 @@ export interface GenUiStatusCardItem {
 export interface GenUiStatusCardsProps {
   readonly title?: string;
   readonly items: readonly GenUiStatusCardItem[];
+  readonly onQuote?: (anchorEl: HTMLButtonElement) => void;
 }
 
 /**
- * Renders stacked comparison/status items with slim tone tags, summaries, bullets, and safe
- * allowlisted external links.
+ * Renders hairline-divided stacked comparison/status items embedded via `<EmbeddedSection />`
+ * using canonical `<Badge />` tags and safe allowlisted external links (when `linkUrl` is present).
  */
 export function GenUiStatusCards(props: GenUiStatusCardsProps): JSX.Element {
   return (
-    <div class="ura-genui-surface">
-      <Show when={props.title}>{(title) => <div class="ura-genui-title">{title()}</div>}</Show>
+    <EmbeddedSection title={props.title} onQuote={props.onQuote}>
       <div class="ura-genui-status-list">
         <For each={props.items}>
           {(item) => {
@@ -39,11 +41,7 @@ export function GenUiStatusCards(props: GenUiStatusCardsProps): JSX.Element {
                 <div class="ura-genui-status-head">
                   <span class="ura-genui-status-title">{item.title}</span>
                   <Show when={item.badge}>
-                    {(b) => (
-                      <span class="ura-genui-tag" data-tone={item.tone ?? 'neutral'}>
-                        {b()}
-                      </span>
-                    )}
+                    {(b) => <Badge tone={toGenUiBadgeTone(item.tone)}>{b()}</Badge>}
                   </Show>
                 </div>
                 <Show when={item.description}>
@@ -72,6 +70,6 @@ export function GenUiStatusCards(props: GenUiStatusCardsProps): JSX.Element {
           }}
         </For>
       </div>
-    </div>
+    </EmbeddedSection>
   );
 }

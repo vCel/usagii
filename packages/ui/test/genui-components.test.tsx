@@ -530,9 +530,124 @@ describe('GenUI frontend macro components', () => {
     );
     expect(nums).toEqual(['1', '2', '3', '4']);
 
-    const tags = Array.from(view.container.querySelectorAll('.ura-genui-tag')).map((el) =>
-      el.textContent?.trim(),
+    expect(view.getByText('compile-time')).toBeTruthy();
+    expect(view.queryByText('Step 3')).toBeNull();
+    expect(view.queryByText('#2')).toBeNull();
+  });
+
+  test('Choice supports multi-select, Add note, and Dismiss payloads inside EmbeddedSection', async () => {
+    const submitted: unknown[] = [];
+    const view = renderBlock(
+      makeBlock({
+        type: 'Choice',
+        props: {
+          q: 'Select verification gates',
+          multiple: true,
+          opts: [
+            { id: 'tokens', label: 'UI Tokens' },
+            { id: 'oxlint', label: 'Oxlint' },
+            { id: 'integration', label: 'Integration' },
+          ],
+        },
+      }),
+      {
+        onSubmit: async (value) => {
+          submitted.push(value);
+        },
+      },
     );
-    expect(tags).toEqual(['compile-time']);
+
+    expect(view.container.querySelector('[data-embedded-section="true"]')).toBeTruthy();
+    fireEvent.click(view.getByLabelText('UI Tokens'));
+    fireEvent.click(view.getByLabelText('Oxlint'));
+    fireEvent.click(view.getByRole('button', { name: 'Add note' }));
+    const noteBox = view.getByLabelText('Additional note') as HTMLTextAreaElement;
+    fireEvent.input(noteBox, { target: { value: 'Skip on docs PRs' } });
+    fireEvent.click(view.getByRole('button', { name: /Submit \(2\)/i }));
+
+    await waitFor(() => {
+      expect(submitted).toEqual([{ choiceIds: ['tokens', 'oxlint'], note: 'Skip on docs PRs' }]);
+    });
+
+    cleanup();
+
+    const dismissed: unknown[] = [];
+    const [dismissBlock, setDismissBlock] = createSignal(
+      makeBlock({
+        type: 'Choice',
+        props: {
+          q: 'Pick layout',
+          layout: 'cards',
+          opts: [
+            { id: 'focused', label: 'Focused' },
+            { id: 'split', label: 'Split' },
+          ],
+        },
+      }),
+    );
+    const i18nDismiss = createI18n('en');
+    const registryDismiss = createInlineBlockRegistry();
+    registerGenUiInlineBlocks(registryDismiss);
+    const dismissView = render(() => (
+      <PrimitiveI18nProvider i18n={i18nDismiss}>
+        <InlineBlockHost<GenUiBlockPayload>
+          id="host-dismiss-choice"
+          kind="genui-block"
+          registry={registryDismiss}
+          payload={{
+            block: dismissBlock(),
+            turnActive: true,
+            onSubmit: async (value) => {
+              dismissed.push(value);
+              setDismissBlock((prev) => ({
+                ...prev,
+                status: 'submitted',
+                submittedValue: value,
+              }));
+            },
+            onLocalPatch: () => undefined,
+          }}
+        />
+      </PrimitiveI18nProvider>
+    ));
+
+    fireEvent.click(dismissView.getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => {
+      expect(dismissed).toEqual([{ dismissed: true }]);
+    });
+    expect(dismissView.getByText('Dismissed')).toBeTruthy();
+  });
+
+  test('Table paginates rows when pageSize is smaller than row count and MetricBars uses ProgressBar', () => {
+    const tableView = renderBlock(
+      makeBlock({
+        type: 'Table',
+        props: {
+          title: 'Suites',
+          cols: ['Suite'],
+          rows: [['core'], ['ui'], ['integration'], ['tokens']],
+          pageSize: 2,
+        },
+      }),
+    );
+
+    expect(tableView.getByText('core')).toBeTruthy();
+    expect(tableView.queryByText('integration')).toBeNull();
+    fireEvent.click(tableView.getByRole('button', { name: 'Next page' }));
+    expect(tableView.getByText('integration')).toBeTruthy();
+
+    cleanup();
+
+    const barsView = renderBlock(
+      makeBlock({
+        type: 'MetricBars',
+        props: {
+          title: 'Prompt Budget',
+          items: [{ label: 'OpenUI prefix', value: 88, tone: 'accent' }],
+        },
+      }),
+    );
+    const progress = barsView.getByRole('progressbar', { name: 'OpenUI prefix' });
+    expect(progress.getAttribute('aria-valuenow')).toBe('88');
   });
 });

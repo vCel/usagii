@@ -11,7 +11,7 @@ export interface SubagentPromptPort {
     threadId: string | null,
     updater: (prev: OrderedDraftState) => OrderedDraftState,
   ) => void;
-  readonly sendCurrentDraft: () => Promise<void>;
+  readonly sendCurrentDraft: () => Promise<unknown>;
   readonly sendMidStream: (mode: SendQueueMode, prompt: string) => Promise<boolean>;
 }
 

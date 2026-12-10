@@ -46,11 +46,13 @@ import {
   SUBAGENT_ABORT_DEADLINE_MS,
   SUBAGENT_MAX_DEPTH,
   SUBAGENT_MAX_RETURN_TOKENS,
+  SUBAGENT_NO_GENUI_GUARDRAIL,
   SubagentOrchestrator,
   SubagentOrchestratorError,
   sanitizeSubagentToolPolicies,
+  stripGenUiBlocksFromSubagentOutput,
 } from '../src/orchestrator/subagent-orchestrator';
-import { isSubagentSpawningTool } from '../src/orchestrator/tool-aliases';
+import { isGenUiOrUserPromptTool, isSubagentSpawningTool } from '../src/orchestrator/tool-aliases';
 
 function makeDb() {
   const db = new Database(':memory:', { strict: true });
@@ -1117,5 +1119,96 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
         signal: controller.signal,
       }),
     ).resolves.toBe('');
+  });
+
+  test('denies GenUI & direct user-prompt tools in subagents, strips GenUI fences, and directs user questions to parent', async () => {
+    expect(isGenUiOrUserPromptTool('ask_user_choice')).toBe(true);
+    expect(isGenUiOrUserPromptTool('mcp__usagii-subagents__request_user_form')).toBe(true);
+    expect(isGenUiOrUserPromptTool('render_diagram')).toBe(true);
+    expect(isGenUiOrUserPromptTool('AskUserQuestion')).toBe(true);
+    expect(isGenUiOrUserPromptTool('mcp__claude__elicitation')).toBe(true);
+    expect(isGenUiOrUserPromptTool('read_file')).toBe(false);
+    expect(isGenUiOrUserPromptTool('grep_search')).toBe(false);
+
+    const sanitized = sanitizeSubagentToolPolicies({
+      read_file: 'allow',
+      ask_user_choice: 'allow',
+      request_user_form: 'allow',
+      render_diagram: 'allow',
+      AskUserQuestion: 'allow',
+    });
+    expect(Object.keys(sanitized)).toEqual(['read_file']);
+
+    const runner = new AgentHookRunner({
+      profile: getDefaultProfile('implement'),
+      cwd: '/ws',
+      executor: fakeExecutor({}).executor,
+    });
+    const choiceDecision = await runner.beforeToolCall('ask_user_choice');
+    expect(choiceDecision.allowed).toBe(false);
+    expect(choiceDecision.reason).toContain('parent agent');
+
+    const askQuestionDecision = await runner.beforeToolCall('mcp__claude__AskUserQuestion');
+    expect(askQuestionDecision.allowed).toBe(false);
+    expect(askQuestionDecision.reason).toContain('parent agent');
+
+    expect(SUBAGENT_NO_GENUI_GUARDRAIL).toContain('openui');
+    expect(SUBAGENT_NO_GENUI_GUARDRAIL).toContain('parent agent');
+
+    const raw = [
+      'Need clarification from parent: which target DB?',
+      '```openui',
+      'root = Choice("Pick DB", [{id:"pg",label:"Postgres"}])',
+      '```',
+      '```ts',
+      'const db = "pg";',
+      '```',
+      '```spec',
+      '{"type":"Choice","props":{"q":"Pick"}}',
+      '```',
+      'Done.',
+    ].join('\n');
+    expect(stripGenUiBlocksFromSubagentOutput(raw)).toBe(
+      [
+        'Need clarification from parent: which target DB?',
+        '```ts',
+        'const db = "pg";',
+        '```',
+        'Done.',
+      ].join('\n'),
+    );
+
+    // Marker-family and fence-length tracking: 4-backtick outer code block keeps inner 3-backtick
+    // example; tilde openui fence closes only on >= opener tilde length.
+    const nested = [
+      '````md',
+      '```openui',
+      'root = Choice("Doc example", [{id:"a",label:"A"}])',
+      '```',
+      '````',
+      '~~~openui',
+      '```',
+      'root = Choice("Hidden", [{id:"b",label:"B"}])',
+      '~~~~',
+      'After.',
+    ].join('\n');
+    expect(stripGenUiBlocksFromSubagentOutput(nested)).toBe(
+      [
+        '````md',
+        '```openui',
+        'root = Choice("Doc example", [{id:"a",label:"A"}])',
+        '```',
+        '````',
+        'After.',
+      ].join('\n'),
+    );
+
+    // Ordinary code fences with consecutive blank lines are preserved byte-for-byte.
+    const codeWithBlankLines = '```ts\nconst s = `\n\n\n`;\n```';
+    expect(stripGenUiBlocksFromSubagentOutput(codeWithBlankLines)).toBe(codeWithBlankLines);
+    const mixedWithBlankLines = `${codeWithBlankLines}\n\n\`\`\`openui\nroot = Choice("X", [])\n\`\`\`\n\n\nEnd.`;
+    expect(stripGenUiBlocksFromSubagentOutput(mixedWithBlankLines)).toBe(
+      `${codeWithBlankLines}\n\nEnd.`,
+    );
   });
 });

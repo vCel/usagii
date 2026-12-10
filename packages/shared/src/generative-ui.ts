@@ -90,9 +90,11 @@ export const DiagramSchema = z.strictObject({
 });
 export const TableSchema = z
   .strictObject({
+    title: shortText.optional(),
     cols: z.array(shortText).min(1).max(64),
     rows: z.array(z.array(text).max(64)).max(512),
     sortable: z.boolean().optional(),
+    pageSize: z.number().int().min(1).max(100).optional(),
   })
   .refine(
     (value) => value.rows.every((row) => row.length === value.cols.length),
@@ -108,6 +110,8 @@ export const ChoiceSchema = z
     q: z.string().min(1).max(4096),
     opts: z.array(ChoiceOptionSchema).min(1).max(128),
     submitLabel: shortText.optional(),
+    multiple: z.boolean().optional(),
+    layout: z.enum(['list', 'cards']).optional(),
   })
   .refine(
     (value) => new Set(value.opts.map((option) => option.id)).size === value.opts.length,
@@ -116,9 +120,26 @@ export const ChoiceSchema = z
 const FormFieldSchema = z.strictObject({
   name: stateName,
   label: shortText,
-  type: z.enum(['text', 'number', 'select', 'boolean']),
+  type: z.enum([
+    'text',
+    'textarea',
+    'number',
+    'stepper',
+    'range',
+    'select',
+    'segmented',
+    'boolean',
+    'checkbox',
+    'date',
+    'color',
+  ]),
   def: SafeJsonSchema.optional(),
   opts: z.array(shortText).max(128).optional(),
+  min: z.number().finite().optional(),
+  max: z.number().finite().optional(),
+  step: z.number().finite().positive().optional(),
+  unit: shortText.optional(),
+  placeholder: shortText.optional(),
 });
 export const FormSchema = z
   .strictObject({
@@ -195,6 +216,88 @@ export const StatusCardsSchema = z.strictObject({
   items: z.array(StatusCardItemSchema).min(1).max(16),
 });
 
+export const SecretInputSchema = z.strictObject({
+  title: shortText,
+  envVar: shortText.optional(),
+  description: text.optional(),
+  placeholder: shortText.optional(),
+  submitLabel: shortText.optional(),
+});
+
+const PagedPromptPageSchema = z.strictObject({
+  id: stateName,
+  question: z.string().min(1).max(1024),
+  kind: z.enum(['choice', 'multi-choice', 'text']),
+  opts: z.array(ChoiceOptionSchema).max(32).optional(),
+  placeholder: shortText.optional(),
+});
+export const PagedPromptSchema = z.strictObject({
+  title: shortText,
+  pages: z.array(PagedPromptPageSchema).min(1).max(12),
+});
+
+const StatRowItemSchema = z.strictObject({
+  value: shortText,
+  label: shortText,
+  delta: shortText.optional(),
+  deltaDir: z.enum(['up', 'down', 'flat']).optional(),
+});
+export const StatRowSchema = z.strictObject({
+  title: shortText.optional(),
+  items: z.array(StatRowItemSchema).min(1).max(6),
+});
+
+const ChartSeriesSchema = z.strictObject({
+  name: shortText,
+  values: z.array(z.number().finite()).min(1).max(48),
+  tone: VisualToneSchema.optional(),
+});
+export const ChartSchema = z.strictObject({
+  title: shortText.optional(),
+  kind: z.enum(['bar', 'line', 'donut', 'radar']),
+  labels: z.array(shortText).min(1).max(48),
+  series: z.array(ChartSeriesSchema).min(1).max(6),
+  caption: text.optional(),
+});
+
+const InfoCardGridItemSchema = z.strictObject({
+  title: shortText,
+  subtitle: text.optional(),
+  metric: shortText.optional(),
+  metricContext: shortText.optional(),
+  tone: VisualToneSchema.optional(),
+});
+export const InfoCardGridSchema = z.strictObject({
+  title: shortText.optional(),
+  subtitle: text.optional(),
+  chips: z.array(shortText).max(12).optional(),
+  items: z.array(InfoCardGridItemSchema).min(1).max(12),
+});
+
+const MediaCardItemSchema = z.strictObject({
+  variant: z.enum(['overlay', 'split', 'compact']).optional(),
+  src: text.optional(),
+  alt: shortText.optional(),
+  title: shortText,
+  subtitle: text.optional(),
+  badge: shortText.optional(),
+  chips: z.array(shortText).max(8).optional(),
+  href: text.optional(),
+});
+export const MediaCardsSchema = z.strictObject({
+  title: shortText.optional(),
+  subtitle: text.optional(),
+  layout: z.enum(['carousel', 'stack', 'grid']).optional(),
+  items: z.array(MediaCardItemSchema).min(1).max(12),
+});
+
+export const CodeSnippetSchema = z.strictObject({
+  filename: shortText.optional(),
+  language: shortText.optional(),
+  code: z.string().min(1).max(65_536),
+  highlightLines: z.array(z.number().int().min(1).max(10_000)).max(64).optional(),
+});
+
 export const UiMacroSchema = z
   .discriminatedUnion('type', [
     z.strictObject({ type: z.literal('Diagram'), props: DiagramSchema }),
@@ -207,6 +310,13 @@ export const UiMacroSchema = z
     z.strictObject({ type: z.literal('Steps'), props: StepsSchema }),
     z.strictObject({ type: z.literal('MetricBars'), props: MetricBarsSchema }),
     z.strictObject({ type: z.literal('StatusCards'), props: StatusCardsSchema }),
+    z.strictObject({ type: z.literal('SecretInput'), props: SecretInputSchema }),
+    z.strictObject({ type: z.literal('PagedPrompt'), props: PagedPromptSchema }),
+    z.strictObject({ type: z.literal('StatRow'), props: StatRowSchema }),
+    z.strictObject({ type: z.literal('Chart'), props: ChartSchema }),
+    z.strictObject({ type: z.literal('InfoCardGrid'), props: InfoCardGridSchema }),
+    z.strictObject({ type: z.literal('MediaCards'), props: MediaCardsSchema }),
+    z.strictObject({ type: z.literal('CodeSnippet'), props: CodeSnippetSchema }),
   ])
   .refine(isSafeJson, 'invalid GenUI macro');
 export type UiMacro = z.infer<typeof UiMacroSchema>;
@@ -237,16 +347,21 @@ export function normalizeUiMacro(candidate: unknown): UiMacro {
   const type = outer.type;
   let props: Record<string, unknown>;
   if (type === 'Diagram') props = pick(outer.props, ['kind', 'code']);
-  else if (type === 'Table') props = pick(outer.props, ['cols', 'rows', 'sortable']);
+  else if (type === 'Table')
+    props = pick(outer.props, ['title', 'cols', 'rows', 'sortable', 'pageSize']);
   else if (type === 'Choice') {
-    props = pick(outer.props, ['q', 'opts', 'submitLabel']);
+    props = pick(outer.props, ['q', 'opts', 'submitLabel', 'multiple', 'layout']);
     if (Array.isArray(props.opts))
       props.opts = props.opts.map((item) => pick(item, ['id', 'label', 'desc']));
   } else if (type === 'Form') {
     props = pick(outer.props, ['title', 'fields']);
     if (Array.isArray(props.fields))
       props.fields = props.fields.map((item) =>
-        pick(item, ['name', 'label', 'type', 'def', 'opts'], FORM_FIELD_NULLABLE_KEYS),
+        pick(
+          item,
+          ['name', 'label', 'type', 'def', 'opts', 'min', 'max', 'step', 'unit', 'placeholder'],
+          FORM_FIELD_NULLABLE_KEYS,
+        ),
       );
   } else if (type === 'Tabs') {
     props = pick(outer.props, ['items']);
@@ -290,6 +405,45 @@ export function normalizeUiMacro(candidate: unknown): UiMacro {
       props.items = props.items.map((item) =>
         pick(item, ['title', 'badge', 'tone', 'description', 'bullets', 'linkLabel', 'linkUrl']),
       );
+  } else if (type === 'SecretInput') {
+    props = pick(outer.props, ['title', 'envVar', 'description', 'placeholder', 'submitLabel']);
+  } else if (type === 'PagedPrompt') {
+    props = pick(outer.props, ['title', 'pages']);
+    if (Array.isArray(props.pages)) {
+      props.pages = props.pages.map((page) => {
+        const picked = pick(page, ['id', 'question', 'kind', 'opts', 'placeholder']);
+        if (Array.isArray(picked.opts)) {
+          picked.opts = picked.opts.map((opt) => pick(opt, ['id', 'label', 'desc']));
+        }
+        return picked;
+      });
+    }
+  } else if (type === 'StatRow') {
+    props = pick(outer.props, ['title', 'items']);
+    if (Array.isArray(props.items)) {
+      props.items = props.items.map((item) => pick(item, ['value', 'label', 'delta', 'deltaDir']));
+    }
+  } else if (type === 'Chart') {
+    props = pick(outer.props, ['title', 'kind', 'labels', 'series', 'caption']);
+    if (Array.isArray(props.series)) {
+      props.series = props.series.map((s) => pick(s, ['name', 'values', 'tone']));
+    }
+  } else if (type === 'InfoCardGrid') {
+    props = pick(outer.props, ['title', 'subtitle', 'chips', 'items']);
+    if (Array.isArray(props.items)) {
+      props.items = props.items.map((item) =>
+        pick(item, ['title', 'subtitle', 'metric', 'metricContext', 'tone']),
+      );
+    }
+  } else if (type === 'MediaCards') {
+    props = pick(outer.props, ['title', 'subtitle', 'layout', 'items']);
+    if (Array.isArray(props.items)) {
+      props.items = props.items.map((item) =>
+        pick(item, ['variant', 'src', 'alt', 'title', 'subtitle', 'badge', 'chips', 'href']),
+      );
+    }
+  } else if (type === 'CodeSnippet') {
+    props = pick(outer.props, ['filename', 'language', 'code', 'highlightLines']);
   } else throw new Error('unsupported GenUI component');
   return UiMacroSchema.parse({ type, props });
 }

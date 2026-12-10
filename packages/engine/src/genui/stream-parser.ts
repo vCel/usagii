@@ -1,17 +1,21 @@
 /**
  * @primitive Stateful per-turn Generative UI stream transformer (engine service).
- * @invariants Intercepts fenced ` ```spec ` JSONL blocks across arbitrary UTF-8/1-char chunk
- * splits with zero fence/JSONL leakage into prose; uses pinned `@json-render/core` deterministic
- * SpecStream compilation (never experimental LLM composers/evaluators) + local `@boundaryml/baml`
- * SAP repair (`baml-sap.ts`, zero network/second LLM); validates every macro through shared
- * `normalizeUiMacro` (stripping unknown props and rejecting micro-primitives); strips raw HTML
- * outside fenced code blocks and sandboxed SEP-1865 `ui://` descriptors. Every opened
- * ` ```spec ` block terminates with exactly one `isComplete: true` frame, even when all of its
- * content is unparseable (the block then resolves as an empty block, never a dangling mount).
+ * @invariants Intercepts both fenced ` ```openui ` (OpenUI Lang parsed incrementally via
+ * `@openuidev/lang-core`) and legacy ` ```spec ` JSONL blocks across arbitrary UTF-8/1-char chunk
+ * splits with zero fence/DSL/JSONL leakage into prose; uses pinned `@json-render/core` deterministic
+ * SpecStream compilation + local `@boundaryml/baml` SAP repair (`baml-sap.ts`, zero network/second LLM);
+ * validates every legacy macro through shared `normalizeUiMacro` (stripping unknown props and
+ * rejecting micro-primitives); strips raw HTML outside fenced code blocks and sandboxed SEP-1865
+ * `ui://` descriptors. Every opened ` ```openui ` or ` ```spec ` block terminates with exactly one
+ * `isComplete: true` frame, even when all of its content is unparseable.
  * @consumers DurableChatService, AcpAdapter, OpenRouterAdapter, FakeAdapter, genui tests.
  * @see https://json-render.dev/docs/api/core
  */
 import { createSpecStreamCompiler, type SpecStreamLine } from '@json-render/core';
+import {
+  createStreamingParser,
+  type StreamParser as OpenUiStreamParser,
+} from '@openuidev/lang-core';
 import {
   type JsonPatchOp,
   JsonPatchOpSchema,
@@ -21,6 +25,7 @@ import {
   UiSpecPatchSchema,
 } from '@usagii/shared';
 import { parseMacroSpec } from './baml-sap';
+import { OPENUI_GENUI_JSON_SCHEMA } from './catalog-compiler';
 import { normalizeMcpUiToolResult } from './mcp-ui-resource';
 
 export interface GenerativeUiStreamTransformerOptions {
@@ -31,6 +36,7 @@ export interface GenerativeUiStreamTransformerOptions {
 }
 
 const SPEC_FENCE_OPEN_RE = /^\s*```spec\s*$/;
+const OPENUI_FENCE_OPEN_RE = /^\s*```(?:openui|openui-lang)\s*$/;
 const CODE_FENCE_OPEN_RE = /^\s*```/;
 const FENCE_CLOSE_RE = /^\s*```\s*$/;
 const ELEMENT_PATH_RE = /^\/elements\/([^/]+)$/;
@@ -201,12 +207,16 @@ export class GenerativeUiStreamTransformer {
   private readonly onProse: (text: string) => void;
   private readonly onPatch: (patch: UiSpecPatch) => void;
 
-  private mode: 'prose' | 'code-fence' | 'spec-fence' = 'prose';
+  private mode: 'prose' | 'code-fence' | 'spec-fence' | 'openui-fence' = 'prose';
   private lineBuffer = '';
   private blockCounter = 0;
   private activeBlockId: string | null = null;
   private activeElementCounter = 0;
   private activeCompiler = createSpecStreamCompiler<Record<string, unknown>>();
+  private activeOpenUiParser: OpenUiStreamParser | null = null;
+  private activeOpenUiSource = '';
+  private activeOpenUiEmitted = false;
+  private activeOpenUiOverflow = false;
   private hiddenHtmlTag: string | null = null;
 
   constructor(options: GenerativeUiStreamTransformerOptions) {
@@ -229,7 +239,7 @@ export class GenerativeUiStreamTransformer {
     }
   }
 
-  /** Flushes any buffered trailing prose or unterminated spec block at turn end. */
+  /** Flushes any buffered trailing prose or unterminated spec/openui block at turn end. */
   flush(): void {
     if (this.lineBuffer.length > 0) {
       const tail = this.lineBuffer;
@@ -238,6 +248,8 @@ export class GenerativeUiStreamTransformer {
     }
     if (this.mode === 'spec-fence') {
       this.closeSpecBlock();
+    } else if (this.mode === 'openui-fence') {
+      this.closeOpenUiBlock();
     }
     this.hiddenHtmlTag = null;
   }
@@ -265,6 +277,10 @@ export class GenerativeUiStreamTransformer {
     const suffix = hadNewline ? '\n' : '';
 
     if (this.mode === 'prose') {
+      if (OPENUI_FENCE_OPEN_RE.test(line)) {
+        this.openOpenUiBlock();
+        return;
+      }
       if (SPEC_FENCE_OPEN_RE.test(line)) {
         this.openSpecBlock();
         return;
@@ -286,6 +302,44 @@ export class GenerativeUiStreamTransformer {
         this.mode = 'prose';
       }
       this.onProse(`${line}${suffix}`);
+      return;
+    }
+
+    if (this.mode === 'openui-fence') {
+      if (FENCE_CLOSE_RE.test(line)) {
+        this.closeOpenUiBlock();
+        return;
+      }
+      if (!this.activeBlockId || this.activeOpenUiOverflow) return;
+      if (this.activeOpenUiSource.length === 0 && line.trim().length === 0) return;
+
+      const nextSource =
+        this.activeOpenUiSource.length === 0 ? line : `${this.activeOpenUiSource}\n${line}`;
+      const patchOpParsed = JsonPatchOpSchema.safeParse({
+        op: this.activeOpenUiEmitted ? 'replace' : 'add',
+        path: '/state/openuiSource',
+        value: nextSource,
+      });
+      if (!patchOpParsed.success) {
+        this.activeOpenUiOverflow = true;
+        return;
+      }
+      const eventParsed = UiSpecPatchSchema.safeParse({
+        type: 'ui_spec_patch',
+        turnId: this.turnId,
+        blockId: this.activeBlockId,
+        sourceTier: this.sourceTier,
+        patches: [patchOpParsed.data],
+        isComplete: false,
+      });
+      if (!eventParsed.success) {
+        this.activeOpenUiOverflow = true;
+        return;
+      }
+      this.activeOpenUiSource = nextSource;
+      this.activeOpenUiParser?.set(nextSource, false);
+      this.activeOpenUiEmitted = true;
+      this.onPatch(eventParsed.data);
       return;
     }
 
@@ -314,6 +368,37 @@ export class GenerativeUiStreamTransformer {
       isComplete: false,
     });
     this.onPatch(event);
+  }
+
+  private openOpenUiBlock(): void {
+    this.mode = 'openui-fence';
+    this.blockCounter += 1;
+    this.activeBlockId = `genui-${this.turnId}-${this.blockCounter}`;
+    this.activeOpenUiSource = '';
+    this.activeOpenUiEmitted = false;
+    this.activeOpenUiOverflow = false;
+    this.activeOpenUiParser = createStreamingParser(structuredClone(OPENUI_GENUI_JSON_SCHEMA));
+  }
+
+  private closeOpenUiBlock(): void {
+    this.activeOpenUiParser?.getResult(true);
+    if (this.activeBlockId) {
+      const event = UiSpecPatchSchema.parse({
+        type: 'ui_spec_patch',
+        turnId: this.turnId,
+        blockId: this.activeBlockId,
+        sourceTier: this.sourceTier,
+        patches: [],
+        isComplete: true,
+      });
+      this.onPatch(event);
+    }
+    this.mode = 'prose';
+    this.activeBlockId = null;
+    this.activeOpenUiSource = '';
+    this.activeOpenUiEmitted = false;
+    this.activeOpenUiOverflow = false;
+    this.activeOpenUiParser = null;
   }
 
   private openSpecBlock(): void {

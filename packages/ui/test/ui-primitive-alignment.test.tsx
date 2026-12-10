@@ -287,12 +287,12 @@ describe('UI Primitive & Registry Alignment', () => {
     expect(renderedArticles.length).toBeGreaterThan(0);
     expect(renderedArticles.length).toBeLessThan(60);
 
-    // Pending approval mounted inside <InlineBlockHost kind="approval-gate" /> + <CollapsibleCard />.
+    // Pending approval mounted inside <InlineBlockHost kind="approval-gate" /> + <EmbeddedSection />.
     const pendingHost = view.container.querySelector(
       '[data-inline-block-host="pending-approvals"][data-inline-block-kind="approval-gate"]',
     );
     expect(pendingHost).toBeTruthy();
-    expect(pendingHost?.querySelector('[data-collapsible-card="true"]')).toBeTruthy();
+    expect(pendingHost?.querySelector('[data-embedded-section="true"]')).toBeTruthy();
     fireEvent.click(within(pendingHost as HTMLElement).getByRole('button', { name: 'Allow once' }));
     expect(approvalDecisions).toEqual([{ id: 'req-pending-1', decision: 'allow_once' }]);
 
