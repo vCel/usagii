@@ -18,6 +18,7 @@ import { createParallelStore, type ParallelStore } from './parallel-store';
 import { createProjectSettingsStore, type ProjectSettingsStore } from './project-settings-store';
 import { createProjectStore, type ProjectStore } from './project-store';
 import { createProviderStore, type ProviderStore } from './provider-store';
+import { callStoreMethod } from './store-dispatch';
 import {
   createSubagentStore,
   SubagentClaimPathError,
@@ -149,81 +150,61 @@ async function handle(request: WorkerRequest): Promise<WorkerReply> {
       return {
         ok: true,
         op,
-        result: await (turns as unknown as Record<string, (input: unknown) => Promise<unknown>>)[
-          request.method
-        ]?.(request.input),
+        result: await callStoreMethod(turns, request.method, request.input, op),
       };
     case 'threadOp':
       return {
         ok: true,
         op,
-        result: (threadOps as unknown as Record<string, (input: unknown) => unknown>)[
-          request.method
-        ]?.(request.input),
+        result: callStoreMethod(threadOps, request.method, request.input, op),
       };
     case 'acpOp':
       return {
         ok: true,
         op,
-        result: (acpOps as unknown as Record<string, (input: unknown) => unknown>)[
-          request.method
-        ]?.(request.input),
+        result: callStoreMethod(acpOps, request.method, request.input, op),
       };
     case 'projectOp':
       return {
         ok: true,
         op,
-        result: (projectOps as unknown as Record<string, (input: unknown) => unknown>)[
-          request.method
-        ]?.(request.input),
+        result: callStoreMethod(projectOps, request.method, request.input, op),
       };
     case 'providerOp':
       return {
         ok: true,
         op,
-        result: (providerOps as unknown as Record<string, (input: unknown) => unknown>)[
-          request.method
-        ]?.(request.input),
+        result: callStoreMethod(providerOps, request.method, request.input, op),
       };
     case 'parallelOp':
       return {
         ok: true,
         op,
-        result: (parallelOps as unknown as Record<string, (input: unknown) => unknown>)[
-          request.method
-        ]?.(request.input),
+        result: callStoreMethod(parallelOps, request.method, request.input, op),
       };
     case 'extensibilityOp':
       return {
         ok: true,
         op,
-        result: (extensibilityOps as unknown as Record<string, (input: unknown) => unknown>)[
-          request.method
-        ]?.(request.input),
+        result: callStoreMethod(extensibilityOps, request.method, request.input, op),
       };
     case 'automationOp':
       return {
         ok: true,
         op,
-        result: (automationOps as unknown as Record<string, (input: unknown) => unknown>)[
-          request.method
-        ]?.(request.input),
+        result: callStoreMethod(automationOps, request.method, request.input, op),
       };
     case 'browserTabsOp':
       return {
         ok: true,
         op,
-        result: (browserTabsOps as unknown as Record<string, (input: unknown) => unknown>)[
-          request.method
-        ]?.(request.input),
+        result: callStoreMethod(browserTabsOps, request.method, request.input, op),
       };
     case 'contextOp':
       return {
         ok: true,
         op,
-        result: (contextOps as unknown as Record<string, (input: unknown) => unknown>)[
-          request.method
-        ]?.(request.input),
+        result: callStoreMethod(contextOps, request.method, request.input, op),
       };
     case 'installedToolsOp': {
       switch (request.method) {

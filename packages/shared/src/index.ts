@@ -681,3 +681,4 @@ export {
   usageMeterIdSchema,
   usageRailSettingsSchema,
 } from './usage';
+export { hasWorktreeRelativeShape } from './worktree-path';

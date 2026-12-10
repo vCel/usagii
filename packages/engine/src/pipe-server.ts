@@ -32,6 +32,9 @@ import { OPTIONAL_TOOLS_INBOUND_TYPES, type OptionalToolsInboundMessage } from '
 import { DURABLE_INBOUND_TYPES, type DurableInboundMessage } from './turns/durable-chat';
 import { WORKSPACE_INBOUND_TYPES, type WorkspaceInboundMessage } from './workspace/service';
 
+/** Upper bound for `engine.quit` drain waits; matches the `drainTimeoutMs` schema maximum. */
+const MAX_QUIT_DRAIN_MS = 30_000;
+
 /** Injectable appearance port accepted by {@link EnginePipeServer}. */
 export interface EnginePipeAppearancePort {
   readonly getState: () => Promise<AppearanceState>;
@@ -158,8 +161,16 @@ interface ActiveStream {
 }
 
 /**
- * Validated NDJSON named-pipe server for the Usagii per-user engine (R2, R3, R4).
- * Every inbound line is validated through `@usagii/shared` `decodeMessage`.
+ * @primitive EnginePipeServer (engine IPC server)
+ * @invariants Validated NDJSON named-pipe server for the Usagii per-user engine (R2, R3, R4).
+ * Every inbound line is validated through `@usagii/shared` `decodeMessage` before dispatch, so
+ * schema rules (for example worktree-relative paths) are enforced here. `engine.quit` replies
+ * `engine.status { state: 'draining' }`, aborts every active stream, then waits for them for at
+ * most `drainTimeoutMs`, clamped to `MAX_QUIT_DRAIN_MS` (30,000 ms) where the timer is armed
+ * and cleared once the wait settles; that bound covers only the drain wait, not `abortAll()` or
+ * `close()`, after which `onQuit` runs.
+ * @consumers `main.ts` (engine entry), `src-tauri/src/supervisor.rs` (pipe client),
+ * `pipe-server.test.ts`, `m10-qualification.test.ts`
  */
 export class EnginePipeServer {
   private readonly pipeName: string;
@@ -859,8 +870,18 @@ export class EnginePipeServer {
     }
     const activeDone = Promise.all([...this.streams.values()].map((e) => e.done));
     await this.abortAll();
-    if (drainTimeoutMs > 0) {
-      await Promise.race([activeDone, new Promise((r) => setTimeout(r, drainTimeoutMs))]);
+    // The schema already bounds this; clamp again where the timer is armed so a caller that
+    // bypasses decoding can never pin the engine open.
+    const drainMs = Math.min(Math.max(0, Math.trunc(drainTimeoutMs) || 0), MAX_QUIT_DRAIN_MS);
+    if (drainMs > 0) {
+      let drainTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        activeDone,
+        new Promise((r) => {
+          drainTimer = setTimeout(r, drainMs);
+        }),
+      ]);
+      clearTimeout(drainTimer);
     }
     await new Promise((r) => setTimeout(r, 20));
     await this.close();

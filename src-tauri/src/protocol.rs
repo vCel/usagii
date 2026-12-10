@@ -1105,7 +1105,7 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
             if !bounded_text(obj.get("rootPath"), 1, 1024) {
                 return Err(durable_rejected());
             }
-            if obj.contains_key("relPath") && !bounded_text(obj.get("relPath"), 0, 1024) {
+            if !optional_relative_worktree_path(obj.get("relPath")) {
                 return Err(durable_rejected());
             }
             Ok(())
@@ -1113,7 +1113,10 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
         "explorer.read" => {
             require_only(obj, &["rootPath", "relPath"])?;
             if !bounded_text(obj.get("rootPath"), 1, 1024)
-                || !bounded_text(obj.get("relPath"), 1, 1024)
+                || !obj
+                    .get("relPath")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_relative_worktree_path)
             {
                 return Err(durable_rejected());
             }
@@ -1136,7 +1139,7 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
             {
                 return Err(durable_rejected());
             }
-            if obj.contains_key("filePath") && !bounded_text(obj.get("filePath"), 0, 1024) {
+            if !optional_relative_worktree_path(obj.get("filePath")) {
                 return Err(durable_rejected());
             }
             if obj.contains_key("distro") && !bounded_text(obj.get("distro"), 1, 64) {
@@ -1158,7 +1161,10 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
                 ],
             )?;
             if !bounded_text(obj.get("repoPath"), 1, 1024)
-                || !bounded_text(obj.get("filePath"), 1, 1024)
+                || !obj
+                    .get("filePath")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_relative_worktree_path)
                 || !is_sha256_hex(require_str(obj, "expectedIndexVersion")?)
             {
                 return Err(durable_rejected());
@@ -1205,7 +1211,7 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
                     _ => return Err(durable_rejected()),
                 }
             }
-            if obj.contains_key("filePath") && !bounded_text(obj.get("filePath"), 0, 1024) {
+            if !optional_relative_worktree_path(obj.get("filePath")) {
                 return Err(durable_rejected());
             }
             if obj.contains_key("distro") && !bounded_text(obj.get("distro"), 1, 64) {
@@ -1216,7 +1222,10 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
         "git.blame" => {
             require_only(obj, &["repoPath", "filePath", "distro"])?;
             if !bounded_text(obj.get("repoPath"), 1, 1024)
-                || !bounded_text(obj.get("filePath"), 1, 1024)
+                || !obj
+                    .get("filePath")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_relative_worktree_path)
             {
                 return Err(durable_rejected());
             }
@@ -1388,14 +1397,8 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
             {
                 return Err(durable_rejected());
             }
-            if let Some(rel) = obj.get("relPath") {
-                if !rel.is_string()
-                    || rel
-                        .as_str()
-                        .is_none_or(|s| s.len() > 1024 || s.contains('\0'))
-                {
-                    return Err(durable_rejected());
-                }
+            if !optional_relative_worktree_path(obj.get("relPath")) {
+                return Err(durable_rejected());
             }
             if let Some(app_id) = obj.get("appId") {
                 match app_id.as_str() {
@@ -2221,8 +2224,10 @@ fn validate_agent_hook_rule(rule: &Value) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+/// Mirrors `hasWorktreeRelativeShape` (`packages/shared/src/worktree-path.ts`) plus the 1–1024
+/// byte bound: non-blank, no NUL, no leading `/` or `\`, no drive prefix, no `..` segment.
 fn is_relative_worktree_path(path: &str) -> bool {
-    if path.is_empty() || path.len() > 1024 || path.trim().is_empty() {
+    if path.is_empty() || path.len() > 1024 || path.trim().is_empty() || path.contains('\0') {
         return false;
     }
     if path.starts_with('/') || path.starts_with('\\') {
@@ -2233,6 +2238,17 @@ fn is_relative_worktree_path(path: &str) -> bool {
         return false;
     }
     !path.split(['/', '\\']).any(|seg| seg == "..")
+}
+
+/// Optional worktree-relative path field: absent or `""` (the worktree root), else
+/// `is_relative_worktree_path`.
+fn optional_relative_worktree_path(val: Option<&Value>) -> bool {
+    match val {
+        None => true,
+        Some(v) => v
+            .as_str()
+            .is_some_and(|s| s.is_empty() || is_relative_worktree_path(s)),
+    }
 }
 
 fn validate_modality_list(val: Option<&Value>) -> Result<(), ProtocolError> {
@@ -3106,6 +3122,86 @@ mod tests {
             "workspace.openExternal",
             r#"{"worktreeRoot":"/home/dev/repo","appId":"cmd"}"#,
         );
+    }
+
+    #[test]
+    fn workspace_path_fields_must_stay_worktree_relative() {
+        const H: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let bad_rel = [
+            "../outside",
+            "src/../../outside",
+            "src\\..\\..\\outside",
+            "/etc/passwd",
+            "\\\\server\\share",
+            "C:\\Windows\\win.ini",
+            "c:relative",
+            "src/\0evil.ts",
+            "   ",
+        ];
+
+        accepts("explorer.list", r#"{"rootPath":"C:\\repo"}"#);
+        accepts("explorer.list", r#"{"rootPath":"C:\\repo","relPath":""}"#);
+        accepts("explorer.list", r#"{"rootPath":"C:\\repo","relPath":"src/lib"}"#);
+        accepts("explorer.read", r#"{"rootPath":"C:\\repo","relPath":"src/a..b.ts"}"#);
+        accepts("git.diff", r#"{"repoPath":"C:\\repo","staged":false,"filePath":"src/a.ts"}"#);
+        accepts("git.log", r#"{"repoPath":"C:\\repo","filePath":""}"#);
+        accepts("git.blame", r#"{"repoPath":"C:\\repo","filePath":"src/a.ts"}"#);
+        accepts(
+            "git.hunk.apply",
+            &format!(
+                r#"{{"repoPath":"C:\\repo","mode":"stage_file","filePath":"src/a.ts","expectedIndexVersion":"{H}"}}"#
+            ),
+        );
+        accepts(
+            "workspace.openExternal",
+            r#"{"worktreeRoot":"C:\\repo","relPath":""}"#,
+        );
+
+        for rel in bad_rel {
+            let rel = serde_json::to_string(rel).expect("json string");
+            rejects(
+                "explorer.list",
+                &format!(r#"{{"rootPath":"C:\\repo","relPath":{rel}}}"#),
+            );
+            rejects(
+                "explorer.read",
+                &format!(r#"{{"rootPath":"C:\\repo","relPath":{rel}}}"#),
+            );
+            rejects(
+                "git.diff",
+                &format!(r#"{{"repoPath":"C:\\repo","staged":true,"filePath":{rel}}}"#),
+            );
+            rejects(
+                "git.log",
+                &format!(r#"{{"repoPath":"C:\\repo","filePath":{rel}}}"#),
+            );
+            rejects(
+                "git.blame",
+                &format!(r#"{{"repoPath":"C:\\repo","filePath":{rel}}}"#),
+            );
+            rejects(
+                "git.hunk.apply",
+                &format!(
+                    r#"{{"repoPath":"C:\\repo","mode":"stage_file","filePath":{rel},"expectedIndexVersion":"{H}"}}"#
+                ),
+            );
+            rejects(
+                "workspace.openExternal",
+                &format!(r#"{{"worktreeRoot":"C:\\repo","relPath":{rel}}}"#),
+            );
+        }
+        rejects("explorer.read", r#"{"rootPath":"C:\\repo","relPath":""}"#);
+        rejects(
+            "workspace.openExternal",
+            r#"{"worktreeRoot":"C:\\repo","relPath":7}"#,
+        );
+    }
+
+    #[test]
+    fn rewind_paths_reject_nul() {
+        assert!(is_relative_worktree_path("src/a.ts"));
+        assert!(!is_relative_worktree_path("src/a\0.ts"));
+        assert!(!is_relative_worktree_path("\0"));
     }
 
     #[test]

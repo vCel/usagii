@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -44,9 +45,10 @@ function sha256Hex(bytes: Uint8Array): string {
 }
 
 function writeAtomic(targetPath: string, data: Uint8Array | string): void {
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const tmpPath = `${targetPath}.tmp-${randomUUID()}`;
   try {
-    writeFileSync(tmpPath, data);
+    // `wx`: create exclusively, so a pre-existing file or link at the temp path is never written through.
+    writeFileSync(tmpPath, data, { flag: 'wx' });
     renameSync(tmpPath, targetPath);
   } catch (error) {
     try {

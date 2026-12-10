@@ -23,16 +23,19 @@ Usagii is designed around strict process, credential, and UI isolation boundarie
 
 1. **Locked Auth Boundary (`OfficialBinaryRoute` vs. `DirectApiKeyRoute`):**
    - Consumer subscriptions are authenticated exclusively inside the official installed vendor CLI binary. Usagii never reads, scrapes, stores, or proxies vendor OAuth/session credentials, and harness `envAllowlist` rules explicitly reject secret-like environment variable names.
-   - Direct API keys are collected through the native Win32 masked credential dialog (`CredUIPromptForWindowsCredentialsW` in `src-tauri/src/native_key_prompt.rs`), transmitted over a one-shot zeroized binary private pipe, and stored in the Windows Credential Manager (`keyring`).
+   - Direct API keys are collected through the native Win32 masked credential dialog (`CredUIPromptForWindowsCredentialsW` in `src-tauri/src/native_key_prompt.rs`), transmitted over a one-shot zeroized binary private pipe, and stored in the Windows Credential Manager (`keyring`). Key buffers are wiped with volatile writes (never optimized away), and the UTF-16 dialog output is decoded straight into a pre-sized byte buffer, so no intermediate `String` copy of the key is left in freed memory.
 2. **No Secrets in IPC, SQLite, or Logs:**
    - Standard NDJSON IPC frames, the SQLite event journal, and telemetry/diagnostic surfaces are schema-checked (`packages/shared/src/`) to reject credential fields.
 3. **Strict 3-Way IPC Validation:**
    - IPC messages are validated against strict Zod schemas in `packages/shared/` and mirrored in Rust (`src-tauri/src/protocol.rs`) before reaching the engine or host. Unknown protocol versions and unknown keys are rejected.
 4. **WebView2 & Content Security Policy:**
    - The Tauri main window enforces a strict CSP (`default-src 'self' ipc: http://ipc.localhost`) with locally bundled fonts (`@fontsource/inter`, `@fontsource/jetbrains-mono`) and icons.
+   - Preview broker attach nonces (`random_nonce` in `src-tauri/src/preview_tabs.rs`) are 128 bits from the OS CSPRNG (`getrandom`), never derived from the process id, a counter, the clock or hash seeds.
    - Embedded browser preview panes run in isolated WebView2 surfaces and coordinate with `<ModalHost />` and `<GlassPopover />` so untrusted web content cannot spoof or clickjack application dialogs.
 5. **Workspace Path Traversal Protection:**
-   - Rewind, file preview, and external-app launch frames validate worktree-relative paths on both TypeScript and Rust sides, rejecting absolute paths, drive prefixes, NUL bytes, and `..` traversal.
+   - Rewind, file explorer and preview (`explorer.list` / `explorer.read`), Git (`git.diff` / `git.log` / `git.blame` / `git.hunk.apply`), and external-app launch (`workspace.openExternal`) frames carry only worktree-relative paths: the engine's strict `decodeMessage` (`hasWorktreeRelativeShape` in `packages/shared/src/worktree-path.ts`) rejects absolute and UNC paths, drive prefixes, NUL bytes, and `..` traversal before any handler runs. `is_relative_worktree_path` in `src-tauri/src/protocol.rs` mirrors the rule for the Rust protocol contract tests; the shell's send path checks only the envelope and forbidden message types, so the engine is the enforcing boundary.
+   - Explorer reads and external-app launches additionally resolve the path and require it to stay inside the worktree (`resolveContainedPath`, which also follows links). Git paths are not resolved this way: after the same wire validation they are passed to Git after `--` (never as options), and Git itself refuses paths outside the repository.
+   - URLs opened in the system browser from a preview pane must be `http`/`https` with a host, and only the parser's normalized form (whitespace and control characters stripped, quotes percent-encoded) is handed to the shell opener.
 
 ---
 
