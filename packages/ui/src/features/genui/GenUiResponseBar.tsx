@@ -1,6 +1,12 @@
 import type { JSX } from '@solidjs/web';
 import { createSignal, Show } from 'solid-js';
 import { Button, Textarea } from '../../components/primitives';
+import {
+  extractClipboardAttachments,
+  InlineAttachmentBar,
+  type InlinePromptAttachment,
+  serializeInlineAttachments,
+} from '../../primitives/controls/InlineAttachmentBar';
 import { Plus } from '../../primitives/icon';
 
 /** Props for {@link GenUiResponseBar}. */
@@ -15,8 +21,14 @@ export interface GenUiResponseBarProps {
   readonly attachedNote?: string;
   readonly disabled?: boolean;
   readonly notePlaceholder?: string;
-  readonly onSubmit?: (note: string | undefined) => void;
-  readonly onDismiss?: (note: string | undefined) => void;
+  readonly onSubmit?: (
+    note: string | undefined,
+    attachments?: readonly Record<string, unknown>[],
+  ) => void;
+  readonly onDismiss?: (
+    note: string | undefined,
+    attachments?: readonly Record<string, unknown>[],
+  ) => void;
   readonly onNoteChange?: (note: string) => void;
 }
 
@@ -28,10 +40,24 @@ export interface GenUiResponseBarProps {
 export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
   const [noteOpen, setNoteOpen] = createSignal(false);
   const [noteDraft, setNoteDraft] = createSignal('');
+  const [noteAttachments, setNoteAttachments] = createSignal<readonly InlinePromptAttachment[]>([]);
 
   const trimmedNote = (): string | undefined => {
     const t = noteDraft().trim();
     return t.length > 0 ? t : undefined;
+  };
+
+  const serializedAttachments = (): readonly Record<string, unknown>[] | undefined => {
+    const list = noteAttachments();
+    return list.length > 0 ? serializeInlineAttachments(list) : undefined;
+  };
+
+  const handlePaste = (event: ClipboardEvent): void => {
+    void extractClipboardAttachments(event).then((added) => {
+      if (added.length > 0) {
+        setNoteAttachments((prev) => [...prev, ...added]);
+      }
+    });
   };
 
   const visibleAttachedNote = (): string | undefined =>
@@ -54,6 +80,13 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
               setNoteDraft(value);
               props.onNoteChange?.(value);
             }}
+            onPaste={handlePaste}
+          />
+          <InlineAttachmentBar
+            attachments={noteAttachments()}
+            disabled={props.disabled}
+            onAdd={(added) => setNoteAttachments((prev) => [...prev, ...added])}
+            onRemove={(id) => setNoteAttachments((prev) => prev.filter((item) => item.id !== id))}
           />
         </div>
       </Show>
@@ -93,7 +126,7 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
                   size="sm"
                   variant="ghost"
                   disabled={props.disabled}
-                  onClick={() => onDismiss()(trimmedNote())}
+                  onClick={() => onDismiss()(trimmedNote(), serializedAttachments())}
                 >
                   Dismiss
                 </Button>
@@ -106,7 +139,9 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
               loading={props.loading}
               disabled={props.disabled || props.submitDisabled}
               onClick={
-                props.submitType === 'submit' ? undefined : () => props.onSubmit?.(trimmedNote())
+                props.submitType === 'submit'
+                  ? undefined
+                  : () => props.onSubmit?.(trimmedNote(), serializedAttachments())
               }
             >
               {props.submitLabel}

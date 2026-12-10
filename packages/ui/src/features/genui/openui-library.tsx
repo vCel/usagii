@@ -137,6 +137,7 @@ export const OpenUiChoiceComponent = defineComponent({
     submitLabel: z.string().optional(),
     multiple: z.boolean().optional(),
     layout: z.enum(['list', 'cards']).optional(),
+    allowCustomAnswer: z.boolean().optional(),
   }),
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
@@ -147,6 +148,7 @@ export const OpenUiChoiceComponent = defineComponent({
         submitLabel={ctx.props.submitLabel}
         multiple={ctx.props.multiple}
         layout={ctx.props.layout}
+        allowCustomAnswer={ctx.props.allowCustomAnswer}
         status={host.status()}
         submittedValue={host.submittedValue()}
         rejectionCode={host.rejectionCode()}

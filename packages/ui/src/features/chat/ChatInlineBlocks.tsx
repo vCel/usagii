@@ -131,11 +131,25 @@ export interface GitGraphBlockPayload {
 export function GitGraphBlock(props: InlineBlockComponentProps<GitGraphBlockPayload>): JSX.Element {
   return (
     <CommitGraph
+      variant="inline"
       title={props.payload.title}
       subtitle={props.payload.subtitle}
       statusLabel={props.payload.statusLabel}
       statusTone={props.payload.statusTone}
       items={props.payload.items}
+      headerAction={
+        props.payload.onOpenGit ? (
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => {
+              props.payload.onOpenGit?.();
+            }}
+          >
+            Open Git
+          </Button>
+        ) : undefined
+      }
       onSelectCommit={props.payload.onOpenGit}
     />
   );

@@ -84,6 +84,7 @@ const OPENUI_GENUI_LIBRARY = createLibrary({
         submitLabel: z.string().optional(),
         multiple: z.boolean().optional(),
         layout: z.enum(['list', 'cards']).optional(),
+        allowCustomAnswer: z.boolean().optional(),
       }),
       component: noopRenderer,
     }),
@@ -397,7 +398,6 @@ export const OPENUI_GENUI_JSON_SCHEMA: LibraryJSONSchema = deepFreeze(
 
 const CORE_OPENUI_NAMES = [
   'Stack',
-  'Grid',
   'Card',
   'Choice',
   'Form',
@@ -415,7 +415,7 @@ const EXTRA_NAMES = Object.keys(OPENUI_SPEC_COMPONENTS)
   .filter((name) => !(CORE_OPENUI_NAMES as readonly string[]).includes(name))
   .join(', ');
 
-const FRONTIER = `Use \`\`\`openui (no ASCII/HTML). root=Component(...), $var=default. Ex: root=Choice("Pick",[{id:"a",label:"A"}]). ${CORE_SIGNATURES}. Also: ${EXTRA_NAMES}.`;
+const FRONTIER = `\`\`\`openui (no ASCII/HTML): root=Comp(...), $v=val. Ex: root=Choice("Q",[{id:"a",label:"A"}]). ${CORE_SIGNATURES}. More: ${EXTRA_NAMES}. Sparse badge: :badge[Txt]{tone}.`;
 
 // Tool names are referenced name-agnostically: on ACP harnesses the same tools arrive through the
 // `usagii-subagents` MCP server and the harness may prefix them (e.g. `mcp__usagii-subagents__`).

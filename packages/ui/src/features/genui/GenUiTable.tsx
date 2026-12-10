@@ -3,6 +3,7 @@ import type { JsonPatchOp } from '@usagii/shared';
 import { createMemo, createSignal, Show } from 'solid-js';
 import { Badge } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
+import { stripInlineBadgeMarkup } from '../../lib/inline-badges';
 import { Pagination } from '../../primitives/controls/Pagination';
 import { DataTable, type DataTableSort } from '../../primitives/display/DataTable';
 import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
@@ -56,7 +57,9 @@ export function GenUiTable(props: GenUiTableProps): JSX.Element {
     return Math.ceil(props.rows.length / size);
   });
 
-  const compareCell = (a: string, b: string): number => {
+  const compareCell = (aRaw: string, bRaw: string): number => {
+    const a = stripInlineBadgeMarkup(aRaw);
+    const b = stripInlineBadgeMarkup(bRaw);
     const na = Number(a.replaceAll(',', '').trim());
     const nb = Number(b.replaceAll(',', '').trim());
     if (a.trim() !== '' && b.trim() !== '' && Number.isFinite(na) && Number.isFinite(nb)) {

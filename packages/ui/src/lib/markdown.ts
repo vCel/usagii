@@ -6,6 +6,7 @@
 
 import { Marked, type Tokens } from 'marked';
 import { render as renderPele } from 'pele';
+import { type InlineBadgeSpec, matchInlineBadgeAtStart } from './inline-badges';
 
 const ALLOWED_LINK_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
 const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/][^\s<>"'|?*\])]+/;
@@ -1041,6 +1042,30 @@ function createSafeMarked(renderContext: SafeMarkedRenderContext): Marked {
   });
 
   instance.use({
+    extensions: [
+      {
+        name: 'inlineBadge',
+        level: 'inline',
+        start(src: string): number | undefined {
+          const idx = src.indexOf(':badge[');
+          return idx === -1 ? undefined : idx;
+        },
+        tokenizer(src: string) {
+          const matched = matchInlineBadgeAtStart(src);
+          if (!matched) return undefined;
+          return {
+            type: 'inlineBadge',
+            raw: matched.raw,
+            badge: matched.badge,
+          };
+        },
+        renderer(token: Tokens.Generic): string {
+          const badge = token.badge as InlineBadgeSpec | undefined;
+          if (!badge) return '';
+          return `<span class="ura-inline-badge" data-tone="${badge.tone}" data-variant="${badge.variant}" data-shape="${badge.shape}">${escapeHtml(badge.label)}</span>`;
+        },
+      },
+    ],
     renderer: {
       html({ text }: Tokens.HTML | Tokens.Tag): string {
         return escapeHtml(text);

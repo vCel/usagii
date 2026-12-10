@@ -211,6 +211,7 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
               submitLabel={m.props.submitLabel}
               multiple={m.props.multiple}
               layout={m.props.layout}
+              allowCustomAnswer={m.props.allowCustomAnswer}
               status={props.payload.block.status}
               submittedValue={props.payload.block.submittedValue}
               rejectionCode={props.payload.block.rejectionCode}

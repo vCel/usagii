@@ -26,6 +26,7 @@ export interface TextareaProps {
   readonly error?: string;
   readonly locale?: SupportedLocale;
   readonly onInput: (value: string) => void;
+  readonly onPaste?: (event: ClipboardEvent) => void;
 }
 
 /**
@@ -85,6 +86,7 @@ export function Textarea(props: TextareaProps): JSX.Element {
           hasError() ? 'border-safety-error-border' : 'border-border-subtle',
         )}
         onInput={(event) => props.onInput(event.currentTarget.value)}
+        onPaste={(event) => props.onPaste?.(event)}
       />
       <Show when={hasHelper() || props.maxLength !== undefined}>
         <div class="flex items-start justify-between gap-2">

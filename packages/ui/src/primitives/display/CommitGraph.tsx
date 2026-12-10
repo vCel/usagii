@@ -2,6 +2,7 @@ import type { JSX } from '@solidjs/web';
 import { Dynamic } from '@solidjs/web';
 import { createMemo, For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
+import { GitBranch } from '../icon';
 
 export interface CommitGraphItem {
   readonly id: string;
@@ -13,8 +14,12 @@ export interface CommitGraphItem {
   readonly refs?: readonly string[];
   readonly badge?: string;
   readonly tone?: 'neutral' | 'accent' | 'info' | 'success' | 'warning' | 'error';
-  /** Optional preferred lane index (0 = primary accent, 1 = blue branch/worktree lane). */
+  /** Optional preferred lane index (0 = primary accent, 1 = blue/green branch/worktree lane). */
   readonly laneHint?: number;
+  /** Optional diff summary stats shown in inline two-line commit rows. */
+  readonly filesChanged?: number;
+  readonly additions?: number;
+  readonly deletions?: number;
 }
 
 export interface CommitGraphProps {
@@ -25,6 +30,10 @@ export interface CommitGraphProps {
   readonly items: readonly CommitGraphItem[];
   /** Compact mode for narrow inspector cards (hides author column, tighter vertical rhythm). */
   readonly compact?: boolean;
+  /** Visual variant: `'inline'` renders a borderless Apple-style chat card with two-line commit rows. */
+  readonly variant?: 'default' | 'inline';
+  /** Optional right-aligned header action (e.g. `Open Git` pill in inline chat blocks). */
+  readonly headerAction?: JSX.Element;
   readonly onSelectCommit?: (id: string) => void;
   readonly footer?: JSX.Element;
   readonly class?: string;
@@ -46,6 +55,7 @@ interface GraphEdge {
 }
 
 const ROW_HEIGHT = 30;
+const INLINE_ROW_HEIGHT = 48;
 const LANE_SPACING = 14;
 const LEFT_PAD = 10;
 const MAX_LANES = 5;
@@ -191,19 +201,19 @@ function laneX(lane: number): number {
   return LEFT_PAD + lane * LANE_SPACING;
 }
 
-function rowY(row: number): number {
-  return row * ROW_HEIGHT + ROW_HEIGHT / 2;
+function rowY(row: number, rowHeight: number): number {
+  return row * rowHeight + rowHeight / 2;
 }
 
-function edgePath(edge: GraphEdge): string {
+function edgePath(edge: GraphEdge, rowHeight: number): string {
   const x1 = laneX(edge.fromLane);
-  const y1 = rowY(edge.fromRow);
+  const y1 = rowY(edge.fromRow, rowHeight);
   const x2 = laneX(edge.toLane);
-  const y2 = rowY(edge.toRow);
+  const y2 = rowY(edge.toRow, rowHeight);
   if (x1 === x2) {
     return `M ${x1} ${y1} L ${x2} ${y2}`;
   }
-  const midY = y1 + Math.min(ROW_HEIGHT, (y2 - y1) * 0.5);
+  const midY = y1 + Math.min(rowHeight, (y2 - y1) * 0.5);
   return `M ${x1} ${y1} C ${x1} ${midY} ${x2} ${midY} ${x2} ${y2}`;
 }
 
@@ -225,32 +235,56 @@ function edgePath(edge: GraphEdge): string {
  * @consumers `GitWorkspace`, `InspectorContent`, `ChatInlineBlocks` (`git-graph` inline block).
  */
 export function CommitGraph(props: CommitGraphProps): JSX.Element {
+  const isInline = () => props.variant === 'inline';
+  const rowHeight = () => (isInline() ? INLINE_ROW_HEIGHT : ROW_HEIGHT);
   const layout = createMemo(() => layoutCommitGraph(props.items));
   const svgWidth = () => LEFT_PAD * 2 + Math.max(0, layout().laneCount - 1) * LANE_SPACING;
-  const svgHeight = () => Math.max(ROW_HEIGHT, layout().nodes.length * ROW_HEIGHT);
+  const svgHeight = () => Math.max(rowHeight(), layout().nodes.length * rowHeight());
+  const inlineSubtitle = () =>
+    props.subtitle ?? `${props.items.length} ${props.items.length === 1 ? 'commit' : 'commits'}`;
 
   return (
-    <div class={cn('ura-cg-card', props.class)} data-compact={props.compact ? 'true' : 'false'}>
-      <Show when={props.title || props.statusLabel}>
+    <div
+      class={cn('ura-cg-card', props.class)}
+      data-compact={props.compact ? 'true' : 'false'}
+      data-variant={props.variant ?? 'default'}
+    >
+      <Show when={props.title || props.statusLabel || props.headerAction}>
         <div class="ura-cg-header">
           <div class="ura-cg-title-group">
-            <Show when={props.title}>{(title) => <span class="ura-cg-title">{title()}</span>}</Show>
-            <Show when={props.subtitle}>
-              {(sub) => <span class="ura-cg-subtitle">{sub()}</span>}
-            </Show>
-          </div>
-          <Show when={props.statusLabel}>
-            {(status) => (
-              <span class="ura-cg-status" data-tone={props.statusTone ?? 'success'}>
-                <span class="ura-cg-status-dot" aria-hidden="true" />
-                <span>{status()}</span>
+            <Show when={isInline()}>
+              <span class="ura-cg-icon-well" aria-hidden="true">
+                <GitBranch class="w-4 h-4 stroke-icon" />
               </span>
-            )}
+            </Show>
+            <div class="ura-cg-title-stack">
+              <Show when={props.title}>
+                {(title) => <span class="ura-cg-title">{title()}</span>}
+              </Show>
+              <Show when={isInline() ? inlineSubtitle() : props.subtitle}>
+                {(sub) => <span class="ura-cg-subtitle">{sub()}</span>}
+              </Show>
+            </div>
+          </div>
+          <Show
+            when={props.headerAction}
+            fallback={
+              <Show when={props.statusLabel}>
+                {(status) => (
+                  <span class="ura-cg-status" data-tone={props.statusTone ?? 'success'}>
+                    <span class="ura-cg-status-dot" aria-hidden="true" />
+                    <span>{status()}</span>
+                  </span>
+                )}
+              </Show>
+            }
+          >
+            {(action) => <div class="ura-cg-header-action">{action()}</div>}
           </Show>
         </div>
       </Show>
 
-      <div class="ura-cg-body" style={{ '--ura-cg-gutter': `${svgWidth() + 8}px` }}>
+      <div class="ura-cg-body" style={{ '--ura-cg-gutter': `${svgWidth() + 10}px` }}>
         <svg
           class="ura-cg-svg"
           width={svgWidth()}
@@ -262,23 +296,34 @@ export function CommitGraph(props: CommitGraphProps): JSX.Element {
           <For each={layout().edges}>
             {(edge) => (
               <path
-                d={edgePath(edge)}
+                d={edgePath(edge, rowHeight())}
                 class="ura-cg-edge"
                 data-lane-color={edge.colorIndex}
-                stroke-width="1.5"
+                stroke-width={isInline() ? '1.75' : '1.5'}
                 stroke-linecap="round"
               />
             )}
           </For>
           <For each={layout().nodes}>
             {(node) => (
-              <circle
-                cx={laneX(node.lane)}
-                cy={rowY(node.row)}
-                r={node.row === 0 ? 4 : 3.25}
-                class="ura-cg-node"
-                data-lane-color={node.colorIndex}
-              />
+              <>
+                <Show when={isInline() && node.row === 0}>
+                  <circle
+                    cx={laneX(node.lane)}
+                    cy={rowY(node.row, rowHeight())}
+                    r={7.5}
+                    class="ura-cg-node-halo"
+                    data-lane-color={node.colorIndex}
+                  />
+                </Show>
+                <circle
+                  cx={laneX(node.lane)}
+                  cy={rowY(node.row, rowHeight())}
+                  r={node.row === 0 ? 4 : 3.25}
+                  class="ura-cg-node"
+                  data-lane-color={node.colorIndex}
+                />
+              </>
             )}
           </For>
         </svg>
@@ -287,6 +332,10 @@ export function CommitGraph(props: CommitGraphProps): JSX.Element {
           <For each={layout().nodes}>
             {(node) => {
               const refs = createMemo(() => visibleCommitRefs(node.item.refs, props.compact));
+              const hasDiffStats = () =>
+                node.item.filesChanged !== undefined ||
+                node.item.additions !== undefined ||
+                node.item.deletions !== undefined;
               return (
                 <li class="ura-cg-row-wrap">
                   <Dynamic
@@ -300,39 +349,101 @@ export function CommitGraph(props: CommitGraphProps): JSX.Element {
                     }
                     onClick={props.onSelectCommit && (() => props.onSelectCommit?.(node.item.id))}
                   >
-                    <span class="ura-cg-row-left">
-                      <span class="ura-cg-subject" data-tone={node.item.tone}>
-                        {node.item.title}
-                      </span>
-                      <Show when={refs().length > 0}>
-                        <For each={refs()}>
-                          {(refName) => (
-                            <span
-                              class="ura-cg-ref"
-                              data-lane-color={
-                                refName === 'main' || refName === 'master'
-                                  ? 'main'
-                                  : node.colorIndex
+                    <Show
+                      when={isInline()}
+                      fallback={
+                        <>
+                          <span class="ura-cg-row-left">
+                            <span class="ura-cg-subject" data-tone={node.item.tone}>
+                              {node.item.title}
+                            </span>
+                            <Show when={refs().length > 0}>
+                              <For each={refs()}>
+                                {(refName) => (
+                                  <span
+                                    class="ura-cg-ref"
+                                    data-lane-color={
+                                      refName === 'main' || refName === 'master'
+                                        ? 'main'
+                                        : node.colorIndex
+                                    }
+                                  >
+                                    {refName}
+                                  </span>
+                                )}
+                              </For>
+                            </Show>
+                            <Show when={node.item.badge}>
+                              {(badge) => <span class="ura-cg-badge">{badge()}</span>}
+                            </Show>
+                          </span>
+                          <span class="ura-cg-meta">
+                            <span class="ura-cg-sha">{node.item.shortId}</span>
+                            <Show when={!props.compact}>
+                              <span class="ura-cg-author">{node.item.author}</span>
+                            </Show>
+                            <Show when={node.item.timeLabel}>
+                              {(time) => <span class="ura-cg-time">{time()}</span>}
+                            </Show>
+                          </span>
+                        </>
+                      }
+                    >
+                      <span class="ura-cg-inline-content">
+                        <span class="ura-cg-inline-top">
+                          <span class="ura-cg-subject" data-tone={node.item.tone}>
+                            {node.item.title}
+                          </span>
+                          <Show when={node.item.timeLabel}>
+                            {(time) => <span class="ura-cg-time">{time()}</span>}
+                          </Show>
+                        </span>
+                        <span class="ura-cg-inline-bottom">
+                          <span class="ura-cg-inline-refs">
+                            <For each={refs()}>
+                              {(refName) => (
+                                <span
+                                  class="ura-cg-ref"
+                                  data-lane-color={
+                                    refName === 'main' || refName === 'master'
+                                      ? 'main'
+                                      : node.colorIndex
+                                  }
+                                >
+                                  {refName}
+                                </span>
+                              )}
+                            </For>
+                            <Show when={node.item.badge}>
+                              {(badge) => <span class="ura-cg-badge">{badge()}</span>}
+                            </Show>
+                            <span class="ura-cg-sha">{node.item.shortId}</span>
+                          </span>
+                          <span class="ura-cg-inline-stats">
+                            <Show
+                              when={hasDiffStats()}
+                              fallback={
+                                <Show when={node.item.author}>
+                                  {(author) => <span class="ura-cg-author">{author()}</span>}
+                                </Show>
                               }
                             >
-                              {refName}
-                            </span>
-                          )}
-                        </For>
-                      </Show>
-                      <Show when={node.item.badge}>
-                        {(badge) => <span class="ura-cg-badge">{badge()}</span>}
-                      </Show>
-                    </span>
-                    <span class="ura-cg-meta">
-                      <span class="ura-cg-sha">{node.item.shortId}</span>
-                      <Show when={!props.compact}>
-                        <span class="ura-cg-author">{node.item.author}</span>
-                      </Show>
-                      <Show when={node.item.timeLabel}>
-                        {(time) => <span class="ura-cg-time">{time()}</span>}
-                      </Show>
-                    </span>
+                              <Show when={node.item.filesChanged !== undefined}>
+                                <span class="ura-cg-files">
+                                  {`${node.item.filesChanged} ${node.item.filesChanged === 1 ? 'file' : 'files'}`}
+                                </span>
+                              </Show>
+                              <Show when={node.item.additions !== undefined}>
+                                <span class="ura-cg-stat-add">{`+${node.item.additions}`}</span>
+                              </Show>
+                              <Show when={node.item.deletions !== undefined}>
+                                <span class="ura-cg-stat-del">{`−${node.item.deletions}`}</span>
+                              </Show>
+                            </Show>
+                          </span>
+                        </span>
+                      </span>
+                    </Show>
                   </Dynamic>
                 </li>
               );

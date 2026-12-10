@@ -112,6 +112,7 @@ export const ChoiceSchema = z
     submitLabel: shortText.optional(),
     multiple: z.boolean().optional(),
     layout: z.enum(['list', 'cards']).optional(),
+    allowCustomAnswer: z.boolean().optional(),
   })
   .refine(
     (value) => new Set(value.opts.map((option) => option.id)).size === value.opts.length,
