@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { dirname, join } from 'node:path';
 import { probeInstalledHarnesses } from './acp/probe';
 import { HarnessRegistry } from './acp/registry';
@@ -13,6 +14,7 @@ import { createWorkerSubagentStore } from './db/subagent-store';
 import { SqliteWorkerClient } from './db/worker-client';
 import { ENGINE_VERSION } from './hello';
 import { PrivateKeyPipeServer } from './ipc/private-key-server';
+import { SkillsImportService } from './ipc/skills-import-service';
 import { acquireEngineLock, EngineLockError } from './lock';
 import { ExtensibilityService } from './m8/service';
 import { AutomationService } from './m9/service';
@@ -186,6 +188,16 @@ async function main(): Promise<void> {
       stageDir: join(dirname(path), 'updates'),
     });
     const browserTabs = new BrowserTabsService({ worker });
+    const skillsImport = new SkillsImportService({
+      principalId,
+      // Short-lived second WAL connection; the worker already migrated the schema.
+      openImportDb: () => {
+        const db = new Database(path, { strict: true });
+        db.run('PRAGMA busy_timeout = 5000');
+        db.run('PRAGMA foreign_keys = ON');
+        return db;
+      },
+    });
     const optionalTools = new OptionalToolsService({ worker });
 
     privateServer = new PrivateKeyPipeServer({
@@ -219,6 +231,7 @@ async function main(): Promise<void> {
       browserTabs,
       context,
       optionalTools,
+      skillsImport,
       onQuit: () => {
         void stop(0);
       },

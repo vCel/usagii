@@ -171,8 +171,10 @@ import {
   composeSubagentPrompt,
   resolveSubagentRoute,
   SUBAGENT_MAX_PARALLEL,
+  SUBAGENT_NO_GENUI_GUARDRAIL,
   SubagentOrchestrator,
   SubagentOrchestratorError,
+  stripGenUiBlocksFromSubagentOutput,
   subagentModelCandidates,
 } from '../orchestrator/subagent-orchestrator';
 import { isFileWriteTool, subagentToolLabel } from '../orchestrator/tool-aliases';
@@ -6261,15 +6263,27 @@ export class DurableChatService implements ContextChatDelegate {
       blockId,
       macro: card.macro,
       signal: AbortSignal.any([ctx.turnSignal, requestSignal]),
-      validate: (candidate) => decodeCardAnswer(card, candidate) !== null,
+      validate: (candidate) =>
+        (typeof candidate === 'object' &&
+          candidate !== null &&
+          (candidate as { readonly dismissed?: unknown }).dismissed === true) ||
+        decodeCardAnswer(card, candidate) !== null,
     });
     const aborted =
       typeof answer === 'object' &&
       answer !== null &&
       (answer as { readonly aborted?: unknown }).aborted === true;
+    const dismissed =
+      typeof answer === 'object' &&
+      answer !== null &&
+      (answer as { readonly dismissed?: unknown }).dismissed === true;
     return elicitationResponseFor(
       card,
-      aborted ? { kind: 'aborted' } : { kind: 'answered', answer },
+      aborted
+        ? { kind: 'aborted' }
+        : dismissed
+          ? { kind: 'dismissed' }
+          : { kind: 'answered', answer },
     );
   }
 
@@ -6846,12 +6860,24 @@ export class DurableChatService implements ContextChatDelegate {
               turnId: bridge.turnId,
             },
             // Engine-boundary gate before the parent ever sees the request: built-in blocks
-            // (spawning tools, allowlist) and the profile's `onBeforeToolCall` rules.
-            (request) =>
-              ctx.hooks.beforeToolCall(subagentToolLabel(request.toolKind, request.title), {
+            // (child elicitations, spawning tools, GenUI/user-prompt tools, allowlist) and
+            // the profile's `onBeforeToolCall` rules.
+            (request) => {
+              if (
+                request.toolKey.startsWith('elicitation:') ||
+                (request.toolKind === 'think' &&
+                  /please answer the following question/i.test(request.title))
+              ) {
+                return Promise.resolve({
+                  allowed: false,
+                  reason: `${request.toolKey} prompts the user directly; subagents must ask the parent agent instead`,
+                });
+              }
+              return ctx.hooks.beforeToolCall(subagentToolLabel(request.toolKind, request.title), {
                 callId: request.toolCallId,
                 toolTitle: request.title,
-              }),
+              });
+            },
             {
               readOnly: readOnlyChild,
               toolPolicy: (call) => ctx.hooks.toolPolicyFor(subagentPolicyNamesForCall(call)),
@@ -6892,6 +6918,7 @@ export class DurableChatService implements ContextChatDelegate {
                   baseEnv: this.acpBaseEnv,
                   distro: bridge.distro,
                   mcpServers: [],
+                  denyNativeQuestions: true,
                 });
           };
           const disposeChildAdapter = async (
@@ -6945,7 +6972,9 @@ export class DurableChatService implements ContextChatDelegate {
                   { turnId: childTurnId, prompt },
                   {
                     mode: ctx.route.sandboxPolicy === 'read-only' ? 'review' : 'build',
-                    instructions: ctx.route.staticPrefixText,
+                    instructions: [ctx.route.staticPrefixText, SUBAGENT_NO_GENUI_GUARDRAIL]
+                      .filter(Boolean)
+                      .join('\n\n'),
                     mcpServers: [],
                   },
                 )) {
@@ -6972,6 +7001,16 @@ export class DurableChatService implements ContextChatDelegate {
                         break;
                       }
                     } else if (ev.status === 'completed') {
+                      const decision = await ctx.hooks.beforeToolCall(name, {
+                        callId: ev.toolCallId,
+                        phase: 'observed',
+                        toolTitle: ev.title,
+                      });
+                      if (!decision.allowed) {
+                        hookRefusal = decision.reason ?? 'Blocked by a hook rule';
+                        void childAdapter.requestStop().catch(() => undefined);
+                        break;
+                      }
                       completedTools += 1;
                       recordMutation(name, ev.paths ?? []);
                       ctx.tracker.recordTurnProgress(
@@ -7029,11 +7068,12 @@ export class DurableChatService implements ContextChatDelegate {
               settled = await childAdapter.settle();
             } catch (err) {
               if (ctx.signal.aborted) {
-                return chunks.join('').trim() || 'Cancelled.';
+                return stripGenUiBlocksFromSubagentOutput(chunks.join('')).trim() || 'Cancelled.';
               }
               throw err;
             }
-            const text = chunks.join('').trim() || 'Completed without text output.';
+            const sanitizedText = stripGenUiBlocksFromSubagentOutput(chunks.join('')).trim();
+            const text = sanitizedText || 'Completed without text output.';
             if (ctx.signal.aborted) return text;
             const baseOid = ctx.worktreePath ? worktreeBases.get(ctx.worktreePath) : undefined;
             if (settled.outcome !== 'completed') {
@@ -7044,8 +7084,7 @@ export class DurableChatService implements ContextChatDelegate {
                 ctx.worktreePath && baseOid
                   ? `\n\n[worktree] Worker did not complete; its edits were discarded and branch ${branchName} deleted.`
                   : '';
-              const detail =
-                chunks.join('').trim() || `Subagent did not complete (${settled.outcome}).`;
+              const detail = sanitizedText || `Subagent did not complete (${settled.outcome}).`;
               throw new Error(`${detail}${worktreeNote}`);
             }
             // End-of-turn hook gate (`onFileMutated` + `onTurnCompleted`) BEFORE any merge-back,
@@ -8452,7 +8491,28 @@ export class DurableChatService implements ContextChatDelegate {
             accum = { sourceTier: patch.sourceTier, patches: [] };
             genUiBlockAccum.set(patch.blockId, accum);
           }
-          accum.patches.push(...patch.patches);
+          for (const op of patch.patches) {
+            if (op.path === '/state/openuiSource' && (op.op === 'add' || op.op === 'replace')) {
+              const lastIdx = accum.patches.length - 1;
+              const lastOp = lastIdx >= 0 ? accum.patches[lastIdx] : undefined;
+              if (
+                lastOp &&
+                lastOp.path === '/state/openuiSource' &&
+                ((lastOp.op === 'add' && (op.op === 'add' || op.op === 'replace')) ||
+                  (lastOp.op === 'replace' && op.op === 'replace'))
+              ) {
+                accum.patches[lastIdx] = {
+                  op: lastOp.op,
+                  path: '/state/openuiSource',
+                  value: op.value,
+                };
+              } else {
+                accum.patches.push(op);
+              }
+            } else {
+              accum.patches.push(op);
+            }
+          }
           if (patch.isComplete) {
             const seq = ++genUiPersistSeq;
             const persistOp = this.worker

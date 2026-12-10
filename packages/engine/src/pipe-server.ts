@@ -14,6 +14,10 @@ import { createFakeAdapter } from './adapters/fake/adapter';
 import { CONTEXT_INBOUND_TYPES, type ContextInboundMessage } from './context/service';
 import { helloAck } from './hello';
 import { secureListeningPipe } from './ipc/pipe-dacl';
+import {
+  SKILLS_IMPORT_INBOUND_TYPES,
+  type SkillsImportInboundMessage,
+} from './ipc/skills-import-service';
 import { EXTENSIBILITY_INBOUND_TYPES, type ExtensibilityInboundMessage } from './m8/service';
 import { AUTOMATION_INBOUND_TYPES, type AutomationInboundMessage } from './m9/service';
 import { QUALIFICATION_INBOUND_TYPES, type QualificationInboundMessage } from './m10/service';
@@ -107,6 +111,18 @@ export interface EnginePipeOptionalToolsPort {
   readonly handleCommand: (msg: OptionalToolsInboundMessage) => Promise<Message>;
 }
 
+/**
+ * @primitive EnginePipeSkillsImportPort
+ * @invariants
+ * - Dispatches `SKILLS_IMPORT_INBOUND_TYPES` (`skills.list`, `projects.importExternal`).
+ * - An absent port answers `skills_import_unavailable`; a thrown handler answers `worker_failed` without
+ *   leaking exception messages or file paths.
+ * @consumers `EnginePipeServer`, `main.ts`, `SkillsImportService`
+ */
+export interface EnginePipeSkillsImportPort {
+  readonly handleCommand: (msg: SkillsImportInboundMessage) => Promise<Message>;
+}
+
 /** Configuration options for {@link EnginePipeServer}. */
 export interface EnginePipeServerOptions {
   readonly pipeName: string;
@@ -134,6 +150,8 @@ export interface EnginePipeServerOptions {
   readonly context?: EnginePipeContextPort;
   /** Optional on-demand tool discovery, install, and schema gating service. */
   readonly optionalTools?: EnginePipeOptionalToolsPort;
+  /** Optional shared skills listing and external project import service. */
+  readonly skillsImport?: EnginePipeSkillsImportPort;
 }
 
 interface ActiveStream {
@@ -160,6 +178,7 @@ export class EnginePipeServer {
   private readonly browserTabs?: EnginePipeBrowserTabsPort;
   private readonly context?: EnginePipeContextPort;
   private readonly optionalTools?: EnginePipeOptionalToolsPort;
+  private readonly skillsImport?: EnginePipeSkillsImportPort;
   private readonly server: net.Server;
   private readonly sockets = new Set<net.Socket>();
   /** Per-connection close signal (aborted on `close`/`error`); weakly held, no cleanup needed. */
@@ -184,6 +203,7 @@ export class EnginePipeServer {
     this.browserTabs = options.browserTabs;
     this.context = options.context;
     this.optionalTools = options.optionalTools;
+    this.skillsImport = options.skillsImport;
     this.server = net.createServer((socket) => this.handleConnection(socket));
   }
 
@@ -521,6 +541,32 @@ export class EnginePipeServer {
               id: msg.id,
               type: 'error',
               payload: { code: 'worker_failed', message: 'automation operation failed' },
+            });
+          }
+          return;
+        }
+        if (SKILLS_IMPORT_INBOUND_TYPES.has(msg.type)) {
+          if (this.skillsImport === undefined) {
+            this.send(socket, {
+              v: PROTOCOL_VERSION,
+              id: msg.id,
+              type: 'error',
+              payload: {
+                code: 'skills_import_unavailable',
+                message: 'Skills and project import service is unavailable.',
+              },
+            });
+            return;
+          }
+          try {
+            const reply = await this.skillsImport.handleCommand(msg as SkillsImportInboundMessage);
+            this.send(socket, reply);
+          } catch {
+            this.send(socket, {
+              v: PROTOCOL_VERSION,
+              id: msg.id,
+              type: 'error',
+              payload: { code: 'worker_failed', message: 'skills or import operation failed' },
             });
           }
           return;

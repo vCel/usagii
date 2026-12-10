@@ -5,12 +5,13 @@ import type {
   SubagentRunState,
   TimeFormat,
 } from '@usagii/shared';
-import { createSignal, type JSX, Show } from 'solid-js';
+import { createMemo, createSignal, type JSX, Show } from 'solid-js';
 import { Composer, type ComposerModelSource } from '../components/chat/Composer';
 import { SideChatDrawer } from '../components/chat/SideChatDrawer';
 import { Timeline } from '../components/chat/Timeline';
 import { spawnToast, usePrimitiveTranslate } from '../components/primitives/shared';
 import { QueuedFollowUpStrip } from '../features/chat/QueuedFollowUpStrip';
+import type { GenUiQuotedReference } from '../features/genui';
 import { Inspector, type InspectorSubagentItem } from '../features/inspector';
 import type { ChatSession } from '../lib/chat-session';
 import type { ContextSession } from '../lib/context-session';
@@ -230,6 +231,20 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
     }
   };
 
+  const [quotedGenUiRefs, setQuotedGenUiRefs] = createSignal<readonly GenUiQuotedReference[]>([]);
+
+  const activeQuotedGenUiRefs = createMemo(() => {
+    const activeThread = props.session.activeThreadId() ?? undefined;
+    return quotedGenUiRefs().filter(
+      (item) => item.threadId === undefined || item.threadId === activeThread,
+    );
+  });
+
+  const handleQuoteGenUiBlock = (ref: GenUiQuotedReference): void => {
+    const sourceThreadId = ref.threadId ?? props.session.activeThreadId() ?? undefined;
+    setQuotedGenUiRefs((prev) => [...prev, { ...ref, threadId: sourceThreadId }]);
+  };
+
   return (
     <div
       data-no-floating-header={props.hideHeader ? 'true' : undefined}
@@ -288,6 +303,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
           pendingSteers={pendingSteers()}
           onEditSteer={handleEditBuffered}
           onCancelSteer={deleteQueued}
+          onQuoteGenUiBlock={handleQuoteGenUiBlock}
         />
         <QueuedFollowUpStrip
           items={displayedQueued()}
@@ -307,6 +323,22 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
             onSendMidStream={handleSendMidStream}
             onRewindTurn={canRewind() ? executeRewind : undefined}
             checkpointTurnIds={props.checkpointTurnIds}
+            quotedReferences={activeQuotedGenUiRefs()}
+            onRemoveQuotedReference={(id) =>
+              setQuotedGenUiRefs((prev) => prev.filter((item) => item.id !== id))
+            }
+            onClearQuotedReferences={() => {
+              const activeThread = props.session.activeThreadId() ?? undefined;
+              setQuotedGenUiRefs((prev) =>
+                prev.filter(
+                  (item) => item.threadId !== undefined && item.threadId !== activeThread,
+                ),
+              );
+            }}
+            onConsumeQuotedReferences={(ids) => {
+              const consumed = new Set(ids);
+              setQuotedGenUiRefs((prev) => prev.filter((item) => !consumed.has(item.id)));
+            }}
           />
         </div>
       </div>

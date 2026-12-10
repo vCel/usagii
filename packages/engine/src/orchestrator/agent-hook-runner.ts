@@ -9,6 +9,7 @@ import {
 import { buildSafeChildEnv, terminateProcessTree } from '../acp/transport/process-tree';
 import {
   canonicalizeToolName,
+  isGenUiOrUserPromptTool,
   isKnownWriteOrShellTool,
   isSubagentSpawningTool,
   isWriteOrShellTool,
@@ -491,6 +492,12 @@ export class AgentHookRunner {
         return {
           allowed: false,
           reason: `${candidate} spawns agents; subagents are limited to maxDepth = 1`,
+        };
+      }
+      if (isGenUiOrUserPromptTool(candidate)) {
+        return {
+          allowed: false,
+          reason: `${candidate} emits Generative UI or prompts the user directly; subagents must ask the parent agent instead`,
         };
       }
     }

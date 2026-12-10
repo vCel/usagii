@@ -810,7 +810,9 @@ export interface ChatSession {
     readonly label: string;
     readonly pos?: DraftPosition;
   }) => Promise<void>;
-  readonly sendCurrentDraft: (effortOverride?: ReasoningEffort) => Promise<void>;
+  readonly sendCurrentDraft: (
+    effortOverride?: ReasoningEffort,
+  ) => Promise<'accepted' | 'rejected' | 'unknown' | undefined>;
   readonly sendMidStream: (mode: SendQueueMode, prompt: string) => Promise<boolean>;
   readonly queuedItems: () => readonly QueuedFollowUpItem[];
   /**
@@ -1669,21 +1671,22 @@ export function createChatSession(
   };
 
   const sendCurrentDraft: ChatSession['sendCurrentDraft'] = async (effortOverride) => {
-    if (sendingDraft) return;
+    if (sendingDraft) return 'rejected';
     const keyBefore = draftKey();
     const draft = getDraftForKey(keyBefore);
     const prompt = toPlainPrompt(draft);
-    if (!prompt) return;
+    if (!prompt) return 'rejected';
 
     let parts: ReturnType<typeof toWireParts>;
     try {
       parts = toWireParts(draft);
     } catch {
       setErrorCode('pending_images');
-      return;
+      return 'rejected';
     }
 
     sendingDraft = true;
+    let settledOutcome: 'accepted' | 'unknown' | null = null;
     try {
       setErrorCode(null);
       const selection = turnSelection(effortOverride);
@@ -1705,7 +1708,7 @@ export function createChatSession(
             targetProviderId: selection.providerId,
           }))
         ) {
-          return;
+          return 'rejected';
         }
       }
       if (!targetThreadId) {
@@ -1723,13 +1726,14 @@ export function createChatSession(
         });
         if (result.status === 'rejected') {
           setErrorCode(AHP_ERROR_CODE[result.errorCode]);
-          return;
+          return 'rejected';
         }
         // No ACK in time: the turn may already have started, so never resend it over v1.
         if (result.status === 'timeout') {
           setErrorCode('ahp_timeout');
+          settledOutcome = 'unknown';
           await hydrateThread(targetThreadId);
-          return;
+          return 'unknown';
         }
         sentViaAhp = result.status === 'ok';
       }
@@ -1743,6 +1747,7 @@ export function createChatSession(
         });
         turnId = res.turnId;
       }
+      settledOutcome = 'accepted';
       drafts.set(keyBefore, createOrderedDraft());
       drafts.set(targetThreadId, createOrderedDraft());
       setDraftVersion((v) => v + 1);
@@ -1752,8 +1757,10 @@ export function createChatSession(
       }
       await refreshThreads();
       await hydrateThread(targetThreadId);
+      return 'accepted';
     } catch (err) {
       captureError(err);
+      return settledOutcome ?? 'rejected';
     } finally {
       sendingDraft = false;
     }

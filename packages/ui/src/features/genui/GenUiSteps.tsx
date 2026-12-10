@@ -1,5 +1,7 @@
 import { For, type JSX, Show } from 'solid-js';
-import type { GenUiVisualTone } from './GenUiArchitectureStack';
+import { Badge } from '../../components/primitives';
+import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
+import { type GenUiVisualTone, toGenUiBadgeTone } from './GenUiArchitectureStack';
 
 export interface GenUiStepItem {
   readonly title: string;
@@ -11,6 +13,7 @@ export interface GenUiStepItem {
 export interface GenUiStepsProps {
   readonly title?: string;
   readonly items: readonly GenUiStepItem[];
+  readonly onQuote?: (anchorEl: HTMLButtonElement) => void;
 }
 
 function visibleStepBadge(badge: string | undefined, stepNumber: number): string | undefined {
@@ -24,14 +27,12 @@ function visibleStepBadge(badge: string | undefined, stepNumber: number): string
 }
 
 /**
- * Renders a numbered vertical lifecycle/process rail directly on the chat canvas with connecting
- * line, titles, descriptions, and slim inline tone tags. Suppresses redundant ordinal badges
- * (e.g. `"1"`, `"#1"`, `"Step 1"`) that duplicate the left rail's auto-numbering.
+ * Renders an informational numbered vertical process rail embedded via `<EmbeddedSection />`
+ * using canonical `<Badge />` tags. Suppresses redundant ordinal badges (e.g. `"1"`, `"Step 1"`).
  */
 export function GenUiSteps(props: GenUiStepsProps): JSX.Element {
   return (
-    <div class="ura-genui-bare">
-      <Show when={props.title}>{(title) => <div class="ura-genui-title">{title()}</div>}</Show>
+    <EmbeddedSection title={props.title} onQuote={props.onQuote}>
       <ol class="ura-genui-steps">
         <For each={props.items}>
           {(step, index) => (
@@ -46,11 +47,7 @@ export function GenUiSteps(props: GenUiStepsProps): JSX.Element {
                 <div class="ura-genui-step-head">
                   <span class="ura-genui-step-title">{step.title}</span>
                   <Show when={visibleStepBadge(step.badge, index() + 1)}>
-                    {(b) => (
-                      <span class="ura-genui-tag" data-tone={step.tone ?? 'neutral'}>
-                        {b()}
-                      </span>
-                    )}
+                    {(b) => <Badge tone={toGenUiBadgeTone(step.tone)}>{b()}</Badge>}
                   </Show>
                 </div>
                 <Show when={step.description}>
@@ -61,6 +58,6 @@ export function GenUiSteps(props: GenUiStepsProps): JSX.Element {
           )}
         </For>
       </ol>
-    </div>
+    </EmbeddedSection>
   );
 }

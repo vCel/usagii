@@ -308,6 +308,17 @@ export interface AutomationSessionIpc {
   ): Promise<PayloadOf<'bridge.result'>>;
 }
 
+/**
+ * Shared skills listing and external project import (`skills.list`, `projects.importExternal`).
+ * Future consumers: Settings → Skills view, onboarding import step, `$skill` autocomplete index.
+ */
+export interface SkillsImportSessionIpc {
+  /** Deduplicated skills across user roots, plus `worktreeRoot`'s skill folders when given. */
+  listSkills(input?: PayloadOf<'skills.list'>): Promise<PayloadOf<'skills.list.result'>>;
+  /** Imports `~/.claude` and `~/.codex` projects and threads into the SQLite registry (idempotent). */
+  importExternalProjects(): Promise<PayloadOf<'projects.importExternal.result'>>;
+}
+
 export interface QualificationSessionIpc {
   getQualificationStatus(): Promise<PayloadOf<'qualification.status.result'>>;
   createBackup(input: PayloadOf<'backup.create'>): Promise<PayloadOf<'backup.create.result'>>;
@@ -394,6 +405,7 @@ export interface EngineIpc
     ExtensibilitySessionIpc,
     AutomationSessionIpc,
     QualificationSessionIpc,
+    SkillsImportSessionIpc,
     ContextSessionIpc,
     OptionalToolsSessionIpc,
     SubagentSessionIpc,
@@ -1121,6 +1133,14 @@ export function createEngineIpc(invoke: InvokeFn, listen?: ListenFn): EngineIpc 
 
     getQualificationStatus(): Promise<PayloadOf<'qualification.status.result'>> {
       return request('qualification.status', {}, 'qualification.status.result');
+    },
+
+    listSkills(input: PayloadOf<'skills.list'> = {}): Promise<PayloadOf<'skills.list.result'>> {
+      return request('skills.list', input, 'skills.list.result');
+    },
+
+    importExternalProjects(): Promise<PayloadOf<'projects.importExternal.result'>> {
+      return request('projects.importExternal', {}, 'projects.importExternal.result');
     },
 
     createBackup(input: PayloadOf<'backup.create'>): Promise<PayloadOf<'backup.create.result'>> {

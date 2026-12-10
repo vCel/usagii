@@ -5,16 +5,16 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 /**
  * @primitive SkillAggregator
  * @invariants
- * - Scans worktree and user `SKILL.md` roots (`.agents/skills`, `.claude/skills`, `.codex/skills`,
- *   `.opencode/skills`, `.cursor/skills`, `~/.usagii/skills`) with symlink-resolved containment and a
+ * - Scans worktree and user `SKILL.md` roots (`.usagii/skills`, `.agents/skills`, `.claude/skills`,
+ *   `.codex/skills`, `.opencode/skills`, `.cursor/skills`, `~/.usagii/skills`) with symlink-resolved containment and a
  *   256 KiB per-file read cap.
  * - Normalizes line endings (`\r\n` -> `\n`) and computes SHA-256 (`Bun.CryptoHasher('sha256')`)
  *   to deduplicate identical skills across harnesses into a single entry without 64-bit collision risk.
  * - `~/.uraura/skills` (pre-rename) is scanned right after `~/.usagii/skills`; a legacy skill whose
  *   name (case-insensitive) already exists in `~/.usagii/skills` is dropped, so it is never listed twice.
  * - Marks entries as `badge: 'Shared'` when merged across >= 2 distinct roots or sourced from
- *   canonical shared roots (`.agents/skills`, `~/.usagii/skills`, `~/.agents/skills`).
- * @consumers `HandoffCompiler`, `DurableChatService`, Skills drawer/picker
+ *   canonical shared roots (`.usagii/skills`, `.agents/skills`, `~/.usagii/skills`, `~/.agents/skills`).
+ * @consumers `HandoffCompiler`, `DurableChatService`, `SkillsImportService` (`skills.list`), Skills drawer/picker
  */
 
 export type SkillHarnessOrigin = 'shared' | 'usagii' | 'claude' | 'codex' | 'opencode' | 'cursor';
@@ -53,6 +53,7 @@ export interface AggregateSkillsOptions {
 const DEFAULT_MAX_SKILL_BYTES = 256 * 1024;
 
 const WORKTREE_SKILL_DIRS: ReadonlyArray<readonly [string, SkillHarnessOrigin]> = [
+  ['.usagii/skills', 'usagii'],
   ['.agents/skills', 'shared'],
   ['.claude/skills', 'claude'],
   ['.codex/skills', 'codex'],
