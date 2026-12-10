@@ -40,15 +40,35 @@ function formatAxisTick(n: number): string {
 export function GenUiChart(props: GenUiChartProps): JSX.Element {
   const [hoveredIdx, setHoveredIdx] = createSignal<number | null>(null);
 
-  const maxValue = createMemo(() => {
+  const hasNegativeValues = createMemo(() => {
+    for (const s of props.series) {
+      for (const v of s.values) {
+        if (Number.isFinite(v) && v < 0) return true;
+      }
+    }
+    return false;
+  });
+
+  const valueBounds = createMemo(() => {
+    let min = 0;
     let max = 0;
     for (const s of props.series) {
       for (const v of s.values) {
-        if (Number.isFinite(v) && v > max) max = v;
+        if (!Number.isFinite(v)) continue;
+        if (v < min) min = v;
+        if (v > max) max = v;
       }
     }
-    return max > 0 ? max * 1.1 : 1;
+    const paddedMax = max > 0 ? max * 1.1 : min < 0 ? 0 : 1;
+    const paddedMin = min < 0 ? min * 1.1 : 0;
+    return {
+      min: paddedMin,
+      max: paddedMax,
+      range: Math.max(1e-9, paddedMax - paddedMin),
+    };
   });
+
+  const maxValue = createMemo(() => valueBounds().max);
 
   const readoutText = createMemo<string | null>(() => {
     const idx = hoveredIdx();
@@ -60,24 +80,53 @@ export function GenUiChart(props: GenUiChartProps): JSX.Element {
   });
 
   // Bar / Line shared SVG geometry
-  const W = 620;
+  const BASE_W = 620;
   const H = 196;
   const padL = 44;
   const padR = 12;
   const padT = 10;
   const padB = 26;
-  const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const ticks = [0, 0.25, 0.5, 0.75, 1] as const;
 
-  const stepX = (): number => plotW / Math.max(1, props.labels.length);
+  // Ensure grouped bars never overlap adjacent slots; expand SVG width and scroll horizontally when needed.
+  const barGeometry = createMemo(() => {
+    const labelCount = Math.max(1, props.labels.length);
+    const seriesCount = Math.max(1, props.series.length);
+    const minBarW = 4;
+    const minGap = seriesCount > 1 ? 2 : 0;
+    const minSlotW = seriesCount * minBarW + (seriesCount - 1) * minGap + 8;
+    const requiredW =
+      props.kind === 'bar' ? Math.max(BASE_W, padL + padR + labelCount * minSlotW) : BASE_W;
+    const plotW = requiredW - padL - padR;
+    const step = plotW / labelCount;
+    const availableSlot = Math.max(4, step - 6);
+    const gap =
+      seriesCount > 1 ? Math.min(3, Math.max(1, Math.floor(availableSlot / (seriesCount * 4)))) : 0;
+    const barW = Math.min(
+      12,
+      Math.max(1.5, (availableSlot - (seriesCount - 1) * gap) / seriesCount),
+    );
+    const groupW = seriesCount * barW + (seriesCount - 1) * gap;
+    return { svgW: requiredW, plotW, stepX: step, barW, gap, groupW };
+  });
+
+  const svgW = (): number => barGeometry().svgW;
+  const plotW = (): number => barGeometry().plotW;
+  const stepX = (): number => barGeometry().stepX;
+
+  const yForValue = (value: number): number => {
+    const { max, range } = valueBounds();
+    return padT + ((max - value) / range) * plotH;
+  };
+  const zeroY = (): number => yForValue(0);
 
   const handleSvgPointerMove = (event: PointerEvent & { currentTarget: SVGSVGElement }): void => {
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || props.labels.length === 0) return;
-    const svgX = ((event.clientX - rect.left) / rect.width) * W;
+    const svgX = ((event.clientX - rect.left) / rect.width) * svgW();
     const relX = svgX - padL;
-    if (relX < 0 || relX > plotW) {
+    if (relX < 0 || relX > plotW()) {
       setHoveredIdx(null);
       return;
     }
@@ -145,6 +194,11 @@ export function GenUiChart(props: GenUiChartProps): JSX.Element {
       }
     >
       <Switch>
+        <Match when={(props.kind === 'donut' || props.kind === 'radar') && hasNegativeValues()}>
+          <p class="text-caption text-status-error m-0" role="alert">
+            {`${props.kind === 'donut' ? 'Donut' : 'Radar'} charts require non-negative values.`}
+          </p>
+        </Match>
         <Match when={props.kind === 'donut'}>
           <div class="ura-genui-donut-layout">
             <svg
@@ -281,7 +335,7 @@ export function GenUiChart(props: GenUiChartProps): JSX.Element {
         <Match when={props.kind === 'line'}>
           <svg
             class="ura-genui-chart-svg"
-            viewBox={`0 0 ${W} ${H}`}
+            viewBox={`0 0 ${svgW()} ${H}`}
             role="img"
             aria-label={props.title ?? 'Line chart'}
             onPointerMove={handleSvgPointerMove}
@@ -289,25 +343,40 @@ export function GenUiChart(props: GenUiChartProps): JSX.Element {
           >
             <For each={ticks}>
               {(ratio) => {
-                const y = padT + plotH - ratio * plotH;
+                const tickVal = () => valueBounds().min + ratio * valueBounds().range;
+                const y = () => yForValue(tickVal());
                 return (
                   <>
-                    <line x1={padL} y1={y} x2={W - padR} y2={y} class="ura-genui-chart-grid" />
-                    <text x={padL - 8} y={y + 3.5} text-anchor="end" class="ura-genui-svg-axis">
-                      {formatAxisTick(ratio * maxValue())}
+                    <line
+                      x1={padL}
+                      y1={y()}
+                      x2={svgW() - padR}
+                      y2={y()}
+                      class="ura-genui-chart-grid"
+                    />
+                    <text x={padL - 8} y={y() + 3.5} text-anchor="end" class="ura-genui-svg-axis">
+                      {formatAxisTick(tickVal())}
                     </text>
                   </>
                 );
               }}
             </For>
+            <Show when={valueBounds().min < 0}>
+              <line
+                x1={padL}
+                y1={zeroY()}
+                x2={svgW() - padR}
+                y2={zeroY()}
+                class="ura-genui-chart-grid"
+              />
+            </Show>
             <For each={props.series}>
               {(s, sIdx) => {
                 const pts = () =>
                   props.labels
                     .map((_, i) => {
                       const cx = padL + stepX() * i + stepX() / 2;
-                      const cy =
-                        padT + plotH - (Math.max(0, s.values[i] ?? 0) / maxValue()) * plotH;
+                      const cy = yForValue(s.values[i] ?? 0);
                       return `${cx.toFixed(1)},${cy.toFixed(1)}`;
                     })
                     .join(' ');
@@ -328,8 +397,7 @@ export function GenUiChart(props: GenUiChartProps): JSX.Element {
                   <g>
                     <For each={props.series}>
                       {(s, sIdx) => {
-                        const cy = () =>
-                          padT + plotH - (Math.max(0, s.values[i()] ?? 0) / maxValue()) * plotH;
+                        const cy = () => yForValue(s.values[i()] ?? 0);
                         return (
                           <circle
                             cx={cx().toFixed(1)}
@@ -352,61 +420,80 @@ export function GenUiChart(props: GenUiChartProps): JSX.Element {
         </Match>
 
         <Match when={true}>
-          <svg
-            class="ura-genui-chart-svg"
-            viewBox={`0 0 ${W} ${H}`}
-            role="img"
-            aria-label={props.title ?? 'Bar chart'}
-            onPointerMove={handleSvgPointerMove}
-            onPointerLeave={() => setHoveredIdx(null)}
-          >
-            <For each={ticks}>
-              {(ratio) => {
-                const y = padT + plotH - ratio * plotH;
-                return (
-                  <>
-                    <line x1={padL} y1={y} x2={W - padR} y2={y} class="ura-genui-chart-grid" />
-                    <text x={padL - 8} y={y + 3.5} text-anchor="end" class="ura-genui-svg-axis">
-                      {formatAxisTick(ratio * maxValue())}
-                    </text>
-                  </>
-                );
-              }}
-            </For>
-            <For each={props.labels}>
-              {(label, i) => {
-                const count = () => Math.max(1, props.series.length);
-                const barW = () => Math.min(12, Math.max(5, (stepX() - 10) / count()));
-                const groupW = () => count() * barW() + (count() - 1) * 3;
-                const startX = () => padL + stepX() * i() + (stepX() - groupW()) / 2;
-                const cx = () => padL + stepX() * i() + stepX() / 2;
-                return (
-                  <g>
-                    <For each={props.series}>
-                      {(s, sIdx) => {
-                        const h = () => (Math.max(0, s.values[i()] ?? 0) / maxValue()) * plotH;
-                        const y = () => padT + plotH - h();
-                        return (
-                          <rect
-                            x={startX() + sIdx() * (barW() + 3)}
-                            y={y()}
-                            width={barW()}
-                            height={h()}
-                            rx="3"
-                            class="ura-genui-chart-fill"
-                            data-tone={seriesTone(s, sIdx())}
-                          />
-                        );
-                      }}
-                    </For>
-                    <text x={cx()} y={H - 6} text-anchor="middle" class="ura-genui-svg-axis">
-                      {label}
-                    </text>
-                  </g>
-                );
-              }}
-            </For>
-          </svg>
+          <div class="overflow-x-auto">
+            <svg
+              class="ura-genui-chart-svg"
+              viewBox={`0 0 ${svgW()} ${H}`}
+              role="img"
+              aria-label={props.title ?? 'Bar chart'}
+              onPointerMove={handleSvgPointerMove}
+              onPointerLeave={() => setHoveredIdx(null)}
+            >
+              <For each={ticks}>
+                {(ratio) => {
+                  const tickVal = () => valueBounds().min + ratio * valueBounds().range;
+                  const y = () => yForValue(tickVal());
+                  return (
+                    <>
+                      <line
+                        x1={padL}
+                        y1={y()}
+                        x2={svgW() - padR}
+                        y2={y()}
+                        class="ura-genui-chart-grid"
+                      />
+                      <text x={padL - 8} y={y() + 3.5} text-anchor="end" class="ura-genui-svg-axis">
+                        {formatAxisTick(tickVal())}
+                      </text>
+                    </>
+                  );
+                }}
+              </For>
+              <Show when={valueBounds().min < 0}>
+                <line
+                  x1={padL}
+                  y1={zeroY()}
+                  x2={svgW() - padR}
+                  y2={zeroY()}
+                  class="ura-genui-chart-grid"
+                />
+              </Show>
+              <For each={props.labels}>
+                {(label, i) => {
+                  const barW = () => barGeometry().barW;
+                  const gap = () => barGeometry().gap;
+                  const groupW = () => barGeometry().groupW;
+                  const startX = () => padL + stepX() * i() + (stepX() - groupW()) / 2;
+                  const cx = () => padL + stepX() * i() + stepX() / 2;
+                  return (
+                    <g>
+                      <For each={props.series}>
+                        {(s, sIdx) => {
+                          const val = () => s.values[i()] ?? 0;
+                          const y = () => (val() >= 0 ? yForValue(val()) : zeroY());
+                          const h = () => Math.abs(yForValue(val()) - zeroY());
+                          return (
+                            <rect
+                              x={startX() + sIdx() * (barW() + gap())}
+                              y={y()}
+                              width={barW()}
+                              height={h()}
+                              rx="3"
+                              class="ura-genui-chart-fill"
+                              data-tone={seriesTone(s, sIdx())}
+                            />
+                          );
+                        }}
+                      </For>
+                      <text x={cx()} y={H - 6} text-anchor="middle" class="ura-genui-svg-axis">
+                        {label}
+                      </text>
+                    </g>
+                  );
+                }}
+              </For>
+            </svg>
+          </div>
         </Match>
       </Switch>
 

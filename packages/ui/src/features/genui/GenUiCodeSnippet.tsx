@@ -14,6 +14,10 @@ export interface GenUiCodeSnippetProps {
   readonly onQuote?: (anchorEl: HTMLButtonElement) => void;
 }
 
+/** Maximum snippet lines mounted in chat before truncating the preview (Copy still copies all). */
+const DEFAULT_PREVIEW_LINES = 200;
+const MAX_EXPANDED_LINES = 1000;
+
 /**
  * Embedded GenUI `CodeSnippet` for code composed inside GenUI layouts (`Tabs`, `Card`, `Grid`)
  * with filename/language header, optional highlighted lines, one-click `Copy`, and `Quote`.
@@ -21,8 +25,12 @@ export interface GenUiCodeSnippetProps {
 export function GenUiCodeSnippet(props: GenUiCodeSnippetProps): JSX.Element {
   const t = usePrimitiveTranslate();
   const [copied, setCopied] = createSignal(false);
+  const [expanded, setExpanded] = createSignal(false);
 
-  const lines = createMemo(() => props.code.replace(/\r\n/g, '\n').split('\n'));
+  const allLines = createMemo(() => props.code.replace(/\r\n/g, '\n').split('\n'));
+  const lineLimit = createMemo(() => (expanded() ? MAX_EXPANDED_LINES : DEFAULT_PREVIEW_LINES));
+  const visibleLines = createMemo(() => allLines().slice(0, lineLimit()));
+  const hiddenLineCount = createMemo(() => Math.max(0, allLines().length - visibleLines().length));
   const highlighted = createMemo(() => new Set(props.highlightLines ?? []));
 
   const handleCopy = (): void => {
@@ -58,7 +66,7 @@ export function GenUiCodeSnippet(props: GenUiCodeSnippetProps): JSX.Element {
       <div class="ura-genui-snippet-box">
         <SmartScrollArea viewportClass="overflow-x-auto">
           <div class="ura-genui-snippet-lines">
-            <For each={lines()}>
+            <For each={visibleLines()}>
               {(line, idx) => (
                 <div
                   class="ura-genui-snippet-line"
@@ -73,6 +81,20 @@ export function GenUiCodeSnippet(props: GenUiCodeSnippetProps): JSX.Element {
             </For>
           </div>
         </SmartScrollArea>
+        <Show when={hiddenLineCount() > 0}>
+          <div class="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-border-subtle text-caption text-fg-muted">
+            <span>
+              {`Showing ${visibleLines().length} of ${allLines().length} lines (${hiddenLineCount()} hidden) — Copy copies the full snippet.`}
+            </span>
+            <Show when={!expanded() && allLines().length > DEFAULT_PREVIEW_LINES}>
+              <Button size="xs" variant="ghost" onClick={() => setExpanded(true)}>
+                {allLines().length <= MAX_EXPANDED_LINES
+                  ? `Show all ${allLines().length} lines`
+                  : `Show first ${MAX_EXPANDED_LINES} lines`}
+              </Button>
+            </Show>
+          </div>
+        </Show>
       </div>
     </EmbeddedSection>
   );

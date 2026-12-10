@@ -245,7 +245,7 @@ describe('openui-solid standalone SolidJS renderer', () => {
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
-      expect(submitted).toEqual([{ choiceId: 'staging' }]);
+      expect(submitted).toEqual([{ choiceId: 'staging', componentKey: expect.any(String) }]);
     });
   });
 

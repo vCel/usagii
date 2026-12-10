@@ -53,6 +53,9 @@ export interface GenUiOpenUiHostContextValue {
   readonly status: () => GenUiBlockStatus;
   readonly submittedValue: () => unknown;
   readonly rejectionCode: () => UiActionRejectionCode | undefined;
+  readonly childStatus?: (scopeKey: string | null) => GenUiBlockStatus;
+  readonly childSubmittedValue?: (scopeKey: string | null) => unknown;
+  readonly childRejectionCode?: (scopeKey: string | null) => UiActionRejectionCode | undefined;
   readonly turnActive: () => boolean;
   readonly blockState: () => Readonly<Record<string, unknown>>;
   readonly makeQuoteHandler?: (
@@ -140,6 +143,7 @@ export const OpenUiChoiceComponent = defineComponent({
   }),
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
+    const scopeKey = openUiScopeKey(ctx.componentId, ctx.statementId);
     return (
       <GenUiChoice
         question={ctx.props.q ?? ''}
@@ -147,12 +151,20 @@ export const OpenUiChoiceComponent = defineComponent({
         submitLabel={ctx.props.submitLabel}
         multiple={ctx.props.multiple}
         layout={ctx.props.layout}
-        status={host.status()}
-        submittedValue={host.submittedValue()}
-        rejectionCode={host.rejectionCode()}
+        status={host.childStatus ? host.childStatus(scopeKey) : host.status()}
+        submittedValue={
+          host.childSubmittedValue ? host.childSubmittedValue(scopeKey) : host.submittedValue()
+        }
+        rejectionCode={
+          host.childRejectionCode ? host.childRejectionCode(scopeKey) : host.rejectionCode()
+        }
         turnActive={host.turnActive()}
         onSubmit={async (value) => {
-          ctx.dispatchAction('submit', { component: 'Choice', value });
+          const payloadValue =
+            scopeKey && typeof value === 'object' && value !== null && !Array.isArray(value)
+              ? { ...(value as Record<string, unknown>), componentKey: scopeKey }
+              : value;
+          ctx.dispatchAction('submit', { component: 'Choice', value: payloadValue });
         }}
         onQuote={host.makeQuoteHandler?.('Choice', ctx.props.q ?? 'Choice')}
       />
@@ -170,16 +182,25 @@ export const OpenUiFormComponent = defineComponent({
   }),
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
+    const scopeKey = openUiScopeKey(ctx.componentId, ctx.statementId);
     return (
       <GenUiForm
         title={ctx.props.title ?? ''}
         fields={Array.isArray(ctx.props.fields) ? ctx.props.fields : []}
-        status={host.status()}
-        submittedValue={host.submittedValue()}
-        rejectionCode={host.rejectionCode()}
+        status={host.childStatus ? host.childStatus(scopeKey) : host.status()}
+        submittedValue={
+          host.childSubmittedValue ? host.childSubmittedValue(scopeKey) : host.submittedValue()
+        }
+        rejectionCode={
+          host.childRejectionCode ? host.childRejectionCode(scopeKey) : host.rejectionCode()
+        }
         turnActive={host.turnActive()}
         onSubmit={async (values) => {
-          ctx.dispatchAction('submit', { component: 'Form', value: values });
+          const payloadValue =
+            scopeKey && typeof values === 'object' && values !== null && !Array.isArray(values)
+              ? { ...(values as Record<string, unknown>), componentKey: scopeKey }
+              : values;
+          ctx.dispatchAction('submit', { component: 'Form', value: payloadValue });
         }}
         onQuote={host.makeQuoteHandler?.('Form', ctx.props.title ?? 'Form')}
       />
@@ -457,6 +478,7 @@ export const OpenUiSecretInputComponent = defineComponent({
   }),
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
+    const scopeKey = openUiScopeKey(ctx.componentId, ctx.statementId);
     return (
       <GenUiSecretInput
         title={ctx.props.title ?? ''}
@@ -464,12 +486,20 @@ export const OpenUiSecretInputComponent = defineComponent({
         description={ctx.props.description}
         placeholder={ctx.props.placeholder}
         submitLabel={ctx.props.submitLabel}
-        status={host.status()}
-        submittedValue={host.submittedValue()}
-        rejectionCode={host.rejectionCode()}
+        status={host.childStatus ? host.childStatus(scopeKey) : host.status()}
+        submittedValue={
+          host.childSubmittedValue ? host.childSubmittedValue(scopeKey) : host.submittedValue()
+        }
+        rejectionCode={
+          host.childRejectionCode ? host.childRejectionCode(scopeKey) : host.rejectionCode()
+        }
         turnActive={host.turnActive()}
         onSubmit={async (value) => {
-          ctx.dispatchAction('submit', { component: 'SecretInput', value });
+          const payloadValue =
+            scopeKey && typeof value === 'object' && value !== null && !Array.isArray(value)
+              ? { ...(value as Record<string, unknown>), componentKey: scopeKey }
+              : value;
+          ctx.dispatchAction('submit', { component: 'SecretInput', value: payloadValue });
         }}
         onQuote={host.makeQuoteHandler?.('SecretInput', ctx.props.title ?? 'Secret')}
       />
@@ -480,30 +510,72 @@ export const OpenUiSecretInputComponent = defineComponent({
 export const OpenUiPagedPromptComponent = defineComponent({
   name: 'PagedPrompt',
   description: 'Multi-step wizard prompt for structured Q&A or grill sessions.',
-  props: z.object({
-    title: z.string(),
-    pages: z.array(
-      z.object({
-        id: z.string(),
-        question: z.string(),
-        kind: z.enum(['choice', 'multi-choice', 'text']),
-        opts: z.array(ChoiceOptionSchema).optional(),
-        placeholder: z.string().optional(),
-      }),
-    ),
-  }),
+  props: z
+    .object({
+      title: z.string(),
+      pages: z.array(
+        z.object({
+          id: z.string(),
+          question: z.string(),
+          kind: z.enum(['choice', 'multi-choice', 'text']),
+          opts: z.array(ChoiceOptionSchema).optional(),
+          placeholder: z.string().optional(),
+        }),
+      ),
+    })
+    .superRefine((val, ctx) => {
+      const seen = new Set<string>();
+      for (let i = 0; i < val.pages.length; i += 1) {
+        const pageId = val.pages[i]?.id;
+        if (pageId === undefined) continue;
+        if (seen.has(pageId)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['pages', i, 'id'],
+            message: `Duplicate page id "${pageId}"`,
+          });
+        } else {
+          seen.add(pageId);
+        }
+      }
+    }),
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
+    const scopeKey = openUiScopeKey(ctx.componentId, ctx.statementId);
+    const rawPages = Array.isArray(ctx.props.pages) ? ctx.props.pages : [];
+    const seenIds = new Set<string>();
+    const hasDuplicatePageIds = rawPages.some((p) => {
+      if (seenIds.has(p.id)) return true;
+      seenIds.add(p.id);
+      return false;
+    });
+    if (hasDuplicatePageIds) {
+      return (
+        <EmbeddedSection title={ctx.props.title ?? 'Prompt'}>
+          <p class="text-caption text-status-error m-0" role="alert">
+            Invalid prompt: page IDs must be unique.
+          </p>
+        </EmbeddedSection>
+      );
+    }
     return (
       <GenUiPagedPrompt
         title={ctx.props.title ?? ''}
-        pages={Array.isArray(ctx.props.pages) ? ctx.props.pages : []}
-        status={host.status()}
-        submittedValue={host.submittedValue()}
-        rejectionCode={host.rejectionCode()}
+        pages={rawPages}
+        status={host.childStatus ? host.childStatus(scopeKey) : host.status()}
+        submittedValue={
+          host.childSubmittedValue ? host.childSubmittedValue(scopeKey) : host.submittedValue()
+        }
+        rejectionCode={
+          host.childRejectionCode ? host.childRejectionCode(scopeKey) : host.rejectionCode()
+        }
         turnActive={host.turnActive()}
         onSubmit={async (value) => {
-          ctx.dispatchAction('submit', { component: 'PagedPrompt', value });
+          const payloadValue =
+            scopeKey && typeof value === 'object' && value !== null && !Array.isArray(value)
+              ? { ...(value as Record<string, unknown>), componentKey: scopeKey }
+              : value;
+          ctx.dispatchAction('submit', { component: 'PagedPrompt', value: payloadValue });
         }}
         onQuote={host.makeQuoteHandler?.('PagedPrompt', ctx.props.title ?? 'Prompt')}
       />
@@ -540,19 +612,37 @@ export const OpenUiStatRowComponent = defineComponent({
 export const OpenUiChartComponent = defineComponent({
   name: 'Chart',
   description: 'Pure-SVG bar, line, donut, or radar chart with interactive hover readout.',
-  props: z.object({
-    title: z.string().optional(),
-    kind: z.enum(['bar', 'line', 'donut', 'radar']),
-    labels: z.array(z.string()),
-    series: z.array(
-      z.object({
-        name: z.string(),
-        values: z.array(z.number()),
-        tone: VisualToneSchema.optional(),
-      }),
-    ),
-    caption: z.string().optional(),
-  }),
+  props: z
+    .object({
+      title: z.string().optional(),
+      kind: z.enum(['bar', 'line', 'donut', 'radar']),
+      labels: z.array(z.string()),
+      series: z.array(
+        z.object({
+          name: z.string(),
+          values: z.array(z.number()),
+          tone: VisualToneSchema.optional(),
+        }),
+      ),
+      caption: z.string().optional(),
+    })
+    .superRefine((val, ctx) => {
+      if (val.kind !== 'donut' && val.kind !== 'radar') return;
+      for (let sIdx = 0; sIdx < val.series.length; sIdx += 1) {
+        const series = val.series[sIdx];
+        if (!series) continue;
+        for (let vIdx = 0; vIdx < series.values.length; vIdx += 1) {
+          const v = series.values[vIdx];
+          if (v !== undefined && v < 0) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['series', sIdx, 'values', vIdx],
+              message: `${val.kind} charts require non-negative values`,
+            });
+          }
+        }
+      }
+    }),
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
     const kind = () => ctx.props.kind ?? 'bar';

@@ -29,9 +29,12 @@ export {
   normalizeElicitationSchema,
 } from './elicitation-mapper';
 export {
+  type EphemeralSecretEntry,
   GenUiInteractionCoordinator,
   type GenUiInteractionCoordinatorOptions,
+  type HandleInteractionOutcome,
   type PendingInteractiveMacro,
+  redactSecretSubmission,
 } from './interaction-coordinator';
 export { extractMcpUiResource, normalizeMcpUiToolResult } from './mcp-ui-resource';
 export { GENUI_SEMANTIC_TOOLS } from './semantic-tool-schemas';

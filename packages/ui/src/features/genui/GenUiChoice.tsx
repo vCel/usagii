@@ -105,7 +105,9 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
 
   const settledSummary = (): string => {
     if (isDismissed()) {
-      return 'Dismissed — agent notified.';
+      return props.turnActive
+        ? 'Dismissed — agent notified.'
+        : 'Dismissed — recorded for next turn.';
     }
     if (props.multiple) {
       const ids = extractSubmittedChoiceIds(props.submittedValue) ?? multiSelected();
