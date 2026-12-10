@@ -45,18 +45,31 @@ const DANGEROUS_BLOCK_RE =
   /<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>|<(script|style|iframe|object|embed)\b[^>]*\/?>/gi;
 const RAW_HTML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?>/g;
 
+/** Full strip passes before the linear fallback; each pass is one linear scan per regex. */
+const MAX_STRIP_PASSES = 3;
+/** A run of `<` directly before a character that can start a tag, comment or declaration. */
+const TAG_OPENER_RUN_RE = /<+(?=[A-Za-z/!?])/g;
+
 /**
- * Removes dangerous blocks and raw tags until none remain. A single pass is bypassable: removing
- * an inner tag can join its neighbours into a new one (`<scr<b>ipt>` -> `<script>`). Every pass
- * that changes the text makes it shorter, so the loop always terminates.
+ * Removes dangerous blocks and raw tags in bounded, linear work. A single pass is bypassable:
+ * removing an inner tag can join its neighbours into a new one (`<scr<b>ipt>` -> `<script>`).
+ * Up to `MAX_STRIP_PASSES` passes remove well-formed nesting (text that stabilises within them
+ * gets exactly the fixpoint result); if it is still changing after the last pass, every remaining
+ * run of `<` that precedes a tag-start character is dropped. Removing only `<` characters cannot create a
+ * new `<`, and dropping the whole run means no surviving `<` precedes a tag-start character, so
+ * the result never contains a tag opener however deeply the input nests, without rescanning the
+ * text once per removed tag.
  */
 function stripHtmlFromPlainSegment(segment: string): string {
   let current = segment;
-  for (;;) {
+  for (let pass = 0; pass < MAX_STRIP_PASSES; pass += 1) {
     const next = current.replace(DANGEROUS_BLOCK_RE, '').replace(RAW_HTML_TAG_RE, '');
+    // Stable: no complete tag remains, and plain prose such as `a<b` is left untouched.
     if (next === current) return next;
     current = next;
   }
+  // Nesting deeper than the pass budget: drop tag-opening `<` runs so no tag can survive.
+  return current.replace(TAG_OPENER_RUN_RE, '');
 }
 
 /** Strips raw HTML tags outside inline backtick code spans while preserving prose and code. */

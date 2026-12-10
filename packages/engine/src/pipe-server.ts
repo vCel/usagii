@@ -161,8 +161,16 @@ interface ActiveStream {
 }
 
 /**
- * Validated NDJSON named-pipe server for the Usagii per-user engine (R2, R3, R4).
- * Every inbound line is validated through `@usagii/shared` `decodeMessage`.
+ * @primitive EnginePipeServer (engine IPC server)
+ * @invariants Validated NDJSON named-pipe server for the Usagii per-user engine (R2, R3, R4).
+ * Every inbound line is validated through `@usagii/shared` `decodeMessage` before dispatch, so
+ * schema rules (for example worktree-relative paths) are enforced here. `engine.quit` replies
+ * `engine.status { state: 'draining' }`, aborts every active stream, then waits for them for at
+ * most `drainTimeoutMs`, clamped to `MAX_QUIT_DRAIN_MS` (30,000 ms) where the timer is armed
+ * and cleared once the wait settles; that bound covers only the drain wait, not `abortAll()` or
+ * `close()`, after which `onQuit` runs.
+ * @consumers `main.ts` (engine entry), `src-tauri/src/supervisor.rs` (pipe client),
+ * `pipe-server.test.ts`, `m10-qualification.test.ts`
  */
 export class EnginePipeServer {
   private readonly pipeName: string;

@@ -206,6 +206,33 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
     expect(out).toContain(' D');
   });
 
+  test('deeply nested tags are stripped in bounded time and plain comparisons survive', () => {
+    const prose: string[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-deep-nesting',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: () => undefined,
+    });
+
+    const depth = 50_000;
+    const started = performance.now();
+    transformer.push('plain x<y and a < b stay\n');
+    transformer.push(`start ${'<a'.repeat(depth)}${'>'.repeat(depth)} end\n`);
+    transformer.flush();
+    const elapsed = performance.now() - started;
+
+    const out = prose.join('');
+    // A quadratic fixpoint loop needs ~50,000 full rescans here (tens of seconds).
+    expect(elapsed).toBeLessThan(2_000);
+    expect(out).not.toMatch(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?>/);
+    // Text that stabilises within the pass budget keeps comparisons; only the adversarial line
+    // falls back to dropping tag-opening `<` runs.
+    expect(out).toContain('plain x<y and a < b stay');
+    expect(out).toContain('start ');
+    expect(out).toContain(' end');
+  });
+
   test('normalizes SEP-1865 MCP _meta.ui.resourceUri into a sandboxed descriptor without executing HTML', () => {
     const descriptor = extractMcpUiResource({
       _meta: { ui: { resourceUri: 'ui://github/pr-diff', html: '<script>evil()</script>' } },

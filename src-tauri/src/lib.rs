@@ -801,8 +801,8 @@ impl Default for TabRuntimeState {
 }
 
 impl TabRuntimeState {
-    fn fresh_nonce(&self) -> String {
-        preview_tabs::random_nonce("tab-nonce-")
+    fn fresh_nonce(&self) -> Result<String, String> {
+        preview_tabs::random_nonce("tab-nonce-").map_err(|_| "operation_failed".to_string())
     }
 }
 
@@ -815,7 +815,11 @@ impl Default for PreviewRuntimeState {
 impl PreviewRuntimeState {
     fn new() -> Self {
         Self {
-            attach_nonce: std::sync::Mutex::new(preview_tabs::random_nonce("nonce-")),
+            // An entropy failure leaves the nonce empty, which `PreviewBroker::attach` refuses
+            // (fail closed) until the next tab rebind installs a fresh one.
+            attach_nonce: std::sync::Mutex::new(
+                preview_tabs::random_nonce("nonce-").unwrap_or_default(),
+            ),
             active_target: std::sync::Mutex::new(None),
             current_url: std::sync::Mutex::new("http://127.0.0.1:4173/".to_string()),
             navigation_generation: std::sync::atomic::AtomicU64::new(1),
@@ -1281,6 +1285,8 @@ async fn tab_switch(
     tab_id: String,
 ) -> Result<(), String> {
     require_main_caller(&webview)?;
+    // Draw the published nonce before switching, so an entropy failure changes nothing.
+    let fresh = state.fresh_nonce()?;
     // Rebind the active tab and a fresh nonce through the core callback.
     {
         let mut registry = state
@@ -1291,7 +1297,6 @@ async fn tab_switch(
             let _ = (active, nonce); // nonce is tracked by TabRuntimeState below
         })?;
     }
-    let fresh = state.fresh_nonce();
     // Publish the fresh nonce on the single-preview state so the existing
     // broker commands bind to the active tab without changing their behavior.
     if let Some(preview_state) = app.try_state::<PreviewRuntimeState>() {

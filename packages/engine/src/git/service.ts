@@ -75,7 +75,15 @@ const KILL_GRACE_MS = 2_000;
  */
 export const ALLOWED_GIT_EXECUTABLES: ReadonlySet<string> = new Set(['git.exe', 'wsl.exe', 'git']);
 
-/** Runs a git argv (no shell) with the timeout, output cap and process-tree kill of `runCappedProcess`. */
+/**
+ * @primitive defaultGitExec (production git executor)
+ * @invariants Starts a process only when `argv[0]` is exactly one of `ALLOWED_GIT_EXECUTABLES`
+ * (`git.exe`, `wsl.exe`, `git`); anything else rejects with `GitServiceError('git_failed')` and
+ * nothing is spawned. Request data only ever reaches the arguments. Otherwise identical to
+ * `runCappedProcess`: no shell, `timeoutMs`, `maxOutputBytes` and process-tree kill.
+ * @consumers `GitService`, `CheckpointManager`, `WorktreeManager`, `parallel/worktrees.ts`,
+ * `WorkspaceService`, `git-patch-guard.test.ts`
+ */
 export const defaultGitExec: GitExecFn = (argv, options = {}) => {
   const cmd = argv[0];
   if (cmd === undefined || !ALLOWED_GIT_EXECUTABLES.has(cmd)) {
@@ -85,9 +93,12 @@ export const defaultGitExec: GitExecFn = (argv, options = {}) => {
 };
 
 /**
- * Spawns `argv` directly (no shell), bounded by `timeoutMs` and `maxOutputBytes`, killing the
- * whole process tree on timeout or overflow. Does not restrict the executable: production code
- * goes through `defaultGitExec`; tests use this to exercise the caps with a non-git child.
+ * @primitive runCappedProcess (unrestricted capped spawn)
+ * @invariants Spawns `argv` directly (no shell), bounded by `timeoutMs` and `maxOutputBytes`
+ * (failing rather than truncating unless `truncateOverflow`), killing the whole process tree on
+ * timeout or overflow and force-settling after a grace period. It does **not** restrict the
+ * executable: production code must go through `defaultGitExec`.
+ * @consumers `defaultGitExec`; `git-patch-guard.test.ts` (exercises the caps with a non-git child)
  */
 export const runCappedProcess: GitExecFn = (argv, options = {}) =>
   new Promise((resolve, reject) => {

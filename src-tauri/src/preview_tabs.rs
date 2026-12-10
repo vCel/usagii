@@ -480,8 +480,9 @@ pub fn tab_switch(
     if !is_preview_tab_label(tab_id) {
         return Err("forbidden_target".to_string());
     }
+    // Draw the nonce before touching the registry, so an entropy failure changes nothing.
+    let nonce = random_nonce("nonce-").map_err(|_| "operation_failed".to_string())?;
     registry.switch(tab_id)?;
-    let nonce = random_nonce("nonce-");
     rebind(tab_id, &nonce);
     Ok(())
 }
@@ -530,17 +531,18 @@ pub fn tab_visibility(
 /// `prefix` followed by 128 bits from the OS CSPRNG as 32 lowercase hex digits.
 ///
 /// Preview attach nonces gate `PreviewBroker::attach`, so they must be unguessable: never derive
-/// them from the process id, a counter, the clock or `RandomState` hashes. Panics only if the OS
-/// random source is unavailable, in which case no secure nonce can exist.
-pub(crate) fn random_nonce(prefix: &str) -> String {
+/// them from the process id, a counter, the clock or `RandomState` hashes. Returns
+/// `Err("nonce_unavailable")` (never panics) if the OS random source fails, so callers can refuse
+/// the operation before changing any state.
+pub(crate) fn random_nonce(prefix: &str) -> Result<String, &'static str> {
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).expect("OS random source unavailable");
+    getrandom::fill(&mut bytes).map_err(|_| "nonce_unavailable")?;
     let mut out = String::with_capacity(prefix.len() + 32);
     out.push_str(prefix);
     for b in bytes {
         out.push_str(&format!("{b:02x}"));
     }
-    out
+    Ok(out)
 }
 
 /// Windows/Tauri real per-tab webview manager. The pure `TabRegistry` above
@@ -814,8 +816,8 @@ mod tests {
 
     #[test]
     fn random_nonce_is_128_bit_lowercase_hex_and_unpredictable() {
-        let a = random_nonce("nonce-");
-        let b = random_nonce("nonce-");
+        let a = random_nonce("nonce-").expect("OS random source");
+        let b = random_nonce("nonce-").expect("OS random source");
         assert_eq!(a.len(), "nonce-".len() + 32);
         assert!(a.starts_with("nonce-"));
         assert!(a["nonce-".len()..]
