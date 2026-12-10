@@ -233,6 +233,35 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
     expect(out).toContain(' end');
   });
 
+  test('unclosed dangerous openers and long tag attributes are stripped in linear time', () => {
+    const prose: string[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-unclosed-blocks',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: () => undefined,
+    });
+
+    const count = 50_000;
+    const started = performance.now();
+    // A lazy `[\s\S]*?</object>` rescans to the end for every unclosed opener (O(n²)).
+    transformer.push(`a ${'<object>'.repeat(count)} b\n`);
+    transformer.push(`c ${'<object>x</objec'.repeat(count)} d\n`);
+    // `\s+[^<>]*` backtracks quadratically over a long run of spaces with no closing `>`.
+    transformer.push(`e <a${' '.repeat(count)} f\n`);
+    transformer.push('keep <script>evil()</script> and <object data=x>gone</OBJECT > done\n');
+    transformer.flush();
+    const elapsed = performance.now() - started;
+
+    const out = prose.join('');
+    expect(elapsed).toBeLessThan(2_000);
+    expect(out).not.toContain('<object');
+    expect(out).not.toContain('evil');
+    expect(out).not.toContain('gone');
+    expect(out).toContain('keep  and  done');
+    expect(out).toContain('a  b');
+  });
+
   test('normalizes SEP-1865 MCP _meta.ui.resourceUri into a sandboxed descriptor without executing HTML', () => {
     const descriptor = extractMcpUiResource({
       _meta: { ui: { resourceUri: 'ui://github/pr-diff', html: '<script>evil()</script>' } },
