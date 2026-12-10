@@ -804,21 +804,19 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   let descTimer: ReturnType<typeof setTimeout> | undefined;
   let instructionsTimer: ReturnType<typeof setTimeout> | undefined;
 
-  // `resetEmptyDraft: false` on unmount: the draft dies with the editor, and writing it during disposal is
-  // a forbidden owned write in Solid 2.0.
-  const commitName = (raw: string, resetEmptyDraft = true): void => {
+  const commitName = (raw: string): void => {
     const next = raw.trim();
     if (next.length > 0 && next !== props.profile.name) {
       props.onPatch({ name: next });
-    } else if (next.length === 0 && resetEmptyDraft) {
+    } else if (next.length === 0) {
       setNameDraft(props.profile.name);
     }
   };
-  const commitDesc = (raw: string, resetEmptyDraft = true): void => {
+  const commitDesc = (raw: string): void => {
     const next = raw.trim().slice(0, SUBAGENT_MAX_DESCRIPTION_CHARS);
     if (next.length > 0 && next !== props.profile.role) {
       props.onPatch({ role: next });
-    } else if (next.length === 0 && resetEmptyDraft) {
+    } else if (next.length === 0) {
       setDescDraft(props.profile.role);
     }
   };
@@ -828,19 +826,32 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
     if (next !== props.profile.instructions) props.onPatch({ instructions: next });
   };
 
+  // Unmount with debounced edits still pending: build the patch now (reads only), then commit it after
+  // disposal. `onPatch` writes the parent's feedback state, which Solid 2.0 forbids during teardown; the
+  // empty-draft reset is skipped because the draft dies with the editor.
   onCleanup(() => {
+    const patch: Partial<SubagentProfile> = {};
+    const profile = props.profile;
     if (nameTimer !== undefined) {
       clearTimeout(nameTimer);
-      commitName(nameDraft(), false);
+      const next = nameDraft().trim();
+      if (next.length > 0 && next !== profile.name) patch.name = next;
     }
     if (descTimer !== undefined) {
       clearTimeout(descTimer);
-      commitDesc(descDraft(), false);
+      const next = descDraft().trim().slice(0, SUBAGENT_MAX_DESCRIPTION_CHARS);
+      if (next.length > 0 && next !== profile.role) patch.role = next;
     }
     if (instructionsTimer !== undefined) {
       clearTimeout(instructionsTimer);
-      commitInstructions(instructionsDraft());
+      const raw = instructionsDraft();
+      const next =
+        raw.trim().length > 0 ? raw.slice(0, SUBAGENT_MAX_INSTRUCTIONS_CHARS) : undefined;
+      if (next !== profile.instructions) patch.instructions = next;
     }
+    if (Object.keys(patch).length === 0) return;
+    const onPatch = props.onPatch;
+    queueMicrotask(() => onPatch(patch));
   });
 
   // Appearance popover (Icon & Color)

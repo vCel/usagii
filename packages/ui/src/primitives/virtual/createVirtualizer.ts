@@ -63,10 +63,9 @@ export function createVirtualizer<
 
   const virtualizer = new Proxy(instance, handler);
 
-  const applyOptions = (count: number): void => {
-    void count;
+  const applyOptions = (snapshot: VirtualizerOptions<TScrollElement, TItemElement>): void => {
     instance.setOptions({
-      ...resolvedOptions,
+      ...snapshot,
       onChange: (inst, sync) => {
         syncFromInstance();
         options.onChange?.(inst, sync);
@@ -86,10 +85,12 @@ export function createVirtualizer<
     },
   );
 
+  // Compute reads every option (getters included: `count`, `overscan`, ...) so a change to any of them
+  // re-applies; apply only hands the snapshot to the virtualizer.
   createEffect(
-    () => resolvedOptions.count,
-    (count) => {
-      applyOptions(count);
+    () => ({ ...resolvedOptions }),
+    (snapshot) => {
+      applyOptions(snapshot);
     },
   );
 

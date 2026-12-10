@@ -7,7 +7,7 @@ import {
 } from '../../components/primitives/shared';
 import { cn } from '../../lib/cn';
 import type { createPreviewTabSession } from '../../lib/preview-tab-session';
-import { UnstyledButton } from '../../primitives/controls/UnstyledButton';
+import { UnstyledButton, type UnstyledButtonProps } from '../../primitives/controls/UnstyledButton';
 import {
   Code,
   Ellipsis,
@@ -234,13 +234,14 @@ export function BrowserOverflowMenu(props: {
       },
       'aria-label': item.label,
       disabled: item.disabled,
-      get class() {
-        return cn({
+      // `UnstyledButton` owns `class` (its recipe); state classes go through its `classList` prop.
+      get classList() {
+        return {
           'text-fg-primary': !item.danger,
           'ura-danger-item text-safety-error-fg': Boolean(item.danger),
           'bg-element-fill-selected': item.checked === true,
           'bg-transparent': item.checked !== true,
-        });
+        };
       },
       onFocus: (event) => {
         if (isOpen()) setActiveItem(event.currentTarget);
@@ -252,7 +253,7 @@ export function BrowserOverflowMenu(props: {
           select();
         }
       },
-    } satisfies JSX.ButtonHTMLAttributes<HTMLButtonElement>;
+    } satisfies UnstyledButtonProps;
 
     return (
       <Show

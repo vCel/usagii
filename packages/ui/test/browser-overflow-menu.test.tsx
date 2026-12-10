@@ -293,6 +293,20 @@ describe('BrowserOverflowMenu', () => {
     expect(onRotate).toHaveBeenCalledTimes(1);
   });
 
+  test('applies the selected and danger state classes to menu items', async () => {
+    const { openMenu } = await renderMenu();
+    const menu = openMenu();
+    const selected = menu.getByRole('menuitemradio', { name: mobile.label });
+    const unselected = menu.getByRole('menuitemradio', { name: desktop.label });
+    expect(selected.getAttribute('aria-checked')).toBe('true');
+    expect(selected.classList.contains('bg-element-fill-selected')).toBe(true);
+    expect(unselected.classList.contains('bg-element-fill-selected')).toBe(false);
+    const clearData = menu.getByRole('menuitem', { name: labels.clearData });
+    expect(clearData.classList.contains('ura-danger-item')).toBe(true);
+    const find = menu.getByRole('menuitem', { name: labels.find });
+    expect(find.classList.contains('ura-danger-item')).toBe(false);
+  });
+
   test('arrows move focus, Escape returns it, and Enter activates the focused item', async () => {
     const { view, trigger, callsFor } = await renderMenu();
     trigger.focus();

@@ -34,6 +34,7 @@ import {
   redo,
   undo,
 } from '../../lib/ordered-draft';
+import { syncFlush, withoutSyncFlush } from '../../lib/sync-signal';
 import type { WorkspaceSession } from '../../lib/workspace-session';
 import { InlineAlert } from '../../primitives/controls';
 import { Ellipsis, ShieldCheck } from '../../primitives/icon';
@@ -532,21 +533,26 @@ export function Composer(props: ComposerProps): JSX.Element {
     if (!tab?.available) return;
     // Picking a model on another tab switches the route / harness for the next turn (R4g).
     const normalizedModelId = modelId === HARNESS_DEFAULT_MODEL ? null : modelId;
-    if (tab.route !== props.session.route()) props.session.setRoute(tab.route);
-    if (tab.route === 'acp' && tab.harnessId) props.session.setSelectedHarnessId(tab.harnessId);
-    props.session.setModelSelection(
-      { modelId: normalizedModelId, providerId },
-      {
+    // One batch: each session setter flushes on its own, which would let the provider-follow effect
+    // below observe the new harness with the old provider and rebind mid-selection.
+    withoutSyncFlush(() => {
+      if (tab.route !== props.session.route()) props.session.setRoute(tab.route);
+      if (tab.route === 'acp' && tab.harnessId) props.session.setSelectedHarnessId(tab.harnessId);
+      props.session.setModelSelection(
+        { modelId: normalizedModelId, providerId },
+        {
+          route: tab.route,
+          harnessId: tab.harnessId ?? null,
+        },
+      );
+      props.session.setDefaultNewSession?.({
         route: tab.route,
-        harnessId: tab.harnessId ?? null,
-      },
-    );
-    props.session.setDefaultNewSession?.({
-      route: tab.route,
-      harnessId: tab.route === 'acp' ? (tab.harnessId ?? null) : null,
-      modelId: normalizedModelId,
-      providerId: providerId ?? null,
+        harnessId: tab.route === 'acp' ? (tab.harnessId ?? null) : null,
+        modelId: normalizedModelId,
+        providerId: providerId ?? null,
+      });
     });
+    syncFlush();
 
     setPickerOpen(false);
   };
