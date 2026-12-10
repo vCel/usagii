@@ -32,6 +32,30 @@
       "linter": { "rules": { "style": { "noDefaultExport": "off" } } }
     },
     {
+      "includes": ["packages/ui/src/primitives/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["**/features", "**/features/**", "@usagii/ui/features/**"],
+                    "message": "Primitives must never import from packages/ui/src/features/** (AGENTS.md rule 2). Move shared logic into primitives/* or registries/*."
+                  },
+                  {
+                    "group": ["**/adapters", "**/adapters/**"],
+                    "message": "Primitives must never import from adapters/* (AGENTS.md rule 2)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["packages/ui/src/features/**"],
       "linter": {
         "rules": {

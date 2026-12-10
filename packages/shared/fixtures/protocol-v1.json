@@ -241,7 +241,11 @@
     "usage.settings.result",
     "project.settings.get",
     "project.settings.set",
-    "project.settings.result"
+    "project.settings.result",
+    "skills.list",
+    "skills.list.result",
+    "projects.importExternal",
+    "projects.importExternal.result"
   ],
   "cases": [
     {
