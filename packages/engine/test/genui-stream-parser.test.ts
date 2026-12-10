@@ -249,6 +249,9 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
     transformer.push(`c ${'<object>x</objec'.repeat(count)} d\n`);
     // `\s+[^<>]*` backtracks quadratically over a long run of spaces with no closing `>`.
     transformer.push(`e <a${' '.repeat(count)} f\n`);
+    // Nesting past the pass budget, then a long `<` run with no tag-start character after it:
+    // a greedy `<+(?=…)` fallback retries the run from every position (O(n²)).
+    transformer.push(`g ${'<a'.repeat(4)}${'>'.repeat(4)}${'<'.repeat(count)} h\n`);
     transformer.push('keep <script>evil()</script> and <object data=x>gone</OBJECT > done\n');
     transformer.flush();
     const elapsed = performance.now() - started;
@@ -260,6 +263,7 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
     expect(out).not.toContain('gone');
     expect(out).toContain('keep  and  done');
     expect(out).toContain('a  b');
+    expect(out).toContain(`${'<'.repeat(count)} h`);
   });
 
   test('strips unmatched block openers in bounded time while preserving prose', () => {
