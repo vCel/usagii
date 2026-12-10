@@ -1,7 +1,9 @@
-import { createSignal, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, For, Show } from 'solid-js';
 import { Button } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { Check, Copy } from '../../primitives/icon';
+import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 
 export interface GenUiKeyValueItem {
   readonly k: string;
@@ -11,11 +13,12 @@ export interface GenUiKeyValueItem {
 export interface GenUiKeyValueCardProps {
   readonly title?: string;
   readonly items: readonly GenUiKeyValueItem[];
+  readonly onQuote?: (anchorEl: HTMLButtonElement) => void;
 }
 
 /**
- * Renders a GenUI `KeyValueCard` macro inside `<CollapsibleCard />` with stacked `8px` rows
- * and a one-click copy action.
+ * Renders a GenUI `KeyValueCard` macro embedded via `<EmbeddedSection />` with hairline-divided
+ * rows and a one-click copy action.
  */
 export function GenUiKeyValueCard(props: GenUiKeyValueCardProps): JSX.Element {
   const t = usePrimitiveTranslate();
@@ -35,24 +38,22 @@ export function GenUiKeyValueCard(props: GenUiKeyValueCardProps): JSX.Element {
   };
 
   return (
-    <div class="ura-genui-surface">
-      <Show when={props.title || props.items.length > 0}>
-        <div class="ura-genui-header">
-          <Show when={props.title} fallback={<span />}>
-            {(title) => <span class="ura-genui-title">{title()}</span>}
-          </Show>
-          <Show when={props.items.length > 0}>
-            <Button size="xs" variant="ghost" onClick={handleCopy}>
-              {copied() ? (
-                <Check class="w-3 h-3 stroke-icon" aria-hidden="true" />
-              ) : (
-                <Copy class="w-3 h-3 stroke-icon" aria-hidden="true" />
-              )}
-              <span>{copied() ? t('genui.copied') : t('genui.copy')}</span>
-            </Button>
-          </Show>
-        </div>
-      </Show>
+    <EmbeddedSection
+      title={props.title}
+      onQuote={props.onQuote}
+      actions={
+        <Show when={props.items.length > 0}>
+          <Button size="xs" variant="ghost" onClick={handleCopy}>
+            {copied() ? (
+              <Check class="w-3 h-3 stroke-icon" aria-hidden="true" />
+            ) : (
+              <Copy class="w-3 h-3 stroke-icon" aria-hidden="true" />
+            )}
+            <span>{copied() ? t('genui.copied') : t('genui.copy')}</span>
+          </Button>
+        </Show>
+      }
+    >
       <Show
         when={props.items.length > 0}
         fallback={<p class="text-caption text-fg-muted m-0">{t('genui.kv.empty')}</p>}
@@ -68,6 +69,6 @@ export function GenUiKeyValueCard(props: GenUiKeyValueCardProps): JSX.Element {
           </For>
         </dl>
       </Show>
-    </div>
+    </EmbeddedSection>
   );
 }

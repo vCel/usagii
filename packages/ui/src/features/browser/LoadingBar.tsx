@@ -1,4 +1,5 @@
-import { type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Show } from 'solid-js';
 
 /** Indicates an active navigation without implying a known completion percentage. */
 export function LoadingBar(props: {

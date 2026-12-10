@@ -1,4 +1,5 @@
-import { createEffect, createSignal, type JSX, onCleanup } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, createSignal } from 'solid-js';
 import { clampFloatingPopover, POPOVER_SURFACE_CLASS } from '../../components/primitives/shared';
 import { cn } from '../../lib/cn';
 import {
@@ -60,36 +61,42 @@ export interface GlassPopoverProps {
  */
 export function GlassPopover(props: GlassPopoverProps): JSX.Element {
   const [panelEl, setPanelEl] = createSignal<HTMLDivElement>();
-  const bloom = createPopoverBloom(() => props.open);
+  // Read `open` once, in the owned body: an expression prop compiles to a lazy memo, which must not be
+  // created first inside an effect or ref callback (Solid 2.0 PRIMITIVE_IN_*_SCOPE).
+  const isOpen = createMemo(() => Boolean(props.open));
+  const bloom = createPopoverBloom(isOpen);
   const jsBloom = (): boolean => props.originBloom !== false;
   // Registration outlives `open` through the exit bloom so native views keep their cutout until it ends.
-  const present = (): boolean => (jsBloom() ? bloom.present() : props.open);
+  const present = (): boolean => (jsBloom() ? bloom.present() : isOpen());
 
-  createEffect(() => {
-    if (!present()) {
-      setPanelEl(undefined);
-      return;
-    }
-    const el = panelEl();
-    if (!el) return;
-    setPopoverOverlayActive(true);
-    const unregister = registerPopoverOverlayElement(el);
-    const rafId =
-      typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame(() => notifyPopoverGeometryChanged())
-        : undefined;
-    onCleanup(() => {
-      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId);
+  createEffect(
+    () => [present(), panelEl()] as const,
+    ([isPresent, el]) => {
+      if (!isPresent) {
+        // The surface may render a tick before `present()` flips; only drop an element that already left the DOM.
+        if (el && !el.isConnected) setPanelEl(undefined);
+        return undefined;
       }
-      unregister();
-      setPopoverOverlayActive(false);
-    });
-  });
+      if (!el) return undefined;
+      setPopoverOverlayActive(true);
+      const unregister = registerPopoverOverlayElement(el);
+      const rafId =
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(() => notifyPopoverGeometryChanged())
+          : undefined;
+      return () => {
+        if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
+        unregister();
+        setPopoverOverlayActive(false);
+      };
+    },
+  );
 
-  createEffect(() => {
-    if (!props.open) return;
-    if (typeof document === 'undefined') return;
+  createEffect(isOpen, (openNow) => {
+    if (!openNow) return undefined;
+    if (typeof document === 'undefined') return undefined;
 
     const handlePointerDown = (event: PointerEvent): void => {
       const target = event.target;
@@ -114,16 +121,16 @@ export function GlassPopover(props: GlassPopoverProps): JSX.Element {
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
     window.addEventListener('blur', handleWindowBlur);
-    onCleanup(() => {
+    return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('blur', handleWindowBlur);
-    });
+    };
   });
 
   return (
     <PopoverPortal
-      open={props.open}
+      open={isOpen()}
       anchorEl={props.anchorEl}
       panelEl={panelEl}
       placement={props.placement}

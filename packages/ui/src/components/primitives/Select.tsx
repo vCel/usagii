@@ -1,4 +1,5 @@
-import { batch, createEffect, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -154,10 +155,8 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
     if (!open() || !option || option.disabled) {
       return;
     }
-    batch(() => {
-      props.onChange(option.value);
-      closeListbox(true);
-    });
+    props.onChange(option.value);
+    closeListbox(true);
   };
 
   const toggleListbox = (): void => {
@@ -225,49 +224,54 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
     }
   };
 
-  createEffect(() => {
-    if (!bloom.present()) {
-      setListboxEl(undefined);
-      return;
-    }
-    const el = listboxEl();
-    if (!el) return;
-    setPopoverOverlayActive(true);
-    const unregister = registerPopoverOverlayElement(el);
-    const rafId =
-      typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame(() => notifyPopoverGeometryChanged())
-        : undefined;
-    onCleanup(() => {
-      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId);
+  createEffect(
+    () => [bloom.present(), listboxEl()] as const,
+    ([isPresent, el]) => {
+      if (!isPresent) {
+        setListboxEl(undefined);
+        return undefined;
       }
-      unregister();
-      setPopoverOverlayActive(false);
-    });
-  });
+      if (!el) return undefined;
+      setPopoverOverlayActive(true);
+      const unregister = registerPopoverOverlayElement(el);
+      const rafId =
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(() => notifyPopoverGeometryChanged())
+          : undefined;
+      return () => {
+        if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
+        unregister();
+        setPopoverOverlayActive(false);
+      };
+    },
+  );
 
-  createEffect(() => {
-    if (!open()) {
-      return;
-    }
-    const handlePointerDown = (event: PointerEvent): void => {
-      const target = event.target;
-      if (target instanceof Node && (rootEl?.contains(target) || listboxEl()?.contains(target))) {
-        return;
+  createEffect(
+    () => open(),
+    (openNow) => {
+      if (!openNow) {
+        return undefined;
       }
-      closeListbox(false);
-    };
-    const handleWindowBlur = (): void => {
-      closeListbox(false);
-    };
-    document.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('blur', handleWindowBlur);
-    onCleanup(() => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('blur', handleWindowBlur);
-    });
-  });
+      const handlePointerDown = (event: PointerEvent): void => {
+        const target = event.target;
+        if (target instanceof Node && (rootEl?.contains(target) || listboxEl()?.contains(target))) {
+          return;
+        }
+        closeListbox(false);
+      };
+      const handleWindowBlur = (): void => {
+        closeListbox(false);
+      };
+      document.addEventListener('pointerdown', handlePointerDown);
+      window.addEventListener('blur', handleWindowBlur);
+      return () => {
+        document.removeEventListener('pointerdown', handlePointerDown);
+        window.removeEventListener('blur', handleWindowBlur);
+      };
+    },
+  );
 
   return (
     <div
@@ -393,10 +397,11 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
                         {option.group}
                       </div>
                     </Show>
+                    {/* biome-ignore lint/a11y/useFocusableInteractive: Solid 2.0 uses lowercase tabindex */}
                     <div
                       id={optionId(index())}
                       role="option"
-                      tabIndex={-1}
+                      tabindex={-1}
                       aria-selected={isSelected() ? 'true' : 'false'}
                       aria-disabled={option.disabled ? 'true' : undefined}
                       class={cn(

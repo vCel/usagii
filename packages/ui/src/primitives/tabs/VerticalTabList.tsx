@@ -1,4 +1,5 @@
-import { createEffect, createMemo, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, For, Show } from 'solid-js';
 import { MiddleTruncate } from '../controls/MiddleTruncate';
 import { X } from '../icon';
 import { canAnimate, createFlipList, currentTranslate, motionAnimate, stopMotion } from '../motion';
@@ -121,20 +122,27 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
     return map;
   });
 
+  let hasInitialized = false;
   createEffect(
-    on(
-      () => [props.activeId, itemIds().join('\0'), showLine()] as const,
-      () => placeLine(true),
-      { defer: true },
-    ),
+    () => [props.activeId, itemIds().join('\0'), showLine()] as const,
+    () => {
+      if (!hasInitialized) {
+        hasInitialized = true;
+        return;
+      }
+      placeLine(true);
+    },
   );
-  onMount(() => {
-    placeLine(false);
-    if (typeof ResizeObserver === 'undefined' || !listEl) return;
-    const resize = new ResizeObserver(() => placeLine(false));
-    resize.observe(listEl);
-    onCleanup(() => resize.disconnect());
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      placeLine(false);
+      if (typeof ResizeObserver === 'undefined' || !listEl) return;
+      const resize = new ResizeObserver(() => placeLine(false));
+      resize.observe(listEl);
+      return () => resize.disconnect();
+    },
+  );
 
   const focusRow = (id: string): void => {
     const rows = Array.from(listEl?.querySelectorAll<HTMLElement>('[data-vtab]') ?? []);
@@ -219,7 +227,7 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
                 data-vtab={itemId}
                 data-active={isActive() ? 'true' : 'false'}
                 class={rowClass()}
-                on:auxclick={(event) => {
+                onAuxClick={(event) => {
                   if (event.button !== 1 || !closable()) return;
                   event.preventDefault();
                   props.onClose?.(itemId);
@@ -231,7 +239,7 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
                   id={props.idPrefix ? `${props.idPrefix}-${itemId}` : undefined}
                   aria-controls={props.controls}
                   aria-selected={isActive() ? 'true' : 'false'}
-                  tabIndex={isActive() || (props.activeId === null && index() === 0) ? 0 : -1}
+                  tabindex={isActive() || (props.activeId === null && index() === 0) ? 0 : -1}
                   onClick={() => {
                     props.onSelect(itemId);
                     props.onActivate?.(itemId);
@@ -266,7 +274,7 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
                 <Show when={closable()}>
                   <button
                     type="button"
-                    tabIndex={-1}
+                    tabindex={-1}
                     aria-label={`${props.closeLabel ?? 'Close'} ${item().label}`}
                     title={`${props.closeLabel ?? 'Close'} ${item().label}`}
                     onClick={(event) => {

@@ -1,4 +1,5 @@
-import { createMemo, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, Show } from 'solid-js';
 import { Splitter } from '../../components/primitives/Splitter';
 import type { DrawerId, DrawerRegistry } from '../../registries/drawerRegistry';
 import { ErrorBoundaryCard } from '../controls/ErrorBoundaryCard';

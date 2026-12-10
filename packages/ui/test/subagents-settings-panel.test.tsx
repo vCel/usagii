@@ -482,6 +482,29 @@ describe('Settings -> Subagents panel', () => {
     expect(updated?.color).toBe('emerald');
   });
 
+  test('closing the role editor with a debounced name edit pending commits it after disposal', async () => {
+    const store = createSubagentSettings(makeMemoryStorage());
+    const { container, getByRole } = render(() => (
+      <SubagentsSettingsPanel store={store} locale="en" />
+    ));
+
+    fireEvent.click(getByRole('tab', { name: /^Explore\b/ }));
+    const nameInput = container.querySelector('#subagent-profile-name-explore') as HTMLInputElement;
+    // No focus events: the debounce timer is the only pending commit path.
+    fireEvent.input(nameInput, { target: { value: 'Pending Scout' } });
+    expect(store.settings().profiles.find((p) => p.id === 'explore')?.name).not.toBe(
+      'Pending Scout',
+    );
+
+    // Switching to Overview unmounts the editor before the debounce fires.
+    expect(() => fireEvent.click(getByRole('tab', { name: /Overview/ }))).not.toThrow();
+    expect(container.querySelector('#subagent-profile-name-explore')).toBeNull();
+    await Promise.resolve();
+
+    expect(store.settings().profiles.find((p) => p.id === 'explore')?.name).toBe('Pending Scout');
+    expect(getByRole('tab', { name: /^Pending Scout\b/ })).toBeTruthy();
+  });
+
   test('toggling a role On/Off keeps its left-list tab DOM node mounted (no remount animation)', () => {
     const store = createSubagentSettings(makeMemoryStorage());
     const { getByRole } = render(() => <SubagentsSettingsPanel store={store} locale="en" />);

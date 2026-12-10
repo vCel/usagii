@@ -1,4 +1,5 @@
-import { type Accessor, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { type Accessor, createSignal, For, onCleanup, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { IconButton } from '../controls/IconButton';
 import { ArrowDown, ArrowUp, GripVertical } from '../icon';
@@ -109,7 +110,12 @@ export function ReorderList<T>(props: ReorderListProps<T>): JSX.Element {
       }
     }
   };
-  onCleanup(() => endDrag(false));
+  // On unmount only remove the window listeners: the drag signals die with the component, and
+  // writing them during disposal is a dev-mode error.
+  onCleanup(() => {
+    cleanupDragListeners?.();
+    cleanupDragListeners = null;
+  });
 
   const startDrag = (id: string, startY: number): void => {
     endDrag();

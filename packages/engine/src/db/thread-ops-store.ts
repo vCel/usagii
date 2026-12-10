@@ -1262,6 +1262,52 @@ export function createThreadOpsStore(db: Database, now: () => number): ThreadOps
               ...(pins.has(`turn:${row.turn_id}:assistant`) ? { pinned: true } : {}),
             });
           }
+          // Deliver streamed GenUI submissions (not already consumed by a blocking tool waiter)
+          // into subsequent turn context while defensively omitting any raw secret field.
+          const uiResults = db
+            .query<{ payload_json: string }, [string, string]>(
+              `SELECT payload_json FROM event_log
+               WHERE thread_id = ?1 AND turn_id = ?2 AND kind = 'ui.action_result'
+               ORDER BY seq ASC`,
+            )
+            .all(threadId, row.turn_id);
+          for (const uiRow of uiResults) {
+            try {
+              const parsed = JSON.parse(uiRow.payload_json) as {
+                status?: string;
+                blockId?: string;
+                deliveredToWaiter?: boolean;
+                submittedValue?: unknown;
+              };
+              if (
+                parsed.status !== 'ok' ||
+                parsed.deliveredToWaiter === true ||
+                parsed.submittedValue === undefined
+              ) {
+                continue;
+              }
+              let safeValue = parsed.submittedValue;
+              if (
+                typeof safeValue === 'object' &&
+                safeValue !== null &&
+                !Array.isArray(safeValue) &&
+                Object.hasOwn(safeValue, 'ephemeralValue')
+              ) {
+                const copy: Record<string, unknown> = {
+                  ...(safeValue as Record<string, unknown>),
+                  redacted: true,
+                };
+                delete copy.ephemeralValue;
+                safeValue = copy;
+              }
+              context.push({
+                role: 'user',
+                content: `[UI response (${parsed.blockId ?? 'block'})]: ${JSON.stringify(safeValue)}`,
+              });
+            } catch {
+              // Ignore malformed historical ui.action_result JSON.
+            }
+          }
         }
       }
       return context;

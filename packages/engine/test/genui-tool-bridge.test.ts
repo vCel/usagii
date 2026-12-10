@@ -3,7 +3,10 @@ import { UiActionResultSchema, UiSpecPatchSchema } from '@usagii/shared';
 import { AstWorkingSetLedger } from '../src/context/ast-ledger';
 import { HandoffCompiler } from '../src/context/handoff-compiler';
 import { TokenCounter } from '../src/context/tokenizer';
-import { GenUiInteractionCoordinator } from '../src/genui/interaction-coordinator';
+import {
+  GenUiInteractionCoordinator,
+  redactSecretSubmission,
+} from '../src/genui/interaction-coordinator';
 import {
   GENUI_SEMANTIC_TOOL_NAMES,
   GenUiToolBridge,
@@ -365,5 +368,173 @@ describe('GenUiToolBridge, GenUiInteractionCoordinator, and HandoffCompiler pref
     expect(run1.packet?.prefixHash).toBeDefined();
     expect(run1.packet?.prefixHash).toBe(run2.packet?.prefixHash);
     expect(run1.packet?.prefixHash).not.toBe(textOnly.packet?.prefixHash);
+  });
+
+  test('coordinator supports multi-select Choice, Form attached notes, Dismissal, and streamed interactive blocks', async () => {
+    const coordinator = new GenUiInteractionCoordinator();
+
+    // 1. Multi-select Choice with note
+    const multiPromise = coordinator.awaitInteraction({
+      threadId,
+      turnId,
+      blockId: 'blk-multi',
+      macro: {
+        type: 'Choice',
+        props: {
+          q: 'Pick targets',
+          multiple: true,
+          opts: [
+            { id: 'web', label: 'Web' },
+            { id: 'desktop', label: 'Desktop' },
+          ],
+        },
+      },
+    });
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-multi',
+        actionId: 'act-multi',
+        interaction: { kind: 'submit', value: { choiceIds: ['web', 'desktop'], note: 'Both!' } },
+      }),
+    ).toMatchObject({ status: 'ok' });
+    expect(await multiPromise).toEqual({
+      choiceIds: ['web', 'desktop'],
+      labels: ['Web', 'Desktop'],
+      note: 'Both!',
+    });
+
+    // 2. Form with structured { values, note } envelope (still rejecting undeclared fields)
+    const formPromise = coordinator.awaitInteraction({
+      threadId,
+      turnId,
+      blockId: 'blk-form-note',
+      macro: {
+        type: 'Form',
+        props: {
+          title: 'Release',
+          fields: [{ name: 'tag', label: 'Tag', type: 'text' }],
+        },
+      },
+    });
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-form-note',
+        actionId: 'act-form-bad',
+        interaction: { kind: 'submit', value: { values: { tag: 'v1', extra: 1 }, note: 'hi' } },
+      }),
+    ).toMatchObject({ status: 'rejected', code: 'invalid_value' });
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-form-note',
+        actionId: 'act-form-ok',
+        interaction: { kind: 'submit', value: { values: { tag: 'v1.0.0' }, note: 'Ship it' } },
+      }),
+    ).toMatchObject({ status: 'ok' });
+    expect(await formPromise).toEqual({ values: { tag: 'v1.0.0' }, note: 'Ship it' });
+
+    // 3. Explicit dismissal on Choice
+    const dismissPromise = coordinator.awaitInteraction({
+      threadId,
+      turnId,
+      blockId: 'blk-dismiss',
+      macro: {
+        type: 'Choice',
+        props: { q: 'Optional?', opts: [{ id: 'a', label: 'A' }] },
+      },
+    });
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-dismiss',
+        actionId: 'act-dismiss',
+        interaction: { kind: 'submit', value: { dismissed: true, note: 'Skip for now' } },
+      }),
+    ).toMatchObject({ status: 'ok' });
+    expect(await dismissPromise).toEqual({ dismissed: true, note: 'Skip for now' });
+
+    // 4. Streamed non-blocking interactive block (registerKnownBlock) settles once then stale_action
+    coordinator.registerKnownBlock(threadId, turnId, 'blk-streamed-openui');
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-streamed-openui',
+        actionId: 'act-stream-1',
+        interaction: { kind: 'submit', value: { choiceId: 'staging' } },
+      }),
+    ).toMatchObject({ status: 'ok' });
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-streamed-openui',
+        actionId: 'act-stream-2',
+        interaction: { kind: 'submit', value: { choiceId: 'prod' } },
+      }),
+    ).toMatchObject({ status: 'rejected', code: 'stale_action' });
+
+    // 5. Independent child settlement via componentKey (e.g. Stack([Choice, Choice]))
+    coordinator.registerKnownBlock(threadId, turnId, 'blk-stack-choices');
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-stack-choices',
+        actionId: 'act-stack-1',
+        interaction: { kind: 'submit', value: { componentKey: 'c1', choiceId: 'a' } },
+      }),
+    ).toMatchObject({ status: 'ok' });
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-stack-choices',
+        actionId: 'act-stack-1-dup',
+        interaction: { kind: 'submit', value: { componentKey: 'c1', choiceId: 'b' } },
+      }),
+    ).toMatchObject({ status: 'rejected', code: 'stale_action' });
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-stack-choices',
+        actionId: 'act-stack-2',
+        interaction: { kind: 'submit', value: { componentKey: 'c2', choiceId: 'x' } },
+      }),
+    ).toMatchObject({ status: 'ok' });
+
+    // 6. Streamed SecretInput stays in ephemeral channel and redactSecretSubmission strips raw value
+    coordinator.registerKnownBlock(threadId, turnId, 'blk-secret-stream');
+    const secretPayload = {
+      componentKey: 'sec1',
+      ephemeralValue: 'sk-live-secret-1234',
+      maskedPreview: '••••••••••••1234',
+      envVar: 'API_KEY',
+    };
+    expect(
+      coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: 'blk-secret-stream',
+        actionId: 'act-secret-1',
+        interaction: { kind: 'submit', value: secretPayload },
+      }),
+    ).toMatchObject({ status: 'ok' });
+    const ephemeral = coordinator.takeEphemeralSecret(threadId, 'blk-secret-stream', 'sec1');
+    expect(ephemeral?.value).toBe('sk-live-secret-1234');
+    expect(ephemeral?.envVar).toBe('API_KEY');
+    expect(coordinator.takeEphemeralSecret(threadId, 'blk-secret-stream', 'sec1')).toBeUndefined();
+
+    const redacted = redactSecretSubmission(secretPayload) as Record<string, unknown>;
+    expect(redacted.ephemeralValue).toBeUndefined();
+    expect(redacted.redacted).toBe(true);
+    expect(redacted.maskedPreview).toBe('••••••••••••1234');
   });
 });

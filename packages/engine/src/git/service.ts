@@ -67,7 +67,40 @@ const BACKGROUND_FETCH_TIMEOUT_MS = 60_000;
 /** Grace period after a timeout kill before the promise is force-rejected (orphaned pipes). */
 const KILL_GRACE_MS = 2_000;
 
-export const defaultGitExec: GitExecFn = (argv, options = {}) =>
+/**
+ * The only programs `defaultGitExec` may start: Windows Git, the WSL launcher (which runs `git`
+ * inside a validated distro via `buildDistroArgv`), and `git` on POSIX hosts. Request data reaches
+ * the argv (repo paths, file paths after `--`), so the executable itself is pinned here rather
+ * than trusted from the caller's argv.
+ */
+export const ALLOWED_GIT_EXECUTABLES: ReadonlySet<string> = new Set(['git.exe', 'wsl.exe', 'git']);
+
+/**
+ * @primitive defaultGitExec (production git executor)
+ * @invariants Starts a process only when `argv[0]` is exactly one of `ALLOWED_GIT_EXECUTABLES`
+ * (`git.exe`, `wsl.exe`, `git`); anything else rejects with `GitServiceError('git_failed')` and
+ * nothing is spawned. Request data only ever reaches the arguments. Otherwise identical to
+ * `runCappedProcess`: no shell, `timeoutMs`, `maxOutputBytes` and process-tree kill.
+ * @consumers `GitService`, `CheckpointManager`, `WorktreeManager`, `parallel/worktrees.ts`,
+ * `WorkspaceService`, `git-patch-guard.test.ts`
+ */
+export const defaultGitExec: GitExecFn = (argv, options = {}) => {
+  const cmd = argv[0];
+  if (cmd === undefined || !ALLOWED_GIT_EXECUTABLES.has(cmd)) {
+    return Promise.reject(new GitServiceError('git_failed'));
+  }
+  return runCappedProcess(argv, options);
+};
+
+/**
+ * @primitive runCappedProcess (unrestricted capped spawn)
+ * @invariants Spawns `argv` directly (no shell), bounded by `timeoutMs` and `maxOutputBytes`
+ * (failing rather than truncating unless `truncateOverflow`), killing the whole process tree on
+ * timeout or overflow and force-settling after a grace period. It does **not** restrict the
+ * executable: production code must go through `defaultGitExec`.
+ * @consumers `defaultGitExec`; `git-patch-guard.test.ts` (exercises the caps with a non-git child)
+ */
+export const runCappedProcess: GitExecFn = (argv, options = {}) =>
   new Promise((resolve, reject) => {
     const cmd = argv[0];
     if (!cmd) {

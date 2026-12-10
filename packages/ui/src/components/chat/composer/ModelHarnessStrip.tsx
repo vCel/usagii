@@ -1,4 +1,5 @@
-import { createEffect, createSignal, For, type JSX, onCleanup, onMount, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import { ChevronLeft, ChevronRight } from '../../../primitives/icon';
 import { createFlipList } from '../../../primitives/motion';
 import { usePrimitiveTranslate } from '../../primitives/shared';
@@ -65,37 +66,49 @@ export function ModelHarnessStrip(props: ModelHarnessStripProps): JSX.Element {
     }
   }
 
-  onMount(() => {
-    const wheel = (event: WheelEvent) => {
-      if (event.ctrlKey || !strip.clientWidth) return;
-      const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-      if (raw === 0) return;
-      const directions = getHarnessOverflow(strip.scrollLeft, strip.clientWidth, strip.scrollWidth);
-      if (raw < 0 ? !directions.start : !directions.end) return;
-      const unit =
-        event.deltaMode === 1
-          ? strip.clientWidth / VISIBLE_SLOTS
-          : event.deltaMode === 2
-            ? strip.clientWidth
-            : 1;
-      event.preventDefault();
-      strip.scrollLeft += raw * unit;
-      sync();
-    };
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(sync);
-    observer?.observe(strip);
-    strip.addEventListener('wheel', wheel, { passive: false });
-    onCleanup(() => {
-      observer?.disconnect();
-      strip.removeEventListener('wheel', wheel);
-    });
-  });
-  createEffect(() => {
-    const active = props.harnesses.findIndex((harness) => harness.id === props.activeHarnessId);
-    const tab = strip.querySelectorAll<HTMLButtonElement>('[role="tab"]')[active];
-    if (tab) reveal(tab);
-    else sync();
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      const wheel = (event: WheelEvent) => {
+        if (event.ctrlKey || !strip.clientWidth) return;
+        const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+        if (raw === 0) return;
+        const directions = getHarnessOverflow(
+          strip.scrollLeft,
+          strip.clientWidth,
+          strip.scrollWidth,
+        );
+        if (raw < 0 ? !directions.start : !directions.end) return;
+        const unit =
+          event.deltaMode === 1
+            ? strip.clientWidth / VISIBLE_SLOTS
+            : event.deltaMode === 2
+              ? strip.clientWidth
+              : 1;
+        event.preventDefault();
+        strip.scrollLeft += raw * unit;
+        sync();
+      };
+      const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(sync);
+      observer?.observe(strip);
+      strip.addEventListener('wheel', wheel, { passive: false });
+      return () => {
+        observer?.disconnect();
+        strip.removeEventListener('wheel', wheel);
+      };
+    },
+  );
+  createEffect(
+    // Fresh object: re-reveal whenever the harness list or active id changes, even at the same index.
+    () => ({
+      active: props.harnesses.findIndex((harness) => harness.id === props.activeHarnessId),
+    }),
+    ({ active }) => {
+      const tab = strip.querySelectorAll<HTMLButtonElement>('[role="tab"]')[active];
+      if (tab) reveal(tab);
+      else sync();
+    },
+  );
 
   function nudge(direction: -1 | 1) {
     strip.scrollLeft += (direction * strip.clientWidth) / VISIBLE_SLOTS;
@@ -128,9 +141,9 @@ export function ModelHarnessStrip(props: ModelHarnessStripProps): JSX.Element {
               role="tab"
               id={`${props.panelId}-tab-${index()}`}
               class="ura-cmp-slot"
-              aria-selected={harness.id === props.activeHarnessId}
+              aria-selected={harness.id === props.activeHarnessId ? 'true' : 'false'}
               aria-controls={harness.id === props.activeHarnessId ? props.panelId : undefined}
-              tabIndex={
+              tabindex={
                 harness.id === props.activeHarnessId ||
                 (index() === 0 &&
                   !props.harnesses.some((item) => item.id === props.activeHarnessId))

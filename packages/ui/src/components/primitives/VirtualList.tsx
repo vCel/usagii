@@ -1,5 +1,6 @@
-import { createVirtualizer } from '@tanstack/solid-virtual';
-import { createComputed, createMemo, createSignal, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, createRenderEffect, createSignal, For, Show } from 'solid-js';
+import { createVirtualizer } from '../../primitives/virtual';
 import type { ListProps } from './List';
 import { PrimitiveErrorNote, PrimitiveStatusNote, usePrimitiveTranslate } from './shared';
 
@@ -51,7 +52,7 @@ function findEnabledIndex(
 }
 
 /**
- * Renders a virtualized listbox backed by `@tanstack/solid-virtual` with roving
+ * Renders a virtualized listbox backed by `createVirtualizer` (`@tanstack/virtual-core`) with roving
  * focus, synchronous scroll-anchor preservation across prepends, and inline status/error notes.
  */
 export function VirtualList<T>(props: VirtualListProps<T>): JSX.Element {
@@ -64,21 +65,26 @@ export function VirtualList<T>(props: VirtualListProps<T>): JSX.Element {
   const getEstimate = (): number => props.estimateSize ?? 44;
 
   // Preserve reading position synchronously when rows are prepended above scrollTop.
-  createComputed(() => {
-    const nextKeys = props.items.map((item, index) => props.getKey(item, index));
-    if (viewportRef !== undefined && viewportRef.scrollTop > 0 && prevKeys.length > 0) {
-      const estimate = getEstimate();
-      const oldIndex = Math.min(prevKeys.length - 1, Math.floor(viewportRef.scrollTop / estimate));
-      const anchorKey = prevKeys[oldIndex];
-      if (anchorKey !== undefined) {
-        const newIndex = nextKeys.indexOf(anchorKey);
-        if (newIndex >= 0 && newIndex !== oldIndex) {
-          viewportRef.scrollTop += (newIndex - oldIndex) * estimate;
+  createRenderEffect(
+    () => props.items.map((item, index) => props.getKey(item, index)),
+    (nextKeys) => {
+      if (viewportRef !== undefined && viewportRef.scrollTop > 0 && prevKeys.length > 0) {
+        const estimate = getEstimate();
+        const oldIndex = Math.min(
+          prevKeys.length - 1,
+          Math.floor(viewportRef.scrollTop / estimate),
+        );
+        const anchorKey = prevKeys[oldIndex];
+        if (anchorKey !== undefined) {
+          const newIndex = nextKeys.indexOf(anchorKey);
+          if (newIndex >= 0 && newIndex !== oldIndex) {
+            viewportRef.scrollTop += (newIndex - oldIndex) * estimate;
+          }
         }
       }
-    }
-    prevKeys = nextKeys;
-  });
+      prevKeys = nextKeys;
+    },
+  );
 
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
     get count() {
@@ -265,6 +271,7 @@ export function VirtualList<T>(props: VirtualListProps<T>): JSX.Element {
                 return (
                   <Show when={item()}>
                     {(resolvedItem) => (
+                      // biome-ignore lint/a11y/useFocusableInteractive: Solid 2.0 uses lowercase tabindex
                       <div
                         ref={(el) => {
                           optionRefs.set(key(), el);
@@ -272,7 +279,7 @@ export function VirtualList<T>(props: VirtualListProps<T>): JSX.Element {
                         role="option"
                         aria-selected={isSelected() ? 'true' : 'false'}
                         aria-disabled={isDisabled() ? 'true' : undefined}
-                        tabIndex={isActive() ? 0 : -1}
+                        tabindex={isActive() ? 0 : -1}
                         class={OPTION_CLASS}
                         style={buildVirtualRowStyle(virtualRow.start)}
                         onClick={() => selectIndex(virtualRow.index)}

@@ -71,10 +71,6 @@ export function legacyProfilePathFor(path: string): string | null {
   return join(dirname(appDir), 'Uraura', 'profiles', basename(profileDir), basename(path));
 }
 
-function sqliteEscapePath(filePath: string): string {
-  return filePath.replace(/'/g, "''");
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -95,7 +91,8 @@ function vacuumInto(
 ) {
   const db = open(src, mode);
   try {
-    db.exec(`VACUUM INTO '${sqliteEscapePath(dest)}'`);
+    // Bound parameter: the destination path never becomes SQL text.
+    db.run('VACUUM INTO ?', [dest]);
   } finally {
     db.close();
   }

@@ -1,4 +1,5 @@
-import { createMemo, createSignal, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { SmartScrollArea } from '../controls/SmartScrollArea';
 import { ArrowDown, ArrowUp, ArrowUpDown } from '../icon';

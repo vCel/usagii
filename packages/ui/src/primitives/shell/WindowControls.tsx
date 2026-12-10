@@ -1,4 +1,5 @@
-import { createSignal, type JSX, onCleanup, onMount, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { Copy, Minus, Square, X } from '../icon';
 
 export interface WindowControlsLabels {
@@ -60,20 +61,23 @@ export function WindowControls(props: WindowControlsProps): JSX.Element {
     });
   };
 
-  onMount(() => {
-    void currentWindow().then(async (win) => {
-      if (!win || disposed) return;
-      try {
-        const sync = async () => setMaximized(await win.isMaximized());
-        await sync();
-        const off = await win.onResized(() => void sync());
-        if (disposed) off();
-        else unlisten = off;
-      } catch {
-        // Non-Tauri host.
-      }
-    });
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      void currentWindow().then(async (win) => {
+        if (!win || disposed) return;
+        try {
+          const sync = async () => setMaximized(await win.isMaximized());
+          await sync();
+          const off = await win.onResized(() => void sync());
+          if (disposed) off();
+          else unlisten = off;
+        } catch {
+          // Non-Tauri host.
+        }
+      });
+    },
+  );
 
   onCleanup(() => {
     disposed = true;

@@ -1,17 +1,14 @@
-import { createVirtualizer } from '@tanstack/solid-virtual';
+import type { JSX } from '@solidjs/web';
 import type { QueuedFollowUpItem, TimeFormat } from '@usagii/shared';
 import {
   createEffect,
   createMemo,
-  createRenderEffect,
+  createProjection,
   createSignal,
   For,
-  Index,
-  type JSX,
   onCleanup,
   Show,
 } from 'solid-js';
-import { createStore, reconcile } from 'solid-js/store';
 import {
   type ApprovalGatePayload,
   type AutoVerifyReceiptPayload,
@@ -20,7 +17,13 @@ import {
   type InlineDiffPayload,
   type ReasoningPillPayload,
 } from '../../features/chat/ChatInlineBlocks';
-import { ensureGenUiInlineBlocks, type GenUiBlockPayload } from '../../features/genui';
+import {
+  ensureGenUiInlineBlocks,
+  type GenUiBlockPayload,
+  type GenUiQuotedReference,
+  GenUiQuotePopover,
+  type GenUiQuoteRequest,
+} from '../../features/genui';
 import type { ChatSession, HydratedTurn } from '../../lib/chat-session';
 import {
   createPassageAnchor,
@@ -28,6 +31,7 @@ import {
   type PassageAnchor,
   passageContentRevision,
 } from '../../lib/passage-anchor';
+import { type SubagentPromptPort, sendSubagentPrompt } from '../../lib/subagent-prompt';
 import type { WorkspaceSession } from '../../lib/workspace-session';
 import { SmartScrollArea } from '../../primitives/controls/SmartScrollArea';
 import type { CommitGraphItem } from '../../primitives/display';
@@ -45,6 +49,7 @@ import { InlineBlockHost } from '../../primitives/inline-block/InlineBlockHost';
 import { canAnimate, isInstantMotion } from '../../primitives/motion/animate';
 import { motionTimeScale } from '../../primitives/motion/springs';
 import { GlassMenu } from '../../primitives/overlay/GlassMenu';
+import { createVirtualizer } from '../../primitives/virtual';
 import {
   type InlineBlockRegistry,
   inlineBlockRegistry,
@@ -75,6 +80,7 @@ export interface TimelineProps {
   readonly pendingSteers?: readonly QueuedFollowUpItem[];
   readonly onEditSteer?: (item: QueuedFollowUpItem) => void | Promise<void>;
   readonly onCancelSteer?: (id: string) => void | Promise<void>;
+  readonly onQuoteGenUiBlock?: (reference: GenUiQuotedReference) => void;
 }
 
 const VIRTUAL_VIEWPORT_FALLBACK_WIDTH = 800;
@@ -122,6 +128,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
   let scrollEl: HTMLElement | undefined;
   let wasAtTail = true;
 
+  const [activeQuoteRequest, setActiveQuoteRequest] = createSignal<GenUiQuoteRequest | null>(null);
   const [showJumpToNew, setShowJumpToNew] = createSignal(false);
   const [copiedTurnId, setCopiedTurnId] = createSignal<string | null>(null);
   const [expandedUserTurns, setExpandedUserTurns] = createSignal<Record<string, boolean>>({});
@@ -141,9 +148,55 @@ export function Timeline(props: TimelineProps): JSX.Element {
     t('chat.timeline.duration', { seconds: (elapsed / 1000).toFixed(1) });
 
   const turns = (): readonly HydratedTurn[] => props.session.activeThread()?.turns ?? [];
-  const [rendered, setRendered] = createStore<{ turns: readonly HydratedTurn[] }>({ turns: [] });
-  // Hydration refreshes snapshots during streaming. Keep each turn's DOM and disclosure state.
-  createRenderEffect(() => setRendered('turns', reconcile(turns(), { key: 'turnId' })));
+  const continuationPromptPort: SubagentPromptPort = {
+    activeThreadId: () => props.session.activeThreadId(),
+    isTurnRunning: () => turns().some((entry) => entry.status === 'open'),
+    currentDraft: () => props.session.currentDraft(),
+    updateCurrentDraft: (updater) => props.session.updateCurrentDraft(updater),
+    updateDraftForThread: (threadId, updater) => {
+      if (props.session.updateDraftForThread) {
+        props.session.updateDraftForThread(threadId, updater);
+      } else {
+        props.session.updateCurrentDraft(updater);
+      }
+    },
+    sendCurrentDraft: async () => {
+      await props.session.sendCurrentDraft();
+    },
+    sendMidStream: (_mode, prompt) => props.session.sendMidStream('queue', prompt),
+  };
+  let continuationChain: Promise<void> = Promise.resolve();
+  const enqueueContinuation = (
+    sourceThreadId: string,
+    message: string,
+    context?: Readonly<Record<string, unknown>>,
+  ): Promise<void> => {
+    const run = continuationChain
+      .catch(() => undefined)
+      .then(async () => {
+        if (props.session.activeThreadId() !== sourceThreadId) return;
+        let prompt = message;
+        if (context) {
+          const extraEntries = Object.entries(context).filter(
+            ([k, v]) => k !== 'message' && k !== 'component' && v !== undefined,
+          );
+          if (extraEntries.length > 0) {
+            const extraObj = Object.fromEntries(extraEntries);
+            prompt = `${message}\n\nContext: ${JSON.stringify(extraObj)}`;
+          }
+        }
+        await sendSubagentPrompt(continuationPromptPort, prompt);
+      });
+    continuationChain = run;
+    return run;
+  };
+  // Hydration refreshes snapshots during streaming. A projection reconciles each answer by `turnId`,
+  // so every turn keeps its DOM and disclosure state, without writing a store from a render effect.
+  const rendered = createProjection<{ turns: readonly HydratedTurn[] }>(
+    () => ({ turns: turns() }),
+    null,
+    { key: 'turnId' },
+  );
   const toolTurnIds = createMemo(
     () =>
       new Set(
@@ -208,7 +261,18 @@ export function Timeline(props: TimelineProps): JSX.Element {
   );
 
   let cancelSmoothScroll: (() => void) | undefined;
+  const rowResizeObserver =
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const target = entry.target as HTMLElement;
+            if (target.isConnected) virtualizer.measureElement(target);
+          }
+        })
+      : null;
+
   onCleanup(() => {
+    rowResizeObserver?.disconnect();
     cancelSmoothScroll?.();
     cancelSmoothScroll = undefined;
   });
@@ -264,14 +328,16 @@ export function Timeline(props: TimelineProps): JSX.Element {
   };
 
   let lastThreadId: string | null = null;
-  createEffect(() => {
-    const threadId = props.session.activeThread()?.threadId ?? null;
-    if (threadId !== lastThreadId) {
-      lastThreadId = threadId;
-      wasAtTail = true;
-      setShowJumpToNew(false);
-    }
-  });
+  createEffect(
+    () => props.session.activeThread()?.threadId ?? null,
+    (threadId) => {
+      if (threadId !== lastThreadId) {
+        lastThreadId = threadId;
+        wasAtTail = true;
+        setShowJumpToNew(false);
+      }
+    },
+  );
 
   const handleScroll = (): void => {
     if (!scrollEl) return;
@@ -288,41 +354,48 @@ export function Timeline(props: TimelineProps): JSX.Element {
     }
   };
 
-  createEffect(() => {
-    const list = turns();
-    const live = props.session.streamingTextByTurn();
-    const totalSize = virtualizer.getTotalSize();
-    const open = list.find((item) => item.status === 'open');
-    const length = open ? (live[open.turnId] ?? open.assistantText).length : 0;
-    if (open && length > 0) {
-      setLiveStatusAnnouncement(t('chat.timeline.liveStatus'));
-      const now = performance.now();
-      if (!sample || sample.turnId !== open.turnId || sample.length > length) {
-        sample = { turnId: open.turnId, length, at: now };
+  createEffect(
+    // Fresh object: re-run on every stream/layout pulse, even when the derived values are equal.
+    () => ({
+      list: turns(),
+      live: props.session.streamingTextByTurn(),
+      totalSize: virtualizer.getTotalSize(),
+      follow: shouldFollowStreaming(),
+      liveStatus: t('chat.timeline.liveStatus'),
+    }),
+    ({ list, live, totalSize, follow, liveStatus }) => {
+      const open = list.find((item) => item.status === 'open');
+      const length = open ? (live[open.turnId] ?? open.assistantText).length : 0;
+      if (open && length > 0) {
+        setLiveStatusAnnouncement(liveStatus);
+        const now = performance.now();
+        if (!sample || sample.turnId !== open.turnId || sample.length > length) {
+          sample = { turnId: open.turnId, length, at: now };
+          setThroughput(undefined);
+        } else if (length > sample.length && now > sample.at) {
+          // Display deltas are text, not tokenizer output; estimate from observed growth.
+          setThroughput(
+            Math.max(1, Math.round(((length - sample.length) * 250) / (now - sample.at))),
+          );
+          sample = { turnId: open.turnId, length, at: now };
+        }
+      } else {
+        sample = undefined;
         setThroughput(undefined);
-      } else if (length > sample.length && now > sample.at) {
-        // Display deltas are text, not tokenizer output; estimate from observed growth.
-        setThroughput(
-          Math.max(1, Math.round(((length - sample.length) * 250) / (now - sample.at))),
-        );
-        sample = { turnId: open.turnId, length, at: now };
       }
-    } else {
-      sample = undefined;
-      setThroughput(undefined);
-    }
-    if (!scrollEl) return;
-    void totalSize;
-    const canScroll = scrollEl.scrollHeight > scrollEl.clientHeight + 24;
-    if (wasAtTail && shouldFollowStreaming()) {
-      scrollToTail();
-      setShowJumpToNew(false);
-    } else if (list.length > 0 && canScroll && (!wasAtTail || Boolean(open))) {
-      setShowJumpToNew(true);
-    } else if (!canScroll) {
-      setShowJumpToNew(false);
-    }
-  });
+      if (!scrollEl) return;
+      void totalSize;
+      const canScroll = scrollEl.scrollHeight > scrollEl.clientHeight + 24;
+      if (wasAtTail && follow) {
+        scrollToTail();
+        setShowJumpToNew(false);
+      } else if (list.length > 0 && canScroll && (!wasAtTail || Boolean(open))) {
+        setShowJumpToNew(true);
+      } else if (!canScroll) {
+        setShowJumpToNew(false);
+      }
+    },
+  );
 
   const effectiveReplyText = (turn: HydratedTurn): string => {
     if (turn.status === 'open') {
@@ -505,21 +578,20 @@ export function Timeline(props: TimelineProps): JSX.Element {
                           if (anchor) action(anchor);
                         };
 
+                        let rowEl: HTMLDivElement | undefined;
+                        onCleanup(() => {
+                          if (rowEl) rowResizeObserver?.unobserve(rowEl);
+                        });
                         return (
                           <div
                             data-index={virtualRow.index}
                             style={buildVirtualRowStyle(virtualRow.start)}
                             ref={(el) => {
+                              rowEl = el;
                               queueMicrotask(() => {
                                 if (el.isConnected) virtualizer.measureElement(el);
                               });
-                              if (typeof ResizeObserver === 'function') {
-                                const ro = new ResizeObserver(() => {
-                                  if (el.isConnected) virtualizer.measureElement(el);
-                                });
-                                ro.observe(el);
-                                onCleanup(() => ro.disconnect());
-                              }
+                              rowResizeObserver?.observe(el);
                             }}
                           >
                             <article
@@ -661,7 +733,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                 <Show when={(currentTurn.autoVerify?.length ?? 0) > 0}>
                                   <div class="flex flex-col gap-1">
                                     {/* `Index`: a receipt updating running → passed keeps its pill mounted. */}
-                                    <Index each={currentTurn.autoVerify}>
+                                    <For keyed={false} each={currentTurn.autoVerify}>
                                       {(receipt) => (
                                         <InlineBlockHost<AutoVerifyReceiptPayload>
                                           id={`auto-verify-${currentTurn.turnId}-${receipt().attempt}`}
@@ -670,7 +742,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                           payload={receipt()}
                                         />
                                       )}
-                                    </Index>
+                                    </For>
                                   </div>
                                 </Show>
 
@@ -712,6 +784,19 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                                     blockId: block.blockId,
                                                     patches,
                                                   });
+                                                },
+                                                onQuote: props.onQuoteGenUiBlock
+                                                  ? (req) => setActiveQuoteRequest(req)
+                                                  : undefined,
+                                                onContinueConversation: async (
+                                                  message,
+                                                  context,
+                                                ) => {
+                                                  await enqueueContinuation(
+                                                    block.threadId,
+                                                    message,
+                                                    context,
+                                                  );
                                                 },
                                               }}
                                             />
@@ -1011,6 +1096,11 @@ export function Timeline(props: TimelineProps): JSX.Element {
           <ArrowDown class="w-4 h-4" aria-hidden="true" />
         </button>
       </Show>
+      <GenUiQuotePopover
+        request={activeQuoteRequest()}
+        onClose={() => setActiveQuoteRequest(null)}
+        onCommit={(ref) => props.onQuoteGenUiBlock?.(ref)}
+      />
     </div>
   );
 }

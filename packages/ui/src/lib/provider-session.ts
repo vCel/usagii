@@ -7,8 +7,9 @@ import type {
   ProviderRecord,
   ProviderTestResult,
 } from '@usagii/shared';
-import { type Accessor, createSignal } from 'solid-js';
+import type { Accessor } from 'solid-js';
 import type { ProviderSessionIpc } from './engine-ipc';
+import { createSyncedSignal } from './sync-signal';
 
 export type ProviderFilterTab = 'all' | 'favorites' | 'recent';
 
@@ -119,21 +120,21 @@ function errorCodeOf(error: unknown): string {
 
 /** Reactive SolidJS store for M6 two-axis model route switching, provider discovery, and 29-target roster. */
 export function createProviderSession(ipc: ProviderSessionIpc): ProviderSession {
-  const [loading, setLoading] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
-  const [errorCode, setErrorCode] = createSignal<string | null>(null);
-  const [providers, setProviders] = createSignal<readonly ProviderRecord[]>([]);
-  const [models, setModels] = createSignal<readonly ModelRouteRecord[]>([]);
-  const [harnesses, setHarnesses] = createSignal<readonly HarnessRosterEntry[]>([]);
-  const [axisTab, setAxisTab] = createSignal<string>('direct-api');
-  const [filterTab, setFilterTab] = createSignal<ProviderFilterTab>('all');
-  const [searchQuery, setSearchQuery] = createSignal('');
-  const [selectedRouteId, setSelectedRouteId] = createSignal<string | null>(null);
-  const [lastDiff, setLastDiff] = createSignal<FetchModelsDiff | null>(null);
-  const [testResults, setTestResults] = createSignal<Readonly<Record<string, ProviderTestResult>>>(
-    {},
-  );
-  const [testingProviderId, setTestingProviderId] = createSignal<string | null>(null);
+  const [loading, setLoading] = createSyncedSignal(false);
+  const [busy, setBusy] = createSyncedSignal(false);
+  const [errorCode, setErrorCode] = createSyncedSignal<string | null>(null);
+  const [providers, setProviders] = createSyncedSignal<readonly ProviderRecord[]>([]);
+  const [models, setModels] = createSyncedSignal<readonly ModelRouteRecord[]>([]);
+  const [harnesses, setHarnesses] = createSyncedSignal<readonly HarnessRosterEntry[]>([]);
+  const [axisTab, setAxisTab] = createSyncedSignal<string>('direct-api');
+  const [filterTab, setFilterTab] = createSyncedSignal<ProviderFilterTab>('all');
+  const [searchQuery, setSearchQuery] = createSyncedSignal('');
+  const [selectedRouteId, setSelectedRouteId] = createSyncedSignal<string | null>(null);
+  const [lastDiff, setLastDiff] = createSyncedSignal<FetchModelsDiff | null>(null);
+  const [testResults, setTestResults] = createSyncedSignal<
+    Readonly<Record<string, ProviderTestResult>>
+  >({});
+  const [testingProviderId, setTestingProviderId] = createSyncedSignal<string | null>(null);
   let disposed = false;
 
   const endpoints = (): readonly ProviderRecord[] => providers().filter((p) => p.kind === 'custom');

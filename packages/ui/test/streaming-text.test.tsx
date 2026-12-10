@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { cleanup, render } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { StreamingText } from '../src/primitives/motion/StreamingText';
 
 let origRaf: typeof globalThis.requestAnimationFrame;

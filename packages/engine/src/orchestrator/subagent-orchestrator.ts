@@ -27,7 +27,7 @@ import {
   StepTracker,
   type StepTrackerTimers,
 } from './step-tracker';
-import { isSubagentSpawningTool } from './tool-aliases';
+import { isGenUiOrUserPromptTool, isSubagentSpawningTool } from './tool-aliases';
 
 export const SUBAGENT_MAX_DEPTH = 1;
 export const SUBAGENT_MAX_PARALLEL = 4;
@@ -36,8 +36,99 @@ export const SUBAGENT_MAX_RETURN_TOKENS = 300;
 export const SUBAGENT_ABORT_DEADLINE_MS = 250;
 export const SUBAGENT_WORKTREE_CLEANUP_TIMEOUT_MS = 15_000;
 
-/** Tool names a child may never get: anything that spawns another agent (`maxDepth = 1`). */
-const isBlockedChildTool = isSubagentSpawningTool;
+/**
+ * Instruction appended to every subagent turn forbidding GenUI generation and direct user prompts,
+ * directing the child worker to escalate any required user input back to the parent agent.
+ */
+export const SUBAGENT_NO_GENUI_GUARDRAIL =
+  'Subagent rule: Never emit Generative UI blocks (```openui or ```spec) or prompt the user directly. If you need user input, clarification, or a decision to proceed, return the question clearly to the parent agent so it can ask the user.';
+
+/** Tool names a child may never get: spawning tools (`maxDepth = 1`) and GenUI / user-prompt tools. */
+const isBlockedChildTool = (name: string): boolean =>
+  isSubagentSpawningTool(name) || isGenUiOrUserPromptTool(name);
+
+/**
+ * Strips any ` ```openui `, ` ```openui-lang `, or ` ```spec ` fenced blocks (backtick or tilde
+ * fences of length >= 3) from subagent output while preserving ordinary prose and normal code
+ * fences (e.g. ` ```ts ` or 4-backtick outer code blocks containing 3-backtick examples).
+ */
+export function stripGenUiBlocksFromSubagentOutput(text: string): string {
+  if (!text.includes('```') && !text.includes('~~~')) return text;
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let mode: 'prose' | 'code' | 'genui' = 'prose';
+  let fenceChar: '`' | '~' = '`';
+  let fenceLen = 3;
+  let strippedAny = false;
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (mode === 'prose') {
+      const openMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch?.[1]) {
+        const marker = openMatch[1];
+        const info = (openMatch[2] ?? '').trim();
+        fenceChar = marker[0] as '`' | '~';
+        fenceLen = marker.length;
+        if (/^(?:openui|openui-lang|spec)$/.test(info)) {
+          mode = 'genui';
+          strippedAny = true;
+          continue;
+        }
+        mode = 'code';
+      }
+      out.push(rawLine);
+    } else {
+      const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      const isMatchingClose =
+        closeMatch?.[1] !== undefined &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen;
+      if (mode === 'code') {
+        if (isMatchingClose) mode = 'prose';
+        out.push(rawLine);
+      } else if (isMatchingClose) {
+        mode = 'prose';
+      }
+    }
+  }
+  if (!strippedAny) return text;
+  // Collapse 3+ blank lines only in prose; never alter blank lines inside code fences.
+  const collapsed: string[] = [];
+  let inCode = false;
+  let blankRun = 0;
+  for (const rawLine of out) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (!inCode) {
+      const openMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (openMatch?.[1]) {
+        inCode = true;
+        fenceChar = openMatch[1][0] as '`' | '~';
+        fenceLen = openMatch[1].length;
+        blankRun = 0;
+        collapsed.push(rawLine);
+        continue;
+      }
+      if (line.trim().length === 0) {
+        blankRun += 1;
+        if (blankRun > 1) continue;
+      } else {
+        blankRun = 0;
+      }
+      collapsed.push(rawLine);
+    } else {
+      const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (
+        closeMatch?.[1] !== undefined &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen
+      ) {
+        inCode = false;
+      }
+      collapsed.push(rawLine);
+    }
+  }
+  return collapsed.join('\n');
+}
 
 export const DEFAULT_LIGHTWEIGHT_MODEL_BY_PROVIDER: Readonly<Record<string, string>> = {
   openrouter: 'google/gemini-2.5-flash',

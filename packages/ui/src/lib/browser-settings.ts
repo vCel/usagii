@@ -1,5 +1,5 @@
 import { browserSettingsSchema } from '@usagii/shared';
-import { createSignal } from 'solid-js';
+import { createSyncedSignal } from './sync-signal';
 
 const STORAGE_KEY = 'usagii.browser.settings.v1';
 
@@ -20,8 +20,8 @@ function loadBrowserSettings(storage: BrowserSettingsStorage) {
 /** App-wide browser preferences, stored independently of workspace layout. */
 export function createBrowserSettings(storage: BrowserSettingsStorage) {
   const initial = loadBrowserSettings(storage);
-  const [homepage, setHomepage] = createSignal(initial.homepage);
-  const [playwrightEnabled, setPlaywrightEnabled] = createSignal(initial.playwrightEnabled);
+  const [homepage, setHomepage] = createSyncedSignal(initial.homepage);
+  const [playwrightEnabled, setPlaywrightEnabled] = createSyncedSignal(initial.playwrightEnabled);
 
   return {
     homepage,

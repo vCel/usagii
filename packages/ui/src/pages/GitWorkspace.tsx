@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { GitDiffFile, GitDiffHunk, GitDiffLine } from '@usagii/shared';
-import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Badge, Button, Input, SegmentedControl, Select } from '../components/primitives';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
 import { DiffHunkActions } from '../features/diff/DiffHunkActions';
@@ -115,43 +116,55 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
   const [sentinelEl, setSentinelEl] = createSignal<HTMLDivElement>();
 
   // Reset pagination when switching repo/worktree or staged/unstaged mode.
-  createEffect(() => {
-    void props.session.activeWorktreePath();
-    void props.session.diffStaged();
-    setFileLimit(INITIAL_FILE_BATCH);
-    setExpandedFiles({});
-    setHunkLimits({});
-  });
+  createEffect(
+    () => [props.session.activeWorktreePath(), props.session.diffStaged()],
+    () => {
+      setFileLimit(INITIAL_FILE_BATCH);
+      setExpandedFiles({});
+      setHunkLimits({});
+    },
+  );
 
   // Auto-load next lazy batch of diff files when sentinel scrolls into view.
-  createEffect(() => {
-    const el = sentinelEl();
-    if (!el || typeof IntersectionObserver !== 'function') return;
-    const total = props.session.diffFiles().length;
-    if (fileLimit() >= total) return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setFileLimit((prev) =>
-            Math.min(props.session.diffFiles().length, prev + INITIAL_FILE_BATCH),
-          );
-        }
-      },
-      { rootMargin: '160px' },
-    );
-    io.observe(el);
-    onCleanup(() => io.disconnect());
-  });
+  createEffect(
+    () => {
+      const el = sentinelEl();
+      if (!el || typeof IntersectionObserver !== 'function') return null;
+      const total = props.session.diffFiles().length;
+      if (fileLimit() >= total) return null;
+      // A fresh object re-observes after every batch so a still-visible sentinel loads the next one.
+      return { el };
+    },
+    (target) => {
+      if (!target) return;
+      const el = target.el;
+      const io = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            setFileLimit((prev) =>
+              Math.min(props.session.diffFiles().length, prev + INITIAL_FILE_BATCH),
+            );
+          }
+        },
+        { rootMargin: '160px' },
+      );
+      io.observe(el);
+      return () => io.disconnect();
+    },
+  );
 
   // Ensure commit history is loaded when viewing the History & Blame section.
-  createEffect(() => {
-    if (section() !== 'history') return;
-    const path = props.session.activeWorktreePath();
-    if (!path) return;
-    if (props.session.commits().length === 0) {
-      void props.session.loadLog();
-    }
-  });
+  createEffect(
+    () => {
+      if (section() !== 'history') return false;
+      const path = props.session.activeWorktreePath();
+      if (!path) return false;
+      return props.session.commits().length === 0;
+    },
+    (needsLog) => {
+      if (needsLog) void props.session.loadLog();
+    },
+  );
 
   const activeProject = createMemo(() => {
     const pid = props.session.activeProjectId();
@@ -518,7 +531,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                             <div class="ura-git-diff-head">
                               <button
                                 type="button"
-                                aria-expanded={expanded()}
+                                aria-expanded={expanded() ? 'true' : 'false'}
                                 onClick={() => toggleFileExpanded(file, index())}
                                 class="ura-git-diff-toggle"
                               >

@@ -1,7 +1,27 @@
-import { For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { For, Show } from 'solid-js';
+import type { BadgeTone } from '../../components/primitives/Badge';
 import { ArrowDown, ArrowUpDown } from '../../primitives/icon';
+import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 
 export type GenUiVisualTone = 'neutral' | 'accent' | 'info' | 'success' | 'warning' | 'error';
+
+/** Maps GenUI visual tones to canonical {@link BadgeTone} values. */
+export function toGenUiBadgeTone(tone: GenUiVisualTone | undefined): BadgeTone {
+  switch (tone) {
+    case 'info':
+      return 'info';
+    case 'success':
+      return 'success';
+    case 'warning':
+    case 'accent':
+      return 'warning';
+    case 'error':
+      return 'error';
+    default:
+      return 'neutral';
+  }
+}
 
 export interface GenUiArchitectureColumn {
   readonly title: string;
@@ -23,16 +43,17 @@ export interface GenUiArchitectureStackProps {
   readonly title?: string;
   readonly layers: readonly GenUiArchitectureLayer[];
   readonly caption?: string;
+  readonly onQuote?: (anchorEl: HTMLButtonElement) => void;
 }
 
 /**
- * Renders a layered architecture / flow stack with tinted layer cards, optional chip lists,
- * bullet lists, side-by-side column splits, and directional connectors.
+ * Renders an informational layered architecture / flow stack embedded via `<EmbeddedSection />`
+ * with quiet hairline layers, optional chip lists, bullet lists, side-by-side column splits, and
+ * directional connectors.
  */
 export function GenUiArchitectureStack(props: GenUiArchitectureStackProps): JSX.Element {
   return (
-    <div class="ura-genui-surface">
-      <Show when={props.title}>{(title) => <div class="ura-genui-title">{title()}</div>}</Show>
+    <EmbeddedSection title={props.title} caption={props.caption} onQuote={props.onQuote}>
       <div class="ura-genui-arch-stack">
         <For each={props.layers}>
           {(layer, index) => {
@@ -89,7 +110,6 @@ export function GenUiArchitectureStack(props: GenUiArchitectureStackProps): JSX.
           }}
         </For>
       </div>
-      <Show when={props.caption}>{(cap) => <p class="ura-genui-caption m-0">{cap()}</p>}</Show>
-    </div>
+    </EmbeddedSection>
   );
 }

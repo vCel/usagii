@@ -1,19 +1,13 @@
-import {
-  createEffect,
-  createSignal,
-  createUniqueId,
-  For,
-  type JSX,
-  onCleanup,
-  Show,
-} from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, createUniqueId, For, flush, Show } from 'solid-js';
 import {
   clampFloatingPopover,
   POPOVER_SECTION_LABEL_CLASS,
   POPOVER_SURFACE_CLASS,
 } from '../../components/primitives/shared';
+import { cn } from '../../lib/cn';
 import type { createPreviewTabSession } from '../../lib/preview-tab-session';
-import { UnstyledButton } from '../../primitives/controls/UnstyledButton';
+import { UnstyledButton, type UnstyledButtonProps } from '../../primitives/controls/UnstyledButton';
 import {
   Code,
   Ellipsis,
@@ -90,7 +84,7 @@ export function BrowserOverflowMenu(props: {
   }
 
   function openMenu(focusTarget: 'none' | 'first' | 'last'): void {
-    setOpen(true);
+    flush(() => setOpen(true));
     const target = items().at(focusTarget === 'last' ? -1 : 0);
     setActiveItem(target);
     if (focusTarget !== 'none') target?.focus();
@@ -149,24 +143,25 @@ export function BrowserOverflowMenu(props: {
     target?.focus();
   }
 
-  createEffect(() => {
-    if (!bloom.present()) {
-      setMenuEl(undefined);
-      return;
-    }
-    const el = menuEl();
-    if (el) {
+  createEffect(
+    () => [bloom.present(), menuEl()] as const,
+    ([present, el]) => {
+      if (!present) {
+        if (el && !el.isConnected) setMenuEl(undefined);
+        return undefined;
+      }
+      if (!el) return undefined;
       setPopoverOverlayActive(true);
       const unregister = registerPopoverOverlayElement(el);
-      onCleanup(() => {
+      return () => {
         unregister();
         setPopoverOverlayActive(false);
-      });
-    }
-  });
+      };
+    },
+  );
 
-  createEffect(() => {
-    if (!isOpen()) return;
+  createEffect(isOpen, (open) => {
+    if (!open) return undefined;
     const handlePointerDown = (event: PointerEvent): void => {
       if (
         event.target instanceof Node &&
@@ -181,10 +176,10 @@ export function BrowserOverflowMenu(props: {
     };
     document.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('blur', handleWindowBlur);
-    onCleanup(() => {
+    return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('blur', handleWindowBlur);
-    });
+    };
   });
 
   function setZoom(delta?: number): void {
@@ -221,11 +216,10 @@ export function BrowserOverflowMenu(props: {
         <Show when={item.icon}>
           <span
             aria-hidden="true"
-            class="inline-flex shrink-0"
-            classList={{
+            class={cn('inline-flex shrink-0', {
               'text-fg-secondary': !item.danger,
               'text-safety-error-fg': Boolean(item.danger),
-            }}
+            })}
           >
             {item.icon}
           </span>
@@ -235,11 +229,12 @@ export function BrowserOverflowMenu(props: {
     );
 
     const buttonProps = {
-      get tabIndex() {
+      get tabindex() {
         return button === activeItem() && button !== undefined ? 0 : -1;
       },
       'aria-label': item.label,
       disabled: item.disabled,
+      // `UnstyledButton` owns `class` (its recipe); state classes go through its `classList` prop.
       get classList() {
         return {
           'text-fg-primary': !item.danger,
@@ -258,7 +253,7 @@ export function BrowserOverflowMenu(props: {
           select();
         }
       },
-    } satisfies JSX.ButtonHTMLAttributes<HTMLButtonElement>;
+    } satisfies UnstyledButtonProps;
 
     return (
       <Show
@@ -270,7 +265,7 @@ export function BrowserOverflowMenu(props: {
             }}
             type="button"
             role="menuitemradio"
-            aria-checked={item.checked}
+            aria-checked={item.checked ? 'true' : 'false'}
             variant="cascade-menu-item"
             {...buttonProps}
           >
@@ -313,7 +308,7 @@ export function BrowserOverflowMenu(props: {
         aria-label={props.labels.menu}
         title={props.labels.menu}
         aria-haspopup="menu"
-        aria-expanded={isOpen()}
+        aria-expanded={isOpen() ? 'true' : 'false'}
         aria-controls={isOpen() ? menuId : undefined}
         variant="toolbar-menu-trigger"
         onClick={() => (isOpen() ? closeMenu(false) : openMenu('none'))}

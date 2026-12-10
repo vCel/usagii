@@ -1,6 +1,7 @@
 import './setup-dom';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, render } from '@solidjs/testing-library';
+import { flush } from 'solid-js';
 import { GlassPopover } from '../src/primitives/overlay/GlassPopover';
 import {
   getSurfaceIntersection,
@@ -140,7 +141,7 @@ describe('OverlayBoundsRegistry, PopoverPortal & WebView2Surface', () => {
     expect(dialogs[0]?.className).toContain('pointer-events-auto');
     expect(dialogs[0]?.className).toContain('ura-popover-portal-surface');
     const layer = dialogs[0]?.closest('[data-popover-portal-layer="true"]');
-    expect(layer?.parentElement?.parentElement === container).toBe(true);
+    expect(layer?.parentElement === container).toBe(true);
 
     const appRoot = document.createElement('div');
     appRoot.id = 'root';
@@ -156,7 +157,7 @@ describe('OverlayBoundsRegistry, PopoverPortal & WebView2Surface', () => {
       );
       const bodyLayer = Array.from(
         document.body.querySelectorAll('[data-popover-portal-layer="true"]'),
-      ).find((el) => el.parentElement?.parentElement === document.body);
+      ).find((el) => el.parentElement === document.body);
       expect(bodyLayer).toBeTruthy();
       expect(bodyLayer?.textContent).toContain('Item Root');
       rootRender.unmount();
@@ -234,6 +235,7 @@ describe('OverlayBoundsRegistry, PopoverPortal & WebView2Surface', () => {
 
       // Cancel session 1 before capture resolves, then open session 2 immediately.
       unreg1();
+      flush();
       const unreg2 = registerOverlayBounds({
         id: 'pop-2',
         kind: 'popover',

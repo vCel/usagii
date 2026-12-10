@@ -1,4 +1,5 @@
-import { createSignal, createUniqueId, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { X } from '../icon';
 

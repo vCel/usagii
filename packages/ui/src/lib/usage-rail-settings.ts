@@ -5,7 +5,7 @@ import {
   type UsageRailSettings,
   usageRailSettingsSchema,
 } from '@usagii/shared';
-import { createSignal } from 'solid-js';
+import { createSignal, flush } from 'solid-js';
 
 /** Optional engine IPC port for SQLite-backed `usage.settings.get` / `set` persistence. */
 export interface UsageRailSettingsIpcPort {
@@ -96,12 +96,14 @@ export function createUsageRailSettings(
         const remote = await ipc.getUsageRailSettings();
         // A newer local write was queued meanwhile; it wins.
         if (writeSeq !== seqAtStart || (!fromWriteError && inFlightWrites > 0)) return settings();
-        setSettings(remote.settings);
-        setHydrated(true);
-        if (lastError() === 'sync_failed') setLastError(null);
+        flush(() => {
+          setSettings(remote.settings);
+          setHydrated(true);
+          if (lastError() === 'sync_failed') setLastError(null);
+        });
         return remote.settings;
       } catch {
-        setLastError('sync_failed');
+        flush(() => setLastError('sync_failed'));
         return settings();
       } finally {
         syncInFlight = null;
@@ -135,7 +137,7 @@ export function createUsageRailSettings(
     }
     const parsed = usageRailSettingsSchema.safeParse(next);
     if (!parsed.success) return 'invalid';
-    setSettings(parsed.data);
+    flush(() => setSettings(parsed.data));
     if (!ipc) return 'saved';
     writeSeq += 1;
     const mySeq = writeSeq;
@@ -143,10 +145,12 @@ export function createUsageRailSettings(
     writeChain = writeChain.then(async () => {
       try {
         const res = await ipc.setUsageRailSettings(parsed.data);
-        setLastError(null);
-        if (writeSeq === mySeq) setSettings(res.settings);
+        flush(() => {
+          setLastError(null);
+          if (writeSeq === mySeq) setSettings(res.settings);
+        });
       } catch {
-        setLastError('write_failed');
+        flush(() => setLastError('write_failed'));
         if (writeSeq === mySeq) await syncFromEngine(true);
       } finally {
         inFlightWrites -= 1;

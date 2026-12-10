@@ -135,6 +135,19 @@ fn external_open_sends_http_and_https_to_the_shell_opener() {
 }
 
 #[test]
+fn external_open_sends_the_normalized_url_never_the_raw_input() {
+    let mut opened = Vec::new();
+    assert_eq!(
+        open_external(" https://example.com/a b\"c\n ", |target| {
+            opened.push(target.to_string());
+            Ok(())
+        }),
+        Ok(())
+    );
+    assert_eq!(opened, ["https://example.com/a%20b%22c"]);
+}
+
+#[test]
 fn external_open_rejects_disallowed_schemes_and_non_urls_before_shell_open() {
     for url in [
         "javascript:alert(1)",

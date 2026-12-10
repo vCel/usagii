@@ -16,10 +16,10 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { cleanup, fireEvent, render, waitFor, within } from '@solidjs/testing-library';
 import type { PreviewTabSnapshot } from '@usagii/shared';
-import { createSignal } from 'solid-js';
 import { BrowserOverflowMenu } from '../src/features/browser/BrowserOverflowMenu';
 import { FindBar } from '../src/features/browser/FindBar';
 import { createPreviewTabSession } from '../src/lib/preview-tab-session';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { createRecordingPreviewTabIpc } from './fixtures/preview-ipc-tabs';
 
 const labels = {
@@ -291,6 +291,20 @@ describe('BrowserOverflowMenu', () => {
     expect(onSelect).toHaveBeenCalledWith(desktop.id);
     choose(labels.deviceRotate);
     expect(onRotate).toHaveBeenCalledTimes(1);
+  });
+
+  test('applies the selected and danger state classes to menu items', async () => {
+    const { openMenu } = await renderMenu();
+    const menu = openMenu();
+    const selected = menu.getByRole('menuitemradio', { name: mobile.label });
+    const unselected = menu.getByRole('menuitemradio', { name: desktop.label });
+    expect(selected.getAttribute('aria-checked')).toBe('true');
+    expect(selected.classList.contains('bg-element-fill-selected')).toBe(true);
+    expect(unselected.classList.contains('bg-element-fill-selected')).toBe(false);
+    const clearData = menu.getByRole('menuitem', { name: labels.clearData });
+    expect(clearData.classList.contains('ura-danger-item')).toBe(true);
+    const find = menu.getByRole('menuitem', { name: labels.find });
+    expect(find.classList.contains('ura-danger-item')).toBe(false);
   });
 
   test('arrows move focus, Escape returns it, and Enter activates the focused item', async () => {

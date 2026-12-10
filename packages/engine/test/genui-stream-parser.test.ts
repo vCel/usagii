@@ -185,6 +185,105 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
     expect(out).toContain('const el = "<div>code</div>";');
   });
 
+  test('stripping repeats until stable, so nested tags cannot re-form a tag', () => {
+    const prose: string[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-nested',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: () => undefined,
+    });
+
+    transformer.push(
+      'A <scr<b>ipt>alert(1)</scr<b>ipt> B <img<b> src=x onerror=alert(2)> C <<i>iframe src=x></iframe> D\n',
+    );
+    transformer.flush();
+
+    const out = prose.join('');
+    expect(out).not.toMatch(/<\/?[a-zA-Z]/);
+    expect(out).not.toContain('onerror=alert(2)>');
+    expect(out).toContain('A ');
+    expect(out).toContain(' D');
+  });
+
+  test('deeply nested tags are stripped in bounded time and plain comparisons survive', () => {
+    const prose: string[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-deep-nesting',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: () => undefined,
+    });
+
+    const depth = 50_000;
+    const started = performance.now();
+    transformer.push('plain x<y and a < b stay\n');
+    transformer.push(`start ${'<a'.repeat(depth)}${'>'.repeat(depth)} end\n`);
+    transformer.flush();
+    const elapsed = performance.now() - started;
+
+    const out = prose.join('');
+    // A quadratic fixpoint loop needs ~50,000 full rescans here (tens of seconds).
+    expect(elapsed).toBeLessThan(2_000);
+    expect(out).not.toMatch(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?>/);
+    // Text that stabilises within the pass budget keeps comparisons; only the adversarial line
+    // falls back to dropping tag-opening `<` runs.
+    expect(out).toContain('plain x<y and a < b stay');
+    expect(out).toContain('start ');
+    expect(out).toContain(' end');
+  });
+
+  test('unclosed dangerous openers and long tag attributes are stripped in linear time', () => {
+    const prose: string[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-unclosed-blocks',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: () => undefined,
+    });
+
+    const count = 50_000;
+    const started = performance.now();
+    // A lazy `[\s\S]*?</object>` rescans to the end for every unclosed opener (O(n²)).
+    transformer.push(`a ${'<object>'.repeat(count)} b\n`);
+    transformer.push(`c ${'<object>x</objec'.repeat(count)} d\n`);
+    // `\s+[^<>]*` backtracks quadratically over a long run of spaces with no closing `>`.
+    transformer.push(`e <a${' '.repeat(count)} f\n`);
+    // Nesting past the pass budget, then a long `<` run with no tag-start character after it:
+    // a greedy `<+(?=…)` fallback retries the run from every position (O(n²)).
+    transformer.push(`g ${'<a'.repeat(4)}${'>'.repeat(4)}${'<'.repeat(count)} h\n`);
+    transformer.push('keep <script>evil()</script> and <object data=x>gone</OBJECT > done\n');
+    transformer.flush();
+    const elapsed = performance.now() - started;
+
+    const out = prose.join('');
+    expect(elapsed).toBeLessThan(2_000);
+    expect(out).not.toContain('<object');
+    expect(out).not.toContain('evil');
+    expect(out).not.toContain('gone');
+    expect(out).toContain('keep  and  done');
+    expect(out).toContain('a  b');
+    expect(out).toContain(`${'<'.repeat(count)} h`);
+  });
+
+  test('strips unmatched block openers in bounded time while preserving prose', () => {
+    const prose: string[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-unmatched-tags',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: () => undefined,
+    });
+
+    const line = `start ${'<embed>keep '.repeat(50_000)}<ScRiPt>remove</SCRIPT >end\n`;
+    const started = performance.now();
+    transformer.push(line);
+    transformer.flush();
+
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(prose.join('')).toBe(`start ${'keep '.repeat(50_000)}end\n`);
+  });
+
   test('normalizes SEP-1865 MCP _meta.ui.resourceUri into a sandboxed descriptor without executing HTML', () => {
     const descriptor = extractMcpUiResource({
       _meta: { ui: { resourceUri: 'ui://github/pr-diff', html: '<script>evil()</script>' } },
@@ -225,5 +324,58 @@ describe('GenerativeUiStreamTransformer and MCP ui:// resource sanitizer', () =>
         toolResult: { _meta: { ui: { resourceUri: 'javascript:alert(1)' } } },
       }),
     ).toBeNull();
+  });
+
+  test('handles oversized ```openui blocks without throwing and still closes the block cleanly', () => {
+    const prose: string[] = [];
+    const patches: ReturnType<typeof UiSpecPatchSchema.parse>[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-big-openui',
+      sourceTier: 'frontier-spec',
+      onProse: (text) => prose.push(text),
+      onPatch: (patch) => patches.push(UiSpecPatchSchema.parse(patch)),
+    });
+
+    const bigLine = `row = Text("${'x'.repeat(20_000)}")`;
+    expect(() => {
+      transformer.push('Before.\n```openui\nroot = Stack([row])\n');
+      for (let i = 0; i < 5; i += 1) {
+        transformer.push(`${bigLine}\n`);
+      }
+      transformer.push('```\nAfter.\n');
+      transformer.flush();
+    }).not.toThrow();
+
+    expect(prose.join('')).toContain('Before.');
+    expect(prose.join('')).toContain('After.');
+    const completed = patches.filter((p) => p.isComplete);
+    expect(completed.length).toBe(1);
+  });
+
+  test('processes a 4,000-line ```openui block in bounded time while preserving final source', () => {
+    const patches: ReturnType<typeof UiSpecPatchSchema.parse>[] = [];
+    const transformer = new GenerativeUiStreamTransformer({
+      turnId: 'turn-4k-openui',
+      sourceTier: 'frontier-spec',
+      onProse: () => undefined,
+      onPatch: (patch) => patches.push(UiSpecPatchSchema.parse(patch)),
+    });
+
+    const lines = Array.from({ length: 4_000 }, () => '$a=1');
+    const started = performance.now();
+    transformer.push('```openui\n');
+    for (const line of lines) {
+      transformer.push(`${line}\n`);
+    }
+    transformer.push('```\n');
+    transformer.flush();
+    const elapsed = performance.now() - started;
+
+    expect(elapsed).toBeLessThan(2_000);
+    const completed = patches.filter((p) => p.isComplete);
+    expect(completed.length).toBe(1);
+    const lastContent = patches[patches.length - 2];
+    const finalOp = lastContent?.patches[0];
+    expect(finalOp && 'value' in finalOp ? finalOp.value : '').toBe(lines.join('\n'));
   });
 });

@@ -8,12 +8,12 @@ import { type Accessor, createSignal, onCleanup } from 'solid-js';
 export const INSPECTOR_NARROW_QUERY = '(max-width: 1023px)';
 
 export function useInspectorNarrow(): Accessor<boolean> {
-  const [narrow, setNarrow] = createSignal(false);
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    return narrow;
+    return () => false;
   }
   const mql = window.matchMedia(INSPECTOR_NARROW_QUERY);
-  setNarrow(Boolean(mql.matches));
+  // Seeded, not written: this hook runs in a component body, where Solid 2.0 forbids owned writes.
+  const [narrow, setNarrow] = createSignal(Boolean(mql.matches));
   const onChange = (event: MediaQueryListEvent): void => {
     setNarrow(Boolean(event.matches));
   };

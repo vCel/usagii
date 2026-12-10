@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { SubagentRunState, SubagentStepStatus } from '@usagii/shared';
-import { createMemo, For, type JSX, Show } from 'solid-js';
+import { createMemo, For, Show } from 'solid-js';
 import { Badge } from '../../../components/primitives';
 import { usePrimitiveTranslate } from '../../../components/primitives/shared';
 import { Bot, Check, Clock, Cpu, X } from '../../../primitives/icon';

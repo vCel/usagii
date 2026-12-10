@@ -1,8 +1,10 @@
+import type { JSX } from '@solidjs/web';
 import type { JsonPatchOp } from '@usagii/shared';
-import { createMemo, createSignal, type JSX } from 'solid-js';
+import { createMemo, createSignal } from 'solid-js';
 import { Tabs } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { renderSafeMarkdown } from '../../lib/markdown';
+import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 
 export interface GenUiTabEntry {
   readonly label: string;
@@ -13,6 +15,7 @@ export interface GenUiTabsProps {
   readonly items: readonly GenUiTabEntry[];
   readonly blockState: Readonly<Record<string, unknown>>;
   readonly onLocalPatch: (patches: readonly JsonPatchOp[]) => void;
+  readonly onQuote?: (anchorEl: HTMLButtonElement) => void;
 }
 
 /**
@@ -68,9 +71,9 @@ function cleanTabMarkdown(raw: string): string {
 }
 
 /**
- * Renders a GenUI `Tabs` macro using the compact `<Tabs variant="compact" />` primitive and
- * sanitized GFM Markdown bodies, persisting active tab switches via non-blocking `/state/activeTab`
- * patches.
+ * Renders a GenUI `Tabs` macro embedded via `<EmbeddedSection />` with the compact underline
+ * `<Tabs variant="compact" />` primitive and sanitized GFM Markdown bodies, persisting active
+ * tab switches via non-blocking `/state/activeTab` patches.
  */
 export function GenUiTabs(props: GenUiTabsProps): JSX.Element {
   const t = usePrimitiveTranslate();
@@ -97,7 +100,7 @@ export function GenUiTabs(props: GenUiTabsProps): JSX.Element {
   );
 
   return (
-    <div class="ura-genui-surface">
+    <EmbeddedSection onQuote={props.onQuote}>
       <Tabs
         variant="compact"
         ariaLabel={t('genui.tabs.title')}
@@ -110,6 +113,6 @@ export function GenUiTabs(props: GenUiTabsProps): JSX.Element {
           props.onLocalPatch([{ op: 'add', path: '/state/activeTab', value: nextIdx }]);
         }}
       />
-    </div>
+    </EmbeddedSection>
   );
 }

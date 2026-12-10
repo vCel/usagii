@@ -1,9 +1,11 @@
+import type { JSX } from '@solidjs/web';
 import type { OptionalToolSpec, OptionalToolStatus } from '@usagii/shared';
-import { createSignal, type JSX, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { Button, Input, Switch } from '../components/primitives';
 import { translate } from '../i18n/catalog';
 import type { SupportedLocale } from '../i18n/types';
 import type { createBrowserSettings } from '../lib/browser-settings';
+import { cn } from '../lib/cn';
 import type { OptionalToolsSessionIpc } from '../lib/engine-ipc';
 import { PropertyGroup, PropertyRow } from '../primitives/form';
 import { useLeaveGuard } from '../primitives/tabs';
@@ -83,9 +85,12 @@ export function BrowserSettingsPanel(props: {
     }
   };
 
-  onMount(() => {
-    void probePlaywright();
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      void probePlaywright();
+    },
+  );
 
   const effectiveToolStatus = (): OptionalToolStatus => {
     if (installing()) return 'installing';
@@ -112,7 +117,7 @@ export function BrowserSettingsPanel(props: {
     <div class="flex flex-col gap-5">
       <form
         class="flex flex-col"
-        noValidate
+        novalidate
         onSubmit={(event) => {
           event.preventDefault();
           const result = props.settings.saveHomepage(draft());
@@ -176,17 +181,19 @@ export function BrowserSettingsPanel(props: {
                 role="status"
                 aria-live={probing() && !installing() ? 'off' : 'polite'}
                 data-playwright-status={effectiveToolStatus()}
-                class="inline-flex items-center rounded-pill border border-solid px-2 py-1 text-caption font-label"
-                classList={{
-                  'border-status-success-border bg-status-success-bg text-status-success-fg':
-                    effectiveToolStatus() === 'ready',
-                  'border-status-info-border bg-status-info-bg text-status-info-fg':
-                    effectiveToolStatus() === 'installing',
-                  'border-safety-error-border bg-safety-error-bg text-safety-error-fg':
-                    effectiveToolStatus() === 'error',
-                  'border-border-subtle bg-bg-subtle text-fg-secondary':
-                    effectiveToolStatus() === 'not_installed',
-                }}
+                class={cn(
+                  'inline-flex items-center rounded-pill border border-solid px-2 py-1 text-caption font-label',
+                  {
+                    'border-status-success-border bg-status-success-bg text-status-success-fg':
+                      effectiveToolStatus() === 'ready',
+                    'border-status-info-border bg-status-info-bg text-status-info-fg':
+                      effectiveToolStatus() === 'installing',
+                    'border-safety-error-border bg-safety-error-bg text-safety-error-fg':
+                      effectiveToolStatus() === 'error',
+                    'border-border-subtle bg-bg-subtle text-fg-secondary':
+                      effectiveToolStatus() === 'not_installed',
+                  },
+                )}
               >
                 {statusLabel()}
               </span>

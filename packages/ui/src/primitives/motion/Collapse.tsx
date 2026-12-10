@@ -1,4 +1,5 @@
-import { createEffect, createMemo, type JSX, on, onCleanup, splitProps, untrack } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, omit, onCleanup, untrack } from 'solid-js';
 import { isInstantMotion, trackLayoutMotion } from './animate';
 import { motionTimeScale, SPRING_PRESETS, type SpringPresetName } from './springs';
 
@@ -42,14 +43,7 @@ function msForClose(): number {
  * @consumers `CollapsibleCard`, `ThinkingBlock`, Inspector accordion, `ThreadSidebar` groups
  */
 export function Collapse(props: CollapseProps): JSX.Element {
-  const [local, rest] = splitProps(props, [
-    'open',
-    'spring',
-    'fade',
-    'onSettled',
-    'children',
-    'ref',
-  ]);
+  const rest = omit(props, 'open', 'spring', 'fade', 'onSettled', 'children', 'ref');
   let el: HTMLDivElement | undefined;
   let running: Animation | undefined;
   // Height changes shift layout, so native overlays (WebView2 panes) get paired layout-motion events.
@@ -73,112 +67,111 @@ export function Collapse(props: CollapseProps): JSX.Element {
   });
 
   // Memo: only a real open/closed flip animates (a parent re-evaluating `open` to the same value must not).
-  const isOpen = createMemo(() => Boolean(local.open));
-  createEffect(
-    on(
-      isOpen,
-      (open) => {
-        if (!el) return;
-        const node = el;
-        const fade = local.fade !== false;
+  const isOpen = createMemo(() => Boolean(props.open));
+  let initialized = false;
+  createEffect(isOpen, (open) => {
+    if (!initialized) {
+      initialized = true;
+      return;
+    }
+    if (!el) return;
+    const node = el;
+    const fade = props.fade !== false;
 
-        // Read the current visual height and opacity BEFORE cancelling so a mid-flight retoggle is seamless.
-        const from = node.hidden ? 0 : node.getBoundingClientRect().height;
-        const computedOpacity =
-          typeof getComputedStyle === 'function'
-            ? Number.parseFloat(getComputedStyle(node).opacity)
-            : NaN;
-        const fromOpacity = node.hidden
-          ? fade
-            ? 0
-            : 1
-          : Number.isFinite(computedOpacity)
-            ? computedOpacity
-            : 1;
-        if (running) {
-          running.cancel();
-          running = undefined;
-        }
+    // Read the current visual height and opacity BEFORE cancelling so a mid-flight retoggle is seamless.
+    const from = node.hidden ? 0 : node.getBoundingClientRect().height;
+    const computedOpacity =
+      typeof getComputedStyle === 'function'
+        ? Number.parseFloat(getComputedStyle(node).opacity)
+        : NaN;
+    const fromOpacity = node.hidden
+      ? fade
+        ? 0
+        : 1
+      : Number.isFinite(computedOpacity)
+        ? computedOpacity
+        : 1;
+    if (running) {
+      running.cancel();
+      running = undefined;
+    }
+    finishLayoutMotion();
+    const startHeight = from;
+
+    if (typeof node.animate !== 'function' || isInstantMotion()) {
+      node.hidden = !open;
+      node.style.removeProperty('height');
+      node.style.removeProperty('opacity');
+      node.style.removeProperty('overflow');
+      props.onSettled?.(open);
+      return;
+    }
+
+    node.hidden = false;
+    node.style.overflow = 'hidden';
+
+    let endHeight = 0;
+    if (open) {
+      node.style.height = 'auto';
+      endHeight = node.scrollHeight;
+    }
+    node.style.height = `${startHeight}px`;
+
+    if (startHeight === endHeight) {
+      if (!open) node.hidden = true;
+      node.style.removeProperty('height');
+      node.style.removeProperty('opacity');
+      node.style.removeProperty('overflow');
+      props.onSettled?.(open);
+      return;
+    }
+
+    const animation = open
+      ? node.animate(
+          [
+            { height: `${startHeight}px`, opacity: String(fromOpacity) },
+            { height: `${endHeight}px`, opacity: '1' },
+          ],
+          {
+            duration: msForOpen(props.spring ?? 'expand'),
+            easing: ACCORDION_EASE,
+            fill: 'forwards',
+          },
+        )
+      : node.animate(
+          [
+            { height: `${startHeight}px`, opacity: String(fromOpacity) },
+            { height: '0px', opacity: fade ? '0' : '1' },
+          ],
+          {
+            duration: msForClose(),
+            easing: ACCORDION_EASE,
+            fill: 'forwards',
+          },
+        );
+    running = animation;
+    endLayoutMotion = trackLayoutMotion();
+
+    void animation.finished
+      .then(() => {
+        if (running !== animation) return;
+        if (!open) node.hidden = true;
+        node.style.removeProperty('height');
+        node.style.removeProperty('opacity');
+        node.style.removeProperty('overflow');
+        animation.cancel();
+        running = undefined;
         finishLayoutMotion();
-        const startHeight = from;
-
-        if (typeof node.animate !== 'function' || isInstantMotion()) {
-          node.hidden = !open;
-          node.style.removeProperty('height');
-          node.style.removeProperty('opacity');
-          node.style.removeProperty('overflow');
-          local.onSettled?.(open);
-          return;
+        props.onSettled?.(open);
+      })
+      .catch(() => {
+        // Cancelled from outside: nothing else will close the span.
+        if (running === animation) {
+          running = undefined;
+          finishLayoutMotion();
         }
-
-        node.hidden = false;
-        node.style.overflow = 'hidden';
-
-        let endHeight = 0;
-        if (open) {
-          node.style.height = 'auto';
-          endHeight = node.scrollHeight;
-        }
-        node.style.height = `${startHeight}px`;
-
-        if (startHeight === endHeight) {
-          if (!open) node.hidden = true;
-          node.style.removeProperty('height');
-          node.style.removeProperty('opacity');
-          node.style.removeProperty('overflow');
-          local.onSettled?.(open);
-          return;
-        }
-
-        const animation = open
-          ? node.animate(
-              [
-                { height: `${startHeight}px`, opacity: String(fromOpacity) },
-                { height: `${endHeight}px`, opacity: '1' },
-              ],
-              {
-                duration: msForOpen(local.spring ?? 'expand'),
-                easing: ACCORDION_EASE,
-                fill: 'forwards',
-              },
-            )
-          : node.animate(
-              [
-                { height: `${startHeight}px`, opacity: String(fromOpacity) },
-                { height: '0px', opacity: fade ? '0' : '1' },
-              ],
-              {
-                duration: msForClose(),
-                easing: ACCORDION_EASE,
-                fill: 'forwards',
-              },
-            );
-        running = animation;
-        endLayoutMotion = trackLayoutMotion();
-
-        void animation.finished
-          .then(() => {
-            if (running !== animation) return;
-            if (!open) node.hidden = true;
-            node.style.removeProperty('height');
-            node.style.removeProperty('opacity');
-            node.style.removeProperty('overflow');
-            animation.cancel();
-            running = undefined;
-            finishLayoutMotion();
-            local.onSettled?.(open);
-          })
-          .catch(() => {
-            // Cancelled from outside: nothing else will close the span.
-            if (running === animation) {
-              running = undefined;
-              finishLayoutMotion();
-            }
-          });
-      },
-      { defer: true },
-    ),
-  );
+      });
+  });
 
   return (
     <div
@@ -186,12 +179,12 @@ export function Collapse(props: CollapseProps): JSX.Element {
       ref={(node) => {
         el = node;
         // Set initial hidden imperatively so Solid's spread() never overwrites it on reactive updates.
-        node.hidden = !untrack(() => Boolean(local.open));
-        if (typeof local.ref === 'function') (local.ref as (n: HTMLDivElement) => void)(node);
+        node.hidden = !untrack(isOpen);
+        if (typeof props.ref === 'function') (props.ref as (n: HTMLDivElement) => void)(node);
       }}
-      data-collapse-open={local.open ? 'true' : 'false'}
+      data-collapse-open={isOpen() ? 'true' : 'false'}
     >
-      {local.children}
+      {props.children}
     </div>
   );
 }

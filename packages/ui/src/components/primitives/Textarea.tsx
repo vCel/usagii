@@ -1,4 +1,5 @@
-import { type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import { createPrimitiveId, PrimitiveErrorNote, usePrimitiveTranslate } from './shared';
@@ -68,11 +69,13 @@ export function Textarea(props: TextareaProps): JSX.Element {
         id={fieldId}
         value={props.value}
         placeholder={props.placeholder}
-        spellcheck={props.spellcheck}
+        spellcheck={
+          props.spellcheck === undefined ? undefined : props.spellcheck ? 'true' : 'false'
+        }
         disabled={props.disabled}
-        readOnly={props.readOnly}
+        readonly={props.readOnly}
         required={props.required}
-        maxLength={props.maxLength}
+        maxlength={props.maxLength}
         aria-required={props.required ? 'true' : undefined}
         aria-invalid={hasError() ? 'true' : undefined}
         aria-describedby={describedBy()}

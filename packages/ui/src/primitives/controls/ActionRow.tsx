@@ -1,4 +1,5 @@
-import { type JSX, splitProps } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { omit } from 'solid-js';
 
 /**
  * Density variant of {@link ActionRow}.
@@ -33,7 +34,8 @@ export interface ActionRowProps {
  * @consumers Chat Checklist (`ChatInlineBlocks.tsx`), File Explorer (`FileExplorerPane.tsx`), Command Palette / Search / Git file lists, `<SubagentInspectorCard />` segments / step rows / chips (`ariaDescribedBy` → step tooltip)
  */
 export function ActionRow(props: ActionRowProps): JSX.Element {
-  const [local, rest] = splitProps(props, [
+  const rest = omit(
+    props,
     'variant',
     'ariaLabel',
     'ariaPressed',
@@ -43,21 +45,21 @@ export function ActionRow(props: ActionRowProps): JSX.Element {
     'class',
     'onClick',
     'children',
-  ]);
+  );
 
   return (
     <button
       {...rest}
       type="button"
-      title={local.title}
-      disabled={Boolean(local.disabled)}
-      aria-label={local.ariaLabel}
-      aria-pressed={local.ariaPressed}
-      aria-describedby={local.ariaDescribedBy}
-      onClick={local.onClick}
-      class={`ura-action-row ${local.variant === 'compact' ? 'ura-action-row-compact ' : ''}${local.class ?? ''}`}
+      title={props.title}
+      disabled={Boolean(props.disabled)}
+      aria-label={props.ariaLabel}
+      aria-pressed={props.ariaPressed ? 'true' : 'false'}
+      aria-describedby={props.ariaDescribedBy}
+      onClick={props.onClick}
+      class={`ura-action-row ${props.variant === 'compact' ? 'ura-action-row-compact ' : ''}${props.class ?? ''}`}
     >
-      {local.children}
+      {props.children}
     </button>
   );
 }

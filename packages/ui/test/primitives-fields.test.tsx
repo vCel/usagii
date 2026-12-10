@@ -1,9 +1,11 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { fireEvent, render } from '@solidjs/testing-library';
-import { createSignal, type JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { flush } from 'solid-js';
 import { PrimitiveI18nProvider } from '../src/components/primitives/shared';
 import { CATALOGS, createI18n } from '../src/i18n/catalog';
 import type { SupportedLocale } from '../src/i18n/types';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 
 const INPUT_MODULE = '../src/components/primitives/Input';
 const SELECT_MODULE = '../src/components/primitives/Select';
@@ -532,6 +534,7 @@ describe('Select primitive', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     outsideBtn.focus();
     window.dispatchEvent(new window.Event('blur'));
+    flush();
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(queryByRole('listbox')).toBeNull();
     expect(document.activeElement).toBe(outsideBtn);

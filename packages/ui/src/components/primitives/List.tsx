@@ -1,4 +1,5 @@
-import { createMemo, createSignal, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { PrimitiveErrorNote, PrimitiveStatusNote, usePrimitiveTranslate } from './shared';
 
@@ -164,6 +165,7 @@ export function List<T>(props: ListProps<T>): JSX.Element {
               const isActive = () => index() === activeIndex() && !isDisabled();
 
               return (
+                // biome-ignore lint/a11y/useFocusableInteractive: Solid 2.0 uses lowercase tabindex
                 <div
                   ref={(el) => {
                     optionRefs.set(key(), el);
@@ -171,7 +173,7 @@ export function List<T>(props: ListProps<T>): JSX.Element {
                   role="option"
                   aria-selected={isSelected() ? 'true' : 'false'}
                   aria-disabled={isDisabled() ? 'true' : undefined}
-                  tabIndex={isActive() ? 0 : -1}
+                  tabindex={isActive() ? 0 : -1}
                   class={OPTION_CLASS}
                   onClick={() => selectIndex(index())}
                   onKeyDown={(event) => handleOptionKeyDown(index(), event)}

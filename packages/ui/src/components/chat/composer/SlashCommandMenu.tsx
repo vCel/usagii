@@ -1,4 +1,5 @@
-import { For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { For, Show } from 'solid-js';
 import { GlassPopover } from '../../../primitives/overlay/GlassPopover';
 import type { SlashCommandMatch } from '../../../registries/slashCommandRegistry';
 import { usePrimitiveTranslate } from '../../primitives/shared';
@@ -69,14 +70,15 @@ export function SlashCommandMenu(props: SlashCommandMenuProps): JSX.Element {
                   {match.entry.group.label()}
                 </div>
               </Show>
+              {/* biome-ignore lint/a11y/useFocusableInteractive: Solid 2.0 uses lowercase tabindex */}
               <div
                 id={slashOptionId(index())}
                 role="option"
                 // Focus stays in the composer textarea; the listbox is driven by its arrow keys.
-                tabIndex={-1}
+                tabindex={-1}
                 class="ura-slash-row"
-                aria-selected={index() === props.activeIndex}
-                aria-disabled={match.entry.disabled === true}
+                aria-selected={index() === props.activeIndex ? 'true' : 'false'}
+                aria-disabled={match.entry.disabled === true ? 'true' : 'false'}
                 data-slash-command={match.entry.command}
                 onPointerEnter={() => props.onHover(index())}
                 // Keep focus in the textarea; pick on press for an instant response.

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasWorktreeRelativeShape } from './worktree-path';
 
 /**
  * @primitive Git checkpoint, worktree & diff-comment contracts (`packages/shared/src/git.ts`)
@@ -34,14 +35,9 @@ function utf8Bytes(min: number, max: number) {
 const id = z.string().min(1).max(128);
 const gitOid = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 
-/** Worktree-relative path; rejects leading `/` / `\`, drive prefixes and `..` segments. */
+/** Worktree-relative path; rejects NUL, leading `/` / `\`, drive prefixes and `..` segments. */
 export const gitRelativePathSchema = utf8Bytes(1, 1024).refine(
-  (p) =>
-    p.trim().length > 0 &&
-    !p.startsWith('/') &&
-    !p.startsWith('\\') &&
-    !/^[A-Za-z]:/.test(p) &&
-    !p.split(/[\\/]/).includes('..'),
+  hasWorktreeRelativeShape,
   REFINE_MSG,
 );
 

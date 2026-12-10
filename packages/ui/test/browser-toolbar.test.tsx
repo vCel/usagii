@@ -12,11 +12,11 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { cleanup, fireEvent, render, waitFor, within } from '@solidjs/testing-library';
 import type { PreviewTabSnapshot } from '@usagii/shared';
-import { createSignal } from 'solid-js';
 import { BrowserToolbar } from '../src/features/browser/BrowserToolbar';
 import { LoadingBar } from '../src/features/browser/LoadingBar';
 import { createPreviewHistory } from '../src/lib/preview-history';
 import { createPreviewTabSession } from '../src/lib/preview-tab-session';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { createRecordingPreviewTabIpc } from './fixtures/preview-ipc-tabs';
 
 const labels = {

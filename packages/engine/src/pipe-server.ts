@@ -14,6 +14,10 @@ import { createFakeAdapter } from './adapters/fake/adapter';
 import { CONTEXT_INBOUND_TYPES, type ContextInboundMessage } from './context/service';
 import { helloAck } from './hello';
 import { secureListeningPipe } from './ipc/pipe-dacl';
+import {
+  SKILLS_IMPORT_INBOUND_TYPES,
+  type SkillsImportInboundMessage,
+} from './ipc/skills-import-service';
 import { EXTENSIBILITY_INBOUND_TYPES, type ExtensibilityInboundMessage } from './m8/service';
 import { AUTOMATION_INBOUND_TYPES, type AutomationInboundMessage } from './m9/service';
 import { QUALIFICATION_INBOUND_TYPES, type QualificationInboundMessage } from './m10/service';
@@ -27,6 +31,9 @@ import { type ThemeImportRequest, toAppearanceWireError } from './theme/appearan
 import { OPTIONAL_TOOLS_INBOUND_TYPES, type OptionalToolsInboundMessage } from './tools/service';
 import { DURABLE_INBOUND_TYPES, type DurableInboundMessage } from './turns/durable-chat';
 import { WORKSPACE_INBOUND_TYPES, type WorkspaceInboundMessage } from './workspace/service';
+
+/** Upper bound for `engine.quit` drain waits; matches the `drainTimeoutMs` schema maximum. */
+const MAX_QUIT_DRAIN_MS = 30_000;
 
 /** Injectable appearance port accepted by {@link EnginePipeServer}. */
 export interface EnginePipeAppearancePort {
@@ -104,6 +111,18 @@ export interface EnginePipeOptionalToolsPort {
   readonly handleCommand: (msg: OptionalToolsInboundMessage) => Promise<Message>;
 }
 
+/**
+ * @primitive EnginePipeSkillsImportPort
+ * @invariants
+ * - Dispatches `SKILLS_IMPORT_INBOUND_TYPES` (`skills.list`, `projects.importExternal`).
+ * - An absent port answers `skills_import_unavailable`; a thrown handler answers `worker_failed` without
+ *   leaking exception messages or file paths.
+ * @consumers `EnginePipeServer`, `main.ts`, `SkillsImportService`
+ */
+export interface EnginePipeSkillsImportPort {
+  readonly handleCommand: (msg: SkillsImportInboundMessage) => Promise<Message>;
+}
+
 /** Configuration options for {@link EnginePipeServer}. */
 export interface EnginePipeServerOptions {
   readonly pipeName: string;
@@ -131,6 +150,8 @@ export interface EnginePipeServerOptions {
   readonly context?: EnginePipeContextPort;
   /** Optional on-demand tool discovery, install, and schema gating service. */
   readonly optionalTools?: EnginePipeOptionalToolsPort;
+  /** Optional shared skills listing and external project import service. */
+  readonly skillsImport?: EnginePipeSkillsImportPort;
 }
 
 interface ActiveStream {
@@ -140,8 +161,16 @@ interface ActiveStream {
 }
 
 /**
- * Validated NDJSON named-pipe server for the Usagii per-user engine (R2, R3, R4).
- * Every inbound line is validated through `@usagii/shared` `decodeMessage`.
+ * @primitive EnginePipeServer (engine IPC server)
+ * @invariants Validated NDJSON named-pipe server for the Usagii per-user engine (R2, R3, R4).
+ * Every inbound line is validated through `@usagii/shared` `decodeMessage` before dispatch, so
+ * schema rules (for example worktree-relative paths) are enforced here. `engine.quit` replies
+ * `engine.status { state: 'draining' }`, aborts every active stream, then waits for them for at
+ * most `drainTimeoutMs`, clamped to `MAX_QUIT_DRAIN_MS` (30,000 ms) where the timer is armed
+ * and cleared once the wait settles; that bound covers only the drain wait, not `abortAll()` or
+ * `close()`, after which `onQuit` runs.
+ * @consumers `main.ts` (engine entry), `src-tauri/src/supervisor.rs` (pipe client),
+ * `pipe-server.test.ts`, `m10-qualification.test.ts`
  */
 export class EnginePipeServer {
   private readonly pipeName: string;
@@ -157,6 +186,7 @@ export class EnginePipeServer {
   private readonly browserTabs?: EnginePipeBrowserTabsPort;
   private readonly context?: EnginePipeContextPort;
   private readonly optionalTools?: EnginePipeOptionalToolsPort;
+  private readonly skillsImport?: EnginePipeSkillsImportPort;
   private readonly server: net.Server;
   private readonly sockets = new Set<net.Socket>();
   /** Per-connection close signal (aborted on `close`/`error`); weakly held, no cleanup needed. */
@@ -181,6 +211,7 @@ export class EnginePipeServer {
     this.browserTabs = options.browserTabs;
     this.context = options.context;
     this.optionalTools = options.optionalTools;
+    this.skillsImport = options.skillsImport;
     this.server = net.createServer((socket) => this.handleConnection(socket));
   }
 
@@ -522,6 +553,32 @@ export class EnginePipeServer {
           }
           return;
         }
+        if (SKILLS_IMPORT_INBOUND_TYPES.has(msg.type)) {
+          if (this.skillsImport === undefined) {
+            this.send(socket, {
+              v: PROTOCOL_VERSION,
+              id: msg.id,
+              type: 'error',
+              payload: {
+                code: 'skills_import_unavailable',
+                message: 'Skills and project import service is unavailable.',
+              },
+            });
+            return;
+          }
+          try {
+            const reply = await this.skillsImport.handleCommand(msg as SkillsImportInboundMessage);
+            this.send(socket, reply);
+          } catch {
+            this.send(socket, {
+              v: PROTOCOL_VERSION,
+              id: msg.id,
+              type: 'error',
+              payload: { code: 'worker_failed', message: 'skills or import operation failed' },
+            });
+          }
+          return;
+        }
         if (QUALIFICATION_INBOUND_TYPES.has(msg.type)) {
           if (this.qualification === undefined) {
             this.send(socket, {
@@ -813,8 +870,34 @@ export class EnginePipeServer {
     }
     const activeDone = Promise.all([...this.streams.values()].map((e) => e.done));
     await this.abortAll();
-    if (drainTimeoutMs > 0) {
-      await Promise.race([activeDone, new Promise((r) => setTimeout(r, drainTimeoutMs))]);
+    // The schema already bounds this; clamp again and drain in fixed-size ticks so no
+    // caller-controlled duration is ever passed to `setTimeout`.
+    const drainMs = Math.min(Math.max(0, Math.trunc(drainTimeoutMs) || 0), MAX_QUIT_DRAIN_MS);
+    if (drainMs > 0) {
+      const QUIT_DRAIN_TICK_MS = 10;
+      let settled = false;
+      let tickTimer: ReturnType<typeof setTimeout> | undefined;
+      let wakeTick: (() => void) | undefined;
+      void activeDone.finally(() => {
+        settled = true;
+        if (tickTimer !== undefined) {
+          clearTimeout(tickTimer);
+          tickTimer = undefined;
+        }
+        wakeTick?.();
+      });
+      const deadline = Date.now() + drainMs;
+      const maxTicks = Math.ceil(MAX_QUIT_DRAIN_MS / QUIT_DRAIN_TICK_MS);
+      for (let tick = 0; tick < maxTicks && !settled && Date.now() < deadline; tick += 1) {
+        await new Promise<void>((resolve) => {
+          wakeTick = resolve;
+          tickTimer = setTimeout(() => {
+            tickTimer = undefined;
+            wakeTick = undefined;
+            resolve();
+          }, QUIT_DRAIN_TICK_MS);
+        });
+      }
     }
     await new Promise((r) => setTimeout(r, 20));
     await this.close();

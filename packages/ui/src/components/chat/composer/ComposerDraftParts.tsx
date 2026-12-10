@@ -1,4 +1,5 @@
-import { createSignal, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, For, Show } from 'solid-js';
 import {
   type DraftPosition,
   insertTextAt,
@@ -64,7 +65,7 @@ export function ComposerDraftParts(props: ComposerDraftPartsProps): JSX.Element 
           // Combobox semantics only while the `/` menu is open; otherwise a plain textbox.
           role={props.commandMenu?.open ? 'combobox' : undefined}
           aria-autocomplete={props.commandMenu?.open ? 'list' : undefined}
-          aria-expanded={props.commandMenu?.open ? true : undefined}
+          aria-expanded={props.commandMenu?.open ? 'true' : undefined}
           aria-controls={props.commandMenu?.open ? props.commandMenu.listboxId : undefined}
           aria-activedescendant={
             props.commandMenu?.open ? props.commandMenu.activeOptionId : undefined

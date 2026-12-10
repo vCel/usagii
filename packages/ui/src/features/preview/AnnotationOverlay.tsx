@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { AnnotationShape } from '@usagii/shared';
-import { For, type JSX, Show } from 'solid-js';
+import { For, Show } from 'solid-js';
 import { Button, Input, SegmentedControl } from '../../components/primitives';
 import { createPrimitiveId, usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { CatalogKey, SupportedLocale } from '../../i18n/types';

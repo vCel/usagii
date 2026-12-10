@@ -1,5 +1,6 @@
 import type { SubagentRunState } from '@usagii/shared';
-import { type Accessor, createEffect, createSignal, on } from 'solid-js';
+import { type Accessor, createEffect } from 'solid-js';
+import { createSyncedSignal } from './sync-signal';
 
 export interface SubagentUpdatePayload {
   readonly threadId: string;
@@ -102,11 +103,11 @@ function errorMessage(err: unknown): string {
  * @consumers `AppShell.tsx`, `InspectorContent.tsx`, `SubagentSideChatPane.tsx`, `packages/ui/test/subagent-session.test.ts`
  */
 export function createSubagentSession(ipc?: SubagentSessionIpcPort): SubagentSession {
-  const [runsByThread, setRunsByThread] = createSignal<
+  const [runsByThread, setRunsByThread] = createSyncedSignal<
     ReadonlyMap<string, readonly SubagentRunState[]>
   >(new Map());
-  const [activeSideChatRunId, setActiveSideChatRunId] = createSignal<string | null>(null);
-  const [lastError, setLastError] = createSignal<SubagentSessionError | null>(null);
+  const [activeSideChatRunId, setActiveSideChatRunId] = createSyncedSignal<string | null>(null);
+  const [lastError, setLastError] = createSyncedSignal<SubagentSessionError | null>(null);
   /** Run ids pushed live per thread while a `loadThread` for that thread is in flight. */
   const inFlightPushes = new Map<string, Set<Set<string>>>();
 
@@ -196,14 +197,12 @@ export function createSubagentSession(ipc?: SubagentSessionIpcPort): SubagentSes
   const unsubscribeReconnect = ipc?.onEngineReconnected?.(reloadAfterReconnect) ?? (() => {});
 
   const bindActiveThread = (threadId: Accessor<string | null>): void => {
-    createEffect(
-      on(threadId, (tid, prevTid) => {
-        if (tid === prevTid) return;
-        // The side chat follows the active thread: a run from the previous thread never lingers.
-        setActiveSideChatRunId(null);
-        if (tid) void loadThread(tid);
-      }),
-    );
+    createEffect(threadId, (tid, prevTid) => {
+      if (tid === prevTid) return;
+      // The side chat follows the active thread: a run from the previous thread never lingers.
+      setActiveSideChatRunId(null);
+      if (tid) void loadThread(tid);
+    });
   };
 
   const abortRun = async (threadId: string, runId: string): Promise<boolean> => {

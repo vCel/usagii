@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
 import type { RightPaneKind, RightPaneRegistry } from '../../registries/rightPaneRegistry';
 import { ErrorBoundaryCard } from '../controls/ErrorBoundaryCard';
@@ -100,20 +101,24 @@ export function PaneContainer(props: PaneContainerProps): JSX.Element {
   });
 
   const [aliveTabIds, setAliveTabIds] = createSignal<readonly string[]>([]);
-  createEffect(() => {
-    const ready = deferred.ready();
-    const validIds = new Set(props.pane.tabs.map((tab) => tab.id));
-    const current = activeTab();
-    setAliveTabIds((prev) => {
-      const pruned = prev.filter((id) => validIds.has(id));
-      if (!ready || !current) return pruned;
-      const withoutCurrent = pruned.filter((id) => id !== current.id);
-      const next = [...withoutCurrent, current.id];
-      return next.length > PANE_KEEP_ALIVE_MAX
-        ? next.slice(next.length - PANE_KEEP_ALIVE_MAX)
-        : next;
-    });
-  });
+  createEffect(
+    () => ({
+      ready: deferred.ready(),
+      validIds: new Set(props.pane.tabs.map((tab) => tab.id)),
+      current: activeTab(),
+    }),
+    ({ ready, validIds, current }) => {
+      setAliveTabIds((prev) => {
+        const pruned = prev.filter((id) => validIds.has(id));
+        if (!ready || !current) return pruned;
+        const withoutCurrent = pruned.filter((id) => id !== current.id);
+        const next = [...withoutCurrent, current.id];
+        return next.length > PANE_KEEP_ALIVE_MAX
+          ? next.slice(next.length - PANE_KEEP_ALIVE_MAX)
+          : next;
+      });
+    },
+  );
 
   const tabItems = createMemo<readonly PaneTabItem[]>(() =>
     props.pane.tabs.map((tab) => {

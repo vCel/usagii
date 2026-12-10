@@ -1,4 +1,5 @@
-import { createUniqueId, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createUniqueId, For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
 
 /** One row in a {@link RadioRowList}. */

@@ -1,10 +1,8 @@
+import type { JSX } from '@solidjs/web';
 import {
   createEffect,
   createSignal,
-  type JSX,
-  on,
   onCleanup,
-  onMount,
   children as resolveChildren,
   Show,
   untrack,
@@ -48,9 +46,12 @@ function PresenceChild(props: {
   const resolved = resolveChildren(() => props.children);
   const el = resolved.toArray().find((node): node is HTMLElement => node instanceof HTMLElement);
   props.onElement(el);
-  onMount(() => {
-    if (el) props.onMounted(el);
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      if (el) props.onMounted(el);
+    },
+  );
   onCleanup(() => {
     // After a finished exit nothing is running; on disposal mid-motion this keeps layout events paired.
     if (el) stopMotion(el);
@@ -98,25 +99,27 @@ export function Presence(props: PresenceProps): JSX.Element {
     });
   };
 
+  let hasInitialized = false;
   createEffect(
-    on(
-      () => Boolean(props.when),
-      (show) => {
-        generation += 1;
-        if (show) {
-          if (mounted() && el) runEnter(el);
-          else {
-            enterOnMount = true;
-            setMounted(true);
-          }
-        } else if (mounted() && el) {
-          runExit(el);
-        } else {
-          setMounted(false);
+    () => Boolean(props.when),
+    (show) => {
+      if (!hasInitialized) {
+        hasInitialized = true;
+        return;
+      }
+      generation += 1;
+      if (show) {
+        if (mounted() && el) runEnter(el);
+        else {
+          enterOnMount = true;
+          setMounted(true);
         }
-      },
-      { defer: true },
-    ),
+      } else if (mounted() && el) {
+        runExit(el);
+      } else {
+        setMounted(false);
+      }
+    },
   );
 
   return (

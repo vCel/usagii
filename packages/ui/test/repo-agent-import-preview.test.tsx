@@ -7,7 +7,7 @@ import {
   type RepoAgentImportCandidate,
   type SubagentProfile,
 } from '@usagii/shared';
-import { createSignal } from 'solid-js';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import {
   RepoAgentImportPreview,
   type RepoAgentImportPreviewProps,

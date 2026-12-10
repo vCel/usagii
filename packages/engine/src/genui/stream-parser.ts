@@ -1,17 +1,21 @@
 /**
  * @primitive Stateful per-turn Generative UI stream transformer (engine service).
- * @invariants Intercepts fenced ` ```spec ` JSONL blocks across arbitrary UTF-8/1-char chunk
- * splits with zero fence/JSONL leakage into prose; uses pinned `@json-render/core` deterministic
- * SpecStream compilation (never experimental LLM composers/evaluators) + local `@boundaryml/baml`
- * SAP repair (`baml-sap.ts`, zero network/second LLM); validates every macro through shared
- * `normalizeUiMacro` (stripping unknown props and rejecting micro-primitives); strips raw HTML
- * outside fenced code blocks and sandboxed SEP-1865 `ui://` descriptors. Every opened
- * ` ```spec ` block terminates with exactly one `isComplete: true` frame, even when all of its
- * content is unparseable (the block then resolves as an empty block, never a dangling mount).
+ * @invariants Intercepts both fenced ` ```openui ` (OpenUI Lang parsed incrementally via
+ * `@openuidev/lang-core`) and legacy ` ```spec ` JSONL blocks across arbitrary UTF-8/1-char chunk
+ * splits with zero fence/DSL/JSONL leakage into prose; uses pinned `@json-render/core` deterministic
+ * SpecStream compilation + local `@boundaryml/baml` SAP repair (`baml-sap.ts`, zero network/second LLM);
+ * validates every legacy macro through shared `normalizeUiMacro` (stripping unknown props and
+ * rejecting micro-primitives); strips raw HTML outside fenced code blocks and sandboxed SEP-1865
+ * `ui://` descriptors. Every opened ` ```openui ` or ` ```spec ` block terminates with exactly one
+ * `isComplete: true` frame, even when all of its content is unparseable.
  * @consumers DurableChatService, AcpAdapter, OpenRouterAdapter, FakeAdapter, genui tests.
  * @see https://json-render.dev/docs/api/core
  */
 import { createSpecStreamCompiler, type SpecStreamLine } from '@json-render/core';
+import {
+  createStreamingParser,
+  type StreamParser as OpenUiStreamParser,
+} from '@openuidev/lang-core';
 import {
   type JsonPatchOp,
   JsonPatchOpSchema,
@@ -21,6 +25,7 @@ import {
   UiSpecPatchSchema,
 } from '@usagii/shared';
 import { parseMacroSpec } from './baml-sap';
+import { OPENUI_GENUI_JSON_SCHEMA } from './catalog-compiler';
 import { normalizeMcpUiToolResult } from './mcp-ui-resource';
 
 export interface GenerativeUiStreamTransformerOptions {
@@ -31,16 +36,134 @@ export interface GenerativeUiStreamTransformerOptions {
 }
 
 const SPEC_FENCE_OPEN_RE = /^\s*```spec\s*$/;
+const OPENUI_FENCE_OPEN_RE = /^\s*```(?:openui|openui-lang)\s*$/;
 const CODE_FENCE_OPEN_RE = /^\s*```/;
 const FENCE_CLOSE_RE = /^\s*```\s*$/;
 const ELEMENT_PATH_RE = /^\/elements\/([^/]+)$/;
 
-const DANGEROUS_BLOCK_RE =
-  /<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>|<(script|style|iframe|object|embed)\b[^>]*\/?>/gi;
-const RAW_HTML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?>/g;
+/** Full strip passes before the linear fallback. */
+const MAX_STRIP_PASSES = 3;
+/** Consumes each whole run, including runs that do not precede a tag starter. */
+const TAG_OPENER_RUN_RE = /<+([A-Za-z/!?])?/g;
 
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameChar(code: number): boolean {
+  return isAsciiAlpha(code) || (code >= 48 && code <= 57) || code === 45;
+}
+
+function isWhitespaceCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
+}
+
+/**
+ * Linear-time scanner matching `/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/g` without regex
+ * replacement so both CodeQL and worst-case inputs see deterministic O(N) behaviour.
+ */
+function stripRawHtmlTags(text: string): string {
+  const len = text.length;
+  let emitCursor = 0;
+  let scanCursor = 0;
+  let kept: string[] | null = null;
+  while (scanCursor < len) {
+    const lt = text.indexOf('<', scanCursor);
+    if (lt === -1) break;
+    let i = lt + 1;
+    if (i < len && text.charCodeAt(i) === 47) i += 1; // optional '/'
+    if (i >= len || !isAsciiAlpha(text.charCodeAt(i))) {
+      scanCursor = lt + 1;
+      continue;
+    }
+    i += 1;
+    while (i < len && isTagNameChar(text.charCodeAt(i))) i += 1;
+
+    let closeIdx = -1;
+    if (i < len && text.charCodeAt(i) === 62) {
+      closeIdx = i;
+    } else if (i + 1 < len && text.charCodeAt(i) === 47 && text.charCodeAt(i + 1) === 62) {
+      closeIdx = i + 1;
+    } else if (i < len && isWhitespaceCode(text.charCodeAt(i))) {
+      i += 1;
+      while (i < len) {
+        const ch = text.charCodeAt(i);
+        if (ch === 60) break; // '<' aborts tag match
+        if (ch === 62) {
+          closeIdx = i;
+          break;
+        }
+        i += 1;
+      }
+    }
+
+    if (closeIdx !== -1) {
+      if (kept === null) kept = [text.slice(0, lt)];
+      else kept.push(text.slice(emitCursor, lt));
+      emitCursor = closeIdx + 1;
+      scanCursor = closeIdx + 1;
+    } else {
+      scanCursor = lt + 1;
+    }
+  }
+  if (kept === null) return text;
+  if (emitCursor < len) kept.push(text.slice(emitCursor));
+  return kept.join('');
+}
+
+function stripDangerousBlocks(text: string): string {
+  const opening = /<(?:script|style|iframe|object|embed)\b/gi;
+  const closingByName = new Map<string, RegExp | null>();
+  const kept: string[] = [];
+  let cursor = 0;
+  for (let match = opening.exec(text); match; match = opening.exec(text)) {
+    const end = text.indexOf('>', opening.lastIndex);
+    if (end === -1) break;
+
+    const name = match[0].slice(1).toLowerCase();
+    let closing = closingByName.get(name);
+    if (closing === undefined) {
+      closing = new RegExp(`</${name}\\s*>`, 'gi');
+      closingByName.set(name, closing);
+    }
+    kept.push(text.slice(cursor, match.index));
+    cursor = end + 1;
+    if (closing) {
+      closing.lastIndex = cursor;
+      if (closing.test(text)) {
+        // Successful searches consume the inspected range.
+        cursor = closing.lastIndex;
+      } else {
+        // At most one unsuccessful suffix scan per name in this pass.
+        closingByName.set(name, null);
+      }
+    }
+    opening.lastIndex = cursor;
+  }
+  kept.push(text.slice(cursor));
+  return kept.join('');
+}
+
+/**
+ * Removes dangerous blocks and raw tags in bounded, linear work. A single pass is bypassable:
+ * removing an inner tag can join its neighbours into a new one (`<scr<b>ipt>` -> `<script>`).
+ * Up to `MAX_STRIP_PASSES` passes remove well-formed nesting (text that stabilises within them
+ * gets exactly the fixpoint result); if it is still changing after the last pass, every remaining
+ * run of `<` that precedes a tag-start character is dropped. Removing only `<` characters cannot create a
+ * new `<`, and dropping the whole run means no surviving `<` precedes a tag-start character, so
+ * the result never contains a tag opener however deeply the input nests, without rescanning the
+ * text once per removed tag.
+ */
 function stripHtmlFromPlainSegment(segment: string): string {
-  return segment.replace(DANGEROUS_BLOCK_RE, '').replace(RAW_HTML_TAG_RE, '');
+  let current = segment;
+  for (let pass = 0; pass < MAX_STRIP_PASSES; pass += 1) {
+    const next = stripRawHtmlTags(stripDangerousBlocks(current));
+    // Stable: no complete tag remains, and plain prose such as `a<b` is left untouched.
+    if (next === current) return next;
+    current = next;
+  }
+  // Nesting deeper than the pass budget: drop tag-opening `<` runs so no tag can survive.
+  return current.replace(TAG_OPENER_RUN_RE, (run, starter: string | undefined) => starter ?? run);
 }
 
 /** Strips raw HTML tags outside inline backtick code spans while preserving prose and code. */
@@ -195,18 +318,30 @@ function parseAndSanitizeSpecLine(
   }
 }
 
+/** Minimum interval between live OpenUI snapshot emissions while streaming. */
+const OPENUI_LIVE_SNAPSHOT_INTERVAL_MS = 50;
+/** Hard UTF-8 byte cap for a single streamed OpenUI block (matches SafeJsonSchema MAX_JSON_BYTES). */
+const MAX_OPENUI_SOURCE_BYTES = 65_536;
+
 export class GenerativeUiStreamTransformer {
   private readonly turnId: string;
   private readonly sourceTier: UiCapabilityTier;
   private readonly onProse: (text: string) => void;
   private readonly onPatch: (patch: UiSpecPatch) => void;
 
-  private mode: 'prose' | 'code-fence' | 'spec-fence' = 'prose';
+  private mode: 'prose' | 'code-fence' | 'spec-fence' | 'openui-fence' = 'prose';
   private lineBuffer = '';
   private blockCounter = 0;
   private activeBlockId: string | null = null;
   private activeElementCounter = 0;
   private activeCompiler = createSpecStreamCompiler<Record<string, unknown>>();
+  private activeOpenUiParser: OpenUiStreamParser | null = null;
+  private activeOpenUiLines: string[] = [];
+  private activeOpenUiByteEstimate = 0;
+  private activeOpenUiEmitted = false;
+  private activeOpenUiDirty = false;
+  private activeOpenUiLastEmitAt = 0;
+  private activeOpenUiOverflow = false;
   private hiddenHtmlTag: string | null = null;
 
   constructor(options: GenerativeUiStreamTransformerOptions) {
@@ -229,7 +364,7 @@ export class GenerativeUiStreamTransformer {
     }
   }
 
-  /** Flushes any buffered trailing prose or unterminated spec block at turn end. */
+  /** Flushes any buffered trailing prose or unterminated spec/openui block at turn end. */
   flush(): void {
     if (this.lineBuffer.length > 0) {
       const tail = this.lineBuffer;
@@ -238,6 +373,8 @@ export class GenerativeUiStreamTransformer {
     }
     if (this.mode === 'spec-fence') {
       this.closeSpecBlock();
+    } else if (this.mode === 'openui-fence') {
+      this.closeOpenUiBlock();
     }
     this.hiddenHtmlTag = null;
   }
@@ -265,6 +402,10 @@ export class GenerativeUiStreamTransformer {
     const suffix = hadNewline ? '\n' : '';
 
     if (this.mode === 'prose') {
+      if (OPENUI_FENCE_OPEN_RE.test(line)) {
+        this.openOpenUiBlock();
+        return;
+      }
       if (SPEC_FENCE_OPEN_RE.test(line)) {
         this.openSpecBlock();
         return;
@@ -286,6 +427,35 @@ export class GenerativeUiStreamTransformer {
         this.mode = 'prose';
       }
       this.onProse(`${line}${suffix}`);
+      return;
+    }
+
+    if (this.mode === 'openui-fence') {
+      if (FENCE_CLOSE_RE.test(line)) {
+        this.closeOpenUiBlock();
+        return;
+      }
+      if (!this.activeBlockId || this.activeOpenUiOverflow) return;
+      if (this.activeOpenUiLines.length === 0 && line.trim().length === 0) return;
+
+      const addedBytes =
+        Buffer.byteLength(line, 'utf8') + (this.activeOpenUiLines.length > 0 ? 1 : 0);
+      if (this.activeOpenUiByteEstimate + addedBytes > MAX_OPENUI_SOURCE_BYTES) {
+        this.activeOpenUiOverflow = true;
+        return;
+      }
+      this.activeOpenUiLines.push(line);
+      this.activeOpenUiByteEstimate += addedBytes;
+      this.activeOpenUiDirty = true;
+
+      const now = Date.now();
+      if (
+        !this.activeOpenUiEmitted ||
+        now - this.activeOpenUiLastEmitAt >= OPENUI_LIVE_SNAPSHOT_INTERVAL_MS
+      ) {
+        this.emitOpenUiSnapshot(false);
+        this.activeOpenUiLastEmitAt = now;
+      }
       return;
     }
 
@@ -314,6 +484,78 @@ export class GenerativeUiStreamTransformer {
       isComplete: false,
     });
     this.onPatch(event);
+  }
+
+  private openOpenUiBlock(): void {
+    this.mode = 'openui-fence';
+    this.blockCounter += 1;
+    this.activeBlockId = `genui-${this.turnId}-${this.blockCounter}`;
+    this.activeOpenUiLines = [];
+    this.activeOpenUiByteEstimate = 0;
+    this.activeOpenUiEmitted = false;
+    this.activeOpenUiDirty = false;
+    this.activeOpenUiLastEmitAt = 0;
+    this.activeOpenUiOverflow = false;
+    this.activeOpenUiParser = createStreamingParser(structuredClone(OPENUI_GENUI_JSON_SCHEMA));
+  }
+
+  private emitOpenUiSnapshot(isFinal: boolean): void {
+    if (!this.activeBlockId || this.activeOpenUiLines.length === 0) return;
+    const source = this.activeOpenUiLines.join('\n');
+    const patchOpParsed = JsonPatchOpSchema.safeParse({
+      op: this.activeOpenUiEmitted ? 'replace' : 'add',
+      path: '/state/openuiSource',
+      value: source,
+    });
+    if (!patchOpParsed.success) {
+      this.activeOpenUiOverflow = true;
+      this.activeOpenUiDirty = false;
+      return;
+    }
+    const eventParsed = UiSpecPatchSchema.safeParse({
+      type: 'ui_spec_patch',
+      turnId: this.turnId,
+      blockId: this.activeBlockId,
+      sourceTier: this.sourceTier,
+      patches: [patchOpParsed.data],
+      isComplete: false,
+    });
+    if (!eventParsed.success) {
+      this.activeOpenUiOverflow = true;
+      this.activeOpenUiDirty = false;
+      return;
+    }
+    this.activeOpenUiParser?.set(source, isFinal);
+    this.activeOpenUiEmitted = true;
+    this.activeOpenUiDirty = false;
+    this.onPatch(eventParsed.data);
+  }
+
+  private closeOpenUiBlock(): void {
+    if (this.activeOpenUiDirty) {
+      this.emitOpenUiSnapshot(true);
+    }
+    this.activeOpenUiParser?.getResult(true);
+    if (this.activeBlockId) {
+      const event = UiSpecPatchSchema.parse({
+        type: 'ui_spec_patch',
+        turnId: this.turnId,
+        blockId: this.activeBlockId,
+        sourceTier: this.sourceTier,
+        patches: [],
+        isComplete: true,
+      });
+      this.onPatch(event);
+    }
+    this.mode = 'prose';
+    this.activeBlockId = null;
+    this.activeOpenUiLines = [];
+    this.activeOpenUiByteEstimate = 0;
+    this.activeOpenUiEmitted = false;
+    this.activeOpenUiDirty = false;
+    this.activeOpenUiLastEmitAt = 0;
+    this.activeOpenUiOverflow = false;
+    this.activeOpenUiParser = null;
   }
 
   private openSpecBlock(): void {
@@ -353,8 +595,8 @@ export class GenerativeUiStreamTransformer {
       this.hiddenHtmlTag = null;
     }
     // Check if an unclosed <script>/<style>/<iframe> starts on this line.
-    const openMatch = /<(script|style|iframe)\b[^>]*>/i.exec(working);
-    if (openMatch?.[1]) {
+    const openMatch = /<(script|style|iframe)\b/i.exec(working);
+    if (openMatch?.[1] && working.indexOf('>', openMatch.index + openMatch[0].length) !== -1) {
       const tag = openMatch[1].toLowerCase();
       const closeRe = new RegExp(`</${tag}\\s*>`, 'i');
       if (!closeRe.test(working.slice(openMatch.index))) {

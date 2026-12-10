@@ -1,4 +1,6 @@
-import { createSignal, createUniqueId, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, createUniqueId, For, Show } from 'solid-js';
+import { cn } from '../../../lib/cn';
 import { Check } from '../../../primitives/icon';
 import { usePrimitiveTranslate } from '../../primitives/shared';
 import { ComposerPopover } from './ComposerPopover';
@@ -92,8 +94,7 @@ export function IconPillMenu<T extends string>(props: IconPillMenuProps<T>): JSX
       <button
         type="button"
         ref={trigger}
-        class={props.triggerMode === 'text' ? 'ura-pressable' : 'ura-icon-pressable'}
-        classList={{
+        class={cn(props.triggerMode === 'text' ? 'ura-pressable' : 'ura-icon-pressable', {
           'ura-cmp-pill': props.triggerMode !== 'text',
           'ura-cmp-agent-pill': props.triggerMode === 'text',
           'ura-cmp-pill-tinted': Boolean(props.tintedTrigger && tone()),
@@ -103,11 +104,11 @@ export function IconPillMenu<T extends string>(props: IconPillMenuProps<T>): JSX
           'ura-cmp-pill-tone-violet': tone() === 'violet',
           'ura-cmp-pill-tone-accent': tone() === 'accent',
           'ura-cmp-pill-tone-muted': tone() === 'muted',
-        }}
+        })}
         aria-label={props.label}
         title={tooltip()}
         aria-haspopup="menu"
-        aria-expanded={open()}
+        aria-expanded={open() ? 'true' : 'false'}
         aria-controls={open() ? id : undefined}
         onClick={() => {
           initial = 'checked';
@@ -182,10 +183,10 @@ export function IconPillMenu<T extends string>(props: IconPillMenuProps<T>): JSX
                     style={{ '--i': index() }}
                     type="button"
                     role="menuitemradio"
-                    tabIndex={-1}
+                    tabindex={-1}
                     aria-label={option.label}
                     aria-description={option.description}
-                    aria-checked={group.value === option.value}
+                    aria-checked={group.value === option.value ? 'true' : 'false'}
                     aria-disabled={option.disabledReason ? 'true' : undefined}
                     title={option.disabledReason}
                     onKeyDown={moveFocus}

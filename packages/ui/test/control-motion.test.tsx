@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { fireEvent, render } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
 import { Switch } from '../src/components/primitives/Switch';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { computeDetentMagneticDrag, DetentSlider } from '../src/primitives/controls/DetentSlider';
 
 test('DetentSlider immediately updates its aria value and inline position without WAAPI', () => {

@@ -1,4 +1,6 @@
-import { createEffect, createSignal, type JSX, onCleanup, Show, untrack } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, Show, untrack } from 'solid-js';
+import { cn } from '../../../lib/cn';
 import {
   createPopoverBloom,
   type PopoverBloom,
@@ -38,37 +40,38 @@ export function ComposerPopover(props: ComposerPopoverProps): JSX.Element {
 
 function PopoverSurface(props: ComposerPopoverProps & { bloom: PopoverBloom }): JSX.Element {
   const [panel, setPanel] = createSignal<HTMLDivElement>();
-  createEffect(() => {
-    if (!props.open) return;
-    const surface = panel();
-    if (!surface) return;
-    const doc = surface.ownerDocument;
-    const dismissOutside = (event: PointerEvent) => {
-      const target = event.target;
-      if (
-        target instanceof Node &&
-        !surface.contains(target) &&
-        !props.anchor?.()?.contains(target)
-      ) {
-        const restoreFocus = surface.contains(doc.activeElement);
+  createEffect(
+    () => (props.open ? panel() : undefined),
+    (surface) => {
+      if (!surface) return;
+      const doc = surface.ownerDocument;
+      const dismissOutside = (event: PointerEvent) => {
+        const target = event.target;
+        if (
+          target instanceof Node &&
+          !surface.contains(target) &&
+          !props.anchor?.()?.contains(target)
+        ) {
+          const restoreFocus = surface.contains(doc.activeElement);
+          props.onClose();
+          if (restoreFocus) props.anchor?.()?.focus({ preventScroll: true });
+        }
+      };
+      const dismissOnEscape = (event: KeyboardEvent) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        event.preventDefault();
         props.onClose();
-        if (restoreFocus) props.anchor?.()?.focus({ preventScroll: true });
-      }
-    };
-    const dismissOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault();
-      props.onClose();
-      props.anchor?.()?.focus();
-    };
-    doc.addEventListener('pointerdown', dismissOutside);
-    doc.addEventListener('keydown', dismissOnEscape);
-    onCleanup(() => {
-      doc.removeEventListener('pointerdown', dismissOutside);
-      doc.removeEventListener('keydown', dismissOnEscape);
-    });
-    untrack(() => props.focusFirst?.(surface));
-  });
+        props.anchor?.()?.focus();
+      };
+      doc.addEventListener('pointerdown', dismissOutside);
+      doc.addEventListener('keydown', dismissOnEscape);
+      untrack(() => props.focusFirst?.(surface));
+      return () => {
+        doc.removeEventListener('pointerdown', dismissOutside);
+        doc.removeEventListener('keydown', dismissOnEscape);
+      };
+    },
+  );
 
   const attributes = {
     ref: (element: HTMLDivElement) => {
@@ -77,12 +80,11 @@ function PopoverSurface(props: ComposerPopoverProps & { bloom: PopoverBloom }): 
     get id() {
       return props.id;
     },
-    class:
-      'ura-cmp-glass ura-popover-portal-surface rounded-floating bg-glass-floating-bg shadow-floating backdrop-blur-glass-floating backdrop-saturate-glass-floating',
-    get classList() {
-      return {
-        [props.class]: true,
-      };
+    get class() {
+      return cn(
+        'ura-cmp-glass ura-popover-portal-surface rounded-floating bg-glass-floating-bg shadow-floating backdrop-blur-glass-floating backdrop-saturate-glass-floating',
+        props.class,
+      );
     },
     'data-popover-surface': 'true',
   };

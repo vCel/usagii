@@ -336,8 +336,7 @@ describe('S2.13 restricted Windows endpoints (RED until S2.17)', () => {
     const peer = localPeer();
     // The restricted listener owns its own endpoint; this loopback uses a unique
     // pipe name without touching a real user profile or a second account.
-    const pipeName = name.replace('\\\\.\\pipe\\', '\\\\.\\pipe\\');
-    expect(pipeName).toContain('usagii-restricted-test-');
+    expect(name).toContain('usagii-restricted-test-');
     const restricted = listener.createRestrictedListener({
       pipeName: name,
       enginePid,

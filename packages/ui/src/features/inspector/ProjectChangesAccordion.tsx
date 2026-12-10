@@ -1,7 +1,9 @@
-import { createSignal, createUniqueId, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import { Button } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { ChatSession } from '../../lib/chat-session';
+import { cn } from '../../lib/cn';
 import { insertTextAt } from '../../lib/ordered-draft';
 import type { WorkspaceSession } from '../../lib/workspace-session';
 import { SmartScrollArea } from '../../primitives/controls/SmartScrollArea';
@@ -73,7 +75,7 @@ export function ProjectChangesAccordion(props: ProjectChangesAccordionProps): JS
     <div class="ura-ctx-changes-block">
       <UnstyledButton
         variant="section-accordion-toggle"
-        aria-expanded={changesExpanded()}
+        aria-expanded={changesExpanded() ? 'true' : 'false'}
         aria-controls={changesId}
         onClick={() => setChangesExpanded((prev) => !prev)}
       >
@@ -87,18 +89,18 @@ export function ProjectChangesAccordion(props: ProjectChangesAccordionProps): JS
         </span>
         <span class="font-code ura-ctx-diff-summary">
           <span
-            classList={{
+            class={cn({
               'ura-ctx-diff-add': props.totalAdded > 0,
               'ura-ctx-diff-zero': props.totalAdded === 0,
-            }}
+            })}
           >
             {`+${props.totalAdded}`}
           </span>
           <span
-            classList={{
+            class={cn({
               'ura-ctx-diff-del': props.totalRemoved > 0,
               'ura-ctx-diff-zero': props.totalRemoved === 0,
-            }}
+            })}
           >
             {`-${props.totalRemoved}`}
           </span>
@@ -134,7 +136,7 @@ export function ProjectChangesAccordion(props: ProjectChangesAccordionProps): JS
                         <div class="ura-ctx-diff-card">
                           <UnstyledButton
                             variant="file-row"
-                            aria-expanded={hasHunks() ? expanded() : undefined}
+                            aria-expanded={hasHunks() ? (expanded() ? 'true' : 'false') : undefined}
                             aria-controls={hasHunks() ? fileCollapseId : undefined}
                             title={file.newPath}
                             onClick={() => {

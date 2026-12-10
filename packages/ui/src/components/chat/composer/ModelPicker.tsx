@@ -1,4 +1,5 @@
-import { createMemo, createSignal, createUniqueId, For, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import { InlineAlert } from '../../../primitives/controls';
 import { Plus, Search, X } from '../../../primitives/icon';
 import { Button } from '../../primitives';

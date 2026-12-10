@@ -1,10 +1,12 @@
 import { beforeAll, describe, expect, mock, test } from 'bun:test';
 import { fireEvent, render } from '@solidjs/testing-library';
-import { createVirtualizer } from '@tanstack/solid-virtual';
-import { createSignal, type JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { flush } from 'solid-js';
 import { PrimitiveI18nProvider } from '../src/components/primitives/shared';
 import { CATALOGS, createI18n } from '../src/i18n/catalog';
 import type { SupportedLocale } from '../src/i18n/types';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
+import { createVirtualizer } from '../src/primitives/virtual';
 
 const LIST_MODULE = '../src/components/primitives/List';
 const VIRTUAL_LIST_MODULE = '../src/components/primitives/VirtualList';
@@ -382,6 +384,32 @@ describe('VirtualList primitive', () => {
     const renderedText = options.map((option) => option.textContent ?? '');
     expect(renderedText.some((text) => text.includes('Row item-0'))).toBe(true);
     expect(renderedText.some((text) => text.includes('Row item-150'))).toBe(false);
+  });
+
+  test('re-applies a changed overscan option while the item count stays fixed', () => {
+    const items = makeRows(200);
+    const [overscan, setOverscan] = createSignal(0);
+    const { getAllByRole } = render(() => (
+      <virtualListMod.VirtualList
+        items={items}
+        getKey={(item) => item.id}
+        ariaLabel="Overscan virtual history"
+        estimateSize={40}
+        initialViewportHeight={160}
+        overscan={overscan()}
+        renderItem={(item) => <span>{item.label}</span>}
+      />
+    ));
+
+    const before = getAllByRole('option').length;
+    expect(before).toBeLessThanOrEqual(5);
+
+    setOverscan(10);
+    flush();
+
+    const after = getAllByRole('option');
+    expect(after.length).toBe(before + 10);
+    expect(after.some((option) => option.textContent?.includes('Row item-10'))).toBe(true);
   });
 
   test('updates the rendered virtual window around index 10 when scrollTop changes', () => {

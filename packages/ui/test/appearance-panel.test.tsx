@@ -1,12 +1,13 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { fireEvent, render } from '@solidjs/testing-library';
+import type { JSX } from '@solidjs/web';
 import {
   type AppearanceSettings,
   type AppearanceState,
   DEFAULT_APPEARANCE_SETTINGS,
   type ThemeSnapshot,
 } from '@usagii/shared';
-import { createSignal, type JSX } from 'solid-js';
+import { createSignal } from 'solid-js';
 import { PrimitiveI18nProvider } from '../src/components/primitives/shared';
 import { CATALOGS, createI18n, translate } from '../src/i18n/catalog';
 import type { CatalogKey, SupportedLocale } from '../src/i18n/types';

@@ -1,4 +1,6 @@
-import { createEffect, createSignal, For, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createSignal, For, Show } from 'solid-js';
+import { cn } from '../../../lib/cn';
 import { Check, ChevronDown, Laptop } from '../../../primitives/icon';
 import {
   registerPopoverOverlayElement,
@@ -23,35 +25,38 @@ export function SidebarEnvSwitcher(props: SidebarEnvSwitcherProps): JSX.Element 
   const [envMenuEl, setEnvMenuEl] = createSignal<HTMLDivElement>();
   let envRootEl: HTMLDivElement | undefined;
 
-  createEffect(() => {
-    if (!envMenuOpen()) {
-      setEnvMenuEl(undefined);
-      return;
-    }
-    const el = envMenuEl();
-    if (el) {
-      setPopoverOverlayActive(true);
-      const unreg = registerPopoverOverlayElement(el);
-      onCleanup(() => {
-        unreg();
-        setPopoverOverlayActive(false);
-      });
-    }
-    const onPointerDown = (ev: PointerEvent): void => {
-      const target = ev.target;
-      if (target instanceof Node && envRootEl?.contains(target)) return;
-      setEnvMenuOpen(false);
-    };
-    const onKeyDown = (ev: KeyboardEvent): void => {
-      if (ev.key === 'Escape') setEnvMenuOpen(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    onCleanup(() => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    });
-  });
+  createEffect(
+    () => ({ open: envMenuOpen(), el: envMenuEl() }),
+    ({ open, el }) => {
+      if (!open) {
+        setEnvMenuEl(undefined);
+        return;
+      }
+      let unreg: (() => void) | undefined;
+      if (el) {
+        setPopoverOverlayActive(true);
+        unreg = registerPopoverOverlayElement(el);
+      }
+      const onPointerDown = (ev: PointerEvent): void => {
+        const target = ev.target;
+        if (target instanceof Node && envRootEl?.contains(target)) return;
+        setEnvMenuOpen(false);
+      };
+      const onKeyDown = (ev: KeyboardEvent): void => {
+        if (ev.key === 'Escape') setEnvMenuOpen(false);
+      };
+      document.addEventListener('pointerdown', onPointerDown);
+      document.addEventListener('keydown', onKeyDown);
+      return () => {
+        document.removeEventListener('pointerdown', onPointerDown);
+        document.removeEventListener('keydown', onKeyDown);
+        if (unreg) {
+          unreg();
+          setPopoverOverlayActive(false);
+        }
+      };
+    },
+  );
 
   return (
     <div
@@ -75,17 +80,16 @@ export function SidebarEnvSwitcher(props: SidebarEnvSwitcherProps): JSX.Element 
               <button
                 type="button"
                 role="menuitemradio"
-                aria-checked={props.envKind === kind}
+                aria-checked={props.envKind === kind ? 'true' : 'false'}
                 onClick={() => {
                   if (kind !== props.envKind) props.onToggleEnv();
                   setEnvMenuOpen(false);
                 }}
-                class={POPOVER_ITEM_BASE_CLASS}
-                classList={{
+                class={cn(POPOVER_ITEM_BASE_CLASS, {
                   'bg-element-fill-selected text-fg-primary': props.envKind === kind,
                   'bg-transparent text-fg-secondary hover:bg-element-fill-hover hover:text-fg-primary':
                     props.envKind !== kind,
-                }}
+                })}
               >
                 <span class="inline-flex items-center gap-2">
                   <Laptop class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />
@@ -107,7 +111,7 @@ export function SidebarEnvSwitcher(props: SidebarEnvSwitcherProps): JSX.Element 
         <button
           type="button"
           aria-haspopup="menu"
-          aria-expanded={envMenuOpen()}
+          aria-expanded={envMenuOpen() ? 'true' : 'false'}
           aria-label={t('shell.env.switchLabel')}
           onClick={() => setEnvMenuOpen((prev) => !prev)}
           class="flex-1 min-w-0 flex items-center justify-between gap-2 px-2 py-1 rounded-control border-0 bg-transparent hover:bg-element-fill-hover text-caption font-label text-fg-primary cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring"

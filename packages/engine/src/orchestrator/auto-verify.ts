@@ -8,6 +8,7 @@ import {
 import { isSecretEnvName } from '../acp/transport/process-tree';
 import { redactSensitiveText } from '../preview/trace-redaction';
 import { ProcessRunner } from '../process/process-runner';
+import { windowsCmdExe } from '../process/windows-cmd';
 import { collapsePassingCheckOutput, stripAnsiSafe } from '../tools/output-collapser';
 import { classifyPath } from '../wsl/paths';
 
@@ -240,7 +241,7 @@ export function createProcessRunnerExec(
       const posixDetached = process.platform !== 'win32';
       const handle = runner.spawnManaged({
         worktreeRoot,
-        command: isWindowsRoot ? env.ComSpec || 'cmd.exe' : 'sh',
+        command: isWindowsRoot ? windowsCmdExe() : 'sh',
         // `cmd.exe /s /c "<line>"` strips exactly the outer quotes; passed verbatim so embedded
         // quotes (`bun -e "process.exit(0)"`) reach cmd.exe as typed, not backslash-escaped.
         args: isWindowsRoot ? ['/d', '/s', '/c', `"${command}"`] : ['-lc', command],

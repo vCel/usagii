@@ -210,6 +210,12 @@ export interface AcpAdapterOptions {
     readonly arguments: Record<string, unknown>;
   }) => Promise<{ readonly blocked: boolean }>;
   /**
+   * When true (subagent child adapters), refuse all native user-question paths (elicitation,
+   * Qwen user_question, pi-acp select/confirm) before ordinary approval fallback so children
+   * never prompt the user directly.
+   */
+  readonly denyNativeQuestions?: boolean;
+  /**
    * Form-elicitation handler (advertised as `clientCapabilities.elicitation.form`). Receives the
    * ACP request's abort signal (agent cancel / connection close). Returns `null` to fall back to
    * the built-in behaviour (field-less => approval; schema/url => `cancel`). Never called for
@@ -1234,6 +1240,9 @@ export class AcpAdapter implements AdapterContract {
         const handled = await this.options.onElicitation(req, signal);
         if (handled) return handled;
       }
+      if (this.options.denyNativeQuestions) {
+        return { action: 'cancel' };
+      }
       // Without a handler (or for unsupported schemas), never fabricate empty form answers or
       // silently "accept" URL-based flows.
       if (req.mode === 'url' || hasRequestedElicitationFields(req.requestedSchema)) {
@@ -1291,16 +1300,25 @@ export class AcpAdapter implements AdapterContract {
       // an unmistakable user question (Qwen `qwenInteractionKind: user_question`; pi-acp
       // `choice-<n>` select / `pi-ui-*` confirm), so real tool permissions keep the approval path.
       const permissionOptions = parsed.data.options ?? [];
-      if (this.options.onElicitation && harnessId === 'qwen-code') {
+      if (
+        (this.options.onElicitation || this.options.denyNativeQuestions) &&
+        harnessId === 'qwen-code'
+      ) {
         const qwen = parseQwenUserQuestion(parsed.data.toolCall, permissionOptions);
         if (qwen) {
+          if (this.options.denyNativeQuestions) {
+            return { outcome: { outcome: 'cancelled' } };
+          }
           const answers = await this.askNativeQuestions(title, qwen.questions, params, signal);
           return formatQwenReply(qwen, answers);
         }
       }
-      if (this.options.onElicitation && harnessId === 'pi') {
+      if ((this.options.onElicitation || this.options.denyNativeQuestions) && harnessId === 'pi') {
         const pi = parsePiQuestion(parsed.data.toolCall, permissionOptions, title);
         if (pi) {
+          if (this.options.denyNativeQuestions) {
+            return { outcome: { outcome: 'cancelled' } };
+          }
           const answers = await this.askNativeQuestions(pi.message, [pi.question], params, signal);
           return formatPiReply(pi, answers);
         }

@@ -23,7 +23,10 @@ import {
   type UiMacro,
 } from '@usagii/shared';
 
-export type PendingInteractiveMacro = Extract<UiMacro, { type: 'Choice' | 'Form' }>;
+export type PendingInteractiveMacro = Extract<
+  UiMacro,
+  { type: 'Choice' | 'Form' | 'PagedPrompt' | 'SecretInput' }
+>;
 
 export interface GenUiInteractionCoordinatorOptions {
   readonly onActionResult?: (threadId: string, result: UiActionResult) => void;
@@ -64,31 +67,161 @@ function trimOldest(collection: Map<string, unknown> | Set<string>, max: number)
   if (!oldest.done) collection.delete(oldest.value);
 }
 
+function parseOptionalNote(
+  rec: Record<string, unknown>,
+): { readonly ok: true; readonly note?: string } | { readonly ok: false } {
+  if (rec.note === undefined) return { ok: true };
+  if (typeof rec.note !== 'string') return { ok: false };
+  const trimmed = rec.note.trim();
+  return trimmed.length > 0 ? { ok: true, note: trimmed } : { ok: true };
+}
+
+function parseDismissal(
+  rawValue: unknown,
+): { readonly dismissed: true; readonly note?: string } | null {
+  if (typeof rawValue !== 'object' || rawValue === null || Array.isArray(rawValue)) return null;
+  const rec = rawValue as Record<string, unknown>;
+  if (rec.dismissed !== true) return null;
+  for (const key of Object.keys(rec)) {
+    if (key !== 'dismissed' && key !== 'note') return null;
+  }
+  const noteRes = parseOptionalNote(rec);
+  if (!noteRes.ok) return null;
+  return { dismissed: true, ...(noteRes.note ? { note: noteRes.note } : {}) };
+}
+
 function validateInteractiveAnswer(
   macro: PendingInteractiveMacro,
   rawValue: unknown,
 ): { readonly ok: true; readonly answer: unknown } | { readonly ok: false } {
+  const dismissal = parseDismissal(rawValue);
+  if (dismissal) {
+    return { ok: true, answer: dismissal };
+  }
+
   if (macro.type === 'Choice') {
-    let selectedId: string | undefined;
-    if (typeof rawValue === 'string') {
-      selectedId = rawValue;
-    } else if (typeof rawValue === 'object' && rawValue !== null && !Array.isArray(rawValue)) {
+    if (typeof rawValue === 'object' && rawValue !== null && !Array.isArray(rawValue)) {
       const rec = rawValue as Record<string, unknown>;
+      const noteRes = parseOptionalNote(rec);
+      if (!noteRes.ok) return { ok: false };
+
+      if (macro.props.multiple) {
+        if (!Array.isArray(rec.choiceIds) || rec.choiceIds.length === 0) return { ok: false };
+        const seen = new Set<string>();
+        const choiceIds: string[] = [];
+        const labels: string[] = [];
+        for (const item of rec.choiceIds) {
+          if (typeof item !== 'string') return { ok: false };
+          const option = macro.props.opts.find((opt) => opt.id === item);
+          if (!option) return { ok: false };
+          if (!seen.has(option.id)) {
+            seen.add(option.id);
+            choiceIds.push(option.id);
+            labels.push(option.label);
+          }
+        }
+        return {
+          ok: true,
+          answer: { choiceIds, labels, ...(noteRes.note ? { note: noteRes.note } : {}) },
+        };
+      }
+
       const candidate = rec.id ?? rec.choiceId ?? rec.selected;
-      if (typeof candidate === 'string') selectedId = candidate;
+      if (typeof candidate !== 'string' || !candidate) return { ok: false };
+      const option = macro.props.opts.find((opt) => opt.id === candidate);
+      if (!option) return { ok: false };
+      return {
+        ok: true,
+        answer: {
+          choiceId: option.id,
+          label: option.label,
+          ...(noteRes.note ? { note: noteRes.note } : {}),
+        },
+      };
     }
-    if (!selectedId) return { ok: false };
-    const option = macro.props.opts.find((opt) => opt.id === selectedId);
-    if (!option) return { ok: false };
-    return { ok: true, answer: { choiceId: option.id, label: option.label } };
+
+    if (!macro.props.multiple && typeof rawValue === 'string' && rawValue.length > 0) {
+      const option = macro.props.opts.find((opt) => opt.id === rawValue);
+      if (!option) return { ok: false };
+      return { ok: true, answer: { choiceId: option.id, label: option.label } };
+    }
+    return { ok: false };
+  }
+
+  if (macro.type === 'PagedPrompt') {
+    if (typeof rawValue !== 'object' || rawValue === null || Array.isArray(rawValue)) {
+      return { ok: false };
+    }
+    const rec = rawValue as Record<string, unknown>;
+    const noteRes = parseOptionalNote(rec);
+    if (!noteRes.ok) return { ok: false };
+    if (typeof rec.answers !== 'object' || rec.answers === null || Array.isArray(rec.answers)) {
+      return { ok: false };
+    }
+    const pageById = new Map(macro.props.pages.map((p) => [p.id, p]));
+    const rawAnswers = rec.answers as Record<string, unknown>;
+    const normalized: Record<string, string | string[]> = {};
+    for (const [pageId, val] of Object.entries(rawAnswers)) {
+      const page = pageById.get(pageId);
+      if (!page) return { ok: false };
+      if (typeof val === 'string') {
+        normalized[pageId] = val;
+      } else if (Array.isArray(val) && val.every((v) => typeof v === 'string')) {
+        normalized[pageId] = [...val];
+      } else {
+        return { ok: false };
+      }
+    }
+    return {
+      ok: true,
+      answer: { answers: normalized, ...(noteRes.note ? { note: noteRes.note } : {}) },
+    };
+  }
+
+  if (macro.type === 'SecretInput') {
+    if (typeof rawValue !== 'object' || rawValue === null || Array.isArray(rawValue)) {
+      return { ok: false };
+    }
+    const rec = rawValue as Record<string, unknown>;
+    const noteRes = parseOptionalNote(rec);
+    if (!noteRes.ok) return { ok: false };
+    if (typeof rec.ephemeralValue !== 'string' || rec.ephemeralValue.trim().length === 0) {
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      answer: {
+        ephemeralValue: rec.ephemeralValue,
+        ...(typeof rec.maskedPreview === 'string' ? { maskedPreview: rec.maskedPreview } : {}),
+        ...(typeof rec.envVar === 'string' ? { envVar: rec.envVar } : {}),
+        ...(noteRes.note ? { note: noteRes.note } : {}),
+      },
+    };
   }
 
   // Form validation against declared field names and types.
   if (typeof rawValue !== 'object' || rawValue === null || Array.isArray(rawValue)) {
     return { ok: false };
   }
-  const input = rawValue as Record<string, unknown>;
+  const rawRec = rawValue as Record<string, unknown>;
   const fieldByName = new Map(macro.props.fields.map((f) => [f.name, f]));
+
+  let input: Record<string, unknown> = rawRec;
+  let note: string | undefined;
+  const rawKeys = Object.keys(rawRec);
+  const isEnvelope =
+    !fieldByName.has('values') &&
+    typeof rawRec.values === 'object' &&
+    rawRec.values !== null &&
+    !Array.isArray(rawRec.values) &&
+    rawKeys.every((k) => k === 'values' || k === 'note');
+  if (isEnvelope) {
+    const noteRes = parseOptionalNote(rawRec);
+    if (!noteRes.ok) return { ok: false };
+    note = noteRes.note;
+    input = rawRec.values as Record<string, unknown>;
+  }
+
   for (const key of Object.keys(input)) {
     if (!fieldByName.has(key)) return { ok: false };
   }
@@ -102,18 +235,67 @@ function validateInteractiveAnswer(
       }
       return { ok: false };
     }
-    if (field.type === 'text' && typeof val !== 'string') return { ok: false };
-    if (field.type === 'number' && (typeof val !== 'number' || !Number.isFinite(val))) {
+    if (
+      (field.type === 'text' ||
+        field.type === 'textarea' ||
+        field.type === 'date' ||
+        field.type === 'color') &&
+      typeof val !== 'string'
+    ) {
       return { ok: false };
     }
-    if (field.type === 'boolean' && typeof val !== 'boolean') return { ok: false };
-    if (field.type === 'select') {
+    if (
+      (field.type === 'number' || field.type === 'stepper' || field.type === 'range') &&
+      (typeof val !== 'number' || !Number.isFinite(val))
+    ) {
+      return { ok: false };
+    }
+    if ((field.type === 'boolean' || field.type === 'checkbox') && typeof val !== 'boolean') {
+      return { ok: false };
+    }
+    if (field.type === 'select' || field.type === 'segmented') {
       if (typeof val !== 'string') return { ok: false };
       if (field.opts && field.opts.length > 0 && !field.opts.includes(val)) return { ok: false };
     }
     normalized[field.name] = val;
   }
-  return { ok: true, answer: { values: normalized } };
+  return { ok: true, answer: { values: normalized, ...(note ? { note } : {}) } };
+}
+
+export interface EphemeralSecretEntry {
+  readonly envVar?: string;
+  readonly value: string;
+  readonly receivedAt: number;
+}
+
+export interface HandleInteractionOutcome {
+  readonly result: UiActionResult;
+  readonly deliveredToWaiter: boolean;
+}
+
+/**
+ * Strips raw ephemeral credentials (`ephemeralValue`) from a submission payload before durable
+ * persistence so secrets never enter SQLite `event_log` or thread context.
+ */
+export function redactSecretSubmission(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return value;
+  }
+  const rec = value as Record<string, unknown>;
+  if (!Object.hasOwn(rec, 'ephemeralValue')) {
+    return value;
+  }
+  const copy: Record<string, unknown> = { ...rec, redacted: true };
+  delete copy.ephemeralValue;
+  return copy;
+}
+
+function extractComponentKey(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const raw = (value as Record<string, unknown>).componentKey;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : null;
 }
 
 export class GenUiInteractionCoordinator {
@@ -122,6 +304,7 @@ export class GenUiInteractionCoordinator {
   private readonly settledBlocks = new Set<string>();
   private readonly settledLocalActions = new Set<string>();
   private readonly knownBlocksByTurn = new Map<string, Set<string>>();
+  private readonly ephemeralSecrets = new Map<string, EphemeralSecretEntry>();
 
   constructor(options: GenUiInteractionCoordinatorOptions = {}) {
     this.onActionResult = options.onActionResult;
@@ -205,26 +388,54 @@ export class GenUiInteractionCoordinator {
       cancelled += 1;
     }
     trimOldest(this.settledBlocks, 4096);
+    for (const key of this.ephemeralSecrets.keys()) {
+      if (key.startsWith(`${threadId}:`)) {
+        this.ephemeralSecrets.delete(key);
+      }
+    }
     return cancelled;
+  }
+
+  /** Consumes and deletes an in-memory ephemeral secret submitted for a streamed `SecretInput`. */
+  takeEphemeralSecret(
+    threadId: string,
+    blockId: string,
+    componentKey?: string | null,
+  ): EphemeralSecretEntry | undefined {
+    const key = componentKey ? `${threadId}:${blockId}:${componentKey}` : `${threadId}:${blockId}`;
+    const entry = this.ephemeralSecrets.get(key);
+    if (entry) {
+      this.ephemeralSecrets.delete(key);
+    }
+    return entry;
   }
 
   /**
    * Handles an inbound client `ui_interaction_submit` frame.
    * - `local` interactions are single-use, must target a known block of that turn, may only patch
    *   `/state`, and settle `ok` without triggering a turn.
-   * - `submit` interactions resolve the single-use matching `Choice`/`Form` awaiter once.
+   * - `submit` interactions resolve the single-use matching `Choice`/`Form` awaiter once, or settle
+   *   an interactive child of a known streamed block scoped by optional `componentKey`.
    */
   handleInteraction(rawSubmit: UiInteractionSubmit): UiActionResult {
+    return this.handleInteractionDetailed(rawSubmit).result;
+  }
+
+  /** Like `handleInteraction`, also reporting whether a blocking tool waiter received the answer. */
+  handleInteractionDetailed(rawSubmit: UiInteractionSubmit): HandleInteractionOutcome {
     const parsed = UiInteractionSubmitSchema.safeParse(rawSubmit);
     if (!parsed.success) {
-      return this.emitResult(rawSubmit.threadId, {
-        type: 'ui_action_result',
-        turnId: rawSubmit.turnId,
-        blockId: rawSubmit.blockId,
-        actionId: rawSubmit.actionId,
-        status: 'rejected',
-        code: 'invalid_value',
-      });
+      return {
+        deliveredToWaiter: false,
+        result: this.emitResult(rawSubmit.threadId, {
+          type: 'ui_action_result',
+          turnId: rawSubmit.turnId,
+          blockId: rawSubmit.blockId,
+          actionId: rawSubmit.actionId,
+          status: 'rejected',
+          code: 'invalid_value',
+        }),
+      };
     }
 
     const submit = parsed.data;
@@ -235,51 +446,101 @@ export class GenUiInteractionCoordinator {
       const known = this.knownBlocksByTurn.get(`${submit.threadId}:${submit.turnId}`);
       const pending = this.pendingByBlock.get(blockKey);
       if (pending && pending.turnId !== submit.turnId) {
-        return this.reject(submit, 'wrong_turn');
+        return { deliveredToWaiter: false, result: this.reject(submit, 'wrong_turn') };
       }
       // A local action must target a block this turn actually produced: unknown turns/blocks are
       // `not_found`, including turns that produced no patches at all.
       if (!pending && !known?.has(submit.blockId)) {
-        return this.reject(submit, 'not_found');
+        return { deliveredToWaiter: false, result: this.reject(submit, 'not_found') };
       }
       const localKey = `${submit.threadId}:${submit.turnId}:${submit.blockId}:${submit.actionId}`;
       if (this.settledLocalActions.has(localKey)) {
-        return this.reject(submit, 'stale_action');
+        return { deliveredToWaiter: false, result: this.reject(submit, 'stale_action') };
       }
       if (!submit.interaction.patches.every((op) => isLocalStatePatch(op))) {
-        return this.reject(submit, 'invalid_value');
+        return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
       }
       this.settledLocalActions.add(localKey);
       trimOldest(this.settledLocalActions, 2048);
-      return this.emitResult(submit.threadId, {
-        type: 'ui_action_result',
-        turnId: submit.turnId,
-        blockId: submit.blockId,
-        actionId: submit.actionId,
-        status: 'ok',
-      });
+      return {
+        deliveredToWaiter: false,
+        result: this.emitResult(submit.threadId, {
+          type: 'ui_action_result',
+          turnId: submit.turnId,
+          blockId: submit.blockId,
+          actionId: submit.actionId,
+          status: 'ok',
+        }),
+      };
     }
 
     const entry = this.pendingByBlock.get(blockKey);
     if (!entry) {
-      if (this.settledBlocks.has(blockKey)) {
-        return this.reject(submit, 'stale_action');
+      const componentKey = extractComponentKey(submit.interaction.value);
+      const settlementKey = componentKey ? `${blockKey}:${componentKey}` : blockKey;
+      if (
+        this.settledBlocks.has(settlementKey) ||
+        (!componentKey && this.settledBlocks.has(blockKey))
+      ) {
+        return { deliveredToWaiter: false, result: this.reject(submit, 'stale_action') };
       }
-      return this.reject(submit, 'not_found');
+      const known = this.knownBlocksByTurn.get(`${submit.threadId}:${submit.turnId}`);
+      if (known?.has(submit.blockId)) {
+        if (submit.interaction.value === undefined || submit.interaction.value === null) {
+          return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
+        }
+        // Keep SecretInput credentials strictly in the in-memory ephemeral channel.
+        if (
+          typeof submit.interaction.value === 'object' &&
+          !Array.isArray(submit.interaction.value) &&
+          Object.hasOwn(submit.interaction.value, 'ephemeralValue')
+        ) {
+          const rec = submit.interaction.value as Record<string, unknown>;
+          if (typeof rec.ephemeralValue !== 'string' || rec.ephemeralValue.trim().length === 0) {
+            return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
+          }
+          this.ephemeralSecrets.set(settlementKey, {
+            ...(typeof rec.envVar === 'string' && rec.envVar.trim().length > 0
+              ? { envVar: rec.envVar.trim() }
+              : {}),
+            value: rec.ephemeralValue,
+            receivedAt: Date.now(),
+          });
+          trimOldest(this.ephemeralSecrets, 128);
+        }
+        this.settledBlocks.add(settlementKey);
+        trimOldest(this.settledBlocks, 4096);
+        return {
+          deliveredToWaiter: false,
+          result: this.emitResult(submit.threadId, {
+            type: 'ui_action_result',
+            turnId: submit.turnId,
+            blockId: submit.blockId,
+            actionId: submit.actionId,
+            status: 'ok',
+          }),
+        };
+      }
+      for (const [turnKey, blockIds] of this.knownBlocksByTurn) {
+        if (turnKey.startsWith(`${submit.threadId}:`) && blockIds.has(submit.blockId)) {
+          return { deliveredToWaiter: false, result: this.reject(submit, 'wrong_turn') };
+        }
+      }
+      return { deliveredToWaiter: false, result: this.reject(submit, 'not_found') };
     }
     if (entry.turnId !== submit.turnId) {
-      return this.reject(submit, 'wrong_turn');
+      return { deliveredToWaiter: false, result: this.reject(submit, 'wrong_turn') };
     }
     if (entry.settled) {
-      return this.reject(submit, 'stale_action');
+      return { deliveredToWaiter: false, result: this.reject(submit, 'stale_action') };
     }
 
     const validated = validateInteractiveAnswer(entry.macro, submit.interaction.value);
     if (!validated.ok) {
-      return this.reject(submit, 'invalid_value');
+      return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
     }
     if (entry.validate && !entry.validate(validated.answer)) {
-      return this.reject(submit, 'invalid_value');
+      return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
     }
 
     entry.settled = true;
@@ -289,13 +550,16 @@ export class GenUiInteractionCoordinator {
     entry.cleanup();
     entry.resolve(validated.answer);
 
-    return this.emitResult(submit.threadId, {
-      type: 'ui_action_result',
-      turnId: submit.turnId,
-      blockId: submit.blockId,
-      actionId: submit.actionId,
-      status: 'ok',
-    });
+    return {
+      deliveredToWaiter: true,
+      result: this.emitResult(submit.threadId, {
+        type: 'ui_action_result',
+        turnId: submit.turnId,
+        blockId: submit.blockId,
+        actionId: submit.actionId,
+        status: 'ok',
+      }),
+    };
   }
 
   private reject(submit: UiInteractionSubmit, code: UiActionRejectionCode): UiActionResult {

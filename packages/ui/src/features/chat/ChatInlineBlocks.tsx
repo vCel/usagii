@@ -1,13 +1,16 @@
+import type { JSX } from '@solidjs/web';
 import type { PendingApprovalItem, ToolOutputRef } from '@usagii/shared';
-import { createMemo, For, type JSX, Show } from 'solid-js';
+import { createMemo, For, Show } from 'solid-js';
 import { ThinkingBlock } from '../../components/chat/thinking/ThinkingBlock';
 import { Badge, Button } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { HydratedActivity, HydratedPlanEntry } from '../../lib/chat-session';
+import { cn } from '../../lib/cn';
 import { ActionRow } from '../../primitives/controls/ActionRow';
 import { CommitGraph, type CommitGraphItem } from '../../primitives/display';
 import { Check, GitCommitHorizontal, ListChecks, ShieldAlert } from '../../primitives/icon';
 import { CollapsibleCard } from '../../primitives/inline-block/CollapsibleCard';
+import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 import { createFlipList } from '../../primitives/motion';
 import type {
   InlineBlockComponentProps,
@@ -169,61 +172,64 @@ export function ApprovalGateBlock(
       fallback={
         <Show when={props.payload.mode === 'recorded' ? props.payload : undefined} keyed>
           {(ap) => (
-            <div
-              data-recorded-approval={ap.requestId}
-              class="flex flex-wrap items-center justify-between gap-2 rounded-field border border-solid border-border-subtle bg-bg-subtle p-2 text-caption"
-            >
-              <div class="inline-flex items-center gap-2">
-                <ShieldAlert class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />
-                <span class="text-fg-primary">{ap.title}</span>
-                <Show when={ap.toolKey.length > 0}>
-                  <span class="font-code text-fg-muted">{ap.toolKey}</span>
+            <EmbeddedSection>
+              <div
+                data-recorded-approval={ap.requestId}
+                class="flex flex-wrap items-center justify-between gap-2 text-caption"
+              >
+                <div class="inline-flex items-center gap-2 min-w-0">
+                  <ShieldAlert
+                    class="stroke-icon w-4 h-4 shrink-0 text-fg-muted"
+                    aria-hidden="true"
+                  />
+                  <span class="font-medium text-fg-primary truncate">{ap.title}</span>
+                  <Show when={ap.toolKey.length > 0}>
+                    <span class="font-code text-fg-muted">{ap.toolKey}</span>
+                  </Show>
+                </div>
+                <Show when={ap.decision}>
+                  {(dec) => (
+                    <Badge tone={dec() === 'reject_once' ? 'warning' : 'success'}>
+                      {t('chat.timeline.approvalResolved', { decision: dec() })}
+                    </Badge>
+                  )}
                 </Show>
               </div>
-              <Show when={ap.decision}>
-                {(dec) => (
-                  <Badge tone={dec() === 'reject_once' ? 'warning' : 'success'}>
-                    {t('chat.timeline.approvalResolved', { decision: dec() })}
-                  </Badge>
-                )}
-              </Show>
-            </div>
+            </EmbeddedSection>
           )}
         </Show>
       }
     >
       {(pending) => (
-        <CollapsibleCard
+        <EmbeddedSection
           title={t('chat.timeline.approvalHeading')}
-          icon={
-            <ShieldAlert
-              class="stroke-icon w-4 h-4 shrink-0 text-safety-warning-fg"
-              aria-hidden="true"
-            />
-          }
-          statusBadge={<Badge tone="warning">{String(pending.items.length)}</Badge>}
-          defaultOpen
+          badge={<Badge tone="warning">{String(pending.items.length)}</Badge>}
         >
-          <div class="flex flex-col gap-2 pt-1 max-w-message-max w-full">
+          <div class="flex flex-col gap-3 max-w-message-max w-full">
             <For each={pending.items}>
               {(item) => (
-                <div
-                  data-pending-approval={item.requestId}
-                  class="flex flex-wrap items-center justify-between gap-2 rounded-field border border-solid border-safety-warning-border bg-safety-warning-bg p-2"
-                >
-                  <div class="flex flex-col gap-1">
-                    <span class="text-body text-fg-primary">{item.title}</span>
-                    <span class="text-caption font-code text-fg-muted">{item.toolKey}</span>
+                <div data-pending-approval={item.requestId} class="flex flex-col gap-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="inline-flex items-center gap-2 min-w-0">
+                      <ShieldAlert
+                        class="stroke-icon w-4 h-4 shrink-0 text-safety-warning-fg"
+                        aria-hidden="true"
+                      />
+                      <span class="text-body font-medium text-fg-primary">{item.title}</span>
+                    </div>
+                    <Show when={item.toolKey.length > 0}>
+                      <span class="text-caption font-code text-fg-muted">{item.toolKey}</span>
+                    </Show>
                   </div>
-                  <div class="flex flex-wrap items-center gap-2">
+                  <div class="flex flex-wrap items-center justify-end gap-2">
                     <Button
-                      variant="primary"
+                      variant="destructive"
                       size="sm"
                       onClick={() => {
-                        pending.onRespond(item.requestId, 'allow_once');
+                        pending.onRespond(item.requestId, 'reject_once');
                       }}
                     >
-                      <span>{t('chat.timeline.approvalAllowOnce')}</span>
+                      <span>{t('chat.timeline.approvalReject')}</span>
                     </Button>
                     <Button
                       variant="secondary"
@@ -235,20 +241,20 @@ export function ApprovalGateBlock(
                       <span>{t('chat.timeline.approvalAllowThread')}</span>
                     </Button>
                     <Button
-                      variant="destructive"
+                      variant="primary"
                       size="sm"
                       onClick={() => {
-                        pending.onRespond(item.requestId, 'reject_once');
+                        pending.onRespond(item.requestId, 'allow_once');
                       }}
                     >
-                      <span>{t('chat.timeline.approvalReject')}</span>
+                      <span>{t('chat.timeline.approvalAllowOnce')}</span>
                     </Button>
                   </div>
                 </div>
               )}
             </For>
           </div>
-        </CollapsibleCard>
+        </EmbeddedSection>
       )}
     </Show>
   );
@@ -407,11 +413,10 @@ export function ChecklistBlock(
                 <Check class="ura-ctx-task-check stroke-icon shrink-0" aria-hidden="true" />
               </Show>
               <span
-                class="ura-ctx-task-text"
-                classList={{
+                class={cn('ura-ctx-task-text', {
                   'is-done': entry.status === 'completed',
                   'is-active': entry.status === 'in_progress',
-                }}
+                })}
               >
                 {entry.content}
               </span>
@@ -441,10 +446,9 @@ export function ChecklistBlock(
                   <Check class="ura-ctx-task-check stroke-icon shrink-0" aria-hidden="true" />
                 </Show>
                 <span
-                  class="ura-ctx-task-text"
-                  classList={{
+                  class={cn('ura-ctx-task-text', {
                     'is-done': item()?.checked,
-                  }}
+                  })}
                 >
                   {item()?.label}
                 </span>

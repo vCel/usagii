@@ -7,8 +7,9 @@ import type {
   GitDiffFile,
   ProjectRecord,
 } from '@usagii/shared';
-import { type Accessor, batch, createSignal } from 'solid-js';
+import type { Accessor } from 'solid-js';
 import { AppearanceIpcError, type PayloadOf, type WorkspaceSessionIpc } from './engine-ipc';
+import { createSyncedSignal } from './sync-signal';
 
 export interface ExplorerPreviewFile {
   readonly relPath: string;
@@ -80,27 +81,29 @@ export function createWorkspaceSession(
 ): WorkspaceSession {
   const pollIntervalMs = options.pollIntervalMs ?? 50;
 
-  const [projects, setProjects] = createSignal<readonly ProjectRecord[]>([]);
-  const [activeProjectId, setActiveProjectId] = createSignal<string | null>(null);
-  const [activeWorktreePath, setActiveWorktreePath] = createSignal<string | null>(null);
-  const [explorerRelPath, setExplorerRelPath] = createSignal('');
-  const [explorerEntries, setExplorerEntries] = createSignal<readonly ExplorerEntry[]>([]);
-  const [previewFile, setPreviewFile] = createSignal<ExplorerPreviewFile | null>(null);
-  const [gitStatus, setGitStatus] = createSignal<PayloadOf<'git.status.result'> | null>(null);
-  const [diffStaged, setDiffStagedSignal] = createSignal(false);
-  const [diffLayout, setDiffLayout] = createSignal<'unified' | 'split'>('unified');
-  const [diffFiles, setDiffFiles] = createSignal<readonly GitDiffFile[]>([]);
-  const [indexVersion, setIndexVersion] = createSignal<string | null>(null);
-  const [staleWarning, setStaleWarning] = createSignal(false);
-  const [commits, setCommits] = createSignal<readonly GitCommitEntry[]>([]);
-  const [blameFile, setBlameFile] = createSignal<string | null>(null);
-  const [blameLines, setBlameLines] = createSignal<readonly GitBlameLine[]>([]);
-  const [terminalId, setTerminalId] = createSignal<string | null>(null);
-  const [terminalOutput, setTerminalOutput] = createSignal('');
-  const [terminalExited, setTerminalExited] = createSignal(false);
-  const [externalApps, setExternalApps] = createSignal<readonly ExternalAppEntry[]>([]);
-  const [defaultExternalAppId, setDefaultExternalAppId] = createSignal<ExternalAppId | null>(null);
-  const [errorCode, setErrorCode] = createSignal<string | null>(null);
+  const [projects, setProjects] = createSyncedSignal<readonly ProjectRecord[]>([]);
+  const [activeProjectId, setActiveProjectId] = createSyncedSignal<string | null>(null);
+  const [activeWorktreePath, setActiveWorktreePath] = createSyncedSignal<string | null>(null);
+  const [explorerRelPath, setExplorerRelPath] = createSyncedSignal('');
+  const [explorerEntries, setExplorerEntries] = createSyncedSignal<readonly ExplorerEntry[]>([]);
+  const [previewFile, setPreviewFile] = createSyncedSignal<ExplorerPreviewFile | null>(null);
+  const [gitStatus, setGitStatus] = createSyncedSignal<PayloadOf<'git.status.result'> | null>(null);
+  const [diffStaged, setDiffStagedSignal] = createSyncedSignal(false);
+  const [diffLayout, setDiffLayout] = createSyncedSignal<'unified' | 'split'>('unified');
+  const [diffFiles, setDiffFiles] = createSyncedSignal<readonly GitDiffFile[]>([]);
+  const [indexVersion, setIndexVersion] = createSyncedSignal<string | null>(null);
+  const [staleWarning, setStaleWarning] = createSyncedSignal(false);
+  const [commits, setCommits] = createSyncedSignal<readonly GitCommitEntry[]>([]);
+  const [blameFile, setBlameFile] = createSyncedSignal<string | null>(null);
+  const [blameLines, setBlameLines] = createSyncedSignal<readonly GitBlameLine[]>([]);
+  const [terminalId, setTerminalId] = createSyncedSignal<string | null>(null);
+  const [terminalOutput, setTerminalOutput] = createSyncedSignal('');
+  const [terminalExited, setTerminalExited] = createSyncedSignal(false);
+  const [externalApps, setExternalApps] = createSyncedSignal<readonly ExternalAppEntry[]>([]);
+  const [defaultExternalAppId, setDefaultExternalAppId] = createSyncedSignal<ExternalAppId | null>(
+    null,
+  );
+  const [errorCode, setErrorCode] = createSyncedSignal<string | null>(null);
   let externalAppsLoaded = false;
 
   let disposed = false;
@@ -174,20 +177,19 @@ export function createWorkspaceSession(
       ipc.getGitLog({ repoPath: rootPath, limit: 50, distro }).catch(() => null),
     ]);
     if (!isCurrentWorktreeRequest(request)) return false;
-    batch(() => {
-      setActiveProjectId(project.projectId);
-      setActiveWorktreePath(rootPath);
-      setExplorerRelPath('');
-      setExplorerEntries(expRes.entries);
-      setPreviewFile(null);
-      setGitStatus(statusRes);
-      setDiffFiles(diffRes?.files ?? []);
-      setIndexVersion(diffRes?.indexVersion ?? statusRes?.indexVersion ?? null);
-      setStaleWarning(false);
-      setCommits(logRes?.commits ?? []);
-      setBlameFile(null);
-      setBlameLines([]);
-    });
+    setActiveProjectId(project.projectId);
+    setActiveWorktreePath(rootPath);
+    setExplorerRelPath('');
+    setExplorerEntries(expRes.entries);
+    setPreviewFile(null);
+    setGitStatus(statusRes);
+    setDiffFiles(diffRes?.files ?? []);
+    setIndexVersion(diffRes?.indexVersion ?? statusRes?.indexVersion ?? null);
+    setStaleWarning(false);
+    setCommits(logRes?.commits ?? []);
+    setBlameFile(null);
+    setBlameLines([]);
+
     return true;
   };
 
@@ -203,12 +205,10 @@ export function createWorkspaceSession(
         ipc.getGitLog({ repoPath, limit: 50, distro }),
       ]);
       if (disposed || repoPath !== activeWorktreePath()) return;
-      batch(() => {
-        setGitStatus(statusRes);
-        setDiffFiles(diffRes.files);
-        setIndexVersion(diffRes.indexVersion);
-        setCommits(logRes.commits);
-      });
+      setGitStatus(statusRes);
+      setDiffFiles(diffRes.files);
+      setIndexVersion(diffRes.indexVersion);
+      setCommits(logRes.commits);
     } catch (err) {
       captureError(err);
     }
@@ -299,10 +299,8 @@ export function createWorkspaceSession(
       setErrorCode(null);
       const res = await ipc.listExplorer(rootPath, relPath);
       if (disposed) return;
-      batch(() => {
-        setExplorerRelPath(res.relPath);
-        setExplorerEntries(res.entries);
-      });
+      setExplorerRelPath(res.relPath);
+      setExplorerEntries(res.entries);
     } catch (err) {
       captureError(err);
     }
@@ -353,10 +351,9 @@ export function createWorkspaceSession(
       });
       if (disposed) return;
       if (res.stale) {
-        batch(() => {
-          setStaleWarning(true);
-          setIndexVersion(res.indexVersion);
-        });
+        setStaleWarning(true);
+        setIndexVersion(res.indexVersion);
+
         return;
       }
       setStaleWarning(false);
@@ -381,10 +378,9 @@ export function createWorkspaceSession(
       });
       if (disposed) return false;
       if (res.stale) {
-        batch(() => {
-          setStaleWarning(true);
-          setIndexVersion(res.indexVersion);
-        });
+        setStaleWarning(true);
+        setIndexVersion(res.indexVersion);
+
         return false;
       }
       setStaleWarning(false);
@@ -396,9 +392,19 @@ export function createWorkspaceSession(
     }
   };
 
+  // Each loadLog call takes a generation; a reply is applied only while it is still the newest call
+  // and the project / worktree it was requested for is still selected.
+  let logRequest = 0;
   const loadLog = async (filePath?: string): Promise<void> => {
     const repoPath = activeWorktreePath();
     if (!repoPath) return;
+    const projectId = activeProjectId();
+    const request = ++logRequest;
+    const isCurrentLogRequest = (): boolean =>
+      !disposed &&
+      request === logRequest &&
+      repoPath === activeWorktreePath() &&
+      projectId === activeProjectId();
     try {
       setErrorCode(null);
       const res = await ipc.getGitLog({
@@ -407,11 +413,11 @@ export function createWorkspaceSession(
         ...(filePath ? { filePath } : {}),
         ...(activeDistro() ? { distro: activeDistro() } : {}),
       });
-      if (!disposed) {
+      if (isCurrentLogRequest()) {
         setCommits(res.commits);
       }
     } catch (err) {
-      captureError(err);
+      if (isCurrentLogRequest()) captureError(err);
     }
   };
 
@@ -426,10 +432,8 @@ export function createWorkspaceSession(
         ...(activeDistro() ? { distro: activeDistro() } : {}),
       });
       if (!disposed) {
-        batch(() => {
-          setBlameFile(res.filePath);
-          setBlameLines(res.lines);
-        });
+        setBlameFile(res.filePath);
+        setBlameLines(res.lines);
       }
     } catch (err) {
       captureError(err);
@@ -453,11 +457,10 @@ export function createWorkspaceSession(
       });
       if (disposed) return;
       terminalCursor = 0;
-      batch(() => {
-        setTerminalId(opened.terminalId);
-        setTerminalOutput('');
-        setTerminalExited(false);
-      });
+      setTerminalId(opened.terminalId);
+      setTerminalOutput('');
+      setTerminalExited(false);
+
       startTerminalPolling();
       await pollTerminalOnce();
     } catch (err) {
@@ -497,10 +500,8 @@ export function createWorkspaceSession(
       // Ignore already-closed terminal.
     } finally {
       if (!disposed) {
-        batch(() => {
-          setTerminalId(null);
-          setTerminalExited(false);
-        });
+        setTerminalId(null);
+        setTerminalExited(false);
       }
     }
   };
@@ -511,10 +512,8 @@ export function createWorkspaceSession(
     try {
       const res = await ipc.listExternalApps();
       if (!disposed) {
-        batch(() => {
-          setExternalApps(res.apps);
-          setDefaultExternalAppId(res.defaultAppId);
-        });
+        setExternalApps(res.apps);
+        setDefaultExternalAppId(res.defaultAppId);
       }
     } catch {
       externalAppsLoaded = false;

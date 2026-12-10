@@ -1,4 +1,4 @@
-import type { JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import type { StandardButtonSize } from '../../components/primitives/Button';
 import { cn } from '../../lib/cn';
 
@@ -77,7 +77,7 @@ export function ChromeIconButton(props: ChromeIconButtonProps): JSX.Element {
       aria-label={props.ariaLabel}
       aria-pressed={props.pressed === undefined ? undefined : props.pressed ? 'true' : 'false'}
       aria-haspopup={props.ariaHasPopup}
-      aria-expanded={props.ariaExpanded}
+      aria-expanded={props.ariaExpanded ? 'true' : 'false'}
       aria-controls={props.ariaControls}
       title={props.title ?? props.ariaLabel}
       disabled={props.disabled}

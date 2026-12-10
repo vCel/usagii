@@ -3,8 +3,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fireEvent, render, waitFor } from '@solidjs/testing-library';
 import { DEFAULT_APPEARANCE_SETTINGS } from '@usagii/shared';
-import { createSignal, onCleanup } from 'solid-js';
+import { flush, onCleanup } from 'solid-js';
 import { AppShell } from '../src/AppShell';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { createMemoryLayoutStorage } from '../src/lib/workspace-layout';
 import {
   ActivityRail,
@@ -145,6 +146,8 @@ describe('RightSplitHost & PaneTabBar invariants', () => {
     expect(addBtn).not.toBeNull();
     expect(isPopoverOverlayActive()).toBe(false);
     fireEvent.click(addBtn as HTMLButtonElement);
+    flush();
+    flush();
     expect(isPopoverOverlayActive()).toBe(true);
     const menu = container.querySelector('[role="menu"]');
     expect(menu).not.toBeNull();
@@ -152,6 +155,7 @@ describe('RightSplitHost & PaneTabBar invariants', () => {
     const menuItems = menu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [];
     expect(menuItems.length).toBe(2);
     fireEvent.click(menuItems[0] as HTMLButtonElement);
+    flush();
     expect(isPopoverOverlayActive()).toBe(false);
     expect(spawned).toEqual([{ paneId: 'pane-1', kind: 'browser' }]);
 
@@ -160,6 +164,7 @@ describe('RightSplitHost & PaneTabBar invariants', () => {
       { id: 'pane-1', activeTabId: 't1', tabs: [{ id: 't1', kind: 'browser' }] },
       { id: 'pane-2', activeTabId: null, tabs: [] },
     ]);
+    flush();
     expect(container.querySelectorAll('[data-right-pane-id]').length).toBe(1);
     const remainingMoreBtn = container.querySelector<HTMLButtonElement>(
       '[data-right-pane-id="pane-1"] [data-pane-more-trigger="true"]',

@@ -1,4 +1,5 @@
-import { createMemo, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createMemo, Show } from 'solid-js';
 import { PillButton } from '../../primitives/controls/PillButton';
 import { SplitMenuButton } from '../../primitives/controls/SplitMenuButton';
 import {

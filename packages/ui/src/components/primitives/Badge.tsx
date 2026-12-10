@@ -1,4 +1,5 @@
-import { type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
 import {
@@ -79,7 +80,7 @@ export function Badge(props: BadgeProps): JSX.Element {
     <div class="inline-flex flex-col items-start gap-2 font-ui">
       <span
         data-tone={tone()}
-        tabIndex={props.interactive && !props.disabled ? 0 : undefined}
+        tabindex={props.interactive && !props.disabled ? 0 : undefined}
         aria-disabled={props.disabled ? 'true' : undefined}
         aria-busy={props.loading ? 'true' : undefined}
         class={cn(

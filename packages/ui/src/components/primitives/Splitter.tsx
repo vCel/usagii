@@ -1,4 +1,5 @@
-import { createSignal, type JSX, onCleanup } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, onCleanup } from 'solid-js';
 import { cn } from '../../lib/cn';
 
 export interface SplitterProps {
@@ -117,7 +118,7 @@ export function Splitter(props: SplitterProps): JSX.Element {
 
   return (
     <hr
-      tabIndex={0}
+      tabindex={0}
       aria-label={props.ariaLabel}
       aria-orientation={props.orientation}
       data-dragging={dragging() ? 'true' : undefined}

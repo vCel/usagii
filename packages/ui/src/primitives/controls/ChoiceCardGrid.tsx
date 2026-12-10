@@ -1,4 +1,5 @@
-import { createUniqueId, For, Index, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createUniqueId, For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
 
 /** Tones a {@link ChoiceCardBadge} may take. */
@@ -154,7 +155,7 @@ export function ChoiceCardGrid(props: ChoiceCardGridProps): JSX.Element {
     >
       {/* Index, not For: callers rebuild item objects on every change, and keying by position keeps each card's
           DOM node (and focus) stable across those rebuilds. */}
-      <Index each={props.items}>
+      <For keyed={false} each={props.items}>
         {(itemAt, i) => {
           const index = (): number => i;
           const item = {
@@ -181,13 +182,14 @@ export function ChoiceCardGrid(props: ChoiceCardGridProps): JSX.Element {
 
           return (
             // biome-ignore lint/a11y/useSemanticElements: WAI-ARIA radio-group card pattern; a card holds media, description and badges, which a native radio input cannot label as one target
+            // biome-ignore lint/a11y/useFocusableInteractive: Solid 2.0 uses lowercase tabindex
             <div
               ref={(el) => {
                 cardRefs[index()] = el;
               }}
               role="radio"
               class="ura-choice-card"
-              tabIndex={tabStopIndex() === index() ? 0 : -1}
+              tabindex={tabStopIndex() === index() ? 0 : -1}
               aria-checked={checked() ? 'true' : 'false'}
               aria-disabled={skipped() ? 'true' : undefined}
               aria-busy={busy() ? 'true' : undefined}
@@ -231,7 +233,7 @@ export function ChoiceCardGrid(props: ChoiceCardGridProps): JSX.Element {
             </div>
           );
         }}
-      </Index>
+      </For>
     </div>
   );
 }

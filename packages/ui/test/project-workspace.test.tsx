@@ -227,3 +227,46 @@ test('both worktree entry points bind the checked-out path; failed thread creati
   await waitFor(() => expect(newInBravo.disabled).toBe(false));
   expect(operations.slice(6)).toEqual(checkout);
 });
+
+test('a git log reply for a superseded project selection is dropped', async () => {
+  const other: ProjectRecord = {
+    ...plainProject,
+    projectId: 'other',
+    name: 'Other folder',
+    rootPath: 'C:\\projects\\other',
+  };
+  const commitFor = (repoPath: string) => ({
+    oid: repoPath === other.rootPath ? 'bbbbbbbb' : 'aaaaaaaa',
+    shortOid: repoPath === other.rootPath ? 'bbbbbbb' : 'aaaaaaa',
+    author: 'dev',
+    dateIso: '2026-01-01T00:00:00Z',
+    subject: `log for ${repoPath}`,
+  });
+  let gateNext = false;
+  let release = () => {};
+  const workspace = createWorkspaceSession({
+    ...createNoopWorkspaceIpc(),
+    async listProjects() {
+      return { projects: [plainProject, other], activeProjectId: plainProject.projectId };
+    },
+    async getGitLog({ repoPath }) {
+      if (gateNext) {
+        gateNext = false;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      return { repoPath, commits: [commitFor(repoPath)] };
+    },
+  });
+  await workspace.load();
+  expect(workspace.activeWorktreePath()).toBe(plainProject.rootPath);
+  gateNext = true;
+  const staleLoad = workspace.loadLog();
+  await workspace.selectProject(other.projectId);
+  expect(workspace.commits().map((c) => c.subject)).toEqual([`log for ${other.rootPath}`]);
+  release();
+  await staleLoad;
+  expect(workspace.activeWorktreePath()).toBe(other.rootPath);
+  expect(workspace.commits().map((c) => c.subject)).toEqual([`log for ${other.rootPath}`]);
+});

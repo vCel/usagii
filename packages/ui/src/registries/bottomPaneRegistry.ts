@@ -1,4 +1,6 @@
-import { type Component, createSignal, type JSX } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { type Component, createSignal } from 'solid-js';
+import { EXTERNAL_STORE_SIGNAL, syncFlush } from '../lib/sync-signal';
 
 /** Built-in and plugin-extensible bottom drawer pane kinds. */
 export type BottomPaneKind = 'terminal' | 'verify-output' | 'code-mode' | (string & {});
@@ -49,9 +51,10 @@ export interface BottomPaneRegistry {
 export function createBottomPaneRegistry(
   initialEntries: readonly BottomPaneRegistration[] = [],
 ): BottomPaneRegistry {
-  const [entries, setEntries] = createSignal<ReadonlyMap<BottomPaneKind, BottomPaneRegistration>>(
-    new Map(initialEntries.map((entry) => [entry.kind, entry])),
-  );
+  const [entries, rawSetEntries] = createSignal<
+    ReadonlyMap<BottomPaneKind, BottomPaneRegistration>
+  >(new Map(initialEntries.map((entry) => [entry.kind, entry])), EXTERNAL_STORE_SIGNAL);
+  const setEntries: typeof rawSetEntries = (next) => syncFlush(() => rawSetEntries(next));
 
   return {
     register(entry) {

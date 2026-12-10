@@ -1,4 +1,5 @@
-import { createSignal, createUniqueId, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, createUniqueId, Show } from 'solid-js';
 import { ChevronRight } from '../icon';
 import { Collapse } from '../motion';
 
@@ -93,7 +94,7 @@ export function SectionCard(props: SectionCardProps): JSX.Element {
         >
           <button
             type="button"
-            aria-expanded={isOpen()}
+            aria-expanded={isOpen() ? 'true' : 'false'}
             aria-controls={bodyId}
             onClick={toggle}
             class="ura-ctx-changes-toggle"

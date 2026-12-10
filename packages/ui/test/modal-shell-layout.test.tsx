@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render } from '@solidjs/testing-library';
-import { createSignal } from 'solid-js';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import { isModalOverlayActive, ModalHost, resetModalOverlayState } from '../src/primitives';
 import { createModalRegistry, type ModalRegistration } from '../src/registries';
 

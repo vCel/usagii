@@ -1,4 +1,5 @@
-import { createRenderEffect, createSignal, type JSX, onCleanup, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createRenderEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
 import { motionAnimate, stopMotion } from '../motion/animate';
 import { flatPillThumbStyle } from '../motion/flat-pill';
@@ -156,10 +157,11 @@ export function RangeSlider(props: RangeSliderProps): JSX.Element {
           </Show>
         </div>
       </Show>
+      {/* biome-ignore lint/a11y/useFocusableInteractive: Solid 2.0 uses lowercase tabindex */}
       <div
         ref={track}
         role="slider"
-        tabIndex={props.disabled ? -1 : 0}
+        tabindex={props.disabled ? -1 : 0}
         aria-label={props.ariaLabel}
         aria-valuemin={min()}
         aria-valuemax={max()}
@@ -181,24 +183,27 @@ export function RangeSlider(props: RangeSliderProps): JSX.Element {
     </div>
   );
 
-  createRenderEffect<boolean>((mounted) => {
-    const target = normalized();
-    const targetWidth = dragging() ? 1.12 : 1;
-    if (!mounted || dragging()) {
-      stopMotion(root);
-      settle(root);
-      return true;
-    }
-    const visual = getComputedStyle(root);
-    const from = visual.getPropertyValue(POSITION).trim() || String(target);
-    const fromWidth = visual.getPropertyValue(WIDTH_RATIO).trim() || String(targetWidth);
-    motionAnimate(
-      root,
-      { [POSITION]: [from, String(target)], [WIDTH_RATIO]: [fromWidth, String(targetWidth)] },
-      { duration: 0.24, ease: [0.22, 1.25, 0.36, 1], settle },
-    );
-    return true;
-  }, false);
+  let mounted = false;
+  createRenderEffect(
+    () => [normalized(), dragging()] as const,
+    ([target, isDragging]) => {
+      const targetWidth = isDragging ? 1.12 : 1;
+      if (!mounted || isDragging) {
+        mounted = true;
+        stopMotion(root);
+        settle(root);
+        return;
+      }
+      const visual = getComputedStyle(root);
+      const from = visual.getPropertyValue(POSITION).trim() || String(target);
+      const fromWidth = visual.getPropertyValue(WIDTH_RATIO).trim() || String(targetWidth);
+      motionAnimate(
+        root,
+        { [POSITION]: [from, String(target)], [WIDTH_RATIO]: [fromWidth, String(targetWidth)] },
+        { duration: 0.24, ease: [0.22, 1.25, 0.36, 1], settle },
+      );
+    },
+  );
   onCleanup(() => stopMotion(root));
 
   return view;

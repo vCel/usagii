@@ -1,5 +1,6 @@
+import type { JSX } from '@solidjs/web';
 import type { ExternalAppCategory, ExternalAppEntry, ExternalAppId } from '@usagii/shared';
-import { createMemo, createSignal, For, type JSX, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Badge, Button, Input } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { WorkspaceSession } from '../../lib/workspace-session';
@@ -85,9 +86,12 @@ export function FileExplorerPane(props: FileExplorerPaneProps): JSX.Element {
 
   const mode = () => props.mode ?? 'combined';
 
-  onMount(() => {
-    void props.session.loadExternalApps?.();
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      void props.session.loadExternalApps?.();
+    },
+  );
 
   const parentRelPath = (): string => {
     const current = props.session.explorerRelPath();

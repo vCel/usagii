@@ -488,6 +488,26 @@ export {
 } from './protocol';
 export * from './providers';
 export {
+  MAX_LISTED_SKILLS,
+  MAX_SKILL_SOURCES,
+  type ProjectsImportExternalRequest,
+  type ProjectsImportExternalResponse,
+  projectsImportExternalRequestSchema,
+  projectsImportExternalResponseSchema,
+  SKILLS_IMPORT_MESSAGE_TYPES,
+  type SkillHarnessOrigin,
+  type SkillSource,
+  type SkillSummary,
+  type SkillsListRequest,
+  type SkillsListResponse,
+  skillHarnessOriginSchema,
+  skillSourceSchema,
+  skillSummarySchema,
+  skillsImportMessageSchema,
+  skillsListRequestSchema,
+  skillsListResponseSchema,
+} from './skills-import-protocol';
+export {
   AGENT_HOOK_DEFAULT_TIMEOUT_MS,
   AGENT_HOOK_MAX_RULES,
   AGENT_HOOK_MAX_TIMEOUT_MS,
@@ -661,3 +681,4 @@ export {
   usageMeterIdSchema,
   usageRailSettingsSchema,
 } from './usage';
+export { hasWorktreeRelativeShape } from './worktree-path';

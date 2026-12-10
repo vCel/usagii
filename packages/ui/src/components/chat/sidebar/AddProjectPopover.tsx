@@ -1,4 +1,5 @@
-import { createSignal, type JSX, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createSignal, Show } from 'solid-js';
 import type { DirectoryPickerFn } from '../../../lib/file-picker';
 import type { WorkspaceSession } from '../../../lib/workspace-session';
 import { Folder, GitBranch, Plus } from '../../../primitives/icon';
@@ -124,7 +125,7 @@ export function AddProjectPopover(props: AddProjectPopoverProps): JSX.Element {
         when={mode() === 'menu'}
         fallback={
           <form
-            aria-busy={adding()}
+            aria-busy={adding() ? 'true' : 'false'}
             class="flex flex-col gap-2 p-1"
             onSubmit={(event) => {
               event.preventDefault();

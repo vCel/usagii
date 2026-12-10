@@ -2,7 +2,6 @@ import './setup-dom';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render, waitFor, within } from '@solidjs/testing-library';
 import type { PendingApprovalItem } from '@usagii/shared';
-import { createSignal } from 'solid-js';
 import { Timeline } from '../src/components/chat/Timeline';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
 import {
@@ -14,6 +13,7 @@ import { InspectorContent, type InspectorSubagentItem } from '../src/features/in
 import { registerJitInstallBlock } from '../src/features/tools/JitInstallCard';
 import { createI18n } from '../src/i18n/catalog';
 import type { ChatSession, HydratedTurn } from '../src/lib/chat-session';
+import { createSyncedSignal as createSignal } from '../src/lib/sync-signal';
 import type { WorkspaceSession } from '../src/lib/workspace-session';
 import {
   BottomDrawerHost,
@@ -287,12 +287,12 @@ describe('UI Primitive & Registry Alignment', () => {
     expect(renderedArticles.length).toBeGreaterThan(0);
     expect(renderedArticles.length).toBeLessThan(60);
 
-    // Pending approval mounted inside <InlineBlockHost kind="approval-gate" /> + <CollapsibleCard />.
+    // Pending approval mounted inside <InlineBlockHost kind="approval-gate" /> + <EmbeddedSection />.
     const pendingHost = view.container.querySelector(
       '[data-inline-block-host="pending-approvals"][data-inline-block-kind="approval-gate"]',
     );
     expect(pendingHost).toBeTruthy();
-    expect(pendingHost?.querySelector('[data-collapsible-card="true"]')).toBeTruthy();
+    expect(pendingHost?.querySelector('[data-embedded-section="true"]')).toBeTruthy();
     fireEvent.click(within(pendingHost as HTMLElement).getByRole('button', { name: 'Allow once' }));
     expect(approvalDecisions).toEqual([{ id: 'req-pending-1', decision: 'allow_once' }]);
 
