@@ -542,43 +542,47 @@ export const OpenUiPagedPromptComponent = defineComponent({
   component: (ctx): JSX.Element => {
     const host = useContext(GenUiOpenUiHostContext);
     const scopeKey = openUiScopeKey(ctx.componentId, ctx.statementId);
-    const rawPages = Array.isArray(ctx.props.pages) ? ctx.props.pages : [];
-    const seenIds = new Set<string>();
-    const hasDuplicatePageIds = rawPages.some((p) => {
-      if (seenIds.has(p.id)) return true;
-      seenIds.add(p.id);
+    const rawPages = () => (Array.isArray(ctx.props.pages) ? ctx.props.pages : []);
+    const hasDuplicatePageIds = (): boolean => {
+      const seenIds = new Set<string>();
+      for (const p of rawPages()) {
+        if (seenIds.has(p.id)) return true;
+        seenIds.add(p.id);
+      }
       return false;
-    });
-    if (hasDuplicatePageIds) {
-      return (
-        <EmbeddedSection title={ctx.props.title ?? 'Prompt'}>
-          <p class="text-caption text-status-error m-0" role="alert">
-            Invalid prompt: page IDs must be unique.
-          </p>
-        </EmbeddedSection>
-      );
-    }
+    };
     return (
-      <GenUiPagedPrompt
-        title={ctx.props.title ?? ''}
-        pages={rawPages}
-        status={host.childStatus ? host.childStatus(scopeKey) : host.status()}
-        submittedValue={
-          host.childSubmittedValue ? host.childSubmittedValue(scopeKey) : host.submittedValue()
+      <Show
+        when={!hasDuplicatePageIds()}
+        fallback={
+          <EmbeddedSection title={ctx.props.title ?? 'Prompt'}>
+            <p class="text-caption text-safety-error-fg m-0" role="alert">
+              Invalid prompt: page IDs must be unique.
+            </p>
+          </EmbeddedSection>
         }
-        rejectionCode={
-          host.childRejectionCode ? host.childRejectionCode(scopeKey) : host.rejectionCode()
-        }
-        turnActive={host.turnActive()}
-        onSubmit={async (value) => {
-          const payloadValue =
-            scopeKey && typeof value === 'object' && value !== null && !Array.isArray(value)
-              ? { ...(value as Record<string, unknown>), componentKey: scopeKey }
-              : value;
-          ctx.dispatchAction('submit', { component: 'PagedPrompt', value: payloadValue });
-        }}
-        onQuote={host.makeQuoteHandler?.('PagedPrompt', ctx.props.title ?? 'Prompt')}
-      />
+      >
+        <GenUiPagedPrompt
+          title={ctx.props.title ?? ''}
+          pages={rawPages()}
+          status={host.childStatus ? host.childStatus(scopeKey) : host.status()}
+          submittedValue={
+            host.childSubmittedValue ? host.childSubmittedValue(scopeKey) : host.submittedValue()
+          }
+          rejectionCode={
+            host.childRejectionCode ? host.childRejectionCode(scopeKey) : host.rejectionCode()
+          }
+          turnActive={host.turnActive()}
+          onSubmit={async (value) => {
+            const payloadValue =
+              scopeKey && typeof value === 'object' && value !== null && !Array.isArray(value)
+                ? { ...(value as Record<string, unknown>), componentKey: scopeKey }
+                : value;
+            ctx.dispatchAction('submit', { component: 'PagedPrompt', value: payloadValue });
+          }}
+          onQuote={host.makeQuoteHandler?.('PagedPrompt', ctx.props.title ?? 'Prompt')}
+        />
+      </Show>
     );
   },
 });

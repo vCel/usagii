@@ -195,7 +195,7 @@ export function GenUiChart(props: GenUiChartProps): JSX.Element {
     >
       <Switch>
         <Match when={(props.kind === 'donut' || props.kind === 'radar') && hasNegativeValues()}>
-          <p class="text-caption text-status-error m-0" role="alert">
+          <p class="text-caption text-safety-error-fg m-0" role="alert">
             {`${props.kind === 'donut' ? 'Donut' : 'Radar'} charts require non-negative values.`}
           </p>
         </Match>
