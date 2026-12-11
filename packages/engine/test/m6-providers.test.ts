@@ -376,7 +376,8 @@ describe('M6 discovery, telemetry, fallback, and 29-target roster service', () =
       });
       expect(probed).toHaveLength(29);
       expect(probed.find((o) => o.harnessId === 'opencode')?.state).toBe('available');
-      expect(probed.find((o) => o.harnessId === 'claude-code')?.blocker).toBe('route_undocumented');
+      expect(probed.find((o) => o.harnessId === 'claude-code')?.state).toBe('available');
+      expect(probed.find((o) => o.harnessId === 'claude-code')?.blocker).toBeNull();
       expect(probed.find((o) => o.harnessId === 'claude-code')?.verifiedVersion).toBe('2.1.0');
 
       const probeMsg = await service.handleCommand({

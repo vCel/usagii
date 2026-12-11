@@ -375,8 +375,6 @@ describe('turn control helpers', () => {
       permission: 'read_only',
     });
     expect(out.args).toEqual([
-      'exec',
-      '--json',
       '--model',
       'gpt-5',
       '-c',
@@ -386,9 +384,9 @@ describe('turn control helpers', () => {
     ]);
     // Unmapped effort levels and non-read-only permissions add nothing.
     expect(withTurnArgs(launch, { modelId: null, effort: 'max', permission: 'full' }).args).toEqual(
-      ['exec', '--json'],
+      [],
     );
-    expect(launch.args).toEqual(['exec', '--json']);
+    expect(launch.args).toEqual([]);
   });
 
   test('model ids that could inject flags or shell syntax are ignored', () => {

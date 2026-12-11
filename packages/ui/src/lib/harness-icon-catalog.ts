@@ -78,11 +78,11 @@ export interface HarnessCliCommands {
 
 const HARNESS_CLI_COMMANDS: Readonly<Record<string, HarnessCliCommands>> = {
   'claude-code': {
-    install: 'npm install -g @anthropic-ai/claude-code',
+    install: 'npm install -g @agentclientprotocol/claude-agent-acp',
     connect: 'claude auth login',
   },
   codex: {
-    install: 'npm install -g @openai/codex',
+    install: 'npm install -g @agentclientprotocol/codex-acp',
     connect: 'codex login',
   },
   'gemini-cli': {
@@ -98,7 +98,7 @@ const HARNESS_CLI_COMMANDS: Readonly<Record<string, HarnessCliCommands>> = {
     connect: 'copilot login',
   },
   pi: {
-    install: 'npm install -g @mariozechner/pi-coding-agent',
+    install: 'npm install -g pi-acp',
     connect: 'pi',
   },
   'oh-my-pi': {

@@ -109,9 +109,19 @@ function createDefaultCheckAuth(
   baseEnv: Readonly<Record<string, string | undefined>>,
 ): (harnessId: string, binaryPath: string) => Promise<HarnessAuthProbeState> {
   const safeEnv = buildSafeChildEnv(baseEnv, []);
+  const resolveAuthCli = (candidates: readonly string[], harnessId: string): string | null => {
+    for (const candidate of candidates) {
+      const hit = defaultResolveBinary(candidate, harnessId, baseEnv);
+      if (hit) return hit;
+    }
+    return null;
+  };
   return async (harnessId, binaryPath) => {
     if (harnessId === 'claude-code') {
-      const res = await runCliCommand(binaryPath, ['auth', 'status', '--json'], safeEnv);
+      // `claude-agent-acp` is the ACP stdio adapter; auth status lives on the `claude` CLI when present.
+      const authBin =
+        resolveAuthCli(['claude.cmd', 'claude.exe', 'claude'], harnessId) ?? binaryPath;
+      const res = await runCliCommand(authBin, ['auth', 'status', '--json'], safeEnv);
       if (!res) return 'unknown';
       const combined = `${res.stdout}\n${res.stderr}`.trim();
       try {
@@ -126,7 +136,8 @@ function createDefaultCheckAuth(
       return 'unknown';
     }
     if (harnessId === 'codex') {
-      const res = await runCliCommand(binaryPath, ['login', 'status'], safeEnv);
+      const authBin = resolveAuthCli(['codex.cmd', 'codex.exe', 'codex'], harnessId) ?? binaryPath;
+      const res = await runCliCommand(authBin, ['login', 'status'], safeEnv);
       if (!res) return 'unknown';
       if (res.exitCode === 0) return 'authenticated';
       if (/not logged in|logged out|run\s+codex\s+login/i.test(`${res.stdout}\n${res.stderr}`)) {
