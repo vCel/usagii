@@ -705,6 +705,7 @@ body,
 [role="listbox"].rounded-floating[data-webview-pending="true"],
 [data-popover-surface="true"].rounded-floating[data-webview-pending="true"] {
   opacity: 0;
+  visibility: hidden;
   animation: none;
   pointer-events: none;
 }

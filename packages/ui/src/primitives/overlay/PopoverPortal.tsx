@@ -29,7 +29,15 @@ interface PopoverBloomDriver {
   finishExit(token: number): void;
 }
 
-const bloomDrivers = new WeakMap<PopoverBloom, PopoverBloomDriver>();
+const BLOOM_DRIVER_KEY = Symbol.for('ura.popoverBloomDriver');
+
+interface PopoverBloomInternal extends PopoverBloom {
+  [BLOOM_DRIVER_KEY]?: PopoverBloomDriver;
+}
+
+function getBloomDriver(bloom: PopoverBloom | undefined): PopoverBloomDriver | undefined {
+  return (bloom as PopoverBloomInternal | undefined)?.[BLOOM_DRIVER_KEY];
+}
 
 /**
  * @primitive createPopoverBloom
@@ -54,13 +62,13 @@ export function createPopoverBloom(open: Accessor<boolean>): PopoverBloom {
     if (isOpen) setRetained(true);
   });
   const present = (): boolean => open() || retained();
-  const bloom: PopoverBloom = { present, exiting: () => retained() && !open() };
-  bloomDrivers.set(bloom, {
+  const bloom: PopoverBloomInternal = { present, exiting: () => retained() && !open() };
+  bloom[BLOOM_DRIVER_KEY] = {
     beginExit: () => token,
     finishExit: (exitToken) => {
       if (exitToken === token && !untrack(open)) setRetained(false);
     },
-  });
+  };
   return bloom;
 }
 
@@ -288,7 +296,7 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
 
   const markedPanel = createMemo(() => {
     const bloom = props.bloom;
-    return bloom && bloomDrivers.has(bloom) && shown() ? props.panelEl?.() : undefined;
+    return getBloomDriver(bloom) && shown() ? props.panelEl?.() : undefined;
   });
 
   // Native overlay registration can sample the panel before user effects run.
@@ -394,32 +402,59 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
 
   let bloomPanel: HTMLElement | undefined;
   let bloomOpen: boolean | undefined;
+  let pendingBloomObserver: MutationObserver | undefined;
+
+  const cancelPendingBloom = (): void => {
+    pendingBloomObserver?.disconnect();
+    pendingBloomObserver = undefined;
+  };
 
   createEffect(
     () => {
-      const driver = props.bloom ? bloomDrivers.get(props.bloom) : undefined;
+      const driver = getBloomDriver(props.bloom);
       return driver ? { driver, open: isOpen(), panel: props.panelEl?.() } : null;
     },
     (tracked) => {
       if (!tracked) return;
       const { driver, open, panel } = tracked;
       if (panel !== bloomPanel) {
+        cancelPendingBloom();
         bloomPanel = panel;
         bloomOpen = undefined;
       }
       if (!panel || (!open && bloomOpen === undefined)) {
+        cancelPendingBloom();
         if (!open) driver.finishExit(driver.beginExit());
         return;
       }
       if (open === bloomOpen) return;
       bloomOpen = open;
       untrack(() => {
+        cancelPendingBloom();
         if (open) {
           setBloomExiting(panel, false);
           // Position first: the origin comes from the untransformed resting box the sync writes inline,
           // which stays correct when reversing an exit that left the panel scaled down.
           syncPosition(panel);
-          if (canAnimate(panel)) animateOriginBloom(panel, { open: true });
+          if (!canAnimate(panel)) return;
+          // If WebView2 is still capturing Frame 0 (`data-webview-pending="true"`), wait until it
+          // reveals the panel so the bloom plays from scale(0.78) instead of popping in mid-flight.
+          if (
+            panel.getAttribute('data-webview-pending') === 'true' &&
+            typeof MutationObserver === 'function'
+          ) {
+            const obs = new MutationObserver(() => {
+              if (panel.getAttribute('data-webview-pending') === 'true') return;
+              cancelPendingBloom();
+              if (bloomPanel === panel && bloomOpen === true && panel.isConnected) {
+                animateOriginBloom(panel, { open: true });
+              }
+            });
+            obs.observe(panel, { attributes: true, attributeFilter: ['data-webview-pending'] });
+            pendingBloomObserver = obs;
+            return;
+          }
+          animateOriginBloom(panel, { open: true });
           return;
         }
         const token = driver.beginExit();
@@ -429,12 +464,16 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
         }
         setBloomExiting(panel, true);
         const handle = animateOriginBloom(panel, { open: false });
-        void handle.finished.then(() => driver.finishExit(token));
+        void handle.finished.then(
+          () => driver.finishExit(token),
+          () => driver.finishExit(token),
+        );
       });
     },
   );
 
   onCleanup(() => {
+    cancelPendingBloom();
     if (bloomPanel) stopMotion(bloomPanel);
   });
 
