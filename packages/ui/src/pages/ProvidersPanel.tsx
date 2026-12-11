@@ -851,14 +851,19 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
       <Show
         when={(() => {
           const current = view();
-          return current.kind === 'provider' && providerById(current.id) ? current.id : undefined;
+          if (current.kind !== 'provider' || !providerById(current.id)) return undefined;
+          const apiPeer = unifiedApiPeerId(current.id);
+          return apiPeer && providerById(apiPeer) ? apiPeer : current.id;
         })()}
         keyed
       >
-        {(providerId) => (
+        {(canonicalId) => (
           <ProviderDetail
             {...props}
-            providerId={providerId}
+            providerId={(() => {
+              const current = view();
+              return current.kind === 'provider' ? current.id : canonicalId;
+            })()}
             accessLabel={accessLabel}
             enable={enable}
             onSwitchPeer={(nextId) => setView({ kind: 'provider', id: nextId })}
@@ -922,6 +927,32 @@ function ProviderDetail(
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [menuAnchor, setMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
   const [testError, setTestError] = createSignal<string>();
+
+  // Reset staged drafts when switching between paired auth peers (OAuth ↔ API Key) while keeping
+  // ProviderDetail & SegmentedControl mounted so the sliding indicator animates smoothly.
+  let lastSyncedPeerId = initialRecord?.providerId;
+  createEffect(
+    () => props.providerId,
+    (nextId) => {
+      if (nextId === lastSyncedPeerId) return;
+      lastSyncedPeerId = nextId;
+      const rec = untrack(provider);
+      if (rec) {
+        setNameDraft(rec.displayName);
+        setUrlDraft(rec.baseUrl);
+        setStyleDraft(effectiveStyleOf(rec));
+        setBindingsDraft([...providerBindingsOf(rec)]);
+      }
+      setKeyDraft('');
+      setReplacingKey(false);
+      setRemoveKeyPending(false);
+      setAddedModels([]);
+      setRemovedModelIds([]);
+      setHiddenOverrides({});
+      setSaveError(undefined);
+      setTestError(undefined);
+    },
+  );
 
   const busy = () =>
     props.session.busy() ||

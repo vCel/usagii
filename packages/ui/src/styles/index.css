@@ -7672,7 +7672,7 @@ span.ura-thinking-detail {
   gap: var(--ura-space-3);
   height: 60px;
   min-width: 0;
-  padding: 0 var(--ura-index-close-reserve) 0 var(--ura-space-6);
+  padding: 0 calc(var(--ura-index-close-reserve) + var(--ura-space-3)) 0 var(--ura-space-6);
 }
 
 /* Soft scroll edge instead of a hard divider: a short canvas-to-transparent fade that only shows
