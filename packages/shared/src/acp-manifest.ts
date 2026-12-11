@@ -157,6 +157,12 @@ export const harnessManifestSchema = z.strictObject({
   vendorDocsUrl: z.string().url(),
   productIdentity: z.string().min(1).max(128),
   minimumVersion: z.string().min(1).max(32).nullable(),
+  /**
+   * How the probe reads the installed version. `cli` (default) runs `<binary> --version`.
+   * `acpInitialize` sends one ACP `initialize` request and reads `agentInfo.version`, for adapters
+   * with no version flag whose entrypoint always starts the ACP server (`pi-acp`).
+   */
+  versionProbe: z.enum(['cli', 'acpInitialize']).optional(),
   executableCandidates: z.strictObject({
     win32: z.array(z.string().min(1).max(256)).min(1).max(8),
     wsl: z.array(z.string().min(1).max(256)).min(1).max(8),
@@ -168,6 +174,13 @@ export const harnessManifestSchema = z.strictObject({
   acpArgs: z.array(z.string().min(1).max(128)).max(16),
   envAllowlist: z.array(envAllowlistEntrySchema).max(16),
   authOwner: z.literal('officialBinary'),
+  /**
+   * Set for ACP adapters that drive a vendor CLI which owns the subscription login
+   * (`claude-agent-acp`, `codex-acp`). The probe certifies such a harness only when the vendor
+   * CLI's own non-interactive login status reports signed in; an unknown or failed check keeps
+   * it unavailable (`auth_required`) instead of granting the official-binary route on version alone.
+   */
+  requiresVendorLogin: z.boolean().optional(),
   capabilities: harnessCapabilitiesSchema,
   certification: harnessCertificationSchema,
   /** Declarative per-turn model/effort/read-only CLI args (Q2). Absent = ignored. */
@@ -339,6 +352,7 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     acpArgs: [],
     envAllowlist: [],
     authOwner: 'officialBinary',
+    requiresVendorLogin: true,
     capabilities: {
       observableTurnEnd: true,
       toolIntents: true,
@@ -413,6 +427,7 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     acpArgs: [],
     envAllowlist: [],
     authOwner: 'officialBinary',
+    requiresVendorLogin: true,
     capabilities: {
       observableTurnEnd: true,
       toolIntents: true,
@@ -473,7 +488,10 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     displayName: 'Pi Coding Agent',
     vendorDocsUrl: 'https://github.com/svkozak/pi-acp',
     productIdentity: 'Pi Coding Agent ACP Adapter (pi-acp)',
-    minimumVersion: '0.1.0',
+    // pi-acp has no `--version` handler (its bin always starts ACP); it reports its own package
+    // version as `agentInfo.version` on `initialize` (verified: 0.0.36 source).
+    minimumVersion: '0.0.36',
+    versionProbe: 'acpInitialize',
     executableCandidates: {
       win32: ['pi-acp.cmd', 'pi-acp.exe', 'pi-acp'],
       wsl: ['pi-acp'],

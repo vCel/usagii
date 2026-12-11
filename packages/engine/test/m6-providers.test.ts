@@ -361,6 +361,7 @@ describe('M6 discovery, telemetry, fallback, and 29-target roster service', () =
                 ? 'C:\\bin\\claude.exe'
                 : null,
           runVersion: async (p) => (p.includes('opencode') ? 'opencode 2.3.2' : 'claude 2.1.0'),
+          checkAuth: async () => 'authenticated',
         },
       });
 
@@ -373,6 +374,7 @@ describe('M6 discovery, telemetry, fallback, and 29-target roster service', () =
               ? 'C:\\bin\\claude.exe'
               : null,
         runVersion: async (p) => (p.includes('opencode') ? 'opencode 2.3.2' : 'claude 2.1.0'),
+        checkAuth: async () => 'authenticated',
       });
       expect(probed).toHaveLength(29);
       expect(probed.find((o) => o.harnessId === 'opencode')?.state).toBe('available');

@@ -21,6 +21,11 @@ export interface ProbeOutcome {
 export interface ProbeHarnessesOptions {
   readonly resolveBinary?: (candidate: string, harnessId: string) => string | null;
   readonly runVersion?: (binaryPath: string) => Promise<string | null>;
+  /**
+   * Reads the version of a manifest with `versionProbe: 'acpInitialize'`. Defaults to `runVersion`
+   * when that is injected, else to an ACP `initialize` handshake.
+   */
+  readonly runAcpVersion?: (binaryPath: string) => Promise<string | null>;
   readonly checkAuth?: (harnessId: string, binaryPath: string) => Promise<HarnessAuthProbeState>;
   readonly todayIso?: () => string;
   readonly baseEnv?: Readonly<Record<string, string | undefined>>;
@@ -102,6 +107,105 @@ function createDefaultRunVersion(
 }
 
 /**
+ * The non-interactive login status command for an adapter-backed harness. Uses the separate
+ * vendor CLI when one resolves; otherwise the adapter's own passthrough to its bundled CLI:
+ * `claude-agent-acp --cli auth status --json` (a bare `auth status` would start ACP; verified:
+ * 0.117.1) and `codex-acp cli login status` (verified: 2.14.0).
+ */
+export function vendorAuthStatusCommand(
+  harnessId: 'claude-code' | 'codex',
+  adapterPath: string,
+  vendorCliPath: string | null,
+): { readonly binaryPath: string; readonly args: readonly string[] } {
+  if (harnessId === 'claude-code') {
+    return vendorCliPath
+      ? { binaryPath: vendorCliPath, args: ['auth', 'status', '--json'] }
+      : { binaryPath: adapterPath, args: ['--cli', 'auth', 'status', '--json'] };
+  }
+  return vendorCliPath
+    ? { binaryPath: vendorCliPath, args: ['login', 'status'] }
+    : { binaryPath: adapterPath, args: ['cli', 'login', 'status'] };
+}
+
+/**
+ * Version read for ACP adapters with no `--version` flag: starts the adapter, sends one
+ * `initialize` request (protocol v1) and returns `agentInfo.version`. The process is always
+ * killed afterwards; no session is opened and nothing is sent beyond `initialize`.
+ */
+function createDefaultRunAcpVersion(
+  baseEnv: Readonly<Record<string, string | undefined>>,
+): (binaryPath: string) => Promise<string | null> {
+  const safeEnv = buildSafeChildEnv(baseEnv, []);
+  return async (binaryPath: string) => {
+    let proc: ReturnType<typeof Bun.spawn> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const isCmdShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binaryPath);
+      const cmd = isCmdShim ? windowsCmdExe() : binaryPath;
+      const args = isCmdShim ? ['/d', '/c', binaryPath] : [];
+      const child = Bun.spawn([cmd, ...args], {
+        env: safeEnv as Record<string, string>,
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: 'ignore',
+        windowsHide: true,
+      });
+      proc = child;
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), VERSION_TIMEOUT_MS);
+      });
+      child.stdin.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: 1, clientCapabilities: {} },
+        })}\n`,
+      );
+      child.stdin.flush();
+      const read = (async (): Promise<string | null> => {
+        const decoder = new TextDecoder();
+        let buffer = '';
+        for await (const chunk of child.stdout) {
+          buffer += decoder.decode(chunk, { stream: true });
+          for (let nl = buffer.indexOf('\n'); nl !== -1; nl = buffer.indexOf('\n')) {
+            const line = buffer.slice(0, nl).trim();
+            buffer = buffer.slice(nl + 1);
+            if (!line) continue;
+            let msg: { id?: unknown; result?: { agentInfo?: { version?: unknown } } };
+            try {
+              msg = JSON.parse(line) as typeof msg;
+            } catch {
+              continue;
+            }
+            if (msg.id !== 1) continue;
+            const version = msg.result?.agentInfo?.version;
+            return typeof version === 'string' ? version : null;
+          }
+        }
+        return null;
+      })();
+      return await Promise.race([read, timeout]);
+    } catch {
+      return null;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (proc) {
+        const pid = proc.pid;
+        const child = proc;
+        void terminateProcessTree(pid).finally(() => {
+          try {
+            child.kill();
+          } catch {
+            // Process already exited.
+          }
+        });
+      }
+    }
+  };
+}
+
+/**
  * Checks login state strictly via official non-interactive vendor CLI status subcommands.
  * Never reads or parses credential/token files; returns `'unknown'` when uncertain.
  */
@@ -118,10 +222,13 @@ function createDefaultCheckAuth(
   };
   return async (harnessId, binaryPath) => {
     if (harnessId === 'claude-code') {
-      // `claude-agent-acp` is the ACP stdio adapter; auth status lives on the `claude` CLI when present.
-      const authBin =
-        resolveAuthCli(['claude.cmd', 'claude.exe', 'claude'], harnessId) ?? binaryPath;
-      const res = await runCliCommand(authBin, ['auth', 'status', '--json'], safeEnv);
+      // `claude-agent-acp` is the ACP stdio adapter; auth status lives on the `claude` CLI.
+      const cmd = vendorAuthStatusCommand(
+        harnessId,
+        binaryPath,
+        resolveAuthCli(['claude.cmd', 'claude.exe', 'claude'], harnessId),
+      );
+      const res = await runCliCommand(cmd.binaryPath, cmd.args, safeEnv);
       if (!res) return 'unknown';
       const combined = `${res.stdout}\n${res.stderr}`.trim();
       try {
@@ -136,8 +243,12 @@ function createDefaultCheckAuth(
       return 'unknown';
     }
     if (harnessId === 'codex') {
-      const authBin = resolveAuthCli(['codex.cmd', 'codex.exe', 'codex'], harnessId) ?? binaryPath;
-      const res = await runCliCommand(authBin, ['login', 'status'], safeEnv);
+      const cmd = vendorAuthStatusCommand(
+        harnessId,
+        binaryPath,
+        resolveAuthCli(['codex.cmd', 'codex.exe', 'codex'], harnessId),
+      );
+      const res = await runCliCommand(cmd.binaryPath, cmd.args, safeEnv);
       if (!res) return 'unknown';
       if (res.exitCode === 0) return 'authenticated';
       if (/not logged in|logged out|run\s+codex\s+login/i.test(`${res.stdout}\n${res.stderr}`)) {
@@ -171,6 +282,8 @@ export async function probeInstalledHarnesses(
   const resolveBinary =
     options.resolveBinary ?? ((candidate, id) => defaultResolveBinary(candidate, id, baseEnv));
   const runVersion = options.runVersion ?? createDefaultRunVersion(baseEnv);
+  const runAcpVersion =
+    options.runAcpVersion ?? options.runVersion ?? createDefaultRunAcpVersion(baseEnv);
   const checkAuth =
     options.checkAuth ??
     (options.runVersion ? async () => 'unknown' : createDefaultCheckAuth(baseEnv));
@@ -204,7 +317,10 @@ export async function probeInstalledHarnesses(
         };
       }
 
-      const rawVersion = await runVersion(resolvedPath);
+      const rawVersion =
+        manifest.versionProbe === 'acpInitialize'
+          ? await runAcpVersion(resolvedPath)
+          : await runVersion(resolvedPath);
       const parsedVersion = rawVersion ? extractSemver(rawVersion) : null;
       const isCertifiable =
         ACP_CERTIFIABLE_HARNESS_IDS.has(manifest.harnessId) ||
@@ -247,7 +363,11 @@ export async function probeInstalledHarnesses(
       }
 
       const authState = await checkAuth(manifest.harnessId, resolvedPath);
-      if (authState === 'auth_required') {
+      // An adapter for a vendor-owned login is certified only on a confirmed vendor CLI login.
+      if (
+        authState === 'auth_required' ||
+        (manifest.requiresVendorLogin === true && authState !== 'authenticated')
+      ) {
         registry.setCertification(
           manifest.harnessId,
           {
