@@ -9789,6 +9789,7 @@ span.ura-thinking-detail {
   justify-content: space-between;
   gap: var(--ura-space-3);
   flex-wrap: wrap;
+  margin-bottom: var(--ura-space-3);
 }
 
 .ura-auth-mode-rail {
