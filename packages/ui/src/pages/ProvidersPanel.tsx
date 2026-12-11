@@ -414,16 +414,18 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
     () => {
       const oauthPeer = oauthPeerOf(provider);
       const dual = isUnifiedDual(provider);
-      const showDots = !options?.inCatalog;
       const oauthRec = oauthPeer ?? (provider.accessMode === 'subscription' ? provider : undefined);
-      const oauthIssue = oauthRec
-        ? subscriptionIssueFor(oauthRec, props.session.harnesses(), t)
-        : null;
       const oauthActive = Boolean(oauthRec && isSingleRecordActive(oauthRec));
       const apiActive =
         provider.accessMode === 'api_key'
           ? isSingleRecordActive(provider)
           : isDualAuthProvider(provider.providerId) && provider.enabled && provider.available;
+      const showOAuthBadge = dual
+        ? Boolean(options?.inCatalog) || oauthActive || (!oauthActive && !apiActive)
+        : false;
+      const showApiBadge = dual
+        ? Boolean(options?.inCatalog) || apiActive || (!oauthActive && !apiActive)
+        : false;
       const totalModels = oauthPeer
         ? Math.max(
             uniqueModelCount(provider, props.session.models(), props.session),
@@ -434,21 +436,12 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
         <>
           <span class="ura-provider-card-meta">
             <Show when={dual}>
-              <span class="ura-provider-access">
-                <Show when={showDots && oauthActive}>
-                  <span class="ura-chip-dot" aria-hidden="true" />
-                </Show>
-                <Show when={showDots && !oauthActive && oauthIssue && oauthRec?.enabled}>
-                  <span class="ura-chip-dot" data-tone="error" aria-hidden="true" />
-                </Show>
-                {t('providers.card.subscription')}
-              </span>
-              <span class="ura-provider-access">
-                <Show when={showDots && apiActive}>
-                  <span class="ura-chip-dot" aria-hidden="true" />
-                </Show>
-                {t('providers.card.api')}
-              </span>
+              <Show when={showOAuthBadge}>
+                <span class="ura-provider-access">{t('providers.card.subscription')}</span>
+              </Show>
+              <Show when={showApiBadge}>
+                <span class="ura-provider-access">{t('providers.card.api')}</span>
+              </Show>
             </Show>
             <Show when={!dual}>
               <span class="ura-provider-access">
@@ -492,11 +485,9 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
     };
 
   const cardSubtitle = (provider: ProviderRecord): string | undefined =>
-    isUnifiedDual(provider)
-      ? t('providers.auth.dualAuth')
-      : provider.accessMode === 'subscription'
-        ? provider.accountAlias
-        : (provider.baseUrl ?? undefined);
+    provider.accessMode === 'subscription' && !isDualAuthProvider(provider.providerId)
+      ? provider.accountAlias
+      : (provider.baseUrl ?? undefined);
 
   const isEffectivelyActive = (provider: ProviderRecord): boolean => {
     const peer = oauthPeerOf(provider);

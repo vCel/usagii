@@ -9,7 +9,6 @@ import {
   PROTOCOL_VERSION,
   type ProviderRecord,
   unifiedApiPeerId,
-  unifiedOAuthPeerId,
 } from '@usagii/shared';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
 import { createI18n } from '../src/i18n/catalog';
@@ -667,13 +666,7 @@ describe('S5.1 Providers card grid and Add control', () => {
       const card = providerCards.find((el) => el.textContent?.includes(provider.displayName));
       if (!card) throw new Error(`no card for ${provider.displayName}`);
       expect(card.querySelector('.ura-provider-logo, .ura-provider-plug')).not.toBeNull();
-      const isPaired = Boolean(
-        unifiedOAuthPeerId(provider.providerId) &&
-          allIds.has(unifiedOAuthPeerId(provider.providerId) as string),
-      );
-      if (isPaired || provider.providerId === 'opencode-go') {
-        expect(card.textContent).toContain('OAuth · API Key');
-      } else if (provider.accessMode === 'subscription') {
+      if (provider.accessMode === 'subscription' && provider.providerId !== 'opencode-go') {
         expect(card.textContent).toContain(provider.accountAlias);
       } else if (provider.baseUrl) {
         expect(card.textContent).toContain(provider.baseUrl);

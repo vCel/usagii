@@ -9783,19 +9783,6 @@ span.ura-thinking-detail {
   opacity: 1;
 }
 
-.ura-chip-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--ura-radius-pill);
-  background: var(--ura-status-success-fg);
-  flex-shrink: 0;
-}
-
-.ura-chip-dot[data-tone="error"] {
-  background: var(--ura-safety-error-fg);
-}
-
 .ura-auth-mode-bar {
   display: flex;
   align-items: center;
