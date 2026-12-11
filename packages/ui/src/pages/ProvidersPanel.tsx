@@ -13,6 +13,8 @@ import {
   type ProviderApiStyle,
   type ProviderRecord,
   providerBindingsOf,
+  unifiedApiPeerId,
+  unifiedOAuthPeerId,
 } from '@usagii/shared';
 import {
   createEffect,
@@ -262,18 +264,26 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
 
   const removeFromList = (id: string): void => {
     const next = new Set(removedIds());
-    next.add(id);
+    const apiPeer = unifiedApiPeerId(id);
+    const oauthPeer = unifiedOAuthPeerId(id);
+    const targets = [id, apiPeer, oauthPeer].filter((x): x is string => Boolean(x));
+    for (const targetId of targets) {
+      next.add(targetId);
+      const rec = providerById(targetId);
+      if (rec?.enabled) void props.session.setProviderEnabled(targetId, false);
+    }
     setRemovedIds(next);
     writeRemovedProviderIds(next);
-    const rec = providerById(id);
-    if (rec?.enabled) void props.session.setProviderEnabled(id, false);
     setView({ kind: 'grid' });
   };
 
   const openFromCatalog = (id: string): void => {
-    if (removedIds().has(id)) {
+    const apiPeer = unifiedApiPeerId(id);
+    const oauthPeer = unifiedOAuthPeerId(id);
+    const targets = [id, apiPeer, oauthPeer].filter((x): x is string => Boolean(x));
+    if (targets.some((tId) => removedIds().has(tId))) {
       const next = new Set(removedIds());
-      next.delete(id);
+      for (const tId of targets) next.delete(tId);
       setRemovedIds(next);
       writeRemovedProviderIds(next);
     }
@@ -282,6 +292,30 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
 
   const providerById = (id: string): ProviderRecord | undefined =>
     props.session.providers().find((provider) => provider.providerId === id);
+
+  /** Returns the paired OAuth subscription record for a canonical API provider, if present in session. */
+  const oauthPeerOf = (provider: ProviderRecord): ProviderRecord | undefined => {
+    const peerId = unifiedOAuthPeerId(provider.providerId);
+    return peerId ? providerById(peerId) : undefined;
+  };
+
+  /** True when a provider card represents a unified vendor supporting both OAuth and API Key. */
+  const isUnifiedDual = (provider: ProviderRecord): boolean =>
+    isDualAuthProvider(provider.providerId) || oauthPeerOf(provider) !== undefined;
+
+  /**
+   * Canonical list of providers for grid & catalog: paired OAuth records (`claude-subscription`,
+   * `chatgpt-subscription`, `gemini-subscription`, `grok-subscription`) are folded into their
+   * canonical vendor card (`anthropic`, `openai`, `google`, `xai`) when the API record is present.
+   */
+  const canonicalProviders = createMemo(() => {
+    const all = props.session.providers();
+    const idSet = new Set(all.map((p) => p.providerId));
+    return all.filter((p) => {
+      const apiPeer = unifiedApiPeerId(p.providerId);
+      return !(apiPeer && idSet.has(apiPeer));
+    });
+  });
 
   // Honor a cross-section jump (e.g. clicking a provider pill inside Harnesses).
   createEffect(
@@ -354,8 +388,7 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
   const visibleProviders = createMemo(() => {
     const hidden = removedIds();
     const q = query();
-    return props.session
-      .providers()
+    return canonicalProviders()
       .filter((provider) => !hidden.has(provider.providerId))
       .filter((provider) => matchesProviderSearch(provider, q));
   });
@@ -367,75 +400,121 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
         ? t('providers.grid.none')
         : t('providers.grid.empty');
 
+  const isSingleRecordActive = (rec: ProviderRecord): boolean =>
+    rec.enabled &&
+    rec.available &&
+    subscriptionIssueFor(rec, props.session.harnesses(), t) === null;
+
   const providerFooter =
     (
       provider: ProviderRecord,
       issue: SubscriptionIssue | null,
       options?: { readonly inCatalog?: boolean },
     ): (() => JSX.Element) =>
-    () => (
-      <>
-        <span class="ura-provider-card-meta">
-          <span class="ura-provider-access">
-            {t(
-              provider.accessMode === 'local'
-                ? 'providers.grid.local'
-                : provider.accessMode === 'subscription'
-                  ? 'providers.card.subscription'
-                  : provider.accessMode === 'cloud_iam_unavailable'
-                    ? 'providers.card.iam'
-                    : 'providers.card.api',
-            )}
+    () => {
+      const oauthPeer = oauthPeerOf(provider);
+      const dual = isUnifiedDual(provider);
+      const showDots = !options?.inCatalog;
+      const oauthRec = oauthPeer ?? (provider.accessMode === 'subscription' ? provider : undefined);
+      const oauthIssue = oauthRec
+        ? subscriptionIssueFor(oauthRec, props.session.harnesses(), t)
+        : null;
+      const oauthActive = Boolean(oauthRec && isSingleRecordActive(oauthRec));
+      const apiActive =
+        provider.accessMode === 'api_key'
+          ? isSingleRecordActive(provider)
+          : isDualAuthProvider(provider.providerId) && provider.enabled && provider.available;
+      const totalModels = oauthPeer
+        ? Math.max(
+            uniqueModelCount(provider, props.session.models(), props.session),
+            uniqueModelCount(oauthPeer, props.session.models(), props.session),
+          )
+        : uniqueModelCount(provider, props.session.models(), props.session);
+      return (
+        <>
+          <span class="ura-provider-card-meta">
+            <Show when={dual}>
+              <span class="ura-provider-access">
+                <Show when={showDots && oauthActive}>
+                  <span class="ura-chip-dot" aria-hidden="true" />
+                </Show>
+                <Show when={showDots && !oauthActive && oauthIssue && oauthRec?.enabled}>
+                  <span class="ura-chip-dot" data-tone="error" aria-hidden="true" />
+                </Show>
+                {t('providers.card.subscription')}
+              </span>
+              <span class="ura-provider-access">
+                <Show when={showDots && apiActive}>
+                  <span class="ura-chip-dot" aria-hidden="true" />
+                </Show>
+                {t('providers.card.api')}
+              </span>
+            </Show>
+            <Show when={!dual}>
+              <span class="ura-provider-access">
+                {t(
+                  provider.accessMode === 'local'
+                    ? 'providers.grid.local'
+                    : provider.accessMode === 'subscription'
+                      ? 'providers.card.subscription'
+                      : provider.accessMode === 'cloud_iam_unavailable'
+                        ? 'providers.card.iam'
+                        : 'providers.card.api',
+                )}
+              </span>
+            </Show>
+            <Show when={provider.kind === 'custom'}>
+              <span class="ura-provider-card-status" data-tone="neutral">
+                {t('providers.grid.custom')}
+              </span>
+            </Show>
+            <Show when={options?.inCatalog && !removedIds().has(provider.providerId)}>
+              <span class="ura-provider-card-status" data-tone="neutral">
+                {t('providers.catalog.added')}
+              </span>
+            </Show>
+            <Show when={issue}>
+              {(err) => (
+                <span
+                  role="img"
+                  class="ura-provider-error-dot"
+                  title={err().message}
+                  aria-label={err().message}
+                />
+              )}
+            </Show>
           </span>
-          <Show when={isDualAuthProvider(provider.providerId)}>
-            <span class="ura-provider-access">{t('providers.card.api')}</span>
-          </Show>
-          <Show when={provider.kind === 'custom'}>
-            <span class="ura-provider-card-status" data-tone="neutral">
-              {t('providers.grid.custom')}
-            </span>
-          </Show>
-          <Show when={options?.inCatalog && !removedIds().has(provider.providerId)}>
-            <span class="ura-provider-card-status" data-tone="neutral">
-              {t('providers.catalog.added')}
-            </span>
-          </Show>
-          <Show when={issue}>
-            {(err) => (
-              <span
-                role="img"
-                class="ura-provider-error-dot"
-                title={err().message}
-                aria-label={err().message}
-              />
-            )}
-          </Show>
-        </span>
-        <span class="ura-provider-model-count">
-          {t('providers.card.modelsCount', {
-            count: uniqueModelCount(provider, props.session.models(), props.session),
-          })}
-        </span>
-      </>
-    );
+          <span class="ura-provider-model-count">
+            {t('providers.card.modelsCount', { count: totalModels })}
+          </span>
+        </>
+      );
+    };
 
   const cardSubtitle = (provider: ProviderRecord): string | undefined =>
-    provider.accessMode === 'subscription'
-      ? provider.accountAlias
-      : (provider.baseUrl ?? undefined);
+    isUnifiedDual(provider)
+      ? t('providers.auth.dualAuth')
+      : provider.accessMode === 'subscription'
+        ? provider.accountAlias
+        : (provider.baseUrl ?? undefined);
 
-  const isEffectivelyActive = (provider: ProviderRecord): boolean =>
-    provider.enabled &&
-    provider.available &&
-    subscriptionIssueFor(provider, props.session.harnesses(), t) === null;
+  const isEffectivelyActive = (provider: ProviderRecord): boolean => {
+    const peer = oauthPeerOf(provider);
+    if (peer) return isSingleRecordActive(provider) || isSingleRecordActive(peer);
+    return isSingleRecordActive(provider);
+  };
 
-  // Active and Disabled split on effective enabled state; top-right Switch toggles `enabled` (locked off on subscription errors).
+  // Active and Disabled split on effective enabled state; top-right Switch toggles `enabled` (locked off on single-mode subscription errors).
   const providerItems = (active: boolean): ActionCardItem[] =>
     visibleProviders()
       .filter((provider) => isEffectivelyActive(provider) === active)
       .map((provider) => {
-        const issue = subscriptionIssueFor(provider, props.session.harnesses(), t);
+        const peer = oauthPeerOf(provider);
+        const issue = peer ? null : subscriptionIssueFor(provider, props.session.harnesses(), t);
         const lockedOff = !provider.available || issue !== null;
+        const checked = isEffectivelyActive(provider);
+        const isPending =
+          enable.pending(provider.providerId) || (peer ? enable.pending(peer.providerId) : false);
         return {
           id: provider.providerId,
           label: provider.displayName,
@@ -445,14 +524,18 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
           leading: () => <ProviderLogo record={provider} />,
           trailing: () => (
             <Switch
-              ariaLabel={`${t(provider.enabled && !lockedOff ? 'providers.enable.disable' : 'providers.enable.enable')}: ${provider.displayName}`}
-              checked={provider.enabled && !lockedOff}
-              disabled={lockedOff || props.session.busy() || enable.pending(provider.providerId)}
-              loading={enable.pending(provider.providerId)}
+              ariaLabel={`${t(checked ? 'providers.enable.disable' : 'providers.enable.enable')}: ${provider.displayName}`}
+              checked={checked}
+              disabled={lockedOff || props.session.busy() || isPending}
+              loading={isPending}
               locale={props.locale}
               onChange={(next) => {
                 if (lockedOff) return;
                 void enable.set(provider.providerId, next);
+                if (peer) {
+                  const peerIssue = subscriptionIssueFor(peer, props.session.harnesses(), t);
+                  if (!next || peerIssue === null) void enable.set(peer.providerId, next);
+                }
               }}
             />
           ),
@@ -463,16 +546,16 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
   const matchesCatalogType = (provider: ProviderRecord, filter: CatalogTypeFilter): boolean => {
     if (filter === 'all') return true;
     if (filter === 'api') {
-      return provider.accessMode === 'api_key' || isDualAuthProvider(provider.providerId);
+      return provider.accessMode === 'api_key' || isUnifiedDual(provider);
     }
-    return provider.accessMode === 'subscription';
+    return provider.accessMode === 'subscription' || isUnifiedDual(provider);
   };
 
   // Built-in catalog excludes custom endpoints and local servers (local endpoints live under Custom).
   const catalogBaseProviders = createMemo(() =>
-    props.session
-      .providers()
-      .filter((provider) => provider.kind !== 'custom' && provider.accessMode !== 'local'),
+    canonicalProviders().filter(
+      (provider) => provider.kind !== 'custom' && provider.accessMode !== 'local',
+    ),
   );
 
   const catalogFilteredProviders = createMemo(() => {
@@ -774,6 +857,8 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
             providerId={providerId}
             accessLabel={accessLabel}
             enable={enable}
+            onBack={() => setView({ kind: 'grid' })}
+            onSwitchPeer={(nextId) => setView({ kind: 'provider', id: nextId })}
             onDuplicate={(source) => setView({ kind: 'custom', template: source })}
             onRemoveFromList={removeFromList}
           />
@@ -793,6 +878,8 @@ function ProviderDetail(
     readonly providerId: string;
     readonly accessLabel: (provider: ProviderRecord) => string;
     readonly enable: ReturnType<typeof createEnableControl>;
+    readonly onBack: () => void;
+    readonly onSwitchPeer: (nextProviderId: string) => void;
     readonly onDuplicate: (source: ProviderRecord) => void;
     readonly onRemoveFromList: (providerId: string) => void;
   },
@@ -843,11 +930,32 @@ function ProviderDetail(
   const kindLabel = (record: ProviderRecord): string =>
     t(record.kind === 'custom' ? 'providers.detail.typeCustom' : 'providers.detail.typeBuiltin');
 
-  const isSubscription = () => provider()?.accessMode === 'subscription';
   const isDualAuth = () => {
     const rec = provider();
     return rec ? isDualAuthProvider(rec.providerId) : false;
   };
+  const [dualTab, setDualTab] = createSignal<'oauth' | 'api'>('oauth');
+  const showingOAuthView = () =>
+    isDualAuth() ? dualTab() === 'oauth' : provider()?.accessMode === 'subscription';
+
+  const oauthPeerRecord = createMemo(() => {
+    const rec = provider();
+    if (!rec) return undefined;
+    if (rec.accessMode === 'subscription') return rec;
+    const peerId = unifiedOAuthPeerId(rec.providerId);
+    return peerId ? props.session.providers().find((p) => p.providerId === peerId) : undefined;
+  });
+
+  const apiPeerRecord = createMemo(() => {
+    const rec = provider();
+    if (!rec) return undefined;
+    if (rec.accessMode !== 'subscription') return rec;
+    const peerId = unifiedApiPeerId(rec.providerId);
+    return peerId ? props.session.providers().find((p) => p.providerId === peerId) : undefined;
+  });
+
+  const hasAuthPair = () => Boolean(oauthPeerRecord() && apiPeerRecord()) || isDualAuth();
+  const canonicalDisplayRecord = () => apiPeerRecord() ?? provider();
 
   const mergedModels = createMemo((): readonly UnifiedModelItem[] => {
     const rec = provider();
@@ -1202,27 +1310,115 @@ function ProviderDetail(
     <Show when={provider()}>
       {(record) => {
         const lockedOff = () => !record().available || subIssue() !== null;
+        const headerRecord = () => canonicalDisplayRecord() ?? record();
+        const isRecordActive = (rec: ProviderRecord | undefined): boolean =>
+          Boolean(
+            rec?.enabled &&
+              rec.available &&
+              subscriptionIssueFor(rec, props.session.harnesses(), t) === null,
+          );
+        const oauthTabState = (): 'on' | 'error' | 'off' => {
+          const rec = oauthPeerRecord();
+          if (!rec) return 'off';
+          if (isRecordActive(rec)) return 'on';
+          if (rec.enabled && subscriptionIssueFor(rec, props.session.harnesses(), t) !== null) {
+            return 'error';
+          }
+          return 'off';
+        };
+        const apiTabState = (): 'on' | 'off' => {
+          if (isDualAuth()) return record().enabled && record().available ? 'on' : 'off';
+          const rec = apiPeerRecord();
+          return isRecordActive(rec) ? 'on' : 'off';
+        };
+        const authModeTabs = () => {
+          const tabs: Array<{
+            readonly id: 'oauth' | 'api' | 'local' | 'iam';
+            readonly label: string;
+            readonly state: 'on' | 'error' | 'off';
+            readonly selected: boolean;
+            readonly onSelect: () => void;
+          }> = [];
+          const oauthRec = oauthPeerRecord();
+          const apiRec = apiPeerRecord();
+          if (oauthRec) {
+            tabs.push({
+              id: 'oauth',
+              label: t('providers.authMode.oauth'),
+              state: oauthTabState(),
+              selected: showingOAuthView(),
+              onSelect: () => {
+                if (isDualAuth()) setDualTab('oauth');
+                else if (oauthRec.providerId !== props.providerId) {
+                  props.onSwitchPeer(oauthRec.providerId);
+                }
+              },
+            });
+          }
+          if (isDualAuth() || (apiRec && apiRec.accessMode === 'api_key')) {
+            tabs.push({
+              id: 'api',
+              label: t('providers.authMode.apiKey'),
+              state: apiTabState(),
+              selected: !showingOAuthView(),
+              onSelect: () => {
+                if (isDualAuth()) setDualTab('api');
+                else if (apiRec && apiRec.providerId !== props.providerId) {
+                  props.onSwitchPeer(apiRec.providerId);
+                }
+              },
+            });
+          }
+          if (!oauthRec && record().accessMode === 'local') {
+            tabs.push({
+              id: 'local',
+              label: t('providers.grid.local'),
+              state: isRecordActive(record()) ? 'on' : 'off',
+              selected: true,
+              onSelect: noop,
+            });
+          }
+          if (!oauthRec && record().accessMode === 'cloud_iam_unavailable') {
+            tabs.push({
+              id: 'iam',
+              label: t('providers.card.iam'),
+              state: 'off',
+              selected: true,
+              onSelect: noop,
+            });
+          }
+          return tabs;
+        };
+        const authSummaryText = (): string => {
+          if (showingOAuthView()) return t('providers.authMode.oauthSummary');
+          if (record().accessMode === 'local') return t('providers.authMode.localSummary');
+          if (record().accessMode === 'cloud_iam_unavailable') {
+            return t('providers.authMode.iamSummary');
+          }
+          return t('providers.authMode.apiSummary');
+        };
+        const connectionTitle = (): string =>
+          showingOAuthView()
+            ? t('providers.detail.oauthConnection')
+            : hasAuthPair()
+              ? t('providers.detail.apiConnection')
+              : t('providers.detail.connection');
         return (
-          <article class="ura-provider-form-body flex flex-col" aria-label={record().displayName}>
+          <article
+            class="ura-provider-form-body flex flex-col"
+            aria-label={headerRecord().displayName}
+          >
+            <div class="ura-subpage-bar">
+              <SubpageBackButton label={t('providers.grid.heading')} onClick={props.onBack} />
+            </div>
+
             <div class="ura-provider-identity">
               <PropertyRow
-                leading={<ProviderLogo record={record()} />}
-                label={record().displayName}
-                description={`${kindLabel(record())} · ${props.accessLabel(record())}`}
+                leading={<ProviderLogo record={headerRecord()} />}
+                label={headerRecord().displayName}
+                description={`${kindLabel(headerRecord())} · ${hasAuthPair() ? t('providers.auth.dualAuth') : props.accessLabel(record())}`}
               >
                 <div class={ACTIONS}>
-                  <Switch
-                    label={t('providers.enable.label')}
-                    ariaLabel={`${t('providers.enable.label')}: ${record().displayName}`}
-                    checked={record().enabled && !lockedOff()}
-                    disabled={busy() || lockedOff()}
-                    loading={props.enable.pending(props.providerId)}
-                    locale={props.locale}
-                    onChange={(next) => {
-                      if (lockedOff()) return;
-                      void props.enable.set(props.providerId, next);
-                    }}
-                  />
                   <Button
                     ref={(el) => {
                       setMenuAnchor(el);
@@ -1252,7 +1448,7 @@ function ProviderDetail(
                     ariaLabel={t('providers.detail.moreActions')}
                   >
                     <div class="ura-provider-overflow-menu">
-                      <Show when={!isSubscription()}>
+                      <Show when={!showingOAuthView()}>
                         <button
                           type="button"
                           role="menuitem"
@@ -1307,8 +1503,49 @@ function ProviderDetail(
               </Show>
             </div>
 
-            <PropertyGroup label={t('providers.detail.connection')} inset>
-              <Show when={isSubscription()}>
+            <div class="ura-auth-mode-bar">
+              <div
+                role="tablist"
+                class="ura-auth-mode-rail"
+                aria-label={t('providers.authMode.label')}
+              >
+                <For each={authModeTabs()}>
+                  {(tab) => (
+                    <button
+                      type="button"
+                      role="tab"
+                      class="ura-auth-mode-tab"
+                      aria-selected={tab.selected ? 'true' : 'false'}
+                      onClick={tab.onSelect}
+                    >
+                      <span class="ura-auth-mode-dot" data-state={tab.state} aria-hidden="true" />
+                      <span>{tab.label}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+              <p class="ura-auth-mode-summary">{authSummaryText()}</p>
+            </div>
+
+            <PropertyGroup
+              label={connectionTitle()}
+              inset
+              actions={
+                <Switch
+                  label={t('providers.enable.label')}
+                  ariaLabel={`${t('providers.enable.label')}: ${record().displayName}`}
+                  checked={record().enabled && !lockedOff()}
+                  disabled={busy() || lockedOff()}
+                  loading={props.enable.pending(props.providerId)}
+                  locale={props.locale}
+                  onChange={(next) => {
+                    if (lockedOff()) return;
+                    void props.enable.set(props.providerId, next);
+                  }}
+                />
+              }
+            >
+              <Show when={showingOAuthView()}>
                 {(() => {
                   const officialIds = () => allowedHarnessesForSubscription(record().providerId);
                   const boundHarnessId = (): string =>
@@ -1386,14 +1623,12 @@ function ProviderDetail(
                           </Button>
                         </div>
                       </div>
-                      <Show when={!isDualAuth()}>
-                        <p class={CAPTION}>{t('providers.detail.subscriptionNote')}</p>
-                      </Show>
+                      <p class={CAPTION}>{t('providers.detail.oauthNote')}</p>
                     </div>
                   );
                 })()}
               </Show>
-              <Show when={!isSubscription() || isDualAuth()}>
+              <Show when={!showingOAuthView()}>
                 <Show when={isCustom()}>
                   <PropertyRow layout="stacked" label={t('providers.endpoint.name')}>
                     <Input
@@ -1596,7 +1831,7 @@ function ProviderDetail(
 
             <PropertyGroup
               label={
-                isSubscription()
+                showingOAuthView()
                   ? t('providers.subscription.officialHarness')
                   : t('providers.endpoint.assignedHarnesses')
               }
@@ -1607,7 +1842,7 @@ function ProviderDetail(
                 providerId={record().providerId}
                 style={styleDraft()}
                 selected={bindingsDraft()}
-                forSubscription={isSubscription()}
+                forSubscription={showingOAuthView()}
                 disabled={busy()}
                 onChange={setBindingsDraft}
               />
@@ -1617,8 +1852,8 @@ function ProviderDetail(
               locale={props.locale}
               items={mergedModels()}
               busy={busy()}
-              readOnly={isSubscription()}
-              canFetch={record().available && !isSubscription()}
+              readOnly={showingOAuthView()}
+              canFetch={record().available && !showingOAuthView()}
               fetchLabelKey="providers.detail.autoFill"
               fetchDiffText={fetchDiffText()}
               onFetch={() => void props.session.fetchModels(props.providerId)}

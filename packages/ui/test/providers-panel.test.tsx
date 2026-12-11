@@ -8,6 +8,8 @@ import {
   makeModelRouteId,
   PROTOCOL_VERSION,
   type ProviderRecord,
+  unifiedApiPeerId,
+  unifiedOAuthPeerId,
 } from '@usagii/shared';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
 import { createI18n } from '../src/i18n/catalog';
@@ -332,17 +334,13 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     const view = renderPanel({ session, locale: 'en' });
 
     const grid = within(view.getByRole('list', { name: 'Providers' }));
-    // Active grid has the leading dashed "+ Add provider" card plus every effectively active provider.
-    // (In this fixture, claude-subscription & gemini-subscription have uninstalled CLIs so they sit in Disabled with error outline.)
-    const expectedActiveCount = session
-      .providers()
-      .filter(
-        (provider) =>
-          provider.enabled &&
-          provider.available &&
-          provider.providerId !== 'claude-subscription' &&
-          provider.providerId !== 'gemini-subscription',
-      ).length;
+    // Active grid has the leading dashed "+ Add provider" card plus every effectively active canonical provider.
+    const allIds = new Set(session.providers().map((p) => p.providerId));
+    const expectedActiveCount = session.providers().filter((provider) => {
+      const apiPeer = unifiedApiPeerId(provider.providerId);
+      if (apiPeer && allIds.has(apiPeer)) return false;
+      return provider.enabled && provider.available;
+    }).length;
     expect(grid.getAllByRole('listitem')).toHaveLength(expectedActiveCount + 1);
     expect(grid.getByRole('button', { name: 'Add provider' })).toBeTruthy();
 
@@ -657,14 +655,25 @@ describe('S5.1 Providers card grid and Add control', () => {
       view.container.querySelectorAll<HTMLElement>('.ura-action-grid-item'),
     );
     // First item in Active grid is the dashed Add provider card; the rest are the provider records.
-    expect(allItems).toHaveLength(session.providers().length + 1);
+    const allIds = new Set(session.providers().map((p) => p.providerId));
+    const canonical = session.providers().filter((p) => {
+      const apiPeer = unifiedApiPeerId(p.providerId);
+      return !(apiPeer && allIds.has(apiPeer));
+    });
+    expect(allItems).toHaveLength(canonical.length + 1);
     expect(allItems[0]?.querySelector('.ura-action-card-add')).not.toBeNull();
     const providerCards = allItems.slice(1);
-    for (const provider of session.providers()) {
+    for (const provider of canonical) {
       const card = providerCards.find((el) => el.textContent?.includes(provider.displayName));
       if (!card) throw new Error(`no card for ${provider.displayName}`);
       expect(card.querySelector('.ura-provider-logo, .ura-provider-plug')).not.toBeNull();
-      if (provider.accessMode === 'subscription') {
+      const isPaired = Boolean(
+        unifiedOAuthPeerId(provider.providerId) &&
+          allIds.has(unifiedOAuthPeerId(provider.providerId) as string),
+      );
+      if (isPaired || provider.providerId === 'opencode-go') {
+        expect(card.textContent).toContain('OAuth · API Key');
+      } else if (provider.accessMode === 'subscription') {
         expect(card.textContent).toContain(provider.accountAlias);
       } else if (provider.baseUrl) {
         expect(card.textContent).toContain(provider.baseUrl);
@@ -713,7 +722,7 @@ describe('S5.1 Providers card grid and Add control', () => {
     expect(footer.textContent).toMatch(/\d+ models/);
 
     fireEvent.click(within(item).getByRole('switch', { name: 'Disable: OpenAI' }));
-    await waitFor(() => expect(enable).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(enable).toHaveBeenCalled());
     expect(view.queryByRole('article', { name: 'OpenAI' })).toBeNull();
 
     openCard(view, 'OpenAI');
@@ -978,14 +987,14 @@ describe('S5.8 Add provider catalog', () => {
     expect(view.getByRole('button', { name: 'API' })).toBeTruthy();
     expect(view.getByRole('button', { name: 'OAuth' })).toBeTruthy();
 
-    // Popular section shows Custom endpoint + the 7 popular presets
+    // Popular section shows Custom endpoint + the 7 unified popular presets
     const popularList = view.getByRole('list', { name: 'Popular' });
     expect(within(popularList).getByRole('button', { name: 'Custom endpoint' })).toBeTruthy();
     for (const name of [
-      'ChatGPT Subscription',
-      'Claude Subscription',
-      'Gemini AI Plan',
-      'Grok Subscription',
+      'OpenAI',
+      'Anthropic',
+      'Google',
+      'xAI',
       'GitHub Copilot',
       'OpenCode Go',
       'OpenRouter',
@@ -993,12 +1002,15 @@ describe('S5.8 Add provider catalog', () => {
       expect(within(popularList).getByText(name)).toBeTruthy();
     }
 
-    // All Providers starts collapsed behind Show All (N) and excludes local endpoints
-    const nonLocalBuiltIns = session
-      .providers()
-      .filter((provider) => provider.kind !== 'custom' && provider.accessMode !== 'local');
+    // All Providers starts collapsed behind Show All (N) and excludes local endpoints & paired OAuth peers
+    const allIds = new Set(session.providers().map((p) => p.providerId));
+    const nonLocalCanonicalBuiltIns = session.providers().filter((provider) => {
+      if (provider.kind === 'custom' || provider.accessMode === 'local') return false;
+      const apiPeer = unifiedApiPeerId(provider.providerId);
+      return !(apiPeer && allIds.has(apiPeer));
+    });
     const showAllBtn = view.getByRole('button', {
-      name: new RegExp(`Show All \\(${nonLocalBuiltIns.length}\\)`),
+      name: new RegExp(`Show All \\(${nonLocalCanonicalBuiltIns.length}\\)`),
     });
     expect(showAllBtn).toBeTruthy();
     expect(view.queryByText('Ollama (Local)')).toBeNull();
@@ -1015,36 +1027,36 @@ describe('S5.8 Add provider catalog', () => {
     openCatalog(view);
     const search = view.getByRole('textbox');
 
-    // Hidden alias search: "claude" matches both Anthropic API and Claude Subscription
+    // Hidden alias search: "claude" matches unified Anthropic card
     fireEvent.input(search, { target: { value: 'claude' } });
     const allList = view.getByRole('list', { name: 'All Providers' });
     expect(within(allList).getByText('Anthropic')).toBeTruthy();
-    expect(within(allList).getByText('Claude Subscription')).toBeTruthy();
 
-    // Hidden alias search: "anthropic" also matches both
-    fireEvent.input(search, { target: { value: 'anthropic' } });
-    expect(within(allList).getByText('Anthropic')).toBeTruthy();
-    expect(within(allList).getByText('Claude Subscription')).toBeTruthy();
+    // Hidden alias search: "chatgpt" matches unified OpenAI card
+    fireEvent.input(search, { target: { value: 'chatgpt' } });
+    expect(within(allList).getByText('OpenAI')).toBeTruthy();
 
     // Direct provider id / label match
     fireEvent.input(search, { target: { value: 'groq' } });
     expect(within(allList).getByText('Groq')).toBeTruthy();
     expect(within(allList).queryByText('OpenAI')).toBeNull();
 
-    // Clear search and test OAuth & API filter rail (OpenCode Go appears under both!)
+    // Clear search and test OAuth & API filter rail (unified dual-mode vendors appear under both!)
     fireEvent.input(search, { target: { value: '' } });
     fireEvent.click(view.getByRole('button', { name: 'OAuth' }));
     const oauthList = view.getByRole('list', { name: 'All Providers' });
-    expect(within(oauthList).getByText('Claude Subscription')).toBeTruthy();
+    expect(within(oauthList).getByText('Anthropic')).toBeTruthy();
     expect(within(oauthList).getByText('OpenCode Go')).toBeTruthy();
+    expect(within(oauthList).getByText('GitHub Copilot')).toBeTruthy();
     expect(within(oauthList).queryByText('Groq')).toBeNull();
 
     fireEvent.click(view.getByRole('button', { name: 'API' }));
     const apiList = view.getByRole('list', { name: 'All Providers' });
+    expect(within(apiList).getByText('Anthropic')).toBeTruthy();
     expect(within(apiList).getByText('OpenCode Go')).toBeTruthy();
     expect(within(apiList).getByText('Token Harbor API')).toBeTruthy();
     expect(within(apiList).getByText('OpenKodo API')).toBeTruthy();
-    expect(within(apiList).queryByText('Claude Subscription')).toBeNull();
+    expect(within(apiList).queryByText('GitHub Copilot')).toBeNull();
     session.dispose();
   });
 
@@ -1151,8 +1163,8 @@ describe('S5.8 Add provider catalog', () => {
     const allList = view.getByRole('list', { name: 'All Providers' });
     expect(allList.classList.contains('ura-action-grid-tall')).toBe(true);
 
-    fireEvent.click(catalogEntry(view, 'OpenAI'));
-    expect(view.getByRole('article', { name: 'OpenAI' })).toBeTruthy();
+    fireEvent.click(within(allList).getByText('Groq'));
+    expect(view.getByRole('article', { name: 'Groq' })).toBeTruthy();
     for (const spy of writes) expect(spy).not.toHaveBeenCalled();
     expect(selectRoute).not.toHaveBeenCalled();
     session.dispose();
@@ -1164,22 +1176,27 @@ describe('S5.8 Add provider catalog', () => {
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
 
-    // Open Claude Subscription and remove it from list via the overflow menu
-    fireEvent.click(view.getByText('Claude Subscription'));
-    expect(view.getByRole('article', { name: 'Claude Subscription' })).toBeTruthy();
-    fireEvent.click(view.getByRole('button', { name: 'More actions' }));
+    // Open Anthropic (unified card), verify borderless back button + OAuth | API Key switcher, then remove from list
+    openCard(view, 'Anthropic');
+    const anthropicEl = view.getByRole('article', { name: 'Anthropic' });
+    expect(anthropicEl.querySelector('.ura-subpage-back-btn')?.textContent?.trim()).toBe(
+      'Providers',
+    );
+    expect(within(anthropicEl).getByRole('tab', { name: 'OAuth' })).toBeTruthy();
+    expect(within(anthropicEl).getByRole('tab', { name: 'API Key' })).toBeTruthy();
+    fireEvent.click(within(anthropicEl).getByRole('button', { name: 'More actions' }));
     fireEvent.click(view.getByRole('menuitem', { name: 'Remove from list' }));
 
-    // Returned to grid and Claude Subscription is hidden
+    // Returned to grid and Anthropic is hidden
     expect(view.getByRole('list', { name: 'Providers' })).toBeTruthy();
-    expect(view.queryByText('Claude Subscription')).toBeNull();
+    expect(view.queryByText('Anthropic')).toBeNull();
 
     // Re-add from Add provider Popular section
     openCatalog(view);
-    fireEvent.click(catalogEntry(view, 'Claude Subscription'));
-    expect(view.getByRole('article', { name: 'Claude Subscription' })).toBeTruthy();
+    fireEvent.click(within(view.getByRole('list', { name: 'Popular' })).getByText('Anthropic'));
+    expect(view.getByRole('article', { name: 'Anthropic' })).toBeTruthy();
     backToGrid(view);
-    expect(view.getByText('Claude Subscription')).toBeTruthy();
+    expect(view.getByText('Anthropic')).toBeTruthy();
     globalThis.localStorage?.removeItem('usagii.providers.removed.v1');
     session.dispose();
   });
@@ -1338,20 +1355,20 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     const active = view.getByText(/^Active$/);
     const disabled = view.getByText(/^Disabled$/);
     expectBefore(active, disabled);
-    // Claude Subscription has an uninstalled CLI in this fixture, so it is locked off in Disabled with an error outline.
-    const claudeCard = gridCard(view, 'Claude Subscription');
-    expectBefore(disabled, claudeCard);
-    expect(claudeCard.querySelector('.ura-action-card-split')?.getAttribute('data-error')).toBe(
+    // GitHub Copilot is OAuth-only with an uninstalled CLI in this fixture, so it is locked off in Disabled with an error outline.
+    const copilotCard = gridCard(view, 'GitHub Copilot');
+    expectBefore(disabled, copilotCard);
+    expect(copilotCard.querySelector('.ura-action-card-split')?.getAttribute('data-error')).toBe(
       'true',
     );
-    const claudeSwitch = within(claudeCard).getByRole<HTMLInputElement>('switch');
-    expect(claudeSwitch.disabled || claudeSwitch.getAttribute('aria-disabled') === 'true').toBe(
+    const copilotSwitch = within(copilotCard).getByRole<HTMLInputElement>('switch');
+    expect(copilotSwitch.disabled || copilotSwitch.getAttribute('aria-disabled') === 'true').toBe(
       true,
     );
-    // ChatGPT Subscription's official CLI (Codex) is installed & available, so it stays Active.
-    const chatgptCard = gridCard(view, 'ChatGPT Subscription');
-    expectBefore(active, chatgptCard);
-    expectBefore(chatgptCard, disabled);
+    // Unified OpenAI stays Active because both API and Codex OAuth are available.
+    const openaiCard = gridCard(view, 'OpenAI');
+    expectBefore(active, openaiCard);
+    expectBefore(openaiCard, disabled);
     session.dispose();
   });
 
@@ -1377,7 +1394,12 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
 
-    for (const provider of session.providers()) {
+    const allIds = new Set(session.providers().map((p) => p.providerId));
+    const canonical = session.providers().filter((p) => {
+      const apiPeer = unifiedApiPeerId(p.providerId);
+      return !(apiPeer && allIds.has(apiPeer));
+    });
+    for (const provider of canonical) {
       const card = gridCard(view, provider.displayName);
       const sw = within(card).getByRole('switch');
       const target = openTargetOf(card);
@@ -1394,11 +1416,9 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     enable.mockImplementation(async () => null);
     const view = renderPanel({ session, locale: 'en' });
 
-    fireEvent.click(
-      within(gridCard(view, 'OpenAI')).getByRole('switch', { name: 'Disable: OpenAI' }),
-    );
+    fireEvent.click(within(gridCard(view, 'Groq')).getByRole('switch', { name: 'Disable: Groq' }));
     await waitFor(() => expect(enable).toHaveBeenCalledTimes(1));
-    expect(enable.mock.calls[0]).toEqual(['openai', false]);
+    expect(enable.mock.calls[0]).toEqual(['groq', false]);
     session.dispose();
   });
 
@@ -1424,7 +1444,12 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
 
-    for (const provider of session.providers()) {
+    const allIds = new Set(session.providers().map((p) => p.providerId));
+    const canonical = session.providers().filter((p) => {
+      const apiPeer = unifiedApiPeerId(p.providerId);
+      return !(apiPeer && allIds.has(apiPeer));
+    });
+    for (const provider of canonical) {
       const footer = gridCard(view, provider.displayName).querySelector<HTMLElement>(
         '.ura-action-card-footer',
       );
@@ -1643,14 +1668,20 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
         />
       </PrimitiveI18nProvider>
     ));
-    const subArticle = within(subView.getByRole('article', { name: 'ChatGPT Subscription' }));
+    const subArticle = within(subView.getByRole('article', { name: 'OpenAI' }));
+    expect(subArticle.getByRole('tab', { name: 'OAuth' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
     expect(subArticle.queryByLabelText('API key')).toBeNull();
-    // Official Harness section shows ONLY OpenAI Codex (never OpenCode) for ChatGPT Subscription.
+    // Official Harness section shows ONLY OpenAI Codex (never OpenCode) on the OpenAI OAuth tab.
     const officialGroup = within(subArticle.getByRole('group', { name: ASSIGNED_HARNESSES }));
     expect(officialGroup.getByRole('button', { name: /OpenAI Codex/ })).toBeTruthy();
     expect(officialGroup.queryByRole('button', { name: /OpenCode/ })).toBeNull();
     fireEvent.click(subArticle.getByRole('button', { name: 'Connect' }));
     expect(commands).toEqual(['codex login']);
+    // Switching to the API Key tab unlocks API key input and multi-harness selection.
+    fireEvent.click(subArticle.getByRole('tab', { name: 'API Key' }));
+    expect(subView.getByLabelText('API key')).toBeTruthy();
     subViewSession.dispose();
   });
 

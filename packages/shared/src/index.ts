@@ -285,6 +285,9 @@ export {
   providerUseWithSchema,
   SUBSCRIPTION_ALLOWED_HARNESSES,
   subscriptionProviderForHarness,
+  UNIFIED_PROVIDER_PAIRS,
+  unifiedApiPeerId,
+  unifiedOAuthPeerId,
 } from './m6-protocol';
 export {
   type CandidateStatus,

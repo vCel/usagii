@@ -352,6 +352,31 @@ export function isDualAuthProvider(providerId: string): boolean {
 }
 
 /**
+ * Pairs of built-in provider IDs that represent the same vendor's OAuth CLI route and direct API key route.
+ * The engine keeps both records disjoint (`OfficialBinaryRoute` vs `DirectApiKeyRoute`), while the UI
+ * presents them as a single unified provider card with an `OAuth` | `API Key` switcher in detail view.
+ */
+export const UNIFIED_PROVIDER_PAIRS: Readonly<Record<string, string>> = Object.freeze({
+  anthropic: 'claude-subscription',
+  openai: 'chatgpt-subscription',
+  google: 'gemini-subscription',
+  xai: 'grok-subscription',
+});
+
+/** Returns the paired OAuth subscription provider ID for a canonical API provider ID, or null. */
+export function unifiedOAuthPeerId(apiProviderId: string): string | null {
+  return UNIFIED_PROVIDER_PAIRS[apiProviderId] ?? null;
+}
+
+/** Returns the canonical API provider ID for a paired OAuth subscription provider ID, or null. */
+export function unifiedApiPeerId(oauthProviderId: string): string | null {
+  for (const [apiId, oauthId] of Object.entries(UNIFIED_PROVIDER_PAIRS)) {
+    if (oauthId === oauthProviderId) return apiId;
+  }
+  return null;
+}
+
+/**
  * @primitive POPULAR_PROVIDER_IDS & matchesProviderSearch
  * @invariants
  * - Ordered list of the 7 popular provider presets displayed first in the Add Provider catalog.
@@ -359,23 +384,23 @@ export function isDualAuthProvider(providerId: string): boolean {
  * @consumers ProvidersPanel
  */
 export const POPULAR_PROVIDER_IDS: readonly string[] = Object.freeze([
-  'chatgpt-subscription',
-  'claude-subscription',
-  'gemini-subscription',
-  'grok-subscription',
+  'openai',
+  'anthropic',
+  'google',
+  'xai',
   'github-copilot',
   'opencode-go',
   'openrouter',
 ]);
 
 export const PROVIDER_SEARCH_ALIASES: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  anthropic: ['claude', 'claude api'],
+  anthropic: ['claude', 'claude api', 'claude subscription', 'claude code'],
   'claude-subscription': ['anthropic', 'anthropic subscription', 'claude code'],
-  openai: ['chatgpt', 'gpt', 'codex'],
+  openai: ['chatgpt', 'chatgpt subscription', 'gpt', 'codex'],
   'chatgpt-subscription': ['openai', 'openai subscription', 'codex', 'gpt'],
-  google: ['gemini', 'gemini api'],
+  google: ['gemini', 'gemini api', 'gemini ai plan', 'gemini cli'],
   'gemini-subscription': ['google', 'google subscription', 'gemini subscription', 'gemini cli'],
-  xai: ['grok', 'grok api'],
+  xai: ['grok', 'grok api', 'grok subscription', 'grok build'],
   'grok-subscription': ['xai', 'xai subscription', 'grok build'],
   'github-copilot': ['copilot', 'copilot subscription', 'github'],
   'opencode-go': ['opencode', 'opencode subscription'],
