@@ -1522,10 +1522,15 @@ pub async fn webview2_bridge_set_visible(
             return Ok(false);
         }
 
-        let scale = app
-            .get_window("main")
+        let main_window = app.get_window("main");
+        let scale = main_window
+            .as_ref()
             .and_then(|w| w.scale_factor().ok())
             .unwrap_or(1.0);
+        let main_hwnd_raw = main_window
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| h.0 as isize)
+            .unwrap_or(0);
         let swap_app = app.clone();
         let swap_surface = surface_id.clone();
         let (tx, rx) = tokio::sync::oneshot::channel::<Result<bool, String>>();
@@ -1582,7 +1587,7 @@ pub async fn webview2_bridge_set_visible(
                             let dpi = win32_park::GetDpiForWindow(child_hwnd);
                             let scale = if dpi >= 96 { dpi as f64 / 96.0 } else { scale };
                             win32_park::apply_combined_region_subtree(
-                                main_hwnd_raw as *mut c_void,
+                                main_hwnd_raw as *mut std::ffi::c_void,
                                 child_hwnd,
                                 w,
                                 h,
