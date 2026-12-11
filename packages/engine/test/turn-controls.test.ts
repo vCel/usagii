@@ -365,7 +365,7 @@ describe('turn control helpers', () => {
     expect(approvalModeForPermission(undefined, 'allow')).toBe('allow');
   });
 
-  test('withTurnArgs appends model, effort and enforceable read-only args from the manifest', () => {
+  test('withTurnArgs carries model, effort and read-only as ACP session config for codex-acp', () => {
     const registry = new HarnessRegistry();
     registry.setCertification('codex', CERT, 'C:\\Tools\\codex.cmd');
     const launch: LaunchResolution = registry.resolveLaunchable('codex');
@@ -374,19 +374,34 @@ describe('turn control helpers', () => {
       effort: 'high',
       permission: 'read_only',
     });
-    expect(out.args).toEqual([
-      '--model',
-      'gpt-5',
-      '-c',
-      'model_reasoning_effort=high',
-      '--sandbox',
-      'read-only',
+    // codex-acp ignores CLI flags, so nothing goes on argv.
+    expect(out.args).toEqual([]);
+    expect(out.sessionConfig).toEqual([
+      { configId: 'model', value: 'gpt-5' },
+      { configId: 'reasoning_effort', value: 'high' },
+      { configId: 'mode', value: 'read-only' },
     ]);
     // Unmapped effort levels and non-read-only permissions add nothing.
-    expect(withTurnArgs(launch, { modelId: null, effort: 'max', permission: 'full' }).args).toEqual(
-      [],
-    );
-    expect(launch.args).toEqual([]);
+    const bare = withTurnArgs(launch, { modelId: null, effort: 'max', permission: 'full' });
+    expect(bare.args).toEqual([]);
+    expect(bare.sessionConfig).toBeUndefined();
+    expect(launch.sessionConfig).toBeUndefined();
+  });
+
+  test('withTurnArgs maps claude-code effort and plan mode to its ACP config ids', () => {
+    const registry = new HarnessRegistry();
+    registry.setCertification('claude-code', CERT, 'C:\\Tools\\claude-agent-acp.cmd');
+    const launch = registry.resolveLaunchable('claude-code');
+    const out = withTurnArgs(launch, {
+      modelId: 'claude-sonnet-4-5',
+      effort: 'max',
+      permission: 'read_only',
+    });
+    expect(out.sessionConfig).toEqual([
+      { configId: 'model', value: 'claude-sonnet-4-5' },
+      { configId: 'effort', value: 'max' },
+      { configId: 'mode', value: 'plan' },
+    ]);
   });
 
   test('model ids that could inject flags or shell syntax are ignored', () => {

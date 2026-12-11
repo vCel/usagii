@@ -135,3 +135,71 @@ export function buildHarnessTurnArgs(
   }
   return out;
 }
+
+const sessionConfigIdSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9_.-]{0,63}$/i, 'config option ids are 1..64 word characters');
+const sessionConfigValueSchema = z.string().min(1).max(64);
+
+/**
+ * @primitive harnessSessionConfigSchema & buildHarnessSessionConfig
+ * @invariants
+ * - For ACP adapters that take the composer controls as ACP session config options
+ *   (`session/set_config_option`) instead of CLI flags (`claude-agent-acp`, `codex-acp`).
+ * - `model`: the config option id that takes the model id; the id must pass `modelIdSchema`.
+ * - `effort`: the config option id and the value sent per non-default level; unmapped levels set nothing.
+ * - `readOnly`: the config option id and value that make the session read-only.
+ * - `buildHarnessSessionConfig` is pure; entries come out in model, effort, read-only order, so a
+ *   model switch never resets an effort sent after it.
+ * @consumers `packages/shared/src/acp-manifest.ts`, `withTurnArgs` in `packages/engine/src/turns/durable-chat.ts`,
+ *   `AcpAdapter` (applies the entries after `session/new` / `session/load` / `session/resume`)
+ */
+export const harnessSessionConfigSchema = z.strictObject({
+  model: sessionConfigIdSchema.optional(),
+  effort: z
+    .strictObject({
+      configId: sessionConfigIdSchema,
+      values: z.strictObject({
+        low: sessionConfigValueSchema.optional(),
+        medium: sessionConfigValueSchema.optional(),
+        high: sessionConfigValueSchema.optional(),
+        xhigh: sessionConfigValueSchema.optional(),
+        max: sessionConfigValueSchema.optional(),
+      }),
+    })
+    .optional(),
+  readOnly: z
+    .strictObject({ configId: sessionConfigIdSchema, value: sessionConfigValueSchema })
+    .optional(),
+});
+export type HarnessSessionConfig = z.infer<typeof harnessSessionConfigSchema>;
+
+/** One ACP `session/set_config_option` call: `{ configId, value }`. */
+export interface HarnessSessionConfigEntry {
+  readonly configId: string;
+  readonly value: string;
+}
+
+/** The ACP session config entries for one turn's composer controls (see `harnessSessionConfigSchema`). */
+export function buildHarnessSessionConfig(
+  sessionConfig: HarnessSessionConfig | undefined,
+  input: {
+    readonly modelId?: string | null;
+    readonly effort?: ReasoningEffort | null;
+    readonly readOnly?: boolean;
+  },
+): HarnessSessionConfigEntry[] {
+  if (!sessionConfig) return [];
+  const out: HarnessSessionConfigEntry[] = [];
+  if (input.modelId && sessionConfig.model && modelIdSchema.safeParse(input.modelId).success) {
+    out.push({ configId: sessionConfig.model, value: input.modelId });
+  }
+  if (input.effort && input.effort !== 'default' && sessionConfig.effort) {
+    const value = sessionConfig.effort.values[input.effort];
+    if (value) out.push({ configId: sessionConfig.effort.configId, value });
+  }
+  if (input.readOnly && sessionConfig.readOnly) {
+    out.push({ configId: sessionConfig.readOnly.configId, value: sessionConfig.readOnly.value });
+  }
+  return out;
+}

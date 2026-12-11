@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import {
   DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
   DEFAULT_SUBAGENT_PROFILES,
+  type HarnessSessionConfigEntry,
   type Message,
 } from '@usagii/shared';
 import type { ApprovalPolicyEngine } from '../src/acp/approvals';
@@ -170,6 +171,7 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
       readonly harnessId: string;
       readonly worktreeRoot: string;
       readonly args: readonly string[];
+      readonly sessionConfig: readonly HarnessSessionConfigEntry[];
       readonly approvals: ApprovalPolicyEngine;
       readonly mcpServers?: readonly AcpMcpServerEntry[];
     }> = [];
@@ -215,6 +217,7 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
           harnessId: input.launch.manifest.harnessId,
           worktreeRoot: input.worktreeRoot,
           args: input.launch.args,
+          sessionConfig: input.launch.sessionConfig ?? [],
           approvals: input.approvals,
           mcpServers: input.mcpServers,
         });
@@ -1158,9 +1161,13 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
     expect(impl.ok).toBe(true);
     const implLaunch = launches.at(-1);
     expect(implLaunch?.harnessId).toBe('claude-code');
-    const implArgs = implLaunch?.args.join(' ') ?? '';
-    expect(implArgs).toContain('--model claude-sonnet-4-5');
-    expect(implArgs).not.toContain('--permission-mode plan');
+    // claude-agent-acp and codex-acp take the controls as ACP session config options, not CLI flags.
+    expect(implLaunch?.args).toEqual([]);
+    expect(implLaunch?.sessionConfig).toContainEqual({
+      configId: 'model',
+      value: 'claude-sonnet-4-5',
+    });
+    expect(implLaunch?.sessionConfig).not.toContainEqual({ configId: 'mode', value: 'plan' });
 
     const review = payloadOf(
       await chat.handleCommand(
@@ -1169,11 +1176,12 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
       'subagent.spawn.result',
     );
     expect(review.ok).toBe(true);
-    const reviewArgs = launches.at(-1)?.args.join(' ') ?? '';
     expect(launches.at(-1)?.harnessId).toBe('codex');
-    expect(reviewArgs).toContain('--model gpt-5');
-    expect(reviewArgs).toContain('-c model_reasoning_effort=high');
-    expect(reviewArgs).toContain('--sandbox read-only');
+    expect(launches.at(-1)?.sessionConfig).toEqual([
+      { configId: 'model', value: 'gpt-5' },
+      { configId: 'reasoning_effort', value: 'high' },
+      { configId: 'mode', value: 'read-only' },
+    ]);
     await parent.finishParent();
   });
 

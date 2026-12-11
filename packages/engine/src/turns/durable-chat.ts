@@ -9,6 +9,7 @@ import {
   type ApprovalDecision,
   AUTO_VERIFY_ROW_KIND,
   type AutoVerifyResultPayload,
+  buildHarnessSessionConfig,
   buildHarnessTurnArgs,
   CHECKPOINT_TURN_LIST_CAP,
   type ChecklistItem,
@@ -483,19 +484,27 @@ export function approvalModeForPermission(
 
 /**
  * Q2: appends the manifest's declarative model/effort/read-only CLI args for
- * this turn. Harnesses without templates are returned unchanged.
+ * this turn, and sets the ACP session config entries (`manifest.sessionConfig`) that the adapter
+ * sends once the session opens. Harnesses without either are returned unchanged.
  */
 export function withTurnArgs(
   launch: LaunchResolution,
   controls: TurnControls | undefined,
 ): LaunchResolution {
   if (!controls) return launch;
-  const extra = buildHarnessTurnArgs(launch.manifest.cliArgs, {
+  const input = {
     modelId: controls.modelId,
     effort: controls.effort,
     readOnly: controls.permission === 'read_only',
-  });
-  return extra.length === 0 ? launch : { ...launch, args: [...launch.args, ...extra] };
+  };
+  const extra = buildHarnessTurnArgs(launch.manifest.cliArgs, input);
+  const sessionConfig = buildHarnessSessionConfig(launch.manifest.sessionConfig, input);
+  if (extra.length === 0 && sessionConfig.length === 0) return launch;
+  return {
+    ...launch,
+    ...(extra.length > 0 ? { args: [...launch.args, ...extra] } : {}),
+    ...(sessionConfig.length > 0 ? { sessionConfig } : {}),
+  };
 }
 
 /**
@@ -7846,8 +7855,8 @@ export class DurableChatService implements ContextChatDelegate {
       verifiedVersion: m.certification.verifiedVersion,
       enforceableReadOnly: m.capabilities.enforceableReadOnly,
       isCustom: m.harnessId.startsWith('custom:'),
-      supportsModel: m.cliArgs?.model !== undefined,
-      supportsEffort: m.cliArgs?.effort !== undefined,
+      supportsModel: m.cliArgs?.model !== undefined || m.sessionConfig?.model !== undefined,
+      supportsEffort: m.cliArgs?.effort !== undefined || m.sessionConfig?.effort !== undefined,
       customEndpointStyles: [...(m.customEndpoint?.styles ?? [])],
       ...(m.models ? { models: [...m.models] } : {}),
     }));

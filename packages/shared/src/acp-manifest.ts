@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { harnessCliArgsSchema, harnessModelSchema } from './model-controls';
+import {
+  harnessCliArgsSchema,
+  harnessModelSchema,
+  harnessSessionConfigSchema,
+} from './model-controls';
 
 const HARNESS_ID_RE = /^[a-z0-9][a-z0-9._-]{0,47}$/;
 const CUSTOM_HARNESS_ID_RE = /^custom:[a-z0-9][a-z0-9._-]{0,47}$/;
@@ -157,6 +161,11 @@ export const harnessManifestSchema = z.strictObject({
   certification: harnessCertificationSchema,
   /** Declarative per-turn model/effort/read-only CLI args (Q2). Absent = ignored. */
   cliArgs: harnessCliArgsSchema.optional(),
+  /**
+   * Composer controls sent as ACP session config options (`session/set_config_option`) after the
+   * session opens, for adapters that ignore vendor CLI flags (`claude-agent-acp`, `codex-acp`).
+   */
+  sessionConfig: harnessSessionConfigSchema.optional(),
   /** Built-in model catalog shown on this harness's picker tab (Q1). */
   models: z.array(harnessModelSchema).max(64).optional(),
   /** How to route this harness through a user endpoint (D3). Absent = not offered. */
@@ -336,9 +345,15 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
       verifiedVersion: null,
       capabilityTestDate: null,
     },
-    cliArgs: {
-      model: ['--model', '{model}'],
-      readOnly: ['--permission-mode', 'plan'],
+    // `claude-agent-acp` starts the ACP server and ignores CLI flags such as `--model`, so the
+    // composer controls go through its ACP session config options (verified: 0.117.1 source).
+    sessionConfig: {
+      model: 'model',
+      effort: {
+        configId: 'effort',
+        values: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+      },
+      readOnly: { configId: 'mode', value: 'plan' },
     },
     // Verified: Claude Code 2.1.323 + https://code.claude.com/docs/en/env-vars (2026-11-24).
     customEndpoint: {
@@ -406,14 +421,15 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
       verifiedVersion: null,
       capabilityTestDate: null,
     },
-    cliArgs: {
-      model: ['--model', '{model}'],
+    // `codex-acp` ignores vendor CLI flags (`--model`, `-c`) at ACP startup, so the composer
+    // controls go through its ACP session config options (verified: 2.14.0 source).
+    sessionConfig: {
+      model: 'model',
       effort: {
-        low: ['-c', 'model_reasoning_effort=low'],
-        medium: ['-c', 'model_reasoning_effort=medium'],
-        high: ['-c', 'model_reasoning_effort=high'],
+        configId: 'reasoning_effort',
+        values: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' },
       },
-      readOnly: ['--sandbox', 'read-only'],
+      readOnly: { configId: 'mode', value: 'read-only' },
     },
     // Documented (not CLI-verified; codex is not installed here): the built-in `openai` provider
     // reads OPENAI_API_KEY and its base URL is overridden by the `openai_base_url` config key,
