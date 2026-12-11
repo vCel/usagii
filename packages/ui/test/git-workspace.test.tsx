@@ -56,6 +56,7 @@ function createStatefulWorkspaceIpc() {
     terminalOpen: 0,
     terminalWrite: 0,
     terminalClose: 0,
+    detailDiff: [] as string[],
   };
 
   const ipc: WorkspaceSessionIpc = {
@@ -122,6 +123,10 @@ function createStatefulWorkspaceIpc() {
     },
     async getGitDiff(input) {
       const match = input.staged === staged;
+      // Summary requests carry no hunks; only a detail request for the file returns them.
+      const isDetail = !input.summaryOnly && input.filePath !== undefined;
+      if (isDetail && input.filePath) calls.detailDiff.push(input.filePath);
+      const withHunks = isDetail && input.filePath === 'src/index.ts';
       return {
         repoPath: input.repoPath,
         staged: input.staged,
@@ -135,22 +140,24 @@ function createStatefulWorkspaceIpc() {
                 isBinary: false,
                 addedCount: 1,
                 removedCount: 1,
-                hunks: [
-                  {
-                    hunkId: 'hunk-1',
-                    header: '@@ -1,1 +1,1 @@',
-                    oldStart: 1,
-                    oldLines: 1,
-                    newStart: 1,
-                    newLines: 1,
-                    patch:
-                      'diff --git a/src/index.ts b/src/index.ts\n@@ -1,1 +1,1 @@\n-old\n+new\n',
-                    lines: [
-                      { kind: 'del', oldLine: 1, newLine: null, text: 'old' },
-                      { kind: 'add', oldLine: null, newLine: 1, text: 'new' },
-                    ],
-                  },
-                ],
+                hunks: withHunks
+                  ? [
+                      {
+                        hunkId: 'hunk-1',
+                        header: '@@ -1,1 +1,1 @@',
+                        oldStart: 1,
+                        oldLines: 1,
+                        newStart: 1,
+                        newLines: 1,
+                        patch:
+                          'diff --git a/src/index.ts b/src/index.ts\n@@ -1,1 +1,1 @@\n-old\n+new\n',
+                        lines: [
+                          { kind: 'del', oldLine: 1, newLine: null, text: 'old' },
+                          { kind: 'add', oldLine: null, newLine: 1, text: 'new' },
+                        ],
+                      },
+                    ]
+                  : [],
               },
             ]
           : [],
@@ -377,6 +384,80 @@ describe('M4 GitWorkspace UI, IPC round-trips & noop fallbacks', () => {
     expect((await ipc.closeTerminal('pty-1')).ok).toBe(true);
   });
 
+  test('createEngineIpc round-trips branch, sync and lazy diff requests', async () => {
+    const sent: { readonly type: string; readonly payload: Record<string, unknown> }[] = [];
+    const ipc = createEngineIpc(async (_cmd, args) => {
+      const frame = JSON.parse(String(args?.rawJson));
+      sent.push({ type: frame.type, payload: frame.payload });
+      const reply = (type: string, payload: unknown) =>
+        encodeMessage({ v: PROTOCOL_VERSION, id: frame.id, type, payload } as never);
+      switch (frame.type) {
+        case 'git.branches':
+          return reply('git.branches.result', {
+            repoPath: 'C:\\repo',
+            current: 'main',
+            branches: ['main', 'feat/x'],
+          });
+        case 'git.branch.action':
+        case 'git.sync':
+          return reply('git.mutation.result', {
+            applied: true,
+            stale: false,
+            indexVersion: IDX_B,
+            oid: 'abc123',
+          });
+        case 'git.diff':
+          return reply('git.diff.result', {
+            repoPath: 'C:\\repo',
+            staged: false,
+            indexVersion: IDX_A,
+            files: [],
+          });
+        default:
+          throw new Error(`unhandled ${frame.type}`);
+      }
+    });
+
+    expect(await ipc.getGitBranches?.({ repoPath: 'C:\\repo' })).toEqual({
+      repoPath: 'C:\\repo',
+      current: 'main',
+      branches: ['main', 'feat/x'],
+    });
+    expect(
+      (await ipc.gitBranchAction?.({ repoPath: 'C:\\repo', action: 'create', branch: 'feat/x' }))
+        ?.applied,
+    ).toBe(true);
+    expect(
+      (await ipc.gitSync?.({ repoPath: 'C:\\repo', action: 'push', branch: 'feat/x' }))?.oid,
+    ).toBe('abc123');
+    await ipc.getGitDiff({ repoPath: 'C:\\repo', staged: false, summaryOnly: true });
+    await ipc.getGitDiff({
+      repoPath: 'C:\\repo',
+      staged: true,
+      filePath: 'src/new.ts',
+      oldFilePath: 'src/old.ts',
+    });
+
+    expect(sent).toEqual([
+      { type: 'git.branches', payload: { repoPath: 'C:\\repo' } },
+      {
+        type: 'git.branch.action',
+        payload: { repoPath: 'C:\\repo', action: 'create', branch: 'feat/x' },
+      },
+      { type: 'git.sync', payload: { repoPath: 'C:\\repo', action: 'push', branch: 'feat/x' } },
+      { type: 'git.diff', payload: { repoPath: 'C:\\repo', staged: false, summaryOnly: true } },
+      {
+        type: 'git.diff',
+        payload: {
+          repoPath: 'C:\\repo',
+          staged: true,
+          filePath: 'src/new.ts',
+          oldFilePath: 'src/old.ts',
+        },
+      },
+    ]);
+  });
+
   test('exercises createNoopWorkspaceIpc fallbacks', async () => {
     const noop = createNoopWorkspaceIpc();
     expect((await noop.importProject('C:\\r')).projects).toEqual([]);
@@ -495,11 +576,13 @@ describe('M4 GitWorkspace UI, IPC round-trips & noop fallbacks', () => {
     const gitDrawer = view.getByRole('complementary', { name: 'Git' });
     expect(gitDrawer.textContent).toContain('main');
 
-    // File starts collapsed — zero diff hunks mounted before expanding.
+    // File starts collapsed — zero diff hunks mounted and no detail request before expanding.
     expect(document.querySelector('[data-diff-hunk]')).toBeNull();
+    expect(ws.calls.detailDiff).toEqual([]);
     fireEvent.click(
       within(gitDrawer).getByRole('button', { name: /Toggle diff for src\/index\.ts/ }),
     );
+    await waitFor(() => expect(ws.calls.detailDiff).toContain('src/index.ts'));
     await waitFor(() => expect(document.querySelector('[data-diff-hunk]')).not.toBeNull());
     await flush();
 
