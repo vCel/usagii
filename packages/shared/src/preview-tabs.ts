@@ -41,6 +41,11 @@ export const PreviewTabEventSchema = z.discriminatedUnion('kind', [
     openerTabId: previewTabId.optional(),
   }),
   z.strictObject({ ...eventFields, kind: z.literal('tab_closed') }),
+  z.strictObject({
+    ...eventFields,
+    kind: z.literal('process_failed'),
+    failureKind: z.int(),
+  }),
 ]);
 export type PreviewTabEvent = z.infer<typeof PreviewTabEventSchema>;
 

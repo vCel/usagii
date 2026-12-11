@@ -149,9 +149,9 @@ describe.each(['shell', 'relayed'] as const)('%s shortcuts', (source) => {
     expect(press(source, ctrl('T', true))).toBe(true);
     expect(reopen).toHaveBeenCalledTimes(1);
     await waitFor(() =>
-      expect(fake.calls.filter(({ cmd }) => cmd !== 'tab_set_visibility')).toEqual([
-        { cmd: 'tab_open', args: { url: second.url } },
-      ]),
+      expect(
+        fake.calls.filter(({ cmd }) => cmd !== 'tab_set_visibility' && cmd !== 'tab_set_suspended'),
+      ).toEqual([{ cmd: 'tab_open', args: { url: second.url } }]),
     );
   });
 
@@ -169,9 +169,9 @@ describe.each(['shell', 'relayed'] as const)('%s shortcuts', (source) => {
     }
     // Each switch may re-hide only the newly shown tab while the pane is covered; tab order is
     // asserted on tab_switch alone.
-    expect(fake.calls.filter(({ cmd }) => cmd !== 'tab_set_visibility')).toEqual(
-      cycle.map(([, tabId]) => ({ cmd: 'tab_switch', args: { tabId } })),
-    );
+    expect(
+      fake.calls.filter(({ cmd }) => cmd !== 'tab_set_visibility' && cmd !== 'tab_set_suspended'),
+    ).toEqual(cycle.map(([, tabId]) => ({ cmd: 'tab_switch', args: { tabId } })));
     // Visibility is diffed against what native tab_switch already did: one correction per switch at most.
     expect(fake.calls.filter(({ cmd }) => cmd === 'tab_set_visibility')).toEqual(
       cycle.map(([, tabId]) => ({ cmd: 'tab_set_visibility', args: { tabId, visible: false } })),

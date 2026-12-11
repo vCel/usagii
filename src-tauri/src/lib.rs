@@ -790,12 +790,15 @@ struct PreviewRuntimeState {
 /// existing `preview_*` commands keep their exact behavior.
 struct TabRuntimeState {
     registry: std::sync::Mutex<preview_tabs::TabRegistry>,
+    suspend_locks:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Default for TabRuntimeState {
     fn default() -> Self {
         Self {
             registry: std::sync::Mutex::new(preview_tabs::TabRegistry::new()),
+            suspend_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 }
@@ -803,6 +806,23 @@ impl Default for TabRuntimeState {
 impl TabRuntimeState {
     fn fresh_nonce(&self) -> Result<String, String> {
         preview_tabs::random_nonce("tab-nonce-").map_err(|_| "operation_failed".to_string())
+    }
+
+    fn suspend_lock_for(&self, tab_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self
+            .suspend_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .entry(tab_id.to_string())
+            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    fn remove_suspend_lock(&self, tab_id: &str) {
+        if let Ok(mut guard) = self.suspend_locks.lock() {
+            guard.remove(tab_id);
+        }
     }
 }
 
@@ -1274,6 +1294,7 @@ async fn tab_close(
             .map_err(|_| "operation_failed".to_string())?;
         preview_tabs::tab_close(&mut registry, &tab_id)?;
     }
+    state.remove_suspend_lock(&tab_id);
     Ok(())
 }
 
@@ -1437,6 +1458,45 @@ async fn tab_set_visibility(
     }
     #[cfg(not(windows))]
     let _ = (&app, clip_info);
+    Ok(())
+}
+
+#[tauri::command]
+async fn tab_set_suspended(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    state: tauri::State<'_, TabRuntimeState>,
+    preview_state: tauri::State<'_, PreviewRuntimeState>,
+    tab_id: String,
+    suspended: bool,
+) -> Result<(), String> {
+    preview_tabs::validate_command_caller(webview.label(), &tab_id)?;
+    {
+        let registry = state
+            .registry
+            .lock()
+            .map_err(|_| "operation_failed".to_string())?;
+        if registry.get(&tab_id).is_none() {
+            return Err("unknown_target".to_string());
+        }
+    }
+    #[cfg(windows)]
+    if suspended {
+        let server_guard = preview_state.broker_server.lock().await;
+        if server_guard
+            .as_ref()
+            .is_some_and(|server| server.is_target_attached(&tab_id))
+        {
+            return Ok(());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = &preview_state;
+    let suspend_lock = state.suspend_lock_for(&tab_id);
+    let _guard = suspend_lock.lock().await;
+    if let Some(preview_wv) = app.get_webview(&tab_id) {
+        preview_com::set_tab_suspended_async(preview_wv, suspended).await?;
+    }
     Ok(())
 }
 
@@ -2068,6 +2128,7 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     if let Ok(base_dir) = prewarm_handle.path().app_local_data_dir() {
                         let _ = preview::prewarm_preview_environment_dir(&base_dir);
+                        preview::spawn_async_ephemeral_orphan_sweep(base_dir);
                     }
                 });
             }
@@ -2118,6 +2179,7 @@ pub fn run() {
             tab_switch,
             tab_set_bounds,
             tab_set_visibility,
+            tab_set_suspended,
             tab_navigate,
             tab_back,
             tab_forward,
@@ -2145,24 +2207,30 @@ pub fn run() {
             uia_invoke_element
         ])
         .on_window_event(move |window, event| {
-            if let WindowEvent::Destroyed = event {
-                if window.label() != "main" {
-                    return;
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::Moved(_) => {
+                    webview2_bridge::notify_parent_window_moved(window.app_handle());
                 }
-                if let Some(bridge) = window
-                    .app_handle()
-                    .try_state::<webview2_bridge::WebView2BridgeState>()
-                {
-                    bridge.stop_all(window.app_handle());
+                WindowEvent::Destroyed => {
+                    if let Some(bridge) = window
+                        .app_handle()
+                        .try_state::<webview2_bridge::WebView2BridgeState>()
+                    {
+                        bridge.stop_all(window.app_handle());
+                    }
+                    // Closing the app stops the engine too (drain open turns briefly, then
+                    // force-kill). Blocking here keeps the process alive until the engine is gone.
+                    let sup = close_supervisor.clone();
+                    let relay = close_relay.clone();
+                    tauri::async_runtime::block_on(async move {
+                        relay.disconnect().await;
+                        let _ = sup.quit_engine(2_000).await;
+                    });
                 }
-                // Closing the app stops the engine too (drain open turns briefly, then
-                // force-kill). Blocking here keeps the process alive until the engine is gone.
-                let sup = close_supervisor.clone();
-                let relay = close_relay.clone();
-                tauri::async_runtime::block_on(async move {
-                    relay.disconnect().await;
-                    let _ = sup.quit_engine(2_000).await;
-                });
+                _ => {}
             }
         })
         .run(tauri::generate_context!());

@@ -44,6 +44,7 @@ const RUST_COMMAND_ARGS: &[(&str, &[(&str, bool)])] = &[
     ("tab_navigate", &[("tabId", true), ("url", true)]),
     ("tab_set_bounds", &[("tabId", true), ("bounds", true)]),
     ("tab_set_visibility", &[("tabId", true), ("visible", true)]),
+    ("tab_set_suspended", &[("tabId", true), ("suspended", true)]),
     ("tab_back", &[("tabId", false)]),
     ("tab_forward", &[("tabId", false)]),
     ("tab_reload", &[("tabId", false)]),
@@ -128,6 +129,7 @@ fn rust_response(command: &str) -> Value {
         | "tab_navigate"
         | "tab_set_bounds"
         | "tab_set_visibility"
+        | "tab_set_suspended"
         | "tab_back"
         | "tab_forward"
         | "tab_reload"
@@ -238,6 +240,7 @@ fn event_kind(name: &str) -> PreviewEventKind {
         PreviewEventKind::HistoryChanged,
         PreviewEventKind::TabOpened,
         PreviewEventKind::TabClosed,
+        PreviewEventKind::ProcessFailed,
     ]
     .into_iter()
     .find(|kind| json(kind) == Value::String(name.to_string()))
@@ -286,6 +289,7 @@ fn every_tab_event_sample_equals_the_emitted_rust_payload() {
             error_code: text(sample, "errorCode"),
             tab,
             opener_tab_id: text(sample, "openerTabId"),
+            failure_kind: sample["failureKind"].as_i64().map(|v| v as i32),
         };
         let tab_id = sample["tabId"].as_str().expect("event tab id");
         emit_tab_event(&state, tab_id, event_kind(kind_name), fields)

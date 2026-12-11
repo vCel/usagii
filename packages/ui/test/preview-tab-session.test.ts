@@ -27,6 +27,7 @@ interface TabSnapshot {
 type TabEvent = { tabId: string; navigationGeneration: number } & (
   | { kind: 'started' | 'completed' }
   | { kind: 'failed'; errorCode: string }
+  | { kind: 'process_failed'; failureKind: number }
   | { kind: 'committed' | 'url_changed'; url: string }
   | { kind: 'title_changed'; title: string }
   | { kind: 'favicon_changed'; faviconUrl: string | null }
@@ -152,7 +153,7 @@ function makeFakeIpc(initialTabs: readonly TabSnapshot[], initialActiveTabId: st
       setTabVisibility: noOp,
       back: noOp,
       forward: noOp,
-      reload: noOp,
+      reload: async (_tabId: string): Promise<void> => {},
       stop: noOp,
       hardReload: noOp,
       openDevtools: noOp,
@@ -175,12 +176,18 @@ function makeFakeIpc(initialTabs: readonly TabSnapshot[], initialActiveTabId: st
   };
 }
 
-async function makeSession(tabs: readonly TabSnapshot[] = [], activeTabId: string | null = null) {
+async function makeSession(
+  tabs: readonly TabSnapshot[] = [],
+  activeTabId: string | null = null,
+  overrides: Partial<ReturnType<typeof makeFakeIpc>['port']> & {
+    setTabSuspended?: (tabId: string, suspended: boolean) => Promise<void>;
+  } = {},
+) {
   const { createPreviewTabSession } = (await import(SESSION_MODULE)) as {
     createPreviewTabSession(options: { ipc: ReturnType<typeof makeFakeIpc>['port'] }): TabSession;
   };
   const fake = makeFakeIpc(tabs, activeTabId);
-  const session = createPreviewTabSession({ ipc: fake.port });
+  const session = createPreviewTabSession({ ipc: { ...fake.port, ...overrides } });
   await session.loadTabs();
   return { session, fake };
 }
@@ -583,6 +590,129 @@ describe('split browser panes sharing one native tab host', () => {
     } finally {
       primary.dispose();
       secondary.dispose();
+    }
+  });
+});
+
+describe('dualview tab recovery', () => {
+  const first = makeSnapshot('preview-0', FIRST_URL);
+  const second = makeSnapshot('preview-1', SECOND_URL);
+
+  test('resumes the neighbour before selecting it and reloads it only after selection', async () => {
+    const calls: string[] = [];
+    const resumeEntered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const { session, fake } = await makeSession([first, second], first.tabId, {
+      setTabSuspended: async (id, suspended) => {
+        calls.push(`suspend:${id}:${suspended}`);
+        resumeEntered.resolve();
+        return resume.promise;
+      },
+      switchTab: async (id) => {
+        calls.push(`switch:${id}`);
+      },
+      reload: async (id) => {
+        calls.push(`reload:${id}`);
+      },
+    });
+    try {
+      fake.emit({
+        tabId: second.tabId,
+        navigationGeneration: 0,
+        kind: 'process_failed',
+        failureKind: 2,
+      });
+      expect(calls).toEqual([]);
+      const closing = session.closeTab(first.tabId);
+      await resumeEntered.promise;
+      expect(calls).toEqual(['suspend:preview-1:false']);
+      resume.resolve();
+      expect(await closing).toBe(true);
+      expect(calls).toEqual(['suspend:preview-1:false', 'switch:preview-1', 'reload:preview-1']);
+      expect(session.activeTabId()).toBe(second.tabId);
+    } finally {
+      resume.resolve();
+      session.dispose();
+    }
+  });
+
+  test('ignores stale crashes without clearing the current navigation or scheduling recovery', async () => {
+    const reloads: string[] = [];
+    const { session, fake } = await makeSession([first, second], first.tabId, {
+      reload: async (id: string) => {
+        reloads.push(id);
+      },
+    });
+    try {
+      fake.emit({ tabId: first.tabId, navigationGeneration: 2, kind: 'started' });
+      for (const failureKind of [0, 2]) {
+        fake.emit({
+          tabId: first.tabId,
+          navigationGeneration: 1,
+          kind: 'process_failed',
+          failureKind,
+        });
+      }
+      // Queue behind any recreation the events may have requested.
+      await session.switchTab(first.tabId);
+      expect(session.tabs()[0]).toMatchObject({ generation: 2, loading: true });
+      expect(fake.closeCalls).toEqual([]);
+      expect(reloads).toEqual([]);
+
+      fake.emit({
+        tabId: first.tabId,
+        navigationGeneration: 2,
+        kind: 'process_failed',
+        failureKind: 2,
+      });
+      expect(session.tabs()[0]?.loading).toBe(false);
+      expect(reloads).toEqual([first.tabId]);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  test('recreates a background tab once, retaining its URL and zoom and restoring the selected tab', async () => {
+    const replacement = makeSnapshot('preview-2', SECOND_URL);
+    const opened: string[] = [];
+    const closed: string[] = [];
+    const closing = Promise.withResolvers<void>();
+    const closeEntered = Promise.withResolvers<void>();
+    const { session, fake } = await makeSession([first, second], first.tabId, {
+      closeTab: async (id) => {
+        closed.push(id);
+        closeEntered.resolve();
+        return closing.promise;
+      },
+      openTab: async (url) => {
+        opened.push(url);
+        return replacement;
+      },
+    });
+    try {
+      expect(await session.setZoom(second.tabId, 1.25)).toBe(true);
+      const crash = {
+        tabId: second.tabId,
+        navigationGeneration: 0,
+        kind: 'process_failed',
+        failureKind: 0,
+      } as const;
+      fake.emit(crash);
+      await closeEntered.promise;
+      fake.emit(crash);
+      closing.resolve();
+      // Enqueue a no-op for the closed tab to wait for all recovery commands.
+      expect(await session.switchTab(second.tabId)).toBe(false);
+      expect(closed).toEqual([second.tabId]);
+      expect(opened).toEqual([SECOND_URL]);
+      expect(session.tabs().map(({ tabId }) => tabId)).toEqual([first.tabId, replacement.tabId]);
+      expect(session.tabs()[1]).toMatchObject({ url: SECOND_URL, zoom: 1.25 });
+      expect(fake.zoomCalls.at(-1)).toEqual([replacement.tabId, 1.25]);
+      expect(fake.switchCalls).toEqual([first.tabId]);
+      expect(session.activeTabId()).toBe(first.tabId);
+    } finally {
+      closing.resolve();
+      session.dispose();
     }
   });
 });
