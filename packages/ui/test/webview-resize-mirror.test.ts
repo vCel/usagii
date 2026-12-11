@@ -1,0 +1,192 @@
+import './setup-dom';
+import { expect, mock, test } from 'bun:test';
+import { cleanup, render, waitFor } from '@solidjs/testing-library';
+import { createComponent, createSignal, flush } from 'solid-js';
+import { resetOverlayBoundsRegistry } from '../src/primitives/overlay/OverlayBoundsRegistry';
+import {
+  createClonedBackdropBitmap,
+  WebView2Surface,
+  WebViewPopoverBackdrop,
+} from '../src/primitives/webview-surface';
+
+test('mirrors a resize burst and sends final bounds before restoring the native view', async () => {
+  const win = window as unknown as Record<string, unknown>;
+  const previousTauri = win.__TAURI_INTERNALS__;
+  const previousEvents = win.__TAURI_EVENT_PLUGIN_INTERNALS__;
+  const previousObserver = globalThis.ResizeObserver;
+  const previousBitmap = globalThis.ImageBitmap;
+  const previousCreateBitmap = globalThis.createImageBitmap;
+  const phases: string[] = [];
+  const handoff: string[] = [];
+  let width = 400;
+  let resize = (): void => {
+    throw new Error('Expected an observed preview surface');
+  };
+  const restore = Promise.withResolvers<boolean>();
+
+  class FrameBitmap {
+    readonly width = 120;
+    readonly height = 80;
+    readonly close = mock(() => {});
+  }
+  const frame = new FrameBitmap();
+  const delivered: Array<{ bitmap: ImageBitmap; geometry: number[]; closed: boolean }> = [];
+  const backdrop = (bitmap: ImageBitmap, rect: DOMRectReadOnly): void => {
+    delivered.push({
+      bitmap,
+      geometry: [rect.left, rect.top, rect.width, rect.height],
+      closed: frame.close.mock.calls.length > 0,
+    });
+  };
+  globalThis.ImageBitmap = FrameBitmap as unknown as typeof ImageBitmap;
+  globalThis.createImageBitmap = async () => frame as unknown as ImageBitmap;
+  globalThis.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) {
+      resize = () => callback([], this as unknown as ResizeObserver);
+    }
+    observe(): void {}
+    disconnect(): void {}
+  } as unknown as typeof ResizeObserver;
+  win.__TAURI_INTERNALS__ = {
+    transformCallback: () => 0,
+    invoke: async (command: string, args: { visible?: boolean }) => {
+      if (command === 'plugin:event|listen') return 1;
+      if (command === 'webview2_bridge_capture_frame') return [137, 80, 78, 71];
+      if (command === 'webview2_bridge_set_visible') {
+        if (args.visible) {
+          handoff.push('show');
+          return restore.promise;
+        }
+        handoff.push('hide');
+        return true;
+      }
+      return null;
+    },
+  };
+  win.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
+
+  try {
+    const { container } = render(() =>
+      createComponent(WebView2Surface, {
+        surfaceId: 'resize-mirror',
+        targetLabel: 'preview-1',
+        active: true,
+        mirrorOnResize: true,
+        resizeSettleMs: 150,
+        viewportInset: { left: 10, top: 20, width: 120, height: 80 },
+        refSlot: (host) => {
+          host.getBoundingClientRect = () => new window.DOMRect(20, 30, width, 300);
+        },
+        onSurfaceModeChange: (mode) => phases.push(mode),
+        onRectChange: (rect) => handoff.push(`bounds:${rect.width}`),
+        onBackdropBitmap: backdrop,
+      }),
+    );
+    const surface = container.querySelector('[data-webview2-surface="resize-mirror"]');
+    const mode = () => surface?.getAttribute('data-webview2-mode');
+    expect(mode()).toBe('native');
+    resize();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(phases).toEqual([]);
+    expect(handoff).toEqual(['bounds:400']);
+
+    width = 460;
+    resize();
+    flush();
+    expect(mode()).toBe('priming');
+    await waitFor(() => expect(handoff).toContain('hide'));
+    expect(mode()).toBe('mirrored');
+    expect(delivered).toEqual([{ bitmap: frame, geometry: [30, 50, 120, 80], closed: false }]);
+    expect(frame.close).toHaveBeenCalledTimes(1);
+
+    width = 520;
+    resize();
+    flush();
+    expect(mode()).toBe('mirrored');
+    await waitFor(() => expect(handoff).toContain('show'));
+    expect(mode()).toBe('restoring');
+    expect(handoff).toEqual(['bounds:400', 'hide', 'bounds:520', 'show']);
+    restore.resolve(true);
+    await waitFor(() => expect(mode()).toBe('native'));
+    expect(phases.slice(0, 3)).toEqual(['priming', 'mirrored', 'restoring']);
+    expect(phases.at(-1)).toBe('native');
+  } finally {
+    restore.resolve(true);
+    cleanup();
+    resetOverlayBoundsRegistry();
+    globalThis.ResizeObserver = previousObserver;
+    if (previousBitmap === undefined) Reflect.deleteProperty(globalThis, 'ImageBitmap');
+    else globalThis.ImageBitmap = previousBitmap;
+    if (previousCreateBitmap === undefined) Reflect.deleteProperty(globalThis, 'createImageBitmap');
+    else globalThis.createImageBitmap = previousCreateBitmap;
+    if (previousTauri === undefined) delete win.__TAURI_INTERNALS__;
+    else win.__TAURI_INTERNALS__ = previousTauri;
+    if (previousEvents === undefined) delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
+    else win.__TAURI_EVENT_PLUGIN_INTERNALS__ = previousEvents;
+  }
+});
+
+test('clones a borrowed backdrop frame and tolerates decoding failure without closing the source', async () => {
+  const previous = globalThis.createImageBitmap;
+  const makeBitmap = () => ({ width: 80, height: 60, close: mock(() => {}) });
+  const source = makeBitmap();
+  const clone = makeBitmap();
+  const createBitmap = mock(async () => clone as unknown as ImageBitmap);
+  globalThis.createImageBitmap = createBitmap;
+  try {
+    expect(await createClonedBackdropBitmap(source as unknown as ImageBitmap)).toBe(
+      clone as unknown as ImageBitmap,
+    );
+    expect(createBitmap).toHaveBeenCalledWith(source);
+    createBitmap.mockRejectedValueOnce(new Error('Invalid bitmap'));
+    expect(await createClonedBackdropBitmap(source as unknown as ImageBitmap)).toBeNull();
+    expect(source.close).not.toHaveBeenCalled();
+  } finally {
+    if (previous === undefined) Reflect.deleteProperty(globalThis, 'createImageBitmap');
+    else globalThis.createImageBitmap = previous;
+  }
+});
+
+test('draws valid backdrop updates at bitmap dimensions and ignores empty frames', () => {
+  const [bitmap, setBitmap] = createSignal<ImageBitmap | null>(null);
+  const drawImage = mock((_frame: ImageBitmap, _x: number, _y: number) => {});
+  const getContext = mock(() => ({ drawImage }));
+  const frame = (width: number, height: number) => ({ width, height }) as ImageBitmap;
+  try {
+    const { container } = render(() =>
+      createComponent(WebViewPopoverBackdrop, {
+        paneRect: null,
+        popoverUnscaledRect: null,
+        get bitmap() {
+          return bitmap();
+        },
+        onCanvasReady: (canvas) => {
+          if (canvas) Object.defineProperty(canvas, 'getContext', { value: getContext });
+        },
+      }),
+    );
+    const canvas = container.querySelector('canvas');
+    expect(canvas).not.toBeNull();
+    const first = frame(80, 60);
+    setBitmap(first);
+    flush();
+    expect([canvas?.width, canvas?.height]).toEqual([80, 60]);
+
+    setBitmap(frame(80, 0));
+    flush();
+    expect([canvas?.width, canvas?.height]).toEqual([80, 60]);
+    expect(drawImage.mock.calls).toEqual([[first, 0, 0]]);
+
+    const next = frame(120, 90);
+    setBitmap(next);
+    flush();
+    expect([canvas?.width, canvas?.height]).toEqual([120, 90]);
+    expect(drawImage.mock.calls).toEqual([
+      [first, 0, 0],
+      [next, 0, 0],
+    ]);
+    expect(getContext).toHaveBeenCalledTimes(1);
+  } finally {
+    cleanup();
+  }
+});
