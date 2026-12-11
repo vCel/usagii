@@ -414,6 +414,12 @@ export interface WebView2SurfaceProps {
   readonly onSwapActiveChange?: (swapped: boolean) => void;
   readonly onSurfaceModeChange?: (mode: WebView2SurfaceMode) => void;
   readonly onIntersectionChange?: (state: { active: boolean; mode: OverlayKind | null }) => void;
+  /**
+   * Receives each decoded mirror frame for popover backdrops. The surface keeps ownership: the
+   * bitmap stays open until the next `onBackdropBitmap` call or until the surface unmounts, so a
+   * consumer may draw it later (e.g. from an effect) but must never `close()` it. Clone it with
+   * `createClonedBackdropBitmap` to retain it longer.
+   */
   readonly onBackdropBitmap?: (bitmap: ImageBitmap, paneRect: DOMRectReadOnly) => void;
   readonly children?: JSX.Element;
 }
@@ -424,7 +430,7 @@ export interface WebView2SurfaceProps {
  * - Supports both full-pane Responsive bounds and centered `viewportInset` mobile emulation bounds inside the `--ura-bg-canvas` surface host with zero CSS layout transitions.
  * - Batches `ResizeObserver` and `window.resize` slot measurements into a single `requestAnimationFrame` and deduplicates unchanged integer physical-pixel bounds (`Math.round(val * devicePixelRatio)`), deferring mid-slide measurements until `ura:layoutmotionend`.
  * - Zero idle overhead: runs zero capture loops, screencasts, cutouts, or GPU uploads while no glass overlay intersects via `OverlayBoundsRegistry`.
- * - Screencast budget (`0.25x` for all overlay swaps): runs CDP `Page.startScreencast` at `format: "jpeg"`, `quality: 60`, `everyNthFrame: 2`, `maxWidth = max(64, round(paneCssWidth * 0.25))`, `maxHeight = max(64, round(paneCssHeight * 0.25))`, with immediate `Page.screencastFrameAck({ sessionId })` on every frame and `bitmap.close()` inside `try / finally` immediately after `ctx.drawImage(...)`.
+ * - Screencast budget (`0.25x` for all overlay swaps): runs CDP `Page.startScreencast` at `format: "jpeg"`, `quality: 60`, `everyNthFrame: 2`, `maxWidth = max(64, round(paneCssWidth * 0.25))`, `maxHeight = max(64, round(paneCssHeight * 0.25))`, with immediate `Page.screencastFrameAck({ sessionId })` on every frame and `bitmap.close()` inside `try / finally` immediately after `ctx.drawImage(...)`, except the one frame lent to `onBackdropBitmap`, which closes when the next frame is lent or the surface unmounts.
  * - Edge-bleed & fractional-DPI rules:
  *   - Integer DPI (`window.devicePixelRatio % 1 === 0`): clips the swap `<canvas>` container (`overflow: hidden`) to a `1px` inward inset (`left + 1px`, `top + 1px`, `width - 2px`, `height - 2px`, `borderRadius - 1px`) synchronized with the overlay's `transformOrigin`, `scale`, and `opacity` (`--ura-ease-spring-soft`), while `WRY_WEBVIEW` subtracts the popover's rounded `SetWindowRgn` cutout (`RGN_DIFF`) so the overlay's `1px` border completely covers the seam and uncovered areas remain native WebView2.
  *   - JS origin bloom overlays (`data-motion-bloom="true"`): the clipped wrapper gets `data-cutout-motion="bloom"`, inline `animation: none; transition: none`, and per-frame mirrors the overlay's rendered uniform scale, opacity and actual transform origin (shifted `-1px` into the inset box) via `sampleOverlayBloomFrame`, while `webview2_bridge_set_cutouts` tracks the overlay's live `getBoundingClientRect()` (`liveBloomCutout`: radius scaled by live/resting width, clamped to `[0, MAX_LIVE_CUTOUT_SCALE]` = `[0, 1.5]`) per frame during active open/close blooms (`BLOOM_OPEN_DURATION_MS` / `BLOOM_CLOSE_DURATION_MS` curves, read from the overlay rather than re-timed) so native `SetWindowRgn` shrinks/grows with the menu, then settles once onto the resting rect so it stays crisp outside it. The mirror pump runs only while swapped in `popover` mode (bloom source = the clip box's, else the first bloom cutout's) and always mirrors opacity, plus transform / origin when a clip box exists. Both per-frame pumps park after 2 idle frames (no running animation, rect unchanged) and wake on `data-exiting` / `style` mutations of the overlay or an `OverlayBoundsRegistry` bump, so a static open popover runs zero rAF work.
@@ -468,6 +474,17 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
 
   let activeSession: ActiveSessionState | null = null;
   let canvasOwner: ActiveSessionState | null = null;
+  // Releases the frame currently lent to `onBackdropBitmap` (see its prop docs).
+  let lentBackdropRelease: (() => void) | null = null;
+  const releaseLentBackdrop = (): void => {
+    const release = lentBackdropRelease;
+    lentBackdropRelease = null;
+    release?.();
+  };
+  createEffect(
+    () => undefined,
+    () => releaseLentBackdrop,
+  );
 
   const [slotRect, setSlotRect] = createSignal<DOMRect | null>(null);
   const [swapped, setSwapped] = createSignal(false);
@@ -812,6 +829,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       return false;
     }
     if (decoded) {
+      let lent = false;
       try {
         if (
           props.onBackdropBitmap &&
@@ -840,7 +858,12 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
                 };
               })()
             : measured;
+          // Lend the frame instead of closing it in `finally`: consumers draw it asynchronously.
+          const previous = lentBackdropRelease;
+          lentBackdropRelease = decoded.release;
+          lent = true;
           props.onBackdropBitmap(decoded.source, backdropRect);
+          previous?.();
         }
         if (sess.presenter) {
           const bgRgb = lastBgSync ? { r: lastBgSync.r, g: lastBgSync.g, b: lastBgSync.b } : null;
@@ -849,7 +872,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
           return painted;
         }
       } finally {
-        decoded.release();
+        if (!lent) decoded.release();
       }
     }
     // Test DOM environments without createImageBitmap / Canvas 2D still advance the swap cleanly.

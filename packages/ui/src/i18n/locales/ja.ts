@@ -734,6 +734,8 @@ export const JA_CATALOG = {
   'preview.error.invalidUrl':
     '有効なローカルプレビュー用 HTTP または HTTPS URL を入力してください。',
   'preview.error.notFrozen': '注釈の追加や送信を行う前にプレビューフレームを固定してください。',
+  'preview.error.browserCrashLoop':
+    'このタブはクラッシュを繰り返したため、再起動を停止しました。再読み込みするか閉じてください。',
   'preview.browser.tabList': 'プレビュータブ',
   'preview.browser.newTab': '新しいタブ',
   'preview.browser.closeTab': '{title} を閉じる',

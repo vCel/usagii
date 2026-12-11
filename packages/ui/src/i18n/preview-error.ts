@@ -11,6 +11,7 @@ const KEY_BY_CODE = {
   unredacted_export_forbidden: 'preview.error.unredactedExportForbidden',
   invalid_url: 'preview.error.invalidUrl',
   not_frozen: 'preview.error.notFrozen',
+  browser_crash_loop: 'preview.error.browserCrashLoop',
 } as const satisfies Readonly<Record<string, CatalogKey>>;
 
 /** Maps a preview/broker error code to a localized catalog key; raw text never surfaces. */

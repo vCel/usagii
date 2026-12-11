@@ -701,6 +701,7 @@ export const ZH_HANS_CATALOG = {
   'preview.error.unredactedExportForbidden': '未完成敏感信息脱敏前禁止导出轨迹。',
   'preview.error.invalidUrl': '请输入有效的本地预览 HTTP 或 HTTPS 地址。',
   'preview.error.notFrozen': '添加或发送标注前请先冻结预览画面。',
+  'preview.error.browserCrashLoop': '此标签页反复崩溃，已停止自动重启。请重新加载或关闭它。',
   'preview.browser.tabList': '预览标签页',
   'preview.browser.newTab': '新建标签页',
   'preview.browser.closeTab': '关闭 {title}',

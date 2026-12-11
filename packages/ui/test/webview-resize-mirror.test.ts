@@ -117,7 +117,8 @@ test.each([true, false, null, 'decode-failure'] as const)(
       await waitFor(() => expect(handoff).toContain('hide'));
       expect(mode()).toBe('mirrored');
       expect(delivered).toEqual([{ bitmap: frame, geometry: [30, 50, 120, 80], closed: false }]);
-      expect(frame.close).toHaveBeenCalledTimes(1);
+      // The lent backdrop frame stays open for asynchronous consumers until replaced or unmount.
+      expect(frame.close).not.toHaveBeenCalled();
 
       width = 520;
       resize();
@@ -139,6 +140,8 @@ test.each([true, false, null, 'decode-failure'] as const)(
         expect(surface?.getAttribute('data-webview2-swapped')).toBe('true');
         expect(stopScreencast).not.toHaveBeenCalled();
       }
+      cleanup();
+      expect(frame.close).toHaveBeenCalledTimes(1);
     } finally {
       restore.resolve(true);
       cleanup();
@@ -218,6 +221,48 @@ test('draws valid backdrop updates at bitmap dimensions and ignores empty frames
       [next, 0, 0],
     ]);
     expect(getContext).toHaveBeenCalledTimes(1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('clears the backdrop when the bitmap is withdrawn and survives a closed bitmap', () => {
+  const [bitmap, setBitmap] = createSignal<ImageBitmap | null>(null);
+  const drawImage = mock((_frame: ImageBitmap, _x: number, _y: number) => {});
+  const clearRect = mock((_x: number, _y: number, _w: number, _h: number) => {});
+  const getContext = mock(() => ({ drawImage, clearRect }));
+  const frame = (width: number, height: number) => ({ width, height }) as ImageBitmap;
+  try {
+    const { container } = render(() =>
+      createComponent(WebViewPopoverBackdrop, {
+        paneRect: null,
+        popoverUnscaledRect: null,
+        get bitmap() {
+          return bitmap();
+        },
+        onCanvasReady: (canvas) => {
+          if (canvas) Object.defineProperty(canvas, 'getContext', { value: getContext });
+        },
+      }),
+    );
+    expect(container.querySelector('canvas')).not.toBeNull();
+    setBitmap(frame(80, 60));
+    flush();
+    expect(drawImage).toHaveBeenCalledTimes(1);
+
+    clearRect.mockClear();
+    setBitmap(null);
+    flush();
+    expect(clearRect.mock.calls).toEqual([[0, 0, 80, 60]]);
+
+    drawImage.mockImplementationOnce(() => {
+      throw new DOMException('The image source is detached', 'InvalidStateError');
+    });
+    expect(() => {
+      setBitmap(frame(80, 60));
+      flush();
+    }).not.toThrow();
+    expect(drawImage).toHaveBeenCalledTimes(2);
   } finally {
     cleanup();
   }

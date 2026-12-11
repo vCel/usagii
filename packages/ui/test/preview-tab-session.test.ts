@@ -715,4 +715,113 @@ describe('dualview tab recovery', () => {
       session.dispose();
     }
   });
+
+  test('a failed auto-reload of the active tab does not block the next crash recovery', async () => {
+    const reloads: string[] = [];
+    let failNext = true;
+    const { session, fake } = await makeSession([first], first.tabId, {
+      reload: async (id: string) => {
+        reloads.push(id);
+        if (failNext) {
+          failNext = false;
+          throw { code: 'operation_failed' };
+        }
+      },
+    });
+    const crash = {
+      tabId: first.tabId,
+      navigationGeneration: 0,
+      kind: 'process_failed',
+      failureKind: 1,
+    } as const;
+    try {
+      fake.emit(crash);
+      await Promise.resolve();
+      await Promise.resolve();
+      fake.emit(crash);
+      expect(reloads).toEqual([first.tabId, first.tabId]);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  test('opening a new tab suspends the previously selected tab', async () => {
+    const opened = makeSnapshot('preview-2', SECOND_URL);
+    const calls: string[] = [];
+    const { session } = await makeSession([first], first.tabId, {
+      openTab: async () => opened,
+      setTabSuspended: async (id, suspended) => {
+        calls.push(`suspend:${id}:${suspended}`);
+      },
+    });
+    try {
+      expect(await session.openTab(SECOND_URL)).toBe(true);
+      expect(session.activeTabId()).toBe(opened.tabId);
+      expect(calls).toEqual([`suspend:${first.tabId}:true`]);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  test('recreating a background tab wakes the selected tab and suspends the replacement', async () => {
+    const replacement = makeSnapshot('preview-2', SECOND_URL);
+    const calls: string[] = [];
+    const { session, fake } = await makeSession([first, second], first.tabId, {
+      openTab: async () => replacement,
+      setTabSuspended: async (id, suspended) => {
+        calls.push(`suspend:${id}:${suspended}`);
+      },
+      switchTab: async (id) => {
+        calls.push(`switch:${id}`);
+      },
+    });
+    try {
+      fake.emit({
+        tabId: second.tabId,
+        navigationGeneration: 0,
+        kind: 'process_failed',
+        failureKind: 0,
+      });
+      // Queue a no-op behind the recreation.
+      expect(await session.switchTab('preview-missing')).toBe(false);
+      expect(session.activeTabId()).toBe(first.tabId);
+      expect(calls).toEqual([
+        `suspend:${first.tabId}:true`,
+        `suspend:${first.tabId}:false`,
+        `switch:${first.tabId}`,
+        `suspend:${replacement.tabId}:true`,
+      ]);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  test('a recreated tab that crashes again before loading surfaces a crash-loop error', async () => {
+    const replacement = makeSnapshot('preview-2', FIRST_URL);
+    const opened: string[] = [];
+    const { session, fake } = await makeSession([first], first.tabId, {
+      openTab: async (url) => {
+        opened.push(url);
+        return replacement;
+      },
+    });
+    const browserExit = (tabId: string) =>
+      ({ tabId, navigationGeneration: 0, kind: 'process_failed', failureKind: 0 }) as const;
+    try {
+      fake.emit(browserExit(first.tabId));
+      // Queue a no-op behind the recreation.
+      expect(await session.switchTab('preview-missing')).toBe(false);
+      expect(session.activeTabId()).toBe(replacement.tabId);
+      expect(session.errorCode()).toBeNull();
+
+      fake.emit(browserExit(replacement.tabId));
+      expect(session.errorCode()).toBe('browser_crash_loop');
+      expect(opened).toEqual([FIRST_URL]);
+
+      fake.emit({ tabId: replacement.tabId, navigationGeneration: 0, kind: 'completed' });
+      expect(session.errorCode()).toBeNull();
+    } finally {
+      session.dispose();
+    }
+  });
 });

@@ -1496,15 +1496,27 @@ fn register_com_handlers(
             }
             Ok(())
         }));
+    // The token is deliberately not kept: like every handler above, this one lives exactly as long
+    // as the tab's CoreWebView2 and goes away with it on `close()`, so nothing ever removes it.
+    // A failed registration does matter, though: crash recovery would silently never fire.
+    let mut pf_token = 0i64;
     // SAFETY: UI thread registration.
-    let _ = unsafe { core.add_ProcessFailed(&pf_handler, &mut token) };
+    if let Err(err) = unsafe { core.add_ProcessFailed(&pf_handler, &mut pf_token) } {
+        eprintln!("usagii: ProcessFailed handler registration failed for {label}: {err}");
+    }
 }
+
+/// Upper bound for one `TrySuspend` / `Resume` round-trip on the UI thread.
+#[cfg(windows)]
+const SUSPEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Suspends or resumes a preview tab WebView2 instance using `ICoreWebView2_3::TrySuspend` /
 /// `Resume` and mutes/unmutes audio via `ICoreWebView2_8::SetIsMuted`.
 ///
 /// WebView2 requires the WebView to be hidden *before* calling `TrySuspend`, and `is_successful`
-/// must be checked before muting. Callers should serialize calls per tab with an async mutex.
+/// must be checked before muting. Muting happens on the same UI-thread path as the
+/// suspend/resume so its errors propagate. Callers should serialize calls per tab with an async
+/// mutex.
 pub async fn set_tab_suspended_async(webview: tauri::Webview, suspended: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -1534,17 +1546,24 @@ pub async fn set_tab_suspended_async(webview: tauri::Webview, suspended: bool) -
                     let core3 = core
                         .cast::<ICoreWebView2_3>()
                         .map_err(|_| "unsupported".to_string())?;
+                    let core8 = core
+                        .cast::<ICoreWebView2_8>()
+                        .map_err(|_| "unsupported".to_string())?;
                     if suspended {
                         let tx_cb = Arc::clone(&tx_start);
                         let handler =
                             TrySuspendCompletedHandler::create(Box::new(move |hr, is_successful| {
+                                // Mute in the completion itself so a suspend that finishes after
+                                // the caller's timeout still leaves the tab suspended *and* muted.
                                 let res = hr.map_err(|_| "operation_failed".to_string()).and_then(
                                     |_| {
-                                        if is_successful {
-                                            Ok(())
-                                        } else {
-                                            Err("operation_failed".to_string())
+                                        if !is_successful {
+                                            return Err("operation_failed".to_string());
                                         }
+                                        // Completion handlers run on the UI STA thread.
+                                        core8
+                                            .SetIsMuted(true)
+                                            .map_err(|_| "mute_failed".to_string())
                                     },
                                 );
                                 if let Ok(mut guard) = tx_cb.lock() {
@@ -1559,6 +1578,9 @@ pub async fn set_tab_suspended_async(webview: tauri::Webview, suspended: bool) -
                             .map_err(|_| "operation_failed".to_string())
                     } else {
                         core3.Resume().map_err(|_| "operation_failed".to_string())?;
+                        core8
+                            .SetIsMuted(false)
+                            .map_err(|_| "unmute_failed".to_string())?;
                         if let Ok(mut guard) = tx_start.lock() {
                             if let Some(sender) = guard.take() {
                                 let _ = sender.send(Ok(()));
@@ -1580,25 +1602,12 @@ pub async fn set_tab_suspended_async(webview: tauri::Webview, suspended: bool) -
             })
             .map_err(|_| "operation_failed".to_string())?;
 
-        let result = tokio::time::timeout(std::time::Duration::from_millis(500), rx)
+        // TrySuspend can take a while on a busy renderer; the completion mutes on its own, so a
+        // timeout here only reports `suspend_timed_out` and never leaves the mute state behind.
+        tokio::time::timeout(SUSPEND_TIMEOUT, rx)
             .await
+            .map_err(|_| "suspend_timed_out".to_string())?
             .map_err(|_| "operation_failed".to_string())?
-            .map_err(|_| "operation_failed".to_string())?;
-
-        if result.is_ok() {
-            let _ = webview.with_webview(move |platform| {
-                // SAFETY: UI STA thread inside `with_webview`.
-                unsafe {
-                    if let Ok(core) = platform.controller().CoreWebView2() {
-                        if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
-                            let _ = core8.SetIsMuted(suspended);
-                        }
-                    }
-                }
-            });
-        }
-
-        result
     }
 
     #[cfg(not(windows))]

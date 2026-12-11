@@ -694,6 +694,19 @@ mod win32_park {
         ) -> i32;
     }
 
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetLastError(code: u32);
+        fn GetLastError() -> u32;
+    }
+
+    /// `MapWindowPoints` that tells failure apart from a legitimate zero offset: it returns `0` in
+    /// both cases, so the last-error code is cleared first and checked afterwards.
+    unsafe fn map_window_rect(from: *mut c_void, to: *mut c_void, rect: &mut WinRect) -> bool {
+        SetLastError(0);
+        MapWindowPoints(from, to, rect, 2) != 0 || GetLastError() == 0
+    }
+
     struct SubtreeRegionCtx {
         root_hwnd: *mut c_void,
         main_hwnd: *mut c_void,
@@ -841,33 +854,35 @@ mod win32_park {
             return 1;
         }
         let raw_cutouts = std::slice::from_raw_parts(ctx.cutouts, ctx.cutouts_len);
-        let mapped: Vec<super::CutoutRectPx> = raw_cutouts
-            .iter()
-            .filter_map(|c| {
-                if c.width <= 0 || c.height <= 0 {
-                    return None;
-                }
-                let mut pts = WinRect {
-                    left: c.x,
-                    top: c.y,
-                    right: c.x + c.width,
-                    bottom: c.y + c.height,
-                };
-                MapWindowPoints(ctx.root_hwnd, target, &mut pts, 2);
-                let w = pts.right - pts.left;
-                let h = pts.bottom - pts.top;
-                if w <= 0 || h <= 0 {
-                    return None;
-                }
-                Some(super::CutoutRectPx {
-                    x: pts.left,
-                    y: pts.top,
-                    width: w,
-                    height: h,
-                    radius: c.radius,
-                })
-            })
-            .collect();
+        let mut mapped: Vec<super::CutoutRectPx> = Vec::with_capacity(raw_cutouts.len());
+        for c in raw_cutouts {
+            if c.width <= 0 || c.height <= 0 {
+                continue;
+            }
+            let mut pts = WinRect {
+                left: c.x,
+                top: c.y,
+                right: c.x + c.width,
+                bottom: c.y + c.height,
+            };
+            if !map_window_rect(ctx.root_hwnd, target, &mut pts) {
+                // The descendant went away mid-enumeration (or is otherwise unmappable): skip it
+                // instead of applying a region built from unmapped root-space coordinates.
+                return 1;
+            }
+            let w = pts.right - pts.left;
+            let h = pts.bottom - pts.top;
+            if w <= 0 || h <= 0 {
+                continue;
+            }
+            mapped.push(super::CutoutRectPx {
+                x: pts.left,
+                y: pts.top,
+                width: w,
+                height: h,
+                radius: c.radius,
+            });
+        }
 
         apply_combined_region(
             target,
@@ -1579,13 +1594,28 @@ pub async fn webview2_bridge_set_visible(
                             return Err("SetWindowPos(park) failed".to_string());
                         }
                     } else {
-                        controller
-                            .SetIsVisible(true)
-                            .map_err(|_| "set_visible_failed".to_string())?;
+                        // Validate everything before un-parking, so a failed restore never leaves
+                        // the view visible at its parked or stale bounds.
                         let Some(bounds @ (_, _, w, h)) = state.saved_target_bounds(&target_label)
                         else {
                             return Err("missing_restore_bounds".to_string());
                         };
+                        let repark = || {
+                            win32_park::SetWindowPos(
+                                child_hwnd,
+                                std::ptr::null_mut(),
+                                win32_park::PARK_OFFSCREEN_COORD,
+                                win32_park::PARK_OFFSCREEN_COORD,
+                                0,
+                                0,
+                                win32_park::SWP_NOSIZE
+                                    | win32_park::SWP_NOZORDER
+                                    | win32_park::SWP_NOACTIVATE,
+                            )
+                        };
+                        controller
+                            .SetIsVisible(true)
+                            .map_err(|_| "set_visible_failed".to_string())?;
                         let dpi = win32_park::GetDpiForWindow(child_hwnd);
                         let scale = if dpi >= 96 { dpi as f64 / 96.0 } else { scale };
                         win32_park::apply_combined_region_subtree(
@@ -1598,9 +1628,19 @@ pub async fn webview2_bridge_set_visible(
                             &state.active_cutouts(&target_label),
                         );
                         if !move_webview_to_bounds(&controller, child_hwnd, bounds) {
+                            // Roll back: keep the view parked rather than visible at stale bounds.
+                            repark();
                             return Err("restore_bounds_failed".to_string());
                         }
-                        let _ = state.clear_hidden_if_generation(&swap_surface, generation);
+                        // Atomic generation check-and-clear. `None` means a newer swap took the
+                        // surface over while we restored: report a stale restore and let that
+                        // swap's hide (queued behind us on this thread) park the view again.
+                        if state
+                            .clear_hidden_if_generation(&swap_surface, generation)
+                            .is_none()
+                        {
+                            return Ok(false);
+                        }
                         let _ = controller.NotifyParentWindowPositionChanged();
                     }
                     Ok(true)

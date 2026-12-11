@@ -39,8 +39,12 @@ fn sweeper_requires_a_sentinel_in_each_immediate_profile_and_is_idempotent() {
     fs::create_dir(&path).unwrap();
     let base = Scratch(path);
     assert_eq!(sweep_orphaned_ephemeral_profiles(&base.0), 0);
-    let orphan = resolve_preview_profile_dir(&base.0, "orphan", 1, true).unwrap();
+    // A profile of this live process is never swept; an orphan's owning pid is gone.
+    let live = resolve_preview_profile_dir(&base.0, "live", 1, true).unwrap();
+    let orphan = live.with_file_name(format!("orphan-ephemeral-{}-1", u32::MAX - 3));
     let unmarked = resolve_preview_profile_dir(&base.0, "unmarked", 2, true).unwrap();
+    fs::create_dir_all(&live).unwrap();
+    fs::write(live.join(EPHEMERAL_PROFILE_SENTINEL), b"1").unwrap();
     let nested = unmarked.join("nested");
     fs::create_dir_all(&orphan).unwrap();
     fs::create_dir_all(&nested).unwrap();
@@ -51,6 +55,7 @@ fn sweeper_requires_a_sentinel_in_each_immediate_profile_and_is_idempotent() {
 
     assert_eq!(sweep_orphaned_ephemeral_profiles(&base.0), 1);
     assert!(!orphan.exists());
+    assert!(live.join(EPHEMERAL_PROFILE_SENTINEL).is_file());
     assert!(nested.join(EPHEMERAL_PROFILE_SENTINEL).is_file());
     assert!(regular_file.is_file());
     assert_eq!(sweep_orphaned_ephemeral_profiles(&base.0), 0);
