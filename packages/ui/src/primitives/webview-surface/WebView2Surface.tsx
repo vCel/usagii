@@ -467,6 +467,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
   }
 
   let activeSession: ActiveSessionState | null = null;
+  let canvasOwner: ActiveSessionState | null = null;
 
   const [slotRect, setSlotRect] = createSignal<DOMRect | null>(null);
   const [swapped, setSwapped] = createSignal(false);
@@ -527,7 +528,10 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
   const disposeSessionResources = (sess: ActiveSessionState): void => {
     sess.unlistenScreencast?.();
     sess.unlistenScreencast = undefined;
-    sess.presenter?.clear();
+    if (canvasOwner === sess) {
+      sess.presenter?.clear();
+      canvasOwner = null;
+    }
     sess.presenter?.dispose();
     sess.presenter = null;
   };
@@ -790,6 +794,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     bytes: Uint8Array,
     mime: string,
     myToken: number,
+    requirePaint: boolean,
   ): Promise<boolean> => {
     const measured = untrack(slotRect) ?? measureSlot();
     const inset = props.viewportInset;
@@ -839,14 +844,16 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
         }
         if (sess.presenter) {
           const bgRgb = lastBgSync ? { r: lastBgSync.r, g: lastBgSync.g, b: lastBgSync.b } : null;
-          return sess.presenter.drawSource(decoded.source, pixelW, pixelH, bgRgb);
+          const painted = sess.presenter.drawSource(decoded.source, pixelW, pixelH, bgRgb);
+          if (painted) canvasOwner = sess;
+          return painted;
         }
       } finally {
         decoded.release();
       }
     }
     // Test DOM environments without createImageBitmap / Canvas 2D still advance the swap cleanly.
-    return bytes.byteLength > 0;
+    return !requirePaint && bytes.byteLength > 0;
   };
 
   const restoreSession = (session: ActiveSessionState): Promise<boolean> => {
@@ -918,10 +925,11 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
           clearPendingFlag();
           lastScreencastConfig = null;
           updateSwapped(false);
-          updateSurfaceMode('native');
           return;
         }
 
+        const resizeOnly = !untrack(activeMode) && untrack(resizing);
+        let paintedFrame = false;
         const session: ActiveSessionState = {
           generation: myToken,
           targetLabel,
@@ -962,14 +970,21 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
               }
               const bytes = decodeBase64ToBytes(payload.data);
               if (!bytes) return;
-              void paintBytesOntoCanvas(session, bytes, payload.mime || 'image/jpeg', myToken).then(
-                (ok) => {
-                  if (ok && !cancelled && sessionSeq === myToken) {
+              void paintBytesOntoCanvas(
+                session,
+                bytes,
+                payload.mime || 'image/jpeg',
+                myToken,
+                resizeOnly,
+              ).then((ok) => {
+                if (ok && !cancelled && sessionSeq === myToken) {
+                  paintedFrame = true;
+                  if (!resizeOnly || session.hidNative) {
                     setHasFrame(true);
                     updateSwapped(true);
                   }
-                },
-              );
+                }
+              });
             },
           );
           if (cancelled || sessionSeq !== myToken) {
@@ -1017,7 +1032,14 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
 
           const pngBytes = toBlobPart(rawFrame);
           if (pngBytes && pngBytes.byteLength > 0) {
-            await paintBytesOntoCanvas(session, pngBytes, 'image/png', myToken);
+            const painted = await paintBytesOntoCanvas(
+              session,
+              pngBytes,
+              'image/png',
+              myToken,
+              resizeOnly,
+            );
+            paintedFrame ||= painted;
             if (cancelled || sessionSeq !== myToken) {
               if (session.startedScreencast) {
                 void invoke('webview2_bridge_stop_screencast', {
@@ -1029,12 +1051,19 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
               disposeSessionResources(session);
               return;
             }
-            setHasFrame(true);
-            updateSwapped(true);
-            await waitNextFrame();
-          } else {
-            updateSwapped(true);
           }
+          if (resizeOnly && !paintedFrame) {
+            await restoreSession(session);
+            if (cancelled || sessionSeq !== myToken) return;
+            clearPendingFlag();
+            activeSession = null;
+            disposeSessionResources(session);
+            updateSwapped(false);
+            return;
+          }
+          if (paintedFrame) setHasFrame(true);
+          updateSwapped(true);
+          if (paintedFrame) await waitNextFrame();
           if (cancelled || sessionSeq !== myToken) {
             if (session.startedScreencast) {
               void invoke('webview2_bridge_stop_screencast', {
@@ -1148,7 +1177,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
           session.hidNative = true;
           clearPendingFlag();
         } catch {
-          clearPendingFlag();
+          if (!cancelled && sessionSeq === myToken) clearPendingFlag();
           if (session.appliedCutouts || session.hidNative || session.startedScreencast) {
             void import('@tauri-apps/api/core')
               .then(async ({ invoke }) => {

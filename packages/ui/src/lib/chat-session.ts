@@ -1171,7 +1171,10 @@ export function createChatSession(
     return { title, archived, pinned, rows: allRows };
   };
 
-  const hydrateAttachmentsForThread = async (threadId: string): Promise<void> => {
+  const hydrateAttachmentsForThread = async (
+    threadId: string,
+    isCurrent = () => !disposed,
+  ): Promise<void> => {
     const entries: Record<string, PayloadOf<'attachment.result'>> = {};
     for (const refId of KNOWN_REFS) {
       try {
@@ -1180,12 +1183,24 @@ export function createChatSession(
         entries[refId] = { threadId, refId, granted: false };
       }
     }
-    if (!disposed) {
+    if (isCurrent()) {
       setAttachments(entries);
     }
   };
 
-  const hydrateThread = async (threadId: string): Promise<void> => {
+  let hydrationSelection = 0;
+  let requestedThreadId: string | null = null;
+  const hydrateThread = async (threadId: string, refreshOnly = false): Promise<void> => {
+    if (!refreshOnly) {
+      hydrationSelection += 1;
+      requestedThreadId = threadId;
+    }
+    const selection = hydrationSelection;
+    const isCurrent = (): boolean =>
+      !disposed &&
+      selection === hydrationSelection &&
+      (!refreshOnly || (activeThreadId() === threadId && requestedThreadId === threadId));
+    if (!isCurrent()) return;
     const { title, archived, pinned, rows } = await fetchAllThreadRows(threadId);
     const turnIds = new Set<string>();
     for (const row of rows) {
@@ -1218,7 +1233,7 @@ export function createChatSession(
       ipc.listApprovals(threadId).catch(() => []),
     ]);
 
-    if (disposed) return;
+    if (!isCurrent()) return;
 
     const encoder = new TextEncoder();
     setActiveThreadId(threadId);
@@ -1252,7 +1267,8 @@ export function createChatSession(
       }
     }
 
-    await hydrateAttachmentsForThread(threadId);
+    await hydrateAttachmentsForThread(threadId, isCurrent);
+    if (!isCurrent()) return;
     const hasOpenTurn = turns.some((t) => t.status === 'open');
     if (hasOpenTurn) {
       ensurePolling(threadId);
@@ -2259,13 +2275,13 @@ export function createChatSession(
         updateLiveGenUiBlock(input.turnId, input.blockId, (existing) =>
           applyUiTransportErrorToBlock(existing, componentKey),
         );
-        void hydrateThread(threadId).catch(() => undefined);
+        void hydrateThread(threadId, true).catch(() => undefined);
       } else {
         updateLiveGenUiBlock(input.turnId, input.blockId, (existing) =>
           applyUiActionResultToBlock(existing, result, input.value, componentKey),
         );
         if (result.status === 'ok') {
-          void hydrateThread(threadId).catch(() => undefined);
+          void hydrateThread(threadId, true).catch(() => undefined);
         }
       }
     }

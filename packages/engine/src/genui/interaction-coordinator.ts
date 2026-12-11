@@ -22,6 +22,7 @@ import {
   UiInteractionSubmitSchema,
   type UiMacro,
 } from '@usagii/shared';
+import { GENUI_INPUT_REF_RE } from '../ipc/private-key';
 
 export type PendingInteractiveMacro = Extract<
   UiMacro,
@@ -419,7 +420,7 @@ export class GenUiInteractionCoordinator {
   /** Takes a copy of a private-pipe submission until its one-shot reference is redeemed. */
   stageSecret(ref: string, bytes: Uint8Array): boolean {
     if (
-      !/^genui:[0-9a-f]{32}$/.test(ref) ||
+      !GENUI_INPUT_REF_RE.test(ref) ||
       this.stagedSecrets.has(ref) ||
       this.reservedSecretRefs.has(ref) ||
       this.stagedSecrets.size >= 128

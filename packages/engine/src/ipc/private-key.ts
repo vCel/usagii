@@ -16,6 +16,7 @@ export const PROVIDER_OP_REMOVE = 2 as const;
 export const GENUI_OP_STAGE = 3 as const;
 export const MAX_PROVIDER_ID_BYTES = 64 as const;
 export const MAX_PROVIDER_FRAME_BYTES = 3 + MAX_PROVIDER_ID_BYTES + 2 + MAX_FRAME_BYTES;
+export const GENUI_INPUT_REF_RE = /^genui:[0-9a-f]{32}$/;
 const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
 
 export interface ProviderKeyFrame {
@@ -46,7 +47,7 @@ export function parseProviderKeyFrame(frame: Uint8Array): ProviderKeyFrame | nul
   if (providerFrameLength(frame) !== frame.length) return null;
   const idLen = frame[2] ?? 0;
   const providerId = new TextDecoder().decode(frame.subarray(3, 3 + idLen));
-  if (!PROVIDER_ID_RE.test(providerId)) return null;
+  if (!(op === GENUI_OP_STAGE ? GENUI_INPUT_REF_RE : PROVIDER_ID_RE).test(providerId)) return null;
   const declared = (frame[3 + idLen] ?? 0) | ((frame[4 + idLen] ?? 0) << 8);
   const body = frame.subarray(5 + idLen);
   if (op === PROVIDER_OP_REMOVE) {

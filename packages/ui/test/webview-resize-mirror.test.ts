@@ -9,8 +9,8 @@ import {
   WebViewPopoverBackdrop,
 } from '../src/primitives/webview-surface';
 
-test.each([true, false])(
-  'retains the resize mirror until native restore succeeds (%s)',
+test.each([true, false, null, 'decode-failure'] as const)(
+  'keeps native visible without a resize frame and retains a painted mirror until restore (%s)',
   async (restoreSucceeded) => {
     const win = window as unknown as Record<string, unknown>;
     const previousTauri = win.__TAURI_INTERNALS__;
@@ -18,6 +18,11 @@ test.each([true, false])(
     const previousObserver = globalThis.ResizeObserver;
     const previousBitmap = globalThis.ImageBitmap;
     const previousCreateBitmap = globalThis.createImageBitmap;
+    const previousGetContext = window.HTMLCanvasElement.prototype.getContext;
+    window.HTMLCanvasElement.prototype.getContext = (() => ({
+      drawImage: () => undefined,
+      fillRect: () => undefined,
+    })) as unknown as typeof previousGetContext;
     const phases: string[] = [];
     const handoff: string[] = [];
     const stopScreencast = mock(() => undefined);
@@ -42,7 +47,10 @@ test.each([true, false])(
       });
     };
     globalThis.ImageBitmap = FrameBitmap as unknown as typeof ImageBitmap;
-    globalThis.createImageBitmap = async () => frame as unknown as ImageBitmap;
+    globalThis.createImageBitmap = async () => {
+      if (restoreSucceeded === 'decode-failure') throw new Error('Could not decode frame');
+      return frame as unknown as ImageBitmap;
+    };
     globalThis.ResizeObserver = class {
       constructor(callback: ResizeObserverCallback) {
         resize = () => callback([], this as unknown as ResizeObserver);
@@ -55,7 +63,9 @@ test.each([true, false])(
       invoke: async (command: string, args: { visible?: boolean }) => {
         if (command === 'plugin:event|listen') return 1;
         if (command === 'webview2_bridge_stop_screencast') stopScreencast();
-        if (command === 'webview2_bridge_capture_frame') return [137, 80, 78, 71];
+        if (command === 'webview2_bridge_capture_frame') {
+          return restoreSucceeded === null ? null : [137, 80, 78, 71];
+        }
         if (command === 'webview2_bridge_set_visible') {
           if (args.visible) {
             handoff.push('show');
@@ -98,6 +108,12 @@ test.each([true, false])(
       resize();
       flush();
       expect(mode()).toBe('priming');
+      if (restoreSucceeded === null || restoreSucceeded === 'decode-failure') {
+        await waitFor(() => expect(stopScreencast).toHaveBeenCalledTimes(1));
+        expect(mode()).toBe('native');
+        expect(handoff).not.toContain('hide');
+        return;
+      }
       await waitFor(() => expect(handoff).toContain('hide'));
       expect(mode()).toBe('mirrored');
       expect(delivered).toEqual([{ bitmap: frame, geometry: [30, 50, 120, 80], closed: false }]);
@@ -115,6 +131,7 @@ test.each([true, false])(
       if (restoreSucceeded) {
         await waitFor(() => expect(mode()).toBe('native'));
         expect(stopScreencast).toHaveBeenCalledTimes(1);
+        expect(phases.filter((phase) => phase === 'native')).toHaveLength(1);
       } else {
         await new Promise((resolve) => requestAnimationFrame(resolve));
         await new Promise((resolve) => requestAnimationFrame(resolve));
@@ -127,6 +144,7 @@ test.each([true, false])(
       cleanup();
       resetOverlayBoundsRegistry();
       globalThis.ResizeObserver = previousObserver;
+      window.HTMLCanvasElement.prototype.getContext = previousGetContext;
       if (previousBitmap === undefined) Reflect.deleteProperty(globalThis, 'ImageBitmap');
       else globalThis.ImageBitmap = previousBitmap;
       if (previousCreateBitmap === undefined)

@@ -113,7 +113,7 @@ describe('preview tabs v1', () => {
 
   test('requires an integer failureKind only on process_failed events', () => {
     const base = { tabId: snapshot.tabId, navigationGeneration: 3 };
-    const crash = { ...base, kind: 'process_failed' };
+    const crash = { ...base, kind: 'process_failed' } as const;
     for (const failureKind of [0, 2, 99]) {
       const payload = { ...crash, failureKind };
       expect(PreviewTabEventSchema.parse(JSON.parse(JSON.stringify(payload)))).toEqual(payload);
