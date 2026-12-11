@@ -134,5 +134,14 @@ describe('harness icon & CLI login catalog', () => {
     expect(getHarnessCliCommands('opencode').connect).toBe('opencode auth login');
     expect(getHarnessCliCommands('copilot-cli').connect).toBe('copilot login');
     expect(getHarnessCliCommands('pi').connect).toBe('pi');
+
+    // Adapter installs also install the vendor CLI their Connect command runs.
+    expect(getHarnessCliCommands('claude-code').install?.split(' ')).toContain(
+      '@anthropic-ai/claude-code',
+    );
+    expect(getHarnessCliCommands('codex').install?.split(' ')).toContain('@openai/codex');
+    expect(getHarnessCliCommands('pi').install?.split(' ')).toContain(
+      '@earendil-works/pi-coding-agent',
+    );
   });
 });
