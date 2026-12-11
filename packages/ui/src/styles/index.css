@@ -7645,6 +7645,11 @@ span.ura-thinking-detail {
 }
 
 .ura-index-sheet {
+  --ura-index-sheet-pad-x: clamp(
+    var(--ura-space-6),
+    4.5cqi,
+    calc(var(--ura-space-10) + var(--ura-space-2))
+  );
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -7672,7 +7677,9 @@ span.ura-thinking-detail {
   gap: var(--ura-space-3);
   height: 60px;
   min-width: 0;
-  padding: 0 calc(var(--ura-index-close-reserve) + var(--ura-space-3)) 0 var(--ura-space-6);
+  padding: 0
+    max(var(--ura-index-sheet-pad-x), calc(var(--ura-index-close-reserve) + var(--ura-space-3))) 0
+    var(--ura-index-sheet-pad-x);
 }
 
 /* Soft scroll edge instead of a hard divider: a short canvas-to-transparent fade that only shows
@@ -7891,7 +7898,7 @@ span.ura-thinking-detail {
 
 .ura-index-sheet-description {
   margin: -8px 0 0;
-  padding: 0 var(--ura-space-6) var(--ura-space-2);
+  padding: 0 var(--ura-index-sheet-pad-x) var(--ura-space-2);
   overflow: hidden;
   font-size: var(--ura-type-caption);
   line-height: 1.3;
@@ -7906,7 +7913,7 @@ span.ura-thinking-detail {
 }
 
 .ura-index-sheet-body {
-  padding: var(--ura-space-5) var(--ura-space-6) var(--ura-space-6);
+  padding: var(--ura-space-5) var(--ura-index-sheet-pad-x) var(--ura-space-8);
 }
 
 /* Share the standard control size across settings pages; compact actions keep their own size. */
