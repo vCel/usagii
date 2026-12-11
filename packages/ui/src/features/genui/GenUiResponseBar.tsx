@@ -29,8 +29,10 @@ export interface GenUiResponseBarProps {
   readonly allowAttachments?: boolean;
   /** Most note attachments allowed, when the caller shares the file allowance with other inputs. */
   readonly attachmentLimit?: number;
-  /** Reports how many note attachments are held, so a caller can share one file allowance. */
-  readonly onAttachmentCountChange?: (count: number) => void;
+  /** Data URL characters the same answer already carries outside the note, for the shared budget. */
+  readonly attachmentDataUrlCharsElsewhere?: number;
+  /** Reports the note attachments held, so a caller can share one file allowance and budget. */
+  readonly onAttachmentsChange?: (attachments: readonly InlinePromptAttachment[]) => void;
   readonly onSubmit?: (
     note: string | undefined,
     attachments?: readonly Record<string, unknown>[],
@@ -68,11 +70,18 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
   ): void => {
     const list = next(noteAttachments());
     setNoteAttachments(list);
-    props.onAttachmentCountChange?.(list.length);
+    props.onAttachmentsChange?.(list);
   };
 
   const addNoteAttachments = (added: readonly InlinePromptAttachment[]): void => {
-    updateNoteAttachments((prev) => appendInlineAttachments(prev, added, props.attachmentLimit));
+    updateNoteAttachments((prev) =>
+      appendInlineAttachments(
+        prev,
+        added,
+        props.attachmentLimit,
+        props.attachmentDataUrlCharsElsewhere,
+      ),
+    );
   };
 
   const handlePaste = (event: ClipboardEvent): void => {

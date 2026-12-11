@@ -1,6 +1,7 @@
 import './setup-dom';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, render } from '@solidjs/testing-library';
+import { SafeJsonSchema } from '@usagii/shared';
 import { flush } from 'solid-js';
 import { GitGraphBlock } from '../src/features/chat/ChatInlineBlocks';
 import { GenUiChoice } from '../src/features/genui/GenUiChoice';
@@ -8,7 +9,12 @@ import { GenUiKeyValueCard } from '../src/features/genui/GenUiKeyValueCard';
 import { JitInstallCard } from '../src/features/tools/JitInstallCard';
 import { parseInlineBadgeSegments, stripInlineBadgeMarkup } from '../src/lib/inline-badges';
 import { renderSafeMarkdown } from '../src/lib/markdown';
-import { appendInlineAttachments } from '../src/primitives/controls/InlineAttachmentBar';
+import {
+  appendInlineAttachments,
+  inlineDataUrlChars,
+  MAX_INLINE_TOTAL_DATA_URL_CHARS,
+  serializeInlineAttachments,
+} from '../src/primitives/controls/InlineAttachmentBar';
 import { DataTable } from '../src/primitives/display/DataTable';
 
 afterEach(() => {
@@ -305,5 +311,34 @@ describe('PR 59 review fixes', () => {
     expect(appendInlineAttachments(make(3), make(1), 0)).toHaveLength(3);
     expect(appendInlineAttachments([], make(9))).toHaveLength(6);
     expect(appendInlineAttachments([], make(9), 10)).toHaveLength(6);
+  });
+
+  test('files past the shared data budget are kept as name only, so the answer fits', () => {
+    const big = (i: number) => ({
+      id: `big-${i}`,
+      name: `file-${i}.txt`,
+      mimeType: 'text/plain',
+      sizeBytes: 24_000,
+      dataUrl: `data:text/plain;base64,${'A'.repeat(32_000)}`,
+    });
+    const note = appendInlineAttachments([], [big(0)]);
+    const custom = appendInlineAttachments(
+      [],
+      [big(1), big(2), big(3)],
+      6,
+      inlineDataUrlChars(note),
+    );
+    expect(note[0]?.dataUrl).toBeDefined();
+    expect(custom.every((item) => item.dataUrl === undefined)).toBe(true);
+    expect(inlineDataUrlChars([...note, ...custom])).toBeLessThanOrEqual(
+      MAX_INLINE_TOTAL_DATA_URL_CHARS,
+    );
+    const answer = {
+      choiceId: '__other__',
+      customAnswer: 'あ'.repeat(4096),
+      note: 'x'.repeat(2000),
+      attachments: serializeInlineAttachments([...custom, ...note]),
+    };
+    expect(SafeJsonSchema.safeParse(answer).success).toBe(true);
   });
 });

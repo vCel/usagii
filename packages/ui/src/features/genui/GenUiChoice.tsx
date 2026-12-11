@@ -10,6 +10,7 @@ import {
   extractClipboardAttachments,
   InlineAttachmentBar,
   type InlinePromptAttachment,
+  inlineDataUrlChars,
   MAX_INLINE_ATTACHMENT_COUNT,
   serializeInlineAttachments,
 } from '../../primitives/controls/InlineAttachmentBar';
@@ -99,15 +100,25 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
   const [customAttachments, setCustomAttachments] = createSignal<readonly InlinePromptAttachment[]>(
     [],
   );
-  const [noteAttachmentCount, setNoteAttachmentCount] = createSignal(0);
+  const [noteAttachments, setNoteAttachments] = createSignal<readonly InlinePromptAttachment[]>([]);
 
-  /** The custom answer and the note share one file allowance, so the engine never gets too many. */
+  /**
+   * The custom answer and the note share one file allowance and one data budget, so the submitted
+   * answer never holds more files or more data than the engine accepts.
+   */
   const customAttachmentLimit = (): number =>
-    Math.max(0, MAX_INLINE_ATTACHMENT_COUNT - noteAttachmentCount());
+    Math.max(0, MAX_INLINE_ATTACHMENT_COUNT - noteAttachments().length);
   const noteAttachmentLimit = (): number =>
     Math.max(0, MAX_INLINE_ATTACHMENT_COUNT - customAttachments().length);
   const addCustomAttachments = (added: readonly InlinePromptAttachment[]): void => {
-    setCustomAttachments((prev) => appendInlineAttachments(prev, added, customAttachmentLimit()));
+    setCustomAttachments((prev) =>
+      appendInlineAttachments(
+        prev,
+        added,
+        customAttachmentLimit(),
+        inlineDataUrlChars(noteAttachments()),
+      ),
+    );
   };
 
   /** The generated "Other…" row is offered only when no listed option already uses its id. */
@@ -256,7 +267,8 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
         <GenUiResponseBar
           allowAttachments
           attachmentLimit={noteAttachmentLimit()}
-          onAttachmentCountChange={setNoteAttachmentCount}
+          attachmentDataUrlCharsElsewhere={inlineDataUrlChars(customAttachments())}
+          onAttachmentsChange={setNoteAttachments}
           submitLabel={submitButtonLabel()}
           submitDisabled={submitDisabled()}
           loading={isBusy()}

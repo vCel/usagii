@@ -34,6 +34,12 @@ export interface InlineAttachmentBarProps {
 const MAX_INLINE_DATA_URL_CHARS = 32_768;
 /** Most attachments one prompt keeps. Mirrors `MAX_INLINE_ATTACHMENTS` in `@usagii/shared`. */
 export const MAX_INLINE_ATTACHMENT_COUNT = 6;
+/**
+ * Most data URL characters one whole answer carries, across every attachment list it sends. A GenUI
+ * submit is at most 64 KiB of JSON, so this leaves room for the answer's other fields; a file that
+ * would go past it is kept as "name only".
+ */
+export const MAX_INLINE_TOTAL_DATA_URL_CHARS = 40_000;
 
 let nextAttachmentSeq = 0;
 
@@ -118,18 +124,41 @@ export async function extractClipboardAttachments(
   return readFileListAttachments(collected);
 }
 
+/** Data URL characters a list of attachments carries. */
+export function inlineDataUrlChars(attachments: readonly InlinePromptAttachment[]): number {
+  let total = 0;
+  for (const item of attachments) total += item.dataUrl?.length ?? 0;
+  return total;
+}
+
 /**
  * Appends newly captured attachments, keeping at most `limit` in total (default
- * `MAX_INLINE_ATTACHMENT_COUNT`, never more).
+ * `MAX_INLINE_ATTACHMENT_COUNT`, never more). `dataUrlCharsElsewhere` counts data URLs the same
+ * answer already carries in other lists; a new file whose content would push the answer past
+ * `MAX_INLINE_TOTAL_DATA_URL_CHARS` is kept without its data URL, so its chip reads "name only".
  */
 export function appendInlineAttachments(
   current: readonly InlinePromptAttachment[],
   added: readonly InlinePromptAttachment[],
   limit: number = MAX_INLINE_ATTACHMENT_COUNT,
+  dataUrlCharsElsewhere = 0,
 ): readonly InlinePromptAttachment[] {
   if (added.length === 0) return current;
   const cap = Math.max(current.length, Math.min(limit, MAX_INLINE_ATTACHMENT_COUNT));
-  return [...current, ...added].slice(0, cap);
+  let used = dataUrlCharsElsewhere + inlineDataUrlChars(current);
+  const next = [...current];
+  for (const item of added) {
+    if (next.length >= cap) break;
+    const size = item.dataUrl?.length ?? 0;
+    if (size > 0 && used + size > MAX_INLINE_TOTAL_DATA_URL_CHARS) {
+      const { dataUrl: _dropped, ...nameOnly } = item;
+      next.push(nameOnly);
+      continue;
+    }
+    used += size;
+    next.push(item);
+  }
+  return next;
 }
 
 export function serializeInlineAttachments(
@@ -206,7 +235,7 @@ export function InlineAttachmentBar(props: InlineAttachmentBarProps): JSX.Elemen
                   <Show when={!item.dataUrl}>
                     <span
                       class="ura-inline-attach-size text-fg-muted"
-                      title="Too large to include, so only the file name and size are sent"
+                      title="Too large to include with this answer, so only the file name and size are sent"
                     >
                       name only
                     </span>

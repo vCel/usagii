@@ -9,6 +9,8 @@ import {
   extractClipboardAttachments,
   InlineAttachmentBar,
   type InlinePromptAttachment,
+  inlineDataUrlChars,
+  MAX_INLINE_ATTACHMENT_COUNT,
   serializeInlineAttachments,
 } from '../../primitives/controls/InlineAttachmentBar';
 import { RadioRowList } from '../../primitives/controls/RadioRowList';
@@ -50,10 +52,22 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
 
   const addPageAttachments = (pageId: string, added: readonly InlinePromptAttachment[]): void => {
     if (added.length === 0) return;
-    setPageAttachments((prev) => ({
-      ...prev,
-      [pageId]: appendInlineAttachments(prev[pageId] ?? [], added),
-    }));
+    setPageAttachments((prev) => {
+      // Every page's files travel in one answer, so they share one data budget.
+      let elsewhere = 0;
+      for (const [pid, items] of Object.entries(prev)) {
+        if (pid !== pageId) elsewhere += inlineDataUrlChars(items);
+      }
+      return {
+        ...prev,
+        [pageId]: appendInlineAttachments(
+          prev[pageId] ?? [],
+          added,
+          MAX_INLINE_ATTACHMENT_COUNT,
+          elsewhere,
+        ),
+      };
+    });
   };
 
   const removePageAttachment = (pageId: string, attachmentId: string): void => {
