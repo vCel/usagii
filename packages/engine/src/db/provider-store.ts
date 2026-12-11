@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import {
+  allowedHarnessesForSubscription,
   BUILTIN_PROVIDER_MODELS,
   BUILTIN_PROVIDERS,
   type EndpointModel,
@@ -89,11 +90,32 @@ function parseUseWiths(raw: string, fallback: string): string[] {
   return [...new Set(ids.filter((id) => id !== '' && id !== PROVIDER_USE_WITH_DIRECT))];
 }
 
+/**
+ * A vendor subscription is read as bound to its official harness only
+ * (`SUBSCRIPTION_ALLOWED_HARNESSES`). Rows saved before that rule may still name another
+ * harness; dropping it here keeps the UI's selection, its model lists and the engine on the
+ * same binding, matching what `provider.bindings.set` accepts for a subscription.
+ */
+function subscriptionUseWiths(
+  providerId: string,
+  accessMode: string,
+  useWiths: readonly string[],
+): string[] {
+  const allowed = allowedHarnessesForSubscription(providerId);
+  if (accessMode !== 'subscription' || allowed.length === 0) return [...useWiths];
+  const kept = useWiths.filter((id) => allowed.includes(id));
+  return kept.length > 0 ? kept : [...allowed];
+}
+
 function toProviderRecord(row: ProviderRow): ProviderRecord {
   const apiStyle =
     row.api_style === 'anthropic' || row.compatibility === 'anthropic' ? 'anthropic' : 'openai';
   const openRouter = row.provider_id === 'openrouter';
-  const useWiths = parseUseWiths(row.use_withs_json, row.use_with);
+  const useWiths = subscriptionUseWiths(
+    row.provider_id,
+    row.access_mode,
+    parseUseWiths(row.use_withs_json, row.use_with),
+  );
   return {
     providerId: row.provider_id,
     displayName: row.display_name,
