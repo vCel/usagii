@@ -255,6 +255,7 @@ describe('S2.12 OpenRouter direct-key adapter (RED until S2.16)', () => {
     const running = adapter.start({ turnId: 't1', prompt: 'latest', seed: 1 }, {
       mode: 'build',
       context,
+      uiAnswerDelta: ['just submitted'],
     } as TurnPolicy & { context: typeof context });
     body.enqueue(terminal('stop') + 'data: [DONE]\n\n');
     body.close();
@@ -264,7 +265,10 @@ describe('S2.12 OpenRouter direct-key adapter (RED until S2.16)', () => {
     const parsed = JSON.parse((captured[0]?.init.body as string) ?? '{}');
     const serialized = JSON.stringify(parsed.messages);
     expect(new TextEncoder().encode(serialized).length).toBeLessThanOrEqual(32 * 1024);
-    expect(parsed.messages.at(-1)).toEqual({ role: 'user', content: 'latest' });
+    expect(parsed.messages.slice(-2)).toEqual([
+      { role: 'user', content: 'just submitted' },
+      { role: 'user', content: 'latest' },
+    ]);
   });
 
   test('split UTF-8 and SSE line/chunk boundaries yield ordered text and one completion', async () => {

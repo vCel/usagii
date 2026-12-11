@@ -112,8 +112,55 @@ pub fn verify_safe_ephemeral_delete(base_dir: &Path, target: &Path) -> Result<()
     Ok(())
 }
 
+/// Extracts `<pid>` from an ephemeral profile folder name `<id>-ephemeral-<pid>-<instance_id>`
+/// (see [`resolve_preview_profile_dir`]). `<id>` may itself contain `-`, so this parses from the
+/// right.
+fn ephemeral_profile_owner_pid(dir_name: &str) -> Option<u32> {
+    let (rest, instance) = dir_name.rsplit_once('-')?;
+    let (prefix, pid) = rest.rsplit_once('-')?;
+    if !prefix.ends_with("-ephemeral") || instance.parse::<u64>().is_err() {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+/// True when `pid` names a running process. Errs on the side of "alive": a process we may not
+/// open (another user's) still counts, and so does a reused pid, so a live profile is never
+/// swept; the worst case is an orphan surviving until a later sweep.
+fn process_is_alive(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetLastError, ERROR_ACCESS_DENIED, WAIT_TIMEOUT,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+        // SAFETY: a non-null OpenProcess result is an owned handle, closed below.
+        unsafe {
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if handle.is_null() {
+                return GetLastError() == ERROR_ACCESS_DENIED;
+            }
+            let alive = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+            CloseHandle(handle);
+            alive
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // Preview tabs are Windows-only; elsewhere only this process is known to be alive.
+        false
+    }
+}
+
 /// Sweeps any orphaned ephemeral profile folders (marked with `EPHEMERAL_PROFILE_SENTINEL`)
-/// left behind after a crash. Persistent profiles without the sentinel are untouched.
+/// left behind after a crash. Persistent profiles without the sentinel are untouched, and so are
+/// ephemeral folders whose owning process (the `<pid>` in the folder name) is still running, so a
+/// second concurrent instance never deletes the first one's live profiles.
 pub fn sweep_orphaned_ephemeral_profiles(base_dir: &Path) -> usize {
     let profiles_root = preview_data_directory(base_dir).join("profiles");
     let Ok(entries) = fs::read_dir(&profiles_root) else {
@@ -122,7 +169,13 @@ pub fn sweep_orphaned_ephemeral_profiles(base_dir: &Path) -> usize {
     let mut removed = 0usize;
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir()
+        let owner_alive = entry
+            .file_name()
+            .to_str()
+            .and_then(ephemeral_profile_owner_pid)
+            .is_some_and(process_is_alive);
+        if !owner_alive
+            && path.is_dir()
             && path.join(EPHEMERAL_PROFILE_SENTINEL).exists()
             && verify_safe_ephemeral_delete(base_dir, &path).is_ok()
             && fs::remove_dir_all(&path).is_ok()
@@ -994,11 +1047,35 @@ mod tests {
         assert!(verify_safe_ephemeral_delete(&base, &preview_data_directory(&base).join("profiles")).is_err());
         assert!(verify_safe_ephemeral_delete(&base, Path::new("/etc")).is_err());
 
+        // An orphan left by a process that no longer exists.
+        let dead_pid = u32::MAX - 3;
+        let orphan = preview_data_directory(&base)
+            .join("profiles")
+            .join(format!("anon-ephemeral-{dead_pid}-7"));
+        fs::create_dir_all(&orphan).unwrap();
+        fs::write(orphan.join(EPHEMERAL_PROFILE_SENTINEL), b"1").unwrap();
+
         let swept = sweep_orphaned_ephemeral_profiles(&base);
         assert_eq!(swept, 1);
-        assert!(!eph.exists());
+        assert!(!orphan.exists());
+        // `eph` belongs to this (live) process and must survive the sweep.
+        assert!(eph.exists());
         assert!(p1.exists());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ephemeral_profile_owner_pid_parses_from_the_right() {
+        assert_eq!(ephemeral_profile_owner_pid("anon-ephemeral-1234-7"), Some(1234));
+        assert_eq!(
+            ephemeral_profile_owner_pid("work-profile-1-ephemeral-42-99"),
+            Some(42)
+        );
+        assert_eq!(ephemeral_profile_owner_pid("work"), None);
+        assert_eq!(ephemeral_profile_owner_pid("anon-ephemeral-x-7"), None);
+        assert_eq!(ephemeral_profile_owner_pid("anon-1234-7"), None);
+        assert!(process_is_alive(std::process::id()));
+        assert!(!process_is_alive(u32::MAX - 3));
     }
 }

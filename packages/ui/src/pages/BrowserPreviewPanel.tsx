@@ -624,6 +624,17 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
                 {t('preview.device.applyFailed')}
               </p>
             </Show>
+            <Show when={chrome().session.errorCode()}>
+              {(code) => (
+                <p
+                  role="status"
+                  data-preview-tab-error={code()}
+                  class="m-0 px-2 py-1 text-caption text-safety-error-fg"
+                >
+                  {t(previewErrorKey(code()))}
+                </p>
+              )}
+            </Show>
             <FindBar
               session={chrome().session}
               labels={findLabels()}

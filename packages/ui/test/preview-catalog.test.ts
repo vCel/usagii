@@ -92,6 +92,7 @@ const REQUIRED_PREVIEW_KEYS = [
   'preview.error.unredactedExportForbidden',
   'preview.error.invalidUrl',
   'preview.error.notFrozen',
+  'preview.error.browserCrashLoop',
   'preview.error.operationFailed',
 ] as const;
 
@@ -156,6 +157,7 @@ describe('S5.17 four-locale M5 preview catalog and code-only errors (RED until S
       ['unredacted_export_forbidden', 'preview.error.unredactedExportForbidden'],
       ['invalid_url', 'preview.error.invalidUrl'],
       ['not_frozen', 'preview.error.notFrozen'],
+      ['browser_crash_loop', 'preview.error.browserCrashLoop'],
     ];
 
     for (const [code, expectedKey] of cases) {

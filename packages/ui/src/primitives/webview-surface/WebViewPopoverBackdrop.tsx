@@ -90,14 +90,25 @@ export function WebViewPopoverBackdrop(props: WebViewPopoverBackdropProps): JSX.
   createEffect(
     () => ({ canvas: canvasEl(), bmp: props.bitmap ?? null }),
     ({ canvas, bmp }) => {
-      if (!canvas || !bmp || bmp.width <= 0 || bmp.height <= 0) return;
+      if (!canvas) return;
       const ctx = getOrCreateCtx(canvas);
       if (!ctx) return;
+      if (!bmp) {
+        // Backdrop withdrawn: drop the last frame so stale pixels never linger.
+        ctx.clearRect?.(0, 0, canvas.width, canvas.height);
+        return;
+      }
+      // An empty or already-closed bitmap (width 0) keeps the previous frame.
+      if (bmp.width <= 0 || bmp.height <= 0) return;
       if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
         canvas.width = bmp.width;
         canvas.height = bmp.height;
       }
-      ctx.drawImage(bmp, 0, 0);
+      try {
+        ctx.drawImage(bmp, 0, 0);
+      } catch {
+        // Closed/detached bitmap (`InvalidStateError`): skip the frame rather than crash the effect.
+      }
     },
   );
 

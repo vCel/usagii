@@ -1308,22 +1308,26 @@ async fn tab_close(
             .app_local_data_dir()
             .map_err(|err| format!("app_local_data_dir failed: {err}"))?;
         let manager = preview_tabs::TabWindowManager::new(app.clone(), base_dir);
-        let mut registry = state
+        // Drop the per-tab suspend lock whatever the close outcome, so no entry leaks.
+        let closed = state
             .registry
             .lock()
-            .map_err(|_| "operation_failed".to_string())?;
-        manager.close_tab(&mut registry, &tab_id)?;
+            .map_err(|_| "operation_failed".to_string())
+            .and_then(|mut registry| manager.close_tab(&mut registry, &tab_id));
+        state.remove_suspend_lock(&tab_id);
+        closed?;
     }
     #[cfg(not(windows))]
     {
         let _ = app;
-        let mut registry = state
+        let closed = state
             .registry
             .lock()
-            .map_err(|_| "operation_failed".to_string())?;
-        preview_tabs::tab_close(&mut registry, &tab_id)?;
+            .map_err(|_| "operation_failed".to_string())
+            .and_then(|mut registry| preview_tabs::tab_close(&mut registry, &tab_id));
+        state.remove_suspend_lock(&tab_id);
+        closed?;
     }
-    state.remove_suspend_lock(&tab_id);
     Ok(())
 }
 
@@ -1509,24 +1513,40 @@ async fn tab_set_suspended(
             return Err("unknown_target".to_string());
         }
     }
+    let suspend_lock = state.suspend_lock_for(&tab_id);
+    let _guard = suspend_lock.lock().await;
+    // Checked under the per-tab suspend lock, right before suspending, so the check is as fresh
+    // as it can be. The broker's attach path cannot take this lock, so it is re-checked below too.
     #[cfg(windows)]
-    if suspended {
-        let server_guard = preview_state.broker_server.lock().await;
-        if server_guard
-            .as_ref()
-            .is_some_and(|server| server.is_target_attached(&tab_id))
-        {
-            return Ok(());
-        }
+    if suspended && broker_target_attached(&preview_state, &tab_id).await {
+        return Ok(());
     }
     #[cfg(not(windows))]
     let _ = &preview_state;
-    let suspend_lock = state.suspend_lock_for(&tab_id);
-    let _guard = suspend_lock.lock().await;
-    if let Some(preview_wv) = app.get_webview(&tab_id) {
-        preview_com::set_tab_suspended_async(preview_wv, suspended).await?;
+    let Some(preview_wv) = app.get_webview(&tab_id) else {
+        return Ok(());
+    };
+    preview_com::set_tab_suspended_async(preview_wv.clone(), suspended).await?;
+    // An automation client that attached while TrySuspend was in flight must not be left talking
+    // to a frozen renderer: undo the suspend. Limits: this runs only if TrySuspend completed in
+    // time, and today the broker is bound to the standalone preview target, so a tab id never
+    // matches `is_target_attached` until the two target identities are unified.
+    #[cfg(windows)]
+    if suspended && broker_target_attached(&preview_state, &tab_id).await {
+        preview_com::set_tab_suspended_async(preview_wv, false).await?;
     }
     Ok(())
+}
+
+/// True when a CDP automation peer is attached to `tab_id` through the preview broker.
+#[cfg(windows)]
+async fn broker_target_attached(preview_state: &PreviewRuntimeState, tab_id: &str) -> bool {
+    preview_state
+        .broker_server
+        .lock()
+        .await
+        .as_ref()
+        .is_some_and(|server| server.is_target_attached(tab_id))
 }
 
 // ---- M11 navigation command wrappers (S11.14) ----------------------------

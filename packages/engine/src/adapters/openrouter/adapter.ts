@@ -349,6 +349,7 @@ export function createOpenRouterAdapter(options: OpenRouterAdapterOptions): Adap
           role: m.role === 'assistant' ? 'assistant' : 'user',
           content: m.content,
         })),
+        ...(policy.uiAnswerDelta ?? []).map((content) => ({ role: 'user', content })),
         { role: 'user', content: turnInput.prompt },
       ];
 
