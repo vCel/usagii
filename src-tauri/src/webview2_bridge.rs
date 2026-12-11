@@ -383,6 +383,16 @@ impl WebView2BridgeState {
         true
     }
 
+    /// Final step of a native restore that already passed the owner/generation check and moved
+    /// the view. Clears `generation`'s hidden flag if it still owns the surface, and always
+    /// reports the restore as completed: if ownership changed mid-restore (a newer hide, or
+    /// `stop_for_target` dropping the entry) the successor's state is left untouched, and
+    /// returning `false` would strand the caller in `restoring` with no owner entry to retry.
+    pub fn finish_restore(&self, surface_id: &str, generation: u64) -> bool {
+        let _ = self.clear_hidden_if_generation(surface_id, generation);
+        true
+    }
+
     /// Clears hidden state if `expected_generation` matches the current swap owner; preserves entry until screencast/cutouts clear.
     pub fn clear_hidden_if_generation(
         &self,
@@ -1633,14 +1643,11 @@ pub async fn webview2_bridge_set_visible(
                             return Err("restore_bounds_failed".to_string());
                         }
                         // Stale generations were already rejected by `is_surface_hidden` above,
-                        // before anything moved. If ownership changed since (a newer hide, or
-                        // `stop_for_target` dropping the entry), the restore still completed:
-                        // report success so the surface can retire its session; a newer hide is
-                        // queued behind us on this thread and parks the view again. Returning
-                        // `false` here would strand the surface in `restoring` with no owner entry
-                        // left to retry against.
-                        let _ = state.clear_hidden_if_generation(&swap_surface, generation);
+                        // before anything moved. A newer hide that raced in is queued behind us
+                        // on this thread and parks the view again; see `finish_restore`.
+                        let completed = state.finish_restore(&swap_surface, generation);
                         let _ = controller.NotifyParentWindowPositionChanged();
+                        return Ok(completed);
                     }
                     Ok(true)
                 }
@@ -2073,6 +2080,32 @@ mod tests {
         assert!(!state.is_target_swapped("preview-0"));
         assert!(state.clear_screencast_if_generation("browser-preview", "preview-0", 2));
         assert!(!state.clear_screencast_if_generation("browser-preview", "preview-0", 2));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restore_completes_when_a_hide_races_between_owner_check_and_clear() {
+        // Newer hide marks generation 2 after the gen-1 restore passed its owner check.
+        let state = WebView2BridgeState::default();
+        assert!(state.mark_swapped("surface", "preview-0", 1));
+        assert!(state.is_surface_hidden("surface", "preview-0", 1));
+        assert!(state.mark_swapped("surface", "preview-0", 2));
+        assert!(state.finish_restore("surface", 1));
+        // The successor's park is untouched, and its own restore still clears it.
+        assert!(state.is_target_swapped("preview-0"));
+        assert!(state.is_surface_hidden("surface", "preview-0", 2));
+        assert!(state.finish_restore("surface", 2));
+        assert!(!state.is_target_swapped("preview-0"));
+
+        // `stop_for_target` style removal between the check and the clear.
+        let state = WebView2BridgeState::default();
+        assert!(state.mark_swapped("surface", "preview-0", 1));
+        assert!(state.is_surface_hidden("surface", "preview-0", 1));
+        let _ = state.drain_swaps();
+        assert!(state.finish_restore("surface", 1));
+        assert!(!state.is_target_swapped("preview-0"));
+        // A fresh hide can claim the surface again afterwards.
+        assert!(state.mark_swapped("surface", "preview-0", 2));
     }
 
     #[test]
