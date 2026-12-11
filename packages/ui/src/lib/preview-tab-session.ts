@@ -330,24 +330,60 @@ export function createPreviewTabSession({
   // 4 = Utility, 5 = SandboxHelper, 6 = Gpu (WebView2 auto-recovers — do not reload)
   const PROCESS_FAILED_BROWSER_EXITED = 0;
   const PROCESS_FAILED_RELOADABLE_KINDS = new Set([1, 2, 3]);
+  const BROWSER_CRASH_LOOP = 'browser_crash_loop';
 
   const autoReloadedTabs = new Set<string>();
   const pendingReloadTabs = new Set<string>();
   const recreatingTabs = new Set<string>();
   const browserRecoveredTabs = new Set<string>();
+  // Recreated tabs whose browser process exited again before a first load; recovery stops here.
+  const crashLoopedTabs = new Set<string>();
+
+  function syncCrashLoopError(tabId: string | null): void {
+    if (tabId && crashLoopedTabs.has(tabId)) {
+      setErrorCode(BROWSER_CRASH_LOOP);
+    } else if (errorCode() === BROWSER_CRASH_LOOP) {
+      setErrorCode(null);
+    }
+  }
+
+  function markCrashLoop(tabId: string): void {
+    crashLoopedTabs.add(tabId);
+    if (tabId === activeTabId()) setErrorCode(BROWSER_CRASH_LOOP);
+  }
+
+  // A failed auto-reload must never leave the tab in `autoReloadedTabs`: that set only clears on
+  // `completed`, so a stuck entry would block every later crash recovery for this tab. An inactive
+  // tab is re-queued for its next activation; an active one is retried by the next process_failed.
+  function autoReload(tabId: string): void {
+    pendingReloadTabs.delete(tabId);
+    autoReloadedTabs.add(tabId);
+    const rollback = (): void => {
+      if (disposed) return;
+      autoReloadedTabs.delete(tabId);
+      if (activeTabId() !== tabId) pendingReloadTabs.add(tabId);
+    };
+    try {
+      void ipc.reload?.(tabId)?.catch(rollback);
+    } catch {
+      rollback();
+    }
+  }
 
   function triggerPendingReloadIfEligible(tabId: string): void {
     if (!pendingReloadTabs.has(tabId) || autoReloadedTabs.has(tabId)) {
       return;
     }
-    pendingReloadTabs.delete(tabId);
-    autoReloadedTabs.add(tabId);
-    void ipc.reload?.(tabId)?.catch(() => {
-      if (!disposed && activeTabId() !== tabId) {
-        autoReloadedTabs.delete(tabId);
-        pendingReloadTabs.add(tabId);
-      }
-    });
+    autoReload(tabId);
+  }
+
+  // Suspension is best effort: a failed TrySuspend/Resume must not fail the user's tab command.
+  async function setSuspended(tabId: string, suspended: boolean): Promise<void> {
+    try {
+      await ipc.setTabSuspended?.(tabId, suspended);
+    } catch {
+      // ignored on purpose
+    }
   }
 
   function recreateCrashedTab(deadTabId: string, savedUrl: string, savedZoom: number): void {
@@ -357,6 +393,15 @@ export function createPreviewTabSession({
     recreatingTabs.add(deadTabId);
     void runCommand(async () => {
       try {
+        // Re-check when the queued command actually starts: the tab may be gone already, or may
+        // have been tagged as a crash replacement while this command waited in the queue.
+        if (!tabs().some((entry) => entry.tabId === deadTabId)) {
+          return false;
+        }
+        if (browserRecoveredTabs.has(deadTabId)) {
+          markCrashLoop(deadTabId);
+          return false;
+        }
         const prevActiveId = activeTabId();
         const wasActive = prevActiveId === deadTabId;
         await ipc.closeTab(deadTabId).catch(() => undefined);
@@ -374,13 +419,22 @@ export function createPreviewTabSession({
           setSnapshotUrl(null);
           setActiveTabId(null);
         }
-        const ok = await adoptNewTab(savedUrl || homepage());
+        const replacement: { id: string | null } = { id: null };
+        // Tag the replacement before its buffered events replay, so an exit that arrives during
+        // adoption already counts as a crash loop instead of queueing another recreation. Skip
+        // suspending the currently selected tab during background recovery so it is never muted.
+        const ok = await adoptNewTab(savedUrl || homepage(), {
+          beforeReplay: (tabId) => {
+            replacement.id = tabId;
+            browserRecoveredTabs.add(tabId);
+          },
+          suspendPrevious: wasActive,
+        });
         if (!ok || disposed) {
           return false;
         }
-        const recreatedId = activeTabId();
+        const recreatedId = replacement.id;
         if (recreatedId) {
-          browserRecoveredTabs.add(recreatedId);
           if (savedZoom !== 1) {
             await ipc.setZoom(recreatedId, savedZoom).catch(() => undefined);
             if (!disposed) {
@@ -392,10 +446,14 @@ export function createPreviewTabSession({
             }
           }
           if (!wasActive && prevActiveId && tabs().some((entry) => entry.tabId === prevActiveId)) {
+            // Re-select the previously active tab (left unsuspended during background adoption)
+            // and suspend the recreated background replacement instead.
             await ipc.switchTab(prevActiveId).catch(() => undefined);
             if (!disposed) {
               setActiveTabId(prevActiveId);
+              syncCrashLoopError(prevActiveId);
               await syncVisibility(false);
+              void setSuspended(recreatedId, true);
             }
           }
         }
@@ -422,6 +480,7 @@ export function createPreviewTabSession({
         pendingReloadTabs.delete(event.tabId);
         browserRecoveredTabs.delete(event.tabId);
         recreatingTabs.delete(event.tabId);
+        crashLoopedTabs.delete(event.tabId);
       }
       applyLifecycleEvent(event);
       return;
@@ -439,20 +498,19 @@ export function createPreviewTabSession({
 
     if (event.kind === 'process_failed') {
       if (event.failureKind === PROCESS_FAILED_BROWSER_EXITED) {
-        recreateCrashedTab(event.tabId, tab.url, tab.zoom);
+        if (browserRecoveredTabs.has(event.tabId)) {
+          // The recreated tab died again before its first load: stop the crash loop and say so
+          // instead of silently doing nothing.
+          markCrashLoop(event.tabId);
+        } else {
+          recreateCrashedTab(event.tabId, tab.url, tab.zoom);
+        }
       } else if (
         PROCESS_FAILED_RELOADABLE_KINDS.has(event.failureKind) &&
         !autoReloadedTabs.has(event.tabId)
       ) {
         if (event.tabId === activeTabId()) {
-          autoReloadedTabs.add(event.tabId);
-          pendingReloadTabs.delete(event.tabId);
-          void ipc.reload?.(event.tabId)?.catch(() => {
-            if (!disposed && activeTabId() !== event.tabId) {
-              autoReloadedTabs.delete(event.tabId);
-              pendingReloadTabs.add(event.tabId);
-            }
-          });
+          autoReload(event.tabId);
         } else {
           pendingReloadTabs.add(event.tabId);
         }
@@ -463,6 +521,9 @@ export function createPreviewTabSession({
       autoReloadedTabs.delete(event.tabId);
       pendingReloadTabs.delete(event.tabId);
       browserRecoveredTabs.delete(event.tabId);
+      if (crashLoopedTabs.delete(event.tabId) && event.tabId === activeTabId()) {
+        setErrorCode(null);
+      }
       if (event.tabId === activeTabId() && !covered) {
         void captureSnapshot(event.tabId);
       }
@@ -516,7 +577,11 @@ export function createPreviewTabSession({
       }
       setErrorCode(null);
       try {
-        return await action();
+        const ok = await action();
+        if (!disposed && errorCode() === null) {
+          syncCrashLoopError(activeTabId());
+        }
+        return ok;
       } catch (error) {
         if (!disposed) {
           setErrorCode(errorCodeOf(error));
@@ -590,7 +655,12 @@ export function createPreviewTabSession({
     });
   }
 
-  async function adoptNewTab(url: string): Promise<boolean> {
+  // `beforeReplay` runs once the new tab id is known, before its buffered events replay, so a
+  // caller can tag the tab (e.g. as a crash replacement) before those events are judged.
+  async function adoptNewTab(
+    url: string,
+    options?: { beforeReplay?: (tabId: string) => void; suspendPrevious?: boolean },
+  ): Promise<boolean> {
     const events: PreviewTabEvent[] = [];
     pending = events;
     const endOpen = ownership?.beginOpen(owner);
@@ -602,8 +672,10 @@ export function createPreviewTabSession({
       // Claimed before the open settles, so siblings deferring its tab_opened drop it.
       claim(tab.tabId);
       endOpen?.();
+      const previousActiveId = activeTabId();
       setTabs((current) => [...current, { ...tab, zoom: 1 }]);
       setActiveTabId(tab.tabId);
+      options?.beforeReplay?.(tab.tabId);
       for (const event of events) {
         if (event.tabId === tab.tabId || isLifecycleEvent(event)) {
           applyEvent(event);
@@ -612,6 +684,17 @@ export function createPreviewTabSession({
 
       if (bounds) void ipc.setTabBounds?.(tab.tabId, bounds);
       await syncVisibility();
+      // Native tab_open hid the previously selected tab; suspend it like switchTab does, unless
+      // the caller is recreating a background tab and will immediately re-select it.
+      if (
+        (options?.suspendPrevious ?? true) &&
+        !disposed &&
+        previousActiveId &&
+        previousActiveId !== tab.tabId &&
+        tabs().some((entry) => entry.tabId === previousActiveId)
+      ) {
+        void setSuspended(previousActiveId, true);
+      }
       return true;
     } finally {
       pending = undefined;
@@ -635,7 +718,7 @@ export function createPreviewTabSession({
         return false;
       }
       const previousActiveId = activeTabId();
-      await ipc.setTabSuspended?.(tabId, false)?.catch(() => undefined);
+      await setSuspended(tabId, false);
       if (disposed) {
         return false;
       }
@@ -650,9 +733,10 @@ export function createPreviewTabSession({
       setActiveTabId(tabId);
       await syncVisibility(false);
       if (previousActiveId && previousActiveId !== tabId) {
-        void ipc.setTabSuspended?.(previousActiveId, true)?.catch(() => undefined);
+        void setSuspended(previousActiveId, true);
       }
       triggerPendingReloadIfEligible(tabId);
+      syncCrashLoopError(tabId);
       onAfterSwitch?.(tabId);
       return true;
     });
@@ -681,6 +765,7 @@ export function createPreviewTabSession({
       pendingReloadTabs.delete(tabId);
       browserRecoveredTabs.delete(tabId);
       recreatingTabs.delete(tabId);
+      crashLoopedTabs.delete(tabId);
       const remaining = tabs().filter((tab) => tab.tabId !== tabId);
       setTabs(remaining);
       if (wasActive) {
@@ -690,7 +775,7 @@ export function createPreviewTabSession({
 
       const neighbour = remaining[index] ?? remaining[index - 1];
       if (wasActive && neighbour && !disposed) {
-        await ipc.setTabSuspended?.(neighbour.tabId, false)?.catch(() => undefined);
+        await setSuspended(neighbour.tabId, false);
         if (disposed) {
           return false;
         }
@@ -700,6 +785,7 @@ export function createPreviewTabSession({
         }
         setActiveTabId(neighbour.tabId);
         triggerPendingReloadIfEligible(neighbour.tabId);
+        syncCrashLoopError(neighbour.tabId);
         onAfterSwitch?.(neighbour.tabId);
       }
       await syncVisibility();
