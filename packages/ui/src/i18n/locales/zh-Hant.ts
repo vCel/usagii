@@ -701,7 +701,7 @@ export const ZH_HANT_CATALOG = {
   'preview.error.unredactedExportForbidden': '尚未完成敏感資訊遮罩前不可匯出追蹤紀錄。',
   'preview.error.invalidUrl': '請輸入有效的本機預覽 HTTP 或 HTTPS 網址。',
   'preview.error.notFrozen': '新增或傳送標註前請先凍結預覽畫面。',
-  'preview.error.browserCrashLoop': '此分頁反覆當機，已停止自動重新啟動。請重新載入或關閉它。',
+  'preview.error.browserCrashLoop': '此分頁反覆當機，已停止自動重新啟動。請關閉它並開啟新分頁。',
   'preview.browser.tabList': '預覽分頁',
   'preview.browser.newTab': '新增分頁',
   'preview.browser.closeTab': '關閉 {title}',

@@ -1632,15 +1632,14 @@ pub async fn webview2_bridge_set_visible(
                             repark();
                             return Err("restore_bounds_failed".to_string());
                         }
-                        // Atomic generation check-and-clear. `None` means a newer swap took the
-                        // surface over while we restored: report a stale restore and let that
-                        // swap's hide (queued behind us on this thread) park the view again.
-                        if state
-                            .clear_hidden_if_generation(&swap_surface, generation)
-                            .is_none()
-                        {
-                            return Ok(false);
-                        }
+                        // Stale generations were already rejected by `is_surface_hidden` above,
+                        // before anything moved. If ownership changed since (a newer hide, or
+                        // `stop_for_target` dropping the entry), the restore still completed:
+                        // report success so the surface can retire its session; a newer hide is
+                        // queued behind us on this thread and parks the view again. Returning
+                        // `false` here would strand the surface in `restoring` with no owner entry
+                        // left to retry against.
+                        let _ = state.clear_hidden_if_generation(&swap_surface, generation);
                         let _ = controller.NotifyParentWindowPositionChanged();
                     }
                     Ok(true)

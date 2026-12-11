@@ -1528,7 +1528,9 @@ async fn tab_set_suspended(
     };
     preview_com::set_tab_suspended_async(preview_wv.clone(), suspended).await?;
     // An automation client that attached while TrySuspend was in flight must not be left talking
-    // to a frozen renderer: undo the suspend.
+    // to a frozen renderer: undo the suspend. Limits: this runs only if TrySuspend completed in
+    // time, and today the broker is bound to the standalone preview target, so a tab id never
+    // matches `is_target_attached` until the two target identities are unified.
     #[cfg(windows)]
     if suspended && broker_target_attached(&preview_state, &tab_id).await {
         preview_com::set_tab_suspended_async(preview_wv, false).await?;

@@ -1515,8 +1515,9 @@ const SUSPEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 ///
 /// WebView2 requires the WebView to be hidden *before* calling `TrySuspend`, and `is_successful`
 /// must be checked before muting. Muting happens on the same UI-thread path as the
-/// suspend/resume so its errors propagate. Callers should serialize calls per tab with an async
-/// mutex.
+/// suspend/resume, so its errors propagate while the caller still waits; a suspend that
+/// completes after the timeout leaves the mute state alone. Callers should serialize calls per
+/// tab with an async mutex.
 pub async fn set_tab_suspended_async(webview: tauri::Webview, suspended: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -1553,8 +1554,14 @@ pub async fn set_tab_suspended_async(webview: tauri::Webview, suspended: bool) -
                         let tx_cb = Arc::clone(&tx_start);
                         let handler =
                             TrySuspendCompletedHandler::create(Box::new(move |hr, is_successful| {
-                                // Mute in the completion itself so a suspend that finishes after
-                                // the caller's timeout still leaves the tab suspended *and* muted.
+                                let sender = tx_cb.lock().ok().and_then(|mut guard| guard.take());
+                                // Mute only while the caller still waits. After a timeout the
+                                // per-tab lock is released and a later Resume may already have
+                                // unmuted the tab; muting now would undo the newer intent. A
+                                // suspended renderer plays no audio, so skipping is harmless.
+                                let Some(sender) = sender.filter(|s| !s.is_closed()) else {
+                                    return Ok(());
+                                };
                                 let res = hr.map_err(|_| "operation_failed".to_string()).and_then(
                                     |_| {
                                         if !is_successful {
@@ -1566,11 +1573,7 @@ pub async fn set_tab_suspended_async(webview: tauri::Webview, suspended: bool) -
                                             .map_err(|_| "mute_failed".to_string())
                                     },
                                 );
-                                if let Ok(mut guard) = tx_cb.lock() {
-                                    if let Some(sender) = guard.take() {
-                                        let _ = sender.send(res);
-                                    }
-                                }
+                                let _ = sender.send(res);
                                 Ok(())
                             }));
                         core3
@@ -1602,8 +1605,8 @@ pub async fn set_tab_suspended_async(webview: tauri::Webview, suspended: bool) -
             })
             .map_err(|_| "operation_failed".to_string())?;
 
-        // TrySuspend can take a while on a busy renderer; the completion mutes on its own, so a
-        // timeout here only reports `suspend_timed_out` and never leaves the mute state behind.
+        // TrySuspend can take a while on a busy renderer. On timeout the receiver drops, and a late
+        // completion then skips its mute (see the handler), so it cannot override a newer Resume.
         tokio::time::timeout(SUSPEND_TIMEOUT, rx)
             .await
             .map_err(|_| "suspend_timed_out".to_string())?

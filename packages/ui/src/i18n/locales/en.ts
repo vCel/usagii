@@ -722,7 +722,7 @@ export const EN_CATALOG = {
   'preview.error.invalidUrl': 'Enter a valid local preview HTTP or HTTPS URL.',
   'preview.error.notFrozen': 'Freeze a preview frame before adding or sending annotations.',
   'preview.error.browserCrashLoop':
-    'This tab keeps crashing, so it was not restarted again. Reload it or close it.',
+    'This tab keeps crashing, so it was not restarted again. Close it and open a new tab.',
   'preview.browser.tabList': 'Preview tabs',
   'preview.browser.newTab': 'New tab',
   'preview.browser.closeTab': 'Close {title}',

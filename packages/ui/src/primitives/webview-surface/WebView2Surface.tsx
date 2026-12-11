@@ -862,8 +862,11 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
           const previous = lentBackdropRelease;
           lentBackdropRelease = decoded.release;
           lent = true;
-          props.onBackdropBitmap(decoded.source, backdropRect);
-          previous?.();
+          try {
+            props.onBackdropBitmap(decoded.source, backdropRect);
+          } finally {
+            previous?.();
+          }
         }
         if (sess.presenter) {
           const bgRgb = lastBgSync ? { r: lastBgSync.r, g: lastBgSync.g, b: lastBgSync.b } : null;

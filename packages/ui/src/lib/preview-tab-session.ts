@@ -340,7 +340,12 @@ export function createPreviewTabSession({
   const crashLoopedTabs = new Set<string>();
 
   function surfaceCrashLoop(tabId: string): void {
-    if (crashLoopedTabs.has(tabId)) setErrorCode(BROWSER_CRASH_LOOP);
+    if (crashLoopedTabs.has(tabId) && tabId === activeTabId()) setErrorCode(BROWSER_CRASH_LOOP);
+  }
+
+  function markCrashLoop(tabId: string): void {
+    crashLoopedTabs.add(tabId);
+    surfaceCrashLoop(tabId);
   }
 
   // A failed auto-reload must never leave the tab in `autoReloadedTabs`: that set only clears on
@@ -384,6 +389,15 @@ export function createPreviewTabSession({
     recreatingTabs.add(deadTabId);
     void runCommand(async () => {
       try {
+        // Re-check when the queued command actually starts: the tab may be gone already, or may
+        // have been tagged as a crash replacement while this command waited in the queue.
+        if (!tabs().some((entry) => entry.tabId === deadTabId)) {
+          return false;
+        }
+        if (browserRecoveredTabs.has(deadTabId)) {
+          markCrashLoop(deadTabId);
+          return false;
+        }
         const prevActiveId = activeTabId();
         const wasActive = prevActiveId === deadTabId;
         await ipc.closeTab(deadTabId).catch(() => undefined);
@@ -401,13 +415,18 @@ export function createPreviewTabSession({
           setSnapshotUrl(null);
           setActiveTabId(null);
         }
-        const ok = await adoptNewTab(savedUrl || homepage());
+        const replacement: { id: string | null } = { id: null };
+        // Tag the replacement before its buffered events replay, so an exit that arrives during
+        // adoption already counts as a crash loop instead of queueing another recreation.
+        const ok = await adoptNewTab(savedUrl || homepage(), (tabId) => {
+          replacement.id = tabId;
+          browserRecoveredTabs.add(tabId);
+        });
         if (!ok || disposed) {
           return false;
         }
-        const recreatedId = activeTabId();
+        const recreatedId = replacement.id;
         if (recreatedId) {
-          browserRecoveredTabs.add(recreatedId);
           if (savedZoom !== 1) {
             await ipc.setZoom(recreatedId, savedZoom).catch(() => undefined);
             if (!disposed) {
@@ -428,6 +447,7 @@ export function createPreviewTabSession({
             await ipc.switchTab(prevActiveId).catch(() => undefined);
             if (!disposed) {
               setActiveTabId(prevActiveId);
+              surfaceCrashLoop(prevActiveId);
               await syncVisibility(false);
               void setSuspended(recreatedId, true);
             }
@@ -477,8 +497,7 @@ export function createPreviewTabSession({
         if (browserRecoveredTabs.has(event.tabId)) {
           // The recreated tab died again before its first load: stop the crash loop and say so
           // instead of silently doing nothing.
-          crashLoopedTabs.add(event.tabId);
-          if (event.tabId === activeTabId()) setErrorCode(BROWSER_CRASH_LOOP);
+          markCrashLoop(event.tabId);
         } else {
           recreateCrashedTab(event.tabId, tab.url, tab.zoom);
         }
@@ -628,7 +647,12 @@ export function createPreviewTabSession({
     });
   }
 
-  async function adoptNewTab(url: string): Promise<boolean> {
+  // `beforeReplay` runs once the new tab id is known, before its buffered events replay, so a
+  // caller can tag the tab (e.g. as a crash replacement) before those events are judged.
+  async function adoptNewTab(
+    url: string,
+    beforeReplay?: (tabId: string) => void,
+  ): Promise<boolean> {
     const events: PreviewTabEvent[] = [];
     pending = events;
     const endOpen = ownership?.beginOpen(owner);
@@ -643,6 +667,7 @@ export function createPreviewTabSession({
       const previousActiveId = activeTabId();
       setTabs((current) => [...current, { ...tab, zoom: 1 }]);
       setActiveTabId(tab.tabId);
+      beforeReplay?.(tab.tabId);
       for (const event of events) {
         if (event.tabId === tab.tabId || isLifecycleEvent(event)) {
           applyEvent(event);
