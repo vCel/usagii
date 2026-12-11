@@ -154,7 +154,7 @@ function createDefaultRunAcpVersion(
       const timeout = new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), VERSION_TIMEOUT_MS);
       });
-      child.stdin.write(
+      await child.stdin.write(
         `${JSON.stringify({
           jsonrpc: '2.0',
           id: 1,
@@ -162,7 +162,7 @@ function createDefaultRunAcpVersion(
           params: { protocolVersion: 1, clientCapabilities: {} },
         })}\n`,
       );
-      child.stdin.flush();
+      await child.stdin.flush();
       const read = (async (): Promise<string | null> => {
         const decoder = new TextDecoder();
         let buffer = '';

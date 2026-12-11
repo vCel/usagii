@@ -1686,8 +1686,10 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
       endpointInput('custom:many', 'Many models', 'openai', 'direct', 'http://127.0.0.1:8100'),
     );
     // The endpoint fixture carries one model; eight more make nine, just over the search threshold.
+    const addModel = fake.ipc.addProviderModel;
+    if (!addModel) throw new Error('fake IPC has no addProviderModel');
     for (let i = 1; i <= 8; i += 1) {
-      await fake.ipc.addProviderModel({ providerId: 'custom:many', modelId: `zz-model-${i}` });
+      await addModel({ providerId: 'custom:many', modelId: `zz-model-${i}` });
     }
     const session = createProviderSession(fake.ipc);
     await session.load();
