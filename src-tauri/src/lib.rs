@@ -521,6 +521,35 @@ async fn provider_key_set(
     provider_key_set_inner(supervisor.pipe_name(), &vault, &provider_id, &locale, title).await
 }
 
+/// Opens native GenUI credential entry and returns only a one-shot engine reference.
+#[tauri::command]
+async fn genui_secret_prompt(
+    webview: tauri::Webview,
+    supervisor: State<'_, Supervisor>,
+) -> Result<Option<String>, String> {
+    require_main_window(&webview)?;
+    let reference = preview_tabs::random_nonce("genui:").map_err(str::to_string)?;
+    let Some(mut secret) = native_key_prompt::prompt_provider_key(
+        "en",
+        Some("Usagii — Provide secret for this chat interaction".to_string()),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    match native_key_prompt::submit_provider_frame_to_pipe(
+        supervisor.pipe_name(),
+        native_key_prompt::ProviderKeyOp::StageGenUi,
+        &reference,
+        &mut secret,
+    )
+    .await
+    {
+        Ok(true) => Ok(Some(reference)),
+        _ => Err(native_key_prompt::safe_failure("en").to_string()),
+    }
+}
+
 /// Shared by [`provider_key_set`] and the legacy OpenRouter command.
 async fn provider_key_set_inner(
     pipe_name: &str,
@@ -2164,6 +2193,7 @@ pub fn run() {
             ahp_disconnect,
             open_openrouter_key_input,
             provider_key_set,
+            genui_secret_prompt,
             provider_key_store,
             provider_key_remove,
             provider_key_has,

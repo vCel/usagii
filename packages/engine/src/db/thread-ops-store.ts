@@ -252,17 +252,23 @@ export interface ThreadOpsStore {
     threadId: string;
     beforeTurnId?: string;
     afterTurnId?: string;
-  }): Array<{
-    readonly role: 'user' | 'assistant';
-    readonly content: string;
-    readonly pinned?: boolean;
-  }>;
+    afterEventSeq?: number | null;
+  }): {
+    context: Array<{ role: 'user' | 'assistant'; content: string; pinned?: boolean }>;
+    uiAnswerDelta: string[];
+  };
   getTurnCommittedText(input: { principalId: string; threadId: string; turnId: string }): string;
 }
 
 export interface ThreadOpsStore extends QueuedFollowupsOps {}
 
 /** Real SQLite thread-ops store operating cleanly over migrations 0001-0005. */
+/**
+ * @primitive ThreadOpsStore
+ * @invariants Scopes thread reads to the principal; separates historical messages and new UI
+ * answers by their journal sequence and applies the checkpoint watermark to both answer sets.
+ * @consumers SqliteWorkerClient, DurableChatService
+ */
 export function createThreadOpsStore(db: Database, now: () => number): ThreadOpsStore {
   let ftsReady = false;
 
@@ -1216,7 +1222,7 @@ export function createThreadOpsStore(db: Database, now: () => number): ThreadOps
           .get(threadId)?.turn_id ?? null
       );
     },
-    getTurnContextMessages({ principalId, threadId, beforeTurnId, afterTurnId }) {
+    getTurnContextMessages({ principalId, threadId, beforeTurnId, afterTurnId, afterEventSeq }) {
       assertOwnedThread(principalId, threadId);
       const turns = db
         .query<{ turn_id: string }, [string]>(
@@ -1262,55 +1268,82 @@ export function createThreadOpsStore(db: Database, now: () => number): ThreadOps
               ...(pins.has(`turn:${row.turn_id}:assistant`) ? { pinned: true } : {}),
             });
           }
-          // Deliver streamed GenUI submissions (not already consumed by a blocking tool waiter)
-          // into subsequent turn context while defensively omitting any raw secret field.
-          const uiResults = db
-            .query<{ payload_json: string }, [string, string]>(
-              `SELECT payload_json FROM event_log
-               WHERE thread_id = ?1 AND turn_id = ?2 AND kind = 'ui.action_result'
-               ORDER BY seq ASC`,
-            )
-            .all(threadId, row.turn_id);
-          for (const uiRow of uiResults) {
-            try {
-              const parsed = JSON.parse(uiRow.payload_json) as {
-                status?: string;
-                blockId?: string;
-                deliveredToWaiter?: boolean;
-                submittedValue?: unknown;
-              };
-              if (
-                parsed.status !== 'ok' ||
-                parsed.deliveredToWaiter === true ||
-                parsed.submittedValue === undefined
-              ) {
-                continue;
-              }
-              let safeValue = parsed.submittedValue;
-              if (
-                typeof safeValue === 'object' &&
-                safeValue !== null &&
-                !Array.isArray(safeValue) &&
-                Object.hasOwn(safeValue, 'ephemeralValue')
-              ) {
-                const copy: Record<string, unknown> = {
-                  ...(safeValue as Record<string, unknown>),
-                  redacted: true,
-                };
-                delete copy.ephemeralValue;
-                safeValue = copy;
-              }
-              context.push({
-                role: 'user',
-                content: `[UI response (${parsed.blockId ?? 'block'})]: ${JSON.stringify(safeValue)}`,
-              });
-            } catch {
-              // Ignore malformed historical ui.action_result JSON.
-            }
-          }
         }
       }
-      return context;
+
+      // A turn's start event is its input boundary. Answers written after that boundary
+      // belong to the next turn even when their block originated in compacted history.
+      const currentStart =
+        db
+          .query<{ seq: number }, [string, string | null]>(
+            "SELECT seq FROM event_log WHERE thread_id = ? AND turn_id = ? AND kind = 'turn.started'",
+          )
+          .get(threadId, beforeTurnId ?? null)?.seq ?? null;
+      const previousStart =
+        db
+          .query<{ seq: number | null }, [string, number | null, number | null]>(
+            "SELECT MAX(seq) AS seq FROM event_log WHERE thread_id = ? AND kind = 'turn.started' AND (? IS NULL OR seq < ?)",
+          )
+          .get(threadId, currentStart, currentStart)?.seq ?? 0;
+      // Older checkpoints lack an event watermark. Use the cutoff turn's terminal
+      // event as their fallback boundary, so later answers on that turn still survive.
+      const checkpointSeq =
+        afterEventSeq ??
+        db
+          .query<{ seq: number | null }, [string, string | null]>(
+            "SELECT MAX(seq) AS seq FROM event_log WHERE thread_id = ? AND turn_id = ? AND kind IN ('turn.started', 'turn.ended')",
+          )
+          .get(threadId, afterTurnId ?? null)?.seq ??
+        0;
+      const uiAnswerDelta: string[] = [];
+      const uiResults = db
+        .query<
+          { payload_json: string; is_delta: number },
+          [number, string, number, number | null, number | null]
+        >(
+          `SELECT payload_json, seq > ? AS is_delta FROM event_log
+         WHERE thread_id = ? AND kind = 'ui.action_result' AND seq > ?
+           AND (? IS NULL OR seq < ?)
+         ORDER BY seq ASC`,
+        )
+        .all(previousStart, threadId, checkpointSeq, currentStart, currentStart);
+      for (const uiRow of uiResults) {
+        try {
+          const parsed = JSON.parse(uiRow.payload_json) as {
+            status?: string;
+            blockId?: string;
+            deliveredToWaiter?: boolean;
+            submittedValue?: unknown;
+          };
+          if (
+            parsed.status !== 'ok' ||
+            parsed.deliveredToWaiter === true ||
+            parsed.submittedValue === undefined
+          ) {
+            continue;
+          }
+          let safeValue = parsed.submittedValue;
+          if (
+            typeof safeValue === 'object' &&
+            safeValue !== null &&
+            !Array.isArray(safeValue) &&
+            Object.hasOwn(safeValue, 'ephemeralValue')
+          ) {
+            const copy: Record<string, unknown> = {
+              ...(safeValue as Record<string, unknown>),
+              redacted: true,
+            };
+            delete copy.ephemeralValue;
+            safeValue = copy;
+          }
+          const content = `[UI response (${parsed.blockId ?? 'block'})]: ${JSON.stringify(safeValue)}`;
+          if (uiRow.is_delta) uiAnswerDelta.push(content);
+          else context.push({ role: 'user', content });
+        } catch {
+          // Ignore malformed historical ui.action_result JSON.
+        }
+      }
+      return { context, uiAnswerDelta };
     },
 
     getTurnCommittedText({ principalId, threadId, turnId }) {

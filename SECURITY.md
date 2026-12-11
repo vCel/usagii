@@ -39,6 +39,16 @@ Usagii is designed around strict process, credential, and UI isolation boundarie
 
 ---
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c9aff51067c335f477e251f62f713e88caa4d6f26aa366e2848caca640786247 -->
+
+## GenUI credential entry
+
+`SecretInput` opens the native masked credential dialog from the main window. The entered value never reaches the WebView: the native host stages it through the owner-only binary credential pipe. The dialog returns an unguessable, single-use reference, which ordinary interaction IPC carries as `inputRef`. Unused references expire after 60 seconds. The engine strips the reference from journal and model context and does not save these credentials in Windows Credential Manager.
+
 ## Supported Versions
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Usagii is currently in pre-1.0 development (`0.1.x`). Security fixes are applied directly to the default branch.

@@ -349,16 +349,18 @@ pub async fn submit_private_frame_to_pipe(
     send_frame_to_pipe(pipe_name, frame_res?).await
 }
 
-/// What a provider-scoped private frame asks the engine to do with one provider's key.
+/// Operation carried by a scoped private credential frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKeyOp {
     Set,
     Remove,
+    StageGenUi,
 }
 
 const PROVIDER_VERSION: u8 = 2;
 const PROVIDER_OP_SET: u8 = 1;
 const PROVIDER_OP_REMOVE: u8 = 2;
+const GENUI_OP_STAGE: u8 = 3;
 
 /// Mirrors the engine's `PROVIDER_ID_RE`: `^[a-z0-9][a-z0-9._:-]{0,63}$`.
 pub fn is_valid_provider_id(id: &str) -> bool {
@@ -382,7 +384,7 @@ pub fn encode_provider_frame(
         return Err("invalid_provider");
     }
     match op {
-        ProviderKeyOp::Set => {
+        ProviderKeyOp::Set | ProviderKeyOp::StageGenUi => {
             if secret.is_empty() || secret.len() > MAX_FRAME_BYTES {
                 return Err("invalid_length");
             }
@@ -403,6 +405,7 @@ pub fn encode_provider_frame(
     frame.push(match op {
         ProviderKeyOp::Set => PROVIDER_OP_SET,
         ProviderKeyOp::Remove => PROVIDER_OP_REMOVE,
+        ProviderKeyOp::StageGenUi => GENUI_OP_STAGE,
     });
     frame.push(id.len() as u8);
     frame.extend_from_slice(id);
@@ -609,6 +612,16 @@ mod tests {
         assert_eq!(&frame[3..11], b"custom:a");
         assert_eq!(&frame[11..13], &[4, 0]);
         assert_eq!(&frame[13..], b"sk-1");
+    }
+
+    #[test]
+    fn encode_genui_frame_uses_a_distinct_operation() {
+        let reference = "genui:0123456789abcdef0123456789abcdef";
+        let frame =
+            encode_provider_frame(ProviderKeyOp::StageGenUi, reference, b"test-value").unwrap();
+        assert_eq!(&frame[..3], &[2, 3, reference.len() as u8]);
+        assert_eq!(&frame[3..3 + reference.len()], reference.as_bytes());
+        assert!(frame.ends_with(b"test-value"));
     }
 
     #[test]

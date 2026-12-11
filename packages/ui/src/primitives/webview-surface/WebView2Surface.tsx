@@ -463,6 +463,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     lastCutoutKey: string;
     startedScreencast: boolean;
     unlistenScreencast?: () => void;
+    restoring?: Promise<boolean>;
   }
 
   let activeSession: ActiveSessionState | null = null;
@@ -801,7 +802,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     }
 
     const decoded = await decodeImageSource(bytes, mime);
-    if (sessionSeq !== myToken) {
+    if (sessionSeq !== myToken && (activeSession !== sess || !sess.hidNative)) {
       decoded?.release();
       return false;
     }
@@ -848,144 +849,98 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     return bytes.byteLength > 0;
   };
 
+  const restoreSession = (session: ActiveSessionState): Promise<boolean> => {
+    if (session.restoring) return session.restoring;
+    const restore = async (): Promise<boolean> => {
+      if (!isTauriRuntime()) return true;
+      const { invoke } = await import('@tauri-apps/api/core');
+      const args = {
+        surfaceId: props.surfaceId,
+        targetLabel: session.targetLabel,
+        generation: session.generation,
+      };
+      if (session.appliedCutouts) {
+        await invoke('webview2_bridge_set_cutouts', { ...args, cutouts: [] }).catch(
+          () => undefined,
+        );
+      }
+      if (session.hidNative) {
+        const visible = await invoke<boolean>('webview2_bridge_set_visible', {
+          ...args,
+          visible: true,
+        });
+        if (visible !== true) return false;
+        session.hidNative = false;
+      }
+      await waitNextFrame();
+      if (session.startedScreencast) {
+        await invoke('webview2_bridge_stop_screencast', args).catch(() => undefined);
+      }
+      return true;
+    };
+    session.restoring = restore()
+      .catch(() => false)
+      .finally(() => {
+        session.restoring = undefined;
+      });
+    return session.restoring;
+  };
+
   // Start/stop Chromium-native handoff only on intersection lifecycle/mode transitions.
   createEffect(
     () => [(() => props.active)(), (() => props.targetLabel)(), effectiveSwapMode()] as const,
     ([isActive, targetLabel, mode]) => {
       const myToken = ++sessionSeq;
       const measured = untrack(slotRect) ?? measureSlot();
+      let cancelled = false;
 
-      if (!isActive || !targetLabel || !mode || !isTauriRuntime()) {
-        clearPendingFlag();
-        lastScreencastConfig = null;
-        const prevSess = activeSession;
-        activeSession = null;
-
-        if (!prevSess) {
+      void (async () => {
+        const prior = activeSession;
+        if (prior) {
+          clearPendingFlag();
+          if (prior.hidNative || prior.appliedCutouts || prior.startedScreencast) {
+            updateSurfaceMode('restoring');
+            if (!(await restoreSession(prior))) return;
+          }
+          if (cancelled || sessionSeq !== myToken) return;
+          activeSession = null;
+          disposeSessionResources(prior);
+        }
+        if (
+          !isActive ||
+          !targetLabel ||
+          !mode ||
+          !isTauriRuntime() ||
+          !measured ||
+          measured.width <= 1 ||
+          measured.height <= 1
+        ) {
+          clearPendingFlag();
+          lastScreencastConfig = null;
           updateSwapped(false);
           updateSurfaceMode('native');
           return;
         }
 
-        prevSess.unlistenScreencast?.();
-        prevSess.unlistenScreencast = undefined;
+        const session: ActiveSessionState = {
+          generation: myToken,
+          targetLabel,
+          mode,
+          presenter: null,
+          hidNative: false,
+          appliedCutouts: false,
+          lastCutoutKey: '',
+          startedScreencast: false,
+        };
+        activeSession = session;
+        lastScreencastConfig = null;
+        armPendingFlag();
+        updateSurfaceMode('priming');
 
-        if (
-          (prevSess.hidNative || prevSess.appliedCutouts || prevSess.startedScreencast) &&
-          isTauriRuntime()
-        ) {
-          updateSurfaceMode('restoring');
-          void import('@tauri-apps/api/core')
-            .then(async ({ invoke }) => {
-              if (prevSess.appliedCutouts) {
-                await invoke('webview2_bridge_set_cutouts', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prevSess.targetLabel,
-                  cutouts: [],
-                  generation: prevSess.generation,
-                }).catch(() => undefined);
-              }
-              if (prevSess.hidNative) {
-                await invoke('webview2_bridge_set_visible', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prevSess.targetLabel,
-                  visible: true,
-                  generation: prevSess.generation,
-                }).catch(() => undefined);
-              }
-              await waitNextFrame();
-              if (prevSess.startedScreencast) {
-                await invoke('webview2_bridge_stop_screencast', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prevSess.targetLabel,
-                  generation: prevSess.generation,
-                }).catch(() => undefined);
-              }
-            })
-            .catch(() => undefined)
-            .finally(() => {
-              disposeSessionResources(prevSess);
-              if (sessionSeq === myToken) {
-                updateSwapped(false);
-                updateSurfaceMode('native');
-              }
-            });
-        } else {
-          disposeSessionResources(prevSess);
-          updateSwapped(false);
-          updateSurfaceMode('native');
-        }
-        return;
-      }
+        const inset = props.viewportInset;
+        const logicalWidth = Math.max(1, Math.round(inset?.width ?? measured.width));
+        const logicalHeight = Math.max(1, Math.round(inset?.height ?? measured.height));
 
-      if (!measured || measured.width <= 1 || measured.height <= 1) {
-        clearPendingFlag();
-        updateSwapped(false);
-        updateSurfaceMode('native');
-        return;
-      }
-
-      if (activeSession) {
-        const prior = activeSession;
-        activeSession = null;
-        prior.unlistenScreencast?.();
-        prior.unlistenScreencast = undefined;
-        if (
-          (prior.hidNative || prior.appliedCutouts || prior.startedScreencast) &&
-          isTauriRuntime()
-        ) {
-          void import('@tauri-apps/api/core')
-            .then(async ({ invoke }) => {
-              if (prior.appliedCutouts) {
-                await invoke('webview2_bridge_set_cutouts', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prior.targetLabel,
-                  cutouts: [],
-                  generation: prior.generation,
-                }).catch(() => undefined);
-              }
-              if (prior.hidNative) {
-                await invoke('webview2_bridge_set_visible', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prior.targetLabel,
-                  visible: true,
-                  generation: prior.generation,
-                }).catch(() => undefined);
-              }
-              if (prior.startedScreencast) {
-                await invoke('webview2_bridge_stop_screencast', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prior.targetLabel,
-                  generation: prior.generation,
-                }).catch(() => undefined);
-              }
-            })
-            .catch(() => undefined);
-        }
-        disposeSessionResources(prior);
-      }
-
-      let cancelled = false;
-      const session: ActiveSessionState = {
-        generation: myToken,
-        targetLabel,
-        mode,
-        presenter: null,
-        hidNative: false,
-        appliedCutouts: false,
-        lastCutoutKey: '',
-        startedScreencast: false,
-      };
-      activeSession = session;
-      lastScreencastConfig = null;
-      armPendingFlag();
-      updateSurfaceMode('priming');
-
-      const inset = props.viewportInset;
-      const logicalWidth = Math.max(1, Math.round(inset?.width ?? measured.width));
-      const logicalHeight = Math.max(1, Math.round(inset?.height ?? measured.height));
-
-      void (async () => {
         try {
           const [{ invoke }, { listen }] = await Promise.all([
             import('@tauri-apps/api/core'),
@@ -998,8 +953,8 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
             (event) => {
               const payload = event.payload;
               if (
-                cancelled ||
-                sessionSeq !== myToken ||
+                ((cancelled || sessionSeq !== myToken) &&
+                  (activeSession !== session || !session.hidNative)) ||
                 payload.surfaceId !== props.surfaceId ||
                 payload.generation !== myToken
               ) {

@@ -1,5 +1,5 @@
 import './setup-dom';
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { cleanup, fireEvent, render, waitFor } from '@solidjs/testing-library';
 import type { UiCapabilityTier } from '@usagii/shared';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
@@ -57,37 +57,38 @@ function renderBlock(
 }
 
 describe('Slice 4 GenUI components', () => {
-  test('SecretInput masks & immediately scrubs raw secret from DOM on submit', async () => {
+  test('SecretInput invokes native credential entry and submits only its reference', async () => {
+    const globals = window as unknown as Record<string, unknown>;
+    const previous = globals.__TAURI_INTERNALS__;
+    const inputRef = 'genui:0123456789abcdef0123456789abcdef';
+    const nativePrompt = mock(async (_command: string) => inputRef);
+    globals.__TAURI_INTERNALS__ = { invoke: nativePrompt };
     const submitted: unknown[] = [];
-    const view = renderBlock(
-      {
-        type: 'SecretInput',
-        props: {
-          title: 'Staging Stripe Key',
-          envVar: 'STRIPE_SECRET_KEY',
-          placeholder: 'sk_test_...',
+    try {
+      const view = renderBlock(
+        {
+          type: 'SecretInput',
+          props: { title: 'Staging Stripe Key', envVar: 'STRIPE_SECRET_KEY' },
         },
-      },
-      {
-        onSubmit: async (val) => {
-          submitted.push(val);
+        {
+          onSubmit: async (value) => {
+            submitted.push(value);
+          },
         },
-      },
-    );
-
-    const input = view.getByLabelText('Staging Stripe Key') as HTMLInputElement;
-    expect(input.type).toBe('password');
-    fireEvent.input(input, { target: { value: 'sk_test_supersecret_9876' } });
-    fireEvent.click(view.getByRole('button', { name: 'Provide secret' }));
-
-    await waitFor(() => {
-      expect(submitted.length).toBe(1);
-    });
-    expect(view.container.querySelector('[data-secret-redacted="true"]')?.textContent).toContain(
-      '9876',
-    );
-    // Raw secret must never remain in the DOM after submission.
-    expect(view.container.textContent).not.toContain('sk_test_supersecret');
+      );
+      expect(view.container.querySelector('input[type="password"]')).toBeNull();
+      fireEvent.click(view.getByRole('button', { name: 'Provide secret' }));
+      await waitFor(() => {
+        expect(submitted).toEqual([{ inputRef, envVar: 'STRIPE_SECRET_KEY' }]);
+        expect(view.container.querySelector('[data-secret-redacted="true"]')).toBeTruthy();
+      });
+      expect(nativePrompt).toHaveBeenCalledTimes(1);
+      expect(nativePrompt.mock.calls[0]?.[0]).toBe('genui_secret_prompt');
+      expect(view.container.textContent).not.toContain(inputRef);
+    } finally {
+      if (previous === undefined) delete globals.__TAURI_INTERNALS__;
+      else globals.__TAURI_INTERNALS__ = previous;
+    }
   });
 
   test('PagedPrompt steps through multi-page grill session and submits all answers', async () => {

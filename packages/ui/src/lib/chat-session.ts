@@ -19,6 +19,7 @@ import {
   type ReasoningEffort,
   type RewindScope,
   reasoningEffortSchema,
+  SafeJsonSchema,
   type SearchHitItem,
   type SendQueueMode,
   type SwitchReplayMode,
@@ -2192,7 +2193,7 @@ export function createChatSession(
     readonly value: unknown;
   }): Promise<PayloadOf<'ui_action_result'> | null> => {
     const threadId = activeThreadId();
-    if (!threadId) return null;
+    if (!threadId || !SafeJsonSchema.safeParse(input.value).success) return null;
     const actionId = `act-${Date.now().toString(36)}-${++genUiActionSeq}`;
     const componentKey = extractSubmittedComponentKey(input.value);
     updateLiveGenUiBlock(input.turnId, input.blockId, (existing) => {

@@ -185,13 +185,13 @@ function validateInteractiveAnswer(
     const rec = rawValue as Record<string, unknown>;
     const noteRes = parseOptionalNote(rec);
     if (!noteRes.ok) return { ok: false };
-    if (typeof rec.ephemeralValue !== 'string' || rec.ephemeralValue.trim().length === 0) {
+    if (typeof rec.inputRef !== 'string') {
       return { ok: false };
     }
     return {
       ok: true,
       answer: {
-        ephemeralValue: rec.ephemeralValue,
+        redacted: true,
         ...(typeof rec.maskedPreview === 'string' ? { maskedPreview: rec.maskedPreview } : {}),
         ...(typeof rec.envVar === 'string' ? { envVar: rec.envVar } : {}),
         ...(noteRes.note ? { note: noteRes.note } : {}),
@@ -271,10 +271,11 @@ export interface EphemeralSecretEntry {
 export interface HandleInteractionOutcome {
   readonly result: UiActionResult;
   readonly deliveredToWaiter: boolean;
+  readonly finishPersistence?: (persisted: boolean) => void;
 }
 
 /**
- * Strips raw ephemeral credentials (`ephemeralValue`) from a submission payload before durable
+ * Strips legacy raw credentials and private references from a submission before durable
  * persistence so secrets never enter SQLite `event_log` or thread context.
  */
 export function redactSecretSubmission(value: unknown): unknown {
@@ -282,11 +283,12 @@ export function redactSecretSubmission(value: unknown): unknown {
     return value;
   }
   const rec = value as Record<string, unknown>;
-  if (!Object.hasOwn(rec, 'ephemeralValue')) {
+  if (!Object.hasOwn(rec, 'ephemeralValue') && !Object.hasOwn(rec, 'inputRef')) {
     return value;
   }
   const copy: Record<string, unknown> = { ...rec, redacted: true };
   delete copy.ephemeralValue;
+  delete copy.inputRef;
   return copy;
 }
 
@@ -298,13 +300,31 @@ function extractComponentKey(value: unknown): string | null {
   return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : null;
 }
 
+/**
+ * @primitive GenUiInteractionCoordinator
+ * @invariants Blocking waiters resolve once; streamed settlements commit after durable append.
+ * Private credential references are short-lived and redeemed once in engine memory.
+ * @consumers DurableChatService, GenUiToolBridge
+ */
 export class GenUiInteractionCoordinator {
   private readonly onActionResult?: (threadId: string, result: UiActionResult) => void;
   private readonly pendingByBlock = new Map<string, PendingEntry>();
   private readonly settledBlocks = new Set<string>();
+  private readonly persistingBlocks = new Set<string>();
+  private readonly stagedSecrets = new Map<
+    string,
+    { bytes: Uint8Array; expiry: ReturnType<typeof setTimeout> }
+  >();
+  private readonly reservedSecretRefs = new Set<string>();
   private readonly settledLocalActions = new Set<string>();
   private readonly knownBlocksByTurn = new Map<string, Set<string>>();
-  private readonly ephemeralSecrets = new Map<string, EphemeralSecretEntry>();
+  private readonly ephemeralSecrets = new Map<
+    string,
+    Omit<EphemeralSecretEntry, 'value'> & {
+      bytes: Uint8Array;
+      expiry: ReturnType<typeof setTimeout>;
+    }
+  >();
 
   constructor(options: GenUiInteractionCoordinatorOptions = {}) {
     this.onActionResult = options.onActionResult;
@@ -390,10 +410,67 @@ export class GenUiInteractionCoordinator {
     trimOldest(this.settledBlocks, 4096);
     for (const key of this.ephemeralSecrets.keys()) {
       if (key.startsWith(`${threadId}:`)) {
-        this.ephemeralSecrets.delete(key);
+        this.dropEphemeralSecret(key);
       }
     }
     return cancelled;
+  }
+
+  /** Takes a copy of a private-pipe submission until its one-shot reference is redeemed. */
+  stageSecret(ref: string, bytes: Uint8Array): boolean {
+    if (
+      !/^genui:[0-9a-f]{32}$/.test(ref) ||
+      this.stagedSecrets.has(ref) ||
+      this.reservedSecretRefs.has(ref) ||
+      this.stagedSecrets.size >= 128
+    ) {
+      return false;
+    }
+    const expiry = setTimeout(() => this.dropStagedSecret(ref), 60_000);
+    expiry.unref?.();
+    this.stagedSecrets.set(ref, { bytes: bytes.slice(), expiry });
+    return true;
+  }
+
+  private dropStagedSecret(ref: string): void {
+    const entry = this.stagedSecrets.get(ref);
+    if (!entry) return;
+    clearTimeout(entry.expiry);
+    entry.bytes.fill(0);
+    this.stagedSecrets.delete(ref);
+  }
+
+  private dropEphemeralSecret(key: string): void {
+    const entry = this.ephemeralSecrets.get(key);
+    if (!entry) return;
+    clearTimeout(entry.expiry);
+    entry.bytes.fill(0);
+    this.ephemeralSecrets.delete(key);
+  }
+
+  clearSecrets(): void {
+    for (const ref of this.stagedSecrets.keys()) this.dropStagedSecret(ref);
+    for (const key of this.ephemeralSecrets.keys()) this.dropEphemeralSecret(key);
+  }
+
+  private redeemSecret(ref: string, blockKey: string, envVar: unknown): void {
+    const entry = this.stagedSecrets.get(ref);
+    if (!entry) return;
+    clearTimeout(entry.expiry);
+    this.stagedSecrets.delete(ref);
+    this.dropEphemeralSecret(blockKey);
+    if (this.ephemeralSecrets.size >= 128) {
+      const oldest = this.ephemeralSecrets.keys().next().value;
+      if (oldest !== undefined) this.dropEphemeralSecret(oldest);
+    }
+    const expiry = setTimeout(() => this.dropEphemeralSecret(blockKey), 60_000);
+    expiry.unref?.();
+    this.ephemeralSecrets.set(blockKey, {
+      ...(typeof envVar === 'string' && envVar.trim() ? { envVar: envVar.trim() } : {}),
+      bytes: entry.bytes,
+      receivedAt: Date.now(),
+      expiry,
+    });
   }
 
   /** Consumes and deletes an in-memory ephemeral secret submitted for a streamed `SecretInput`. */
@@ -404,10 +481,16 @@ export class GenUiInteractionCoordinator {
   ): EphemeralSecretEntry | undefined {
     const key = componentKey ? `${threadId}:${blockId}:${componentKey}` : `${threadId}:${blockId}`;
     const entry = this.ephemeralSecrets.get(key);
-    if (entry) {
-      this.ephemeralSecrets.delete(key);
+    if (!entry) return undefined;
+    try {
+      return {
+        envVar: entry.envVar,
+        receivedAt: entry.receivedAt,
+        value: new TextDecoder().decode(entry.bytes),
+      };
+    } finally {
+      this.dropEphemeralSecret(key);
     }
-    return entry;
   }
 
   /**
@@ -418,7 +501,9 @@ export class GenUiInteractionCoordinator {
    *   an interactive child of a known streamed block scoped by optional `componentKey`.
    */
   handleInteraction(rawSubmit: UiInteractionSubmit): UiActionResult {
-    return this.handleInteractionDetailed(rawSubmit).result;
+    const outcome = this.handleInteractionDetailed(rawSubmit);
+    outcome.finishPersistence?.(true);
+    return outcome.result;
   }
 
   /** Like `handleInteraction`, also reporting whether a blocking tool waiter received the answer. */
@@ -474,14 +559,23 @@ export class GenUiInteractionCoordinator {
       };
     }
 
+    const submission = submit.interaction.value;
+    const record =
+      typeof submission === 'object' && submission !== null && !Array.isArray(submission)
+        ? (submission as Record<string, unknown>)
+        : undefined;
+    const ref = record?.inputRef;
+    if (
+      ref !== undefined &&
+      (typeof ref !== 'string' || !this.stagedSecrets.has(ref) || this.reservedSecretRefs.has(ref))
+    ) {
+      return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
+    }
     const entry = this.pendingByBlock.get(blockKey);
     if (!entry) {
       const componentKey = extractComponentKey(submit.interaction.value);
       const settlementKey = componentKey ? `${blockKey}:${componentKey}` : blockKey;
-      if (
-        this.settledBlocks.has(settlementKey) ||
-        (!componentKey && this.settledBlocks.has(blockKey))
-      ) {
+      if (this.settledBlocks.has(settlementKey) || this.persistingBlocks.has(settlementKey)) {
         return { deliveredToWaiter: false, result: this.reject(submit, 'stale_action') };
       }
       const known = this.knownBlocksByTurn.get(`${submit.threadId}:${submit.turnId}`);
@@ -489,36 +583,30 @@ export class GenUiInteractionCoordinator {
         if (submit.interaction.value === undefined || submit.interaction.value === null) {
           return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
         }
-        // Keep SecretInput credentials strictly in the in-memory ephemeral channel.
-        if (
-          typeof submit.interaction.value === 'object' &&
-          !Array.isArray(submit.interaction.value) &&
-          Object.hasOwn(submit.interaction.value, 'ephemeralValue')
-        ) {
-          const rec = submit.interaction.value as Record<string, unknown>;
-          if (typeof rec.ephemeralValue !== 'string' || rec.ephemeralValue.trim().length === 0) {
-            return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
-          }
-          this.ephemeralSecrets.set(settlementKey, {
-            ...(typeof rec.envVar === 'string' && rec.envVar.trim().length > 0
-              ? { envVar: rec.envVar.trim() }
-              : {}),
-            value: rec.ephemeralValue,
-            receivedAt: Date.now(),
-          });
-          trimOldest(this.ephemeralSecrets, 128);
-        }
-        this.settledBlocks.add(settlementKey);
-        trimOldest(this.settledBlocks, 4096);
+        this.persistingBlocks.add(settlementKey);
+        if (typeof ref === 'string') this.reservedSecretRefs.add(ref);
+        const result: UiActionResult = {
+          type: 'ui_action_result',
+          turnId: submit.turnId,
+          blockId: submit.blockId,
+          actionId: submit.actionId,
+          status: 'ok',
+        };
+        let finished = false;
         return {
           deliveredToWaiter: false,
-          result: this.emitResult(submit.threadId, {
-            type: 'ui_action_result',
-            turnId: submit.turnId,
-            blockId: submit.blockId,
-            actionId: submit.actionId,
-            status: 'ok',
-          }),
+          result,
+          finishPersistence: (persisted) => {
+            if (finished) return;
+            finished = true;
+            this.persistingBlocks.delete(settlementKey);
+            if (typeof ref === 'string') this.reservedSecretRefs.delete(ref);
+            if (!persisted) return;
+            if (typeof ref === 'string') this.redeemSecret(ref, settlementKey, record?.envVar);
+            this.settledBlocks.add(settlementKey);
+            trimOldest(this.settledBlocks, 4096);
+            this.emitResult(submit.threadId, result);
+          },
         };
       }
       for (const [turnKey, blockIds] of this.knownBlocksByTurn) {
@@ -535,6 +623,9 @@ export class GenUiInteractionCoordinator {
       return { deliveredToWaiter: false, result: this.reject(submit, 'stale_action') };
     }
 
+    if (entry.macro.type !== 'SecretInput' && ref !== undefined) {
+      return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
+    }
     const validated = validateInteractiveAnswer(entry.macro, submit.interaction.value);
     if (!validated.ok) {
       return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
@@ -548,6 +639,12 @@ export class GenUiInteractionCoordinator {
     this.settledBlocks.add(blockKey);
     trimOldest(this.settledBlocks, 4096);
     entry.cleanup();
+    if (typeof ref === 'string')
+      this.redeemSecret(
+        ref,
+        blockKey,
+        entry.macro.type === 'SecretInput' ? entry.macro.props.envVar : undefined,
+      );
     entry.resolve(validated.answer);
 
     return {

@@ -1,10 +1,10 @@
 import type { JSX } from '@solidjs/web';
+import { invoke } from '@tauri-apps/api/core';
 import type { UiActionRejectionCode } from '@usagii/shared';
 import { createSignal, Show } from 'solid-js';
-import { Badge, Button, Input } from '../../components/primitives';
+import { Badge } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { GenUiBlockStatus } from '../../lib/genui-store';
-import { Lock, LockOpen } from '../../primitives/icon';
 import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 import { GenUiResponseBar } from './GenUiResponseBar';
 
@@ -12,33 +12,21 @@ export interface GenUiSecretInputProps {
   readonly title: string;
   readonly envVar?: string;
   readonly description?: string;
-  readonly placeholder?: string;
   readonly submitLabel?: string;
   readonly status: GenUiBlockStatus;
   readonly submittedValue?: unknown;
   readonly rejectionCode?: UiActionRejectionCode;
   readonly turnActive: boolean;
-  /** Receives the ephemeral value (never persisted by this component) or `{ dismissed: true }`. */
+  /** Receives only the private-pipe reference or `{ dismissed: true }`. */
   readonly onSubmit: (value: Record<string, unknown>) => Promise<void>;
   readonly onQuote?: (anchorEl: HTMLButtonElement) => void;
 }
 
-function maskSecretTail(raw: string): string {
-  const trimmed = raw.trim();
-  const tail = trimmed.length >= 4 ? trimmed.slice(-4) : '••••';
-  return `••••••••••••${tail}`;
-}
-
-/**
- * Ephemeral secret prompt (`SecretInput`) for API keys / tokens: immediately scrubs the raw value
- * from DOM and Solid signal state on submission and settles into a masked, non-copyable receipt.
- */
+/** Opens native credential entry and submits only its one-shot reference. */
 export function GenUiSecretInput(props: GenUiSecretInputProps): JSX.Element {
   const t = usePrimitiveTranslate();
-  const [draft, setDraft] = createSignal('');
-  const [revealed, setRevealed] = createSignal(false);
+  const [prompting, setPrompting] = createSignal(false);
   const [localError, setLocalError] = createSignal<string | undefined>(undefined);
-  const [localSubmittedMask, setLocalSubmittedMask] = createSignal<string | null>(null);
   let pendingNote: string | undefined;
 
   const isDismissed = (): boolean =>
@@ -55,36 +43,27 @@ export function GenUiSecretInput(props: GenUiSecretInputProps): JSX.Element {
     props.rejectionCode === 'wrong_turn' ||
     props.rejectionCode === 'not_found';
 
-  const isBusy = (): boolean => props.status === 'submitting';
+  const isBusy = (): boolean => prompting() || props.status === 'submitting';
   const isDisabled = (): boolean =>
     isSettled() || isBusy() || (!props.turnActive && props.status !== 'ready');
 
   const handleSubmit = (event: SubmitEvent): void => {
     event.preventDefault();
     if (isDisabled()) return;
-    const raw = draft().trim();
-    if (!raw) {
-      setLocalError('Enter a non-empty secret value or click Dismiss.');
-      return;
-    }
-    const masked = maskSecretTail(raw);
-    // Immediately scrub raw secret from UI state before dispatching.
-    setDraft('');
-    setRevealed(false);
     setLocalError(undefined);
-    setLocalSubmittedMask(masked);
+    setPrompting(true);
     const note = pendingNote?.trim();
-    void Promise.resolve(
-      props.onSubmit({
-        ephemeralValue: raw,
-        maskedPreview: masked,
-        ...(props.envVar ? { envVar: props.envVar } : {}),
-        ...(note ? { note } : {}),
-      }),
-    ).catch(() => {
-      setLocalSubmittedMask(null);
-      setLocalError('Submission was rejected; the secret was scrubbed from this field.');
-    });
+    void invoke<string | null>('genui_secret_prompt')
+      .then(async (inputRef) => {
+        if (!inputRef) return;
+        await props.onSubmit({
+          inputRef,
+          ...(props.envVar ? { envVar: props.envVar } : {}),
+          ...(note ? { note } : {}),
+        });
+      })
+      .catch(() => setLocalError('Could not submit the secret through the native prompt.'))
+      .finally(() => setPrompting(false));
   };
 
   const errorMessage = (): string | undefined => {
@@ -114,12 +93,8 @@ export function GenUiSecretInput(props: GenUiSecretInputProps): JSX.Element {
           fallback={
             <Show when={isSubmitted()}>
               <div class="ura-genui-secret-receipt" data-secret-redacted="true">
-                <span class="font-code text-caption text-fg-primary">
-                  {localSubmittedMask() ?? '••••••••••••'}
-                </span>
-                <span class="text-caption text-fg-muted">
-                  Held for this turn only · scrubbed from UI state
-                </span>
+                <span class="font-code text-caption text-fg-primary">••••••••••••</span>
+                <span class="text-caption text-fg-muted">Held briefly in engine memory</span>
               </div>
             </Show>
           }
@@ -136,39 +111,7 @@ export function GenUiSecretInput(props: GenUiSecretInputProps): JSX.Element {
               )}
             </Show>
 
-            <div class="flex items-start gap-2">
-              <div class="flex-1 min-w-0">
-                <Input
-                  label={props.title}
-                  hideLabel
-                  type={revealed() ? 'text' : 'password'}
-                  autocomplete="off"
-                  spellcheck={false}
-                  value={draft()}
-                  placeholder={props.placeholder ?? 'Enter secret value…'}
-                  disabled={isDisabled()}
-                  error={errorMessage()}
-                  onInput={(val) => {
-                    setDraft(val);
-                    if (val.trim().length > 0) setLocalError(undefined);
-                  }}
-                />
-              </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                iconOnly
-                disabled={isDisabled()}
-                ariaLabel={revealed() ? 'Hide secret' : 'Show secret'}
-                onClick={() => setRevealed((prev) => !prev)}
-              >
-                {revealed() ? (
-                  <LockOpen class="w-4 h-4 stroke-icon" aria-hidden="true" />
-                ) : (
-                  <Lock class="w-4 h-4 stroke-icon" aria-hidden="true" />
-                )}
-              </Button>
-            </div>
+            <Show when={errorMessage()}>{(message) => <p role="alert">{message()}</p>}</Show>
           </div>
         </Show>
 
@@ -189,8 +132,6 @@ export function GenUiSecretInput(props: GenUiSecretInputProps): JSX.Element {
             pendingNote = val;
           }}
           onDismiss={(note) => {
-            setDraft('');
-            setRevealed(false);
             void props.onSubmit({
               dismissed: true,
               ...(note ? { note } : {}),

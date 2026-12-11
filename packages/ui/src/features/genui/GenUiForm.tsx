@@ -52,6 +52,8 @@ export interface GenUiFormProps {
   readonly submittedValue?: unknown;
   readonly rejectionCode?: UiActionRejectionCode;
   readonly turnActive: boolean;
+  /** Use a values envelope even without a note, for callers that add routing metadata. */
+  readonly wrapValues?: boolean;
   readonly onSubmit: (values: Record<string, unknown>) => Promise<void>;
   readonly onQuote?: (anchorEl: HTMLButtonElement) => void;
 }
@@ -202,7 +204,9 @@ export function GenUiForm(props: GenUiFormProps): JSX.Element {
 
     setFieldErrors({});
     const note = pendingNote?.trim();
-    void props.onSubmit(note ? { values: payload, note } : payload);
+    void props.onSubmit(
+      note || props.wrapValues ? { values: payload, ...(note ? { note } : {}) } : payload,
+    );
   };
 
   const errorMessage = (): string | undefined => {

@@ -1063,14 +1063,19 @@ unsafe fn move_webview_to_bounds(
     controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
     hwnd: *mut std::ffi::c_void,
     (x, y, w, h): (i32, i32, i32, i32),
-) {
-    let _ = controller.SetBounds(windows::Win32::Foundation::RECT {
-        left: 0,
-        top: 0,
-        right: w,
-        bottom: h,
-    });
-    let _ = win32_park::SetWindowPos(
+) -> bool {
+    if controller
+        .SetBounds(windows::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        })
+        .is_err()
+    {
+        return false;
+    }
+    win32_park::SetWindowPos(
         hwnd,
         std::ptr::null_mut(),
         x,
@@ -1078,7 +1083,7 @@ unsafe fn move_webview_to_bounds(
         w,
         h,
         win32_park::SWP_NOZORDER | win32_park::SWP_NOACTIVATE,
-    );
+    ) != 0
 }
 
 #[cfg(windows)]
@@ -1574,29 +1579,28 @@ pub async fn webview2_bridge_set_visible(
                             return Err("SetWindowPos(park) failed".to_string());
                         }
                     } else {
-                        if state
-                            .clear_hidden_if_generation(&swap_surface, generation)
-                            .is_none()
-                        {
-                            return Ok(false);
+                        controller
+                            .SetIsVisible(true)
+                            .map_err(|_| "set_visible_failed".to_string())?;
+                        let Some(bounds @ (_, _, w, h)) = state.saved_target_bounds(&target_label)
+                        else {
+                            return Err("missing_restore_bounds".to_string());
+                        };
+                        let dpi = win32_park::GetDpiForWindow(child_hwnd);
+                        let scale = if dpi >= 96 { dpi as f64 / 96.0 } else { scale };
+                        win32_park::apply_combined_region_subtree(
+                            main_hwnd_raw as *mut std::ffi::c_void,
+                            child_hwnd,
+                            w,
+                            h,
+                            scale,
+                            state.target_corner_radii(&target_label),
+                            &state.active_cutouts(&target_label),
+                        );
+                        if !move_webview_to_bounds(&controller, child_hwnd, bounds) {
+                            return Err("restore_bounds_failed".to_string());
                         }
-                        let _ = controller.SetIsVisible(true);
-                        if let Some(bounds @ (_, _, w, h)) =
-                            state.saved_target_bounds(&target_label)
-                        {
-                            let dpi = win32_park::GetDpiForWindow(child_hwnd);
-                            let scale = if dpi >= 96 { dpi as f64 / 96.0 } else { scale };
-                            win32_park::apply_combined_region_subtree(
-                                main_hwnd_raw as *mut std::ffi::c_void,
-                                child_hwnd,
-                                w,
-                                h,
-                                scale,
-                                state.target_corner_radii(&target_label),
-                                &state.active_cutouts(&target_label),
-                            );
-                            move_webview_to_bounds(&controller, child_hwnd, bounds);
-                        }
+                        let _ = state.clear_hidden_if_generation(&swap_surface, generation);
                         let _ = controller.NotifyParentWindowPositionChanged();
                     }
                     Ok(true)

@@ -185,6 +185,7 @@ export const OpenUiFormComponent = defineComponent({
     const scopeKey = openUiScopeKey(ctx.componentId, ctx.statementId);
     return (
       <GenUiForm
+        wrapValues
         title={ctx.props.title ?? ''}
         fields={Array.isArray(ctx.props.fields) ? ctx.props.fields : []}
         status={host.childStatus ? host.childStatus(scopeKey) : host.status()}
@@ -211,8 +212,11 @@ export const OpenUiFormComponent = defineComponent({
 function openUiScopeKey(componentId?: string, statementId?: string): string | null {
   const raw = componentId ?? statementId;
   if (!raw) return null;
-  const safe = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
-  return safe.length > 0 ? safe : null;
+  // Escape the escape marker and the state-key separator as well as punctuation.
+  return raw.replace(
+    /[^a-zA-Z0-9]/g,
+    (char) => `-${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
 }
 
 function scopedBlockState(
@@ -484,7 +488,6 @@ export const OpenUiSecretInputComponent = defineComponent({
         title={ctx.props.title ?? ''}
         envVar={ctx.props.envVar}
         description={ctx.props.description}
-        placeholder={ctx.props.placeholder}
         submitLabel={ctx.props.submitLabel}
         status={host.childStatus ? host.childStatus(scopeKey) : host.status()}
         submittedValue={
