@@ -5,7 +5,15 @@ import {
   type ProviderRecord,
   providerBindingsOf,
 } from '@usagii/shared';
-import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from 'solid-js';
 import { Button, Input } from '../components/primitives';
 import { Switch } from '../components/primitives/Switch';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
@@ -18,6 +26,7 @@ import type { ProviderSession } from '../lib/provider-session';
 import { PropertyGroup } from '../primitives/form';
 import { ChevronDown, GripVertical } from '../primitives/icon';
 import { Collapse, createFlipList, motionAnimate } from '../primitives/motion';
+import { useIndexHeaderSearch } from '../primitives/tabs';
 import { ProviderLogo } from './ProvidersPanel';
 
 export interface HarnessesPanelProps {
@@ -68,6 +77,19 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
   const t = usePrimitiveTranslate(() => props.locale);
   const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set());
   const [query, setQuery] = createSignal('');
+  const setHeaderSearch = useIndexHeaderSearch();
+  createEffect(
+    () => ({ label: t('providers.cli.search') }),
+    ({ label }) => {
+      setHeaderSearch?.({
+        label,
+        placeholder: label,
+        value: query,
+        onInput: setQuery,
+      });
+    },
+  );
+  onCleanup(() => setHeaderSearch?.(null));
   const [draggingId, setDraggingId] = createSignal<string | null>(null);
   const [dragOffsetY, setDragOffsetY] = createSignal(0);
   const flipListRef = createFlipList({ spring: 'soft', exitGhosts: false });
@@ -522,18 +544,20 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
       class="flex flex-col text-fg-primary font-ui"
       data-setting-id="harnesses.roster"
     >
-      <div class="ura-harnesses-toolbar" data-setting-id="harnesses.header">
-        <div class="ura-providers-search">
-          <Input
-            label={t('providers.cli.search')}
-            hideLabel
-            placeholder={t('providers.cli.search')}
-            value={query()}
-            locale={props.locale}
-            onInput={setQuery}
-          />
+      <Show when={!setHeaderSearch}>
+        <div class="ura-harnesses-toolbar" data-setting-id="harnesses.header">
+          <div class="ura-providers-search">
+            <Input
+              label={t('providers.cli.search')}
+              hideLabel
+              placeholder={t('providers.cli.search')}
+              value={query()}
+              locale={props.locale}
+              onInput={setQuery}
+            />
+          </div>
         </div>
-      </div>
+      </Show>
 
       <Show
         when={unifiedRows().length > 0}

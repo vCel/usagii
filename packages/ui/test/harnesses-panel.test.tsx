@@ -439,9 +439,7 @@ describe('Harnesses settings section', () => {
     const view = renderSections({ session, chat });
     fireEvent.click(view.view.getByRole('tab', { name: 'Harnesses' }));
 
-    const header = view.view.container.querySelector<HTMLElement>(
-      '[data-setting-id="harnesses.header"]',
-    );
+    const header = view.view.container.querySelector<HTMLElement>('.ura-index-sheet-head');
     expect(header).not.toBeNull();
     const scope = within(header as HTMLElement);
     expect(scope.getByLabelText('Search harnesses')).toBeTruthy();

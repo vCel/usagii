@@ -26,7 +26,7 @@ import {
   Show,
   untrack,
 } from 'solid-js';
-import { Button, Input, Select } from '../components/primitives';
+import { Button, Input, SegmentedControl, Select } from '../components/primitives';
 import { Switch } from '../components/primitives/Switch';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
 import type { SupportedLocale } from '../i18n/types';
@@ -34,16 +34,11 @@ import { HarnessLogo } from '../lib/HarnessLogo';
 import { getHarnessCliCommands } from '../lib/harness-icon-catalog';
 import { getProviderIcon, providerIconTint, providerIconUrl } from '../lib/provider-icon-catalog';
 import type { ProviderSession } from '../lib/provider-session';
-import {
-  ActionCardGrid,
-  type ActionCardItem,
-  InlineAlert,
-  SubpageBackButton,
-} from '../primitives/controls';
+import { ActionCardGrid, type ActionCardItem, InlineAlert } from '../primitives/controls';
 import { PropertyGroup, PropertyRow, StickySaveBar } from '../primitives/form';
 import { ChevronDown, Copy, Ellipsis, Layers, Plug, Trash2 } from '../primitives/icon';
 import { GlassPopover } from '../primitives/overlay';
-import { useIndexSubpage, useLeaveGuard } from '../primitives/tabs';
+import { useIndexHeaderSearch, useIndexSubpage, useLeaveGuard } from '../primitives/tabs';
 import {
   AssignedHarnessesGrid,
   EndpointEditor,
@@ -345,29 +340,56 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
   );
 
   const announceSubpage = useIndexSubpage();
+  const setHeaderSearch = useIndexHeaderSearch();
   createEffect(view, (current) =>
     untrack(() => {
       const back = () => setView({ kind: 'grid' });
       if (current.kind === 'add') {
         announceSubpage({ title: t('providers.custom.add'), onBack: back });
+        setHeaderSearch?.({
+          label: t('providers.catalog.search'),
+          placeholder: t('providers.catalog.search'),
+          value: catalogQuery,
+          onInput: setCatalogQuery,
+        });
       } else if (current.kind === 'custom') {
         announceSubpage({
           title: current.template ? t('providers.detail.duplicate') : t('providers.catalog.custom'),
           onBack: back,
         });
+        setHeaderSearch?.(null);
       } else if (current.kind === 'provider') {
         const provider = providerById(current.id);
+        const canonical = provider
+          ? (providerById(unifiedApiPeerId(provider.providerId) ?? '') ?? provider)
+          : undefined;
         announceSubpage(
-          provider
-            ? { title: provider.displayName, description: accessLabel(provider), onBack: back }
+          canonical
+            ? {
+                title: canonical.displayName,
+                description: isUnifiedDual(canonical)
+                  ? t('providers.auth.dualAuth')
+                  : accessLabel(canonical),
+                onBack: back,
+              }
             : null,
         );
+        setHeaderSearch?.(null);
       } else {
         announceSubpage(null);
+        setHeaderSearch?.({
+          label: t('providers.grid.search'),
+          placeholder: t('providers.grid.search'),
+          value: query,
+          onInput: setQuery,
+        });
       }
     }),
   );
-  onCleanup(() => announceSubpage(null));
+  onCleanup(() => {
+    announceSubpage(null);
+    setHeaderSearch?.(null);
+  });
 
   function accessLabel(provider: ProviderRecord): string {
     if (provider.accessMode === 'cloud_iam_unavailable' || !provider.available) {
@@ -642,18 +664,20 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
       </Show>
 
       <Show when={view().kind === 'grid'}>
-        <div class="ura-providers-toolbar">
-          <div class="ura-providers-search">
-            <Input
-              label={t('providers.grid.search')}
-              hideLabel
-              placeholder={t('providers.grid.search')}
-              value={query()}
-              locale={props.locale}
-              onInput={setQuery}
-            />
+        <Show when={!setHeaderSearch}>
+          <div class="ura-providers-toolbar">
+            <div class="ura-providers-search">
+              <Input
+                label={t('providers.grid.search')}
+                hideLabel
+                placeholder={t('providers.grid.search')}
+                value={query()}
+                locale={props.locale}
+                onInput={setQuery}
+              />
+            </div>
           </div>
-        </div>
+        </Show>
 
         <Show when={enable.firstFailure()}>
           {(message) => (
@@ -696,46 +720,36 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
       </Show>
 
       <Show when={view().kind === 'add'}>
-        <div class="ura-providers-toolbar">
-          <div class="ura-providers-search">
-            <Input
-              label={t('providers.catalog.search')}
-              hideLabel
-              placeholder={t('providers.catalog.search')}
-              value={catalogQuery()}
-              locale={props.locale}
-              onInput={setCatalogQuery}
-            />
+        <Show when={!setHeaderSearch}>
+          <div class="ura-providers-toolbar">
+            <div class="ura-providers-search">
+              <Input
+                label={t('providers.catalog.search')}
+                hideLabel
+                placeholder={t('providers.catalog.search')}
+                value={catalogQuery()}
+                locale={props.locale}
+                onInput={setCatalogQuery}
+              />
+            </div>
           </div>
-        </div>
+        </Show>
 
         <div class="ura-subpage-bar">
-          <SubpageBackButton
-            label={t('providers.grid.heading')}
-            onClick={() => setView({ kind: 'grid' })}
+          <p class={CAPTION}>{t('providers.catalog.customDescription')}</p>
+          <SegmentedControl<CatalogTypeFilter>
+            ariaLabel={t('providers.grid.filter')}
+            compact
+            variant="accent"
+            value={catalogType()}
+            locale={props.locale}
+            options={[
+              { value: 'all', label: t('providers.catalog.filterAll') },
+              { value: 'api', label: t('providers.catalog.filterApi') },
+              { value: 'oauth', label: t('providers.catalog.filterSubscription') },
+            ]}
+            onChange={setCatalogType}
           />
-          <fieldset class="ura-type-filter-rail" aria-label={t('providers.grid.filter')}>
-            <For
-              each={
-                [
-                  { id: 'all', label: t('providers.catalog.filterAll') },
-                  { id: 'api', label: t('providers.catalog.filterApi') },
-                  { id: 'oauth', label: t('providers.catalog.filterSubscription') },
-                ] as const
-              }
-            >
-              {(opt) => (
-                <button
-                  type="button"
-                  class="ura-type-filter-seg"
-                  aria-pressed={catalogType() === opt.id ? 'true' : 'false'}
-                  onClick={() => setCatalogType(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              )}
-            </For>
-          </fieldset>
         </div>
 
         <Show when={!isCatalogFiltering() || popularCatalogItems().length > 0}>
@@ -847,7 +861,6 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
             providerId={providerId}
             accessLabel={accessLabel}
             enable={enable}
-            onBack={() => setView({ kind: 'grid' })}
             onSwitchPeer={(nextId) => setView({ kind: 'provider', id: nextId })}
             onDuplicate={(source) => setView({ kind: 'custom', template: source })}
             onRemoveFromList={removeFromList}
@@ -868,7 +881,6 @@ function ProviderDetail(
     readonly providerId: string;
     readonly accessLabel: (provider: ProviderRecord) => string;
     readonly enable: ReturnType<typeof createEnableControl>;
-    readonly onBack: () => void;
     readonly onSwitchPeer: (nextProviderId: string) => void;
     readonly onDuplicate: (source: ProviderRecord) => void;
     readonly onRemoveFromList: (providerId: string) => void;
@@ -1398,10 +1410,6 @@ function ProviderDetail(
             class="ura-provider-form-body flex flex-col"
             aria-label={headerRecord().displayName}
           >
-            <div class="ura-subpage-bar">
-              <SubpageBackButton label={t('providers.grid.heading')} onClick={props.onBack} />
-            </div>
-
             <div class="ura-provider-identity">
               <PropertyRow
                 leading={<ProviderLogo record={headerRecord()} />}
@@ -1494,26 +1502,26 @@ function ProviderDetail(
             </div>
 
             <div class="ura-auth-mode-bar">
-              <div
-                role="tablist"
-                class="ura-auth-mode-rail"
-                aria-label={t('providers.authMode.label')}
-              >
-                <For each={authModeTabs()}>
-                  {(tab) => (
-                    <button
-                      type="button"
-                      role="tab"
-                      class="ura-auth-mode-tab"
-                      aria-selected={tab.selected ? 'true' : 'false'}
-                      onClick={tab.onSelect}
-                    >
+              <SegmentedControl<'oauth' | 'api' | 'local' | 'iam'>
+                ariaLabel={t('providers.authMode.label')}
+                compact
+                value={authModeTabs().find((tab) => tab.selected)?.id ?? 'api'}
+                locale={props.locale}
+                options={authModeTabs().map((tab) => ({
+                  value: tab.id,
+                  label: (
+                    <span class="ura-auth-mode-option">
                       <span class="ura-auth-mode-dot" data-state={tab.state} aria-hidden="true" />
                       <span>{tab.label}</span>
-                    </button>
-                  )}
-                </For>
-              </div>
+                    </span>
+                  ),
+                }))}
+                onChange={(next) => {
+                  authModeTabs()
+                    .find((tab) => tab.id === next)
+                    ?.onSelect();
+                }}
+              />
               <p class="ura-auth-mode-summary">{authSummaryText()}</p>
             </div>
 

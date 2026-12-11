@@ -12,7 +12,7 @@ import {
 } from 'solid-js';
 import { EXTERNAL_STORE_SIGNAL } from '../../lib/sync-signal';
 import { SmartScrollArea } from '../controls/SmartScrollArea';
-import { ChevronDown, Search, X } from '../icon';
+import { ChevronDown, ChevronLeft, Search, X } from '../icon';
 import { VerticalTabList } from './VerticalTabList';
 
 /** Retired binder tint (`--ura-section-1` … `--ura-section-7`); accepted for compatibility, not drawn. */
@@ -91,10 +91,32 @@ const IndexSubpageContext = createContext<((page: IndexSubpage | null) => void) 
 
 /**
  * Lets a section inside {@link IndexTabsHost} announce (or clear, with `null`) a nested sub-page. The section owns
- * what it renders; the host only draws the breadcrumb header and routes back. Outside a host it is a no-op.
+ * what it renders; the host only draws the hover-expanding breadcrumb header and routes back. Outside a host it is a no-op.
  */
 export function useIndexSubpage(): (page: IndexSubpage | null) => void {
   return useContext(IndexSubpageContext) ?? (() => {});
+}
+
+/** Optional in-page search control rendered inline in the {@link IndexTabsHost} header bar. */
+export interface IndexHeaderSearch {
+  readonly label: string;
+  readonly placeholder?: string;
+  readonly value: () => string;
+  readonly onInput: (value: string) => void;
+  readonly clearLabel?: string;
+}
+
+const IndexHeaderSearchContext = createContext<((config: IndexHeaderSearch | null) => void) | null>(
+  null,
+);
+
+/**
+ * Lets a searchable section inside {@link IndexTabsHost} place its search input inline in the
+ * host's `60px` header row (aligned with the sidebar title and beside the modal close button).
+ * Sections without in-page search simply do not call this hook. Returns `null` outside a host.
+ */
+export function useIndexHeaderSearch(): ((config: IndexHeaderSearch | null) => void) | null {
+  return useContext(IndexHeaderSearchContext);
 }
 
 interface LeaveGuardEntry {
@@ -216,6 +238,10 @@ export function IndexTabsHost<TId extends string = string>(
 
   // Cross-component channel: child sections write it through IndexSubpageContext, including on unmount.
   const [subpage, setSubpage] = createSignal<IndexSubpage | null>(null, EXTERNAL_STORE_SIGNAL);
+  const [headerSearch, setHeaderSearch] = createSignal<IndexHeaderSearch | null>(
+    null,
+    EXTERNAL_STORE_SIGNAL,
+  );
   props.leaveGuardRef?.({
     requestLeave,
     goToSection: (id) =>
@@ -238,6 +264,7 @@ export function IndexTabsHost<TId extends string = string>(
         return;
       }
       setSubpage(null);
+      setHeaderSearch(null);
     },
   );
   // Each page change starts at the top of the body.
@@ -487,25 +514,58 @@ export function IndexTabsHost<TId extends string = string>(
           }}
         >
           <header class="ura-index-sheet-head">
-            <h2 ref={headingEl} class="ura-index-sheet-title" tabindex={-1}>
-              <Show when={subpage()} fallback={active()?.label}>
-                {(page) => (
-                  <>
-                    <button
-                      type="button"
-                      class="ura-index-crumb"
-                      onClick={() => backFromSubpage(page())}
-                    >
-                      {active()?.label}
-                    </button>
-                    <span class="ura-index-crumb-sep" aria-hidden="true">
-                      /
+            <div class="ura-index-sheet-head-row">
+              <h2 ref={headingEl} class="ura-index-sheet-title" tabindex={-1}>
+                <Show when={subpage()} fallback={active()?.label}>
+                  {(page) => (
+                    <span class="ura-index-crumb-group">
+                      <button
+                        type="button"
+                        class="ura-index-crumb"
+                        onClick={() => backFromSubpage(page())}
+                      >
+                        <ChevronLeft class="ura-index-crumb-icon" aria-hidden="true" />
+                        <span class="ura-index-crumb-label-wrap">
+                          <span class="ura-index-crumb-label">{active()?.label}</span>
+                        </span>
+                      </button>
+                      <span class="ura-index-crumb-sep-wrap" aria-hidden="true">
+                        <span class="ura-index-crumb-sep">/</span>
+                      </span>
+                      <span class="ura-index-crumb-current">{page().title}</span>
                     </span>
-                    <span class="ura-index-crumb-current">{page().title}</span>
-                  </>
-                )}
+                  )}
+                </Show>
+              </h2>
+              <Show when={headerSearch()}>
+                {(cfg) => {
+                  const searchValue = () => cfg().value();
+                  return (
+                    <div class="ura-index-header-search">
+                      <Search class="ura-index-header-search-icon" aria-hidden="true" />
+                      <input
+                        type="search"
+                        class="ura-index-header-search-input"
+                        aria-label={cfg().label}
+                        placeholder={cfg().placeholder ?? cfg().label}
+                        value={searchValue()}
+                        onInput={(e) => cfg().onInput(e.currentTarget.value)}
+                      />
+                      <Show when={searchValue().length > 0}>
+                        <button
+                          type="button"
+                          class="ura-index-header-search-clear"
+                          aria-label={cfg().clearLabel ?? 'Clear'}
+                          onClick={() => cfg().onInput('')}
+                        >
+                          <X class="stroke-icon w-3 h-3" aria-hidden="true" />
+                        </button>
+                      </Show>
+                    </div>
+                  );
+                }}
               </Show>
-            </h2>
+            </div>
             <Show when={subpage()?.description ?? active()?.description}>
               {(description) => <p class="ura-index-sheet-description">{description()}</p>}
             </Show>
@@ -524,9 +584,11 @@ export function IndexTabsHost<TId extends string = string>(
             }}
           >
             <IndexSubpageContext value={setSubpage}>
-              <IndexLeaveGuardContext value={registerGuard}>
-                {props.children}
-              </IndexLeaveGuardContext>
+              <IndexHeaderSearchContext value={setHeaderSearch}>
+                <IndexLeaveGuardContext value={registerGuard}>
+                  {props.children}
+                </IndexLeaveGuardContext>
+              </IndexHeaderSearchContext>
             </IndexSubpageContext>
           </SmartScrollArea>
         </section>

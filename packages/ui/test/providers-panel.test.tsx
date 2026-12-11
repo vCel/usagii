@@ -399,7 +399,7 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     // Search narrows the grid to matching providers without a filter bar.
     backToGrid(view);
     expect(view.queryByRole('radiogroup', { name: 'Filter providers' })).toBeNull();
-    fireEvent.input(view.getByRole('textbox', { name: 'Search providers' }), {
+    fireEvent.input(view.getByRole('searchbox', { name: 'Search providers' }), {
       target: { value: 'Ollama' },
     });
     openCard(view, 'Ollama (Local)');
@@ -973,9 +973,8 @@ describe('S5.8 Add provider catalog', () => {
     const view = renderPanel({ session, locale: 'en' });
     openCatalog(view);
 
-    // Borderless back button + All / API / OAuth filter rail (no Local in catalog)
-    const backBtn = view.container.querySelector('.ura-subpage-back-btn');
-    expect(backBtn?.textContent?.trim()).toBe('Providers');
+    // Header back breadcrumb + All / API / OAuth SegmentedControl (no Local in catalog)
+    expect(view.getByRole('button', { name: 'Providers' })).toBeTruthy();
     expect(view.getByRole('button', { name: 'All' })).toBeTruthy();
     expect(view.getByRole('button', { name: 'API' })).toBeTruthy();
     expect(view.getByRole('button', { name: 'OAuth' })).toBeTruthy();
@@ -1008,7 +1007,7 @@ describe('S5.8 Add provider catalog', () => {
     expect(showAllBtn).toBeTruthy();
     expect(view.queryByText('Ollama (Local)')).toBeNull();
     expect(view.queryByText('LM Studio (Local)')).toBeNull();
-    expect(view.getByRole('textbox')).toBeTruthy();
+    expect(view.getByRole('searchbox')).toBeTruthy();
     expect(view.queryByText(/install/i)).toBeNull();
     session.dispose();
   });
@@ -1018,7 +1017,7 @@ describe('S5.8 Add provider catalog', () => {
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
     openCatalog(view);
-    const search = view.getByRole('textbox');
+    const search = view.getByRole('searchbox');
 
     // Hidden alias search: "claude" matches unified Anthropic card
     fireEvent.input(search, { target: { value: 'claude' } });
@@ -1058,7 +1057,7 @@ describe('S5.8 Add provider catalog', () => {
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
     openCatalog(view);
-    const search = view.getByRole('textbox');
+    const search = view.getByRole('searchbox');
 
     for (const label of UNAVAILABLE_BUILTINS) {
       fireEvent.input(search, { target: { value: label } });
@@ -1169,14 +1168,12 @@ describe('S5.8 Add provider catalog', () => {
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
 
-    // Open Anthropic (unified card), verify borderless back button + OAuth | API Key switcher, then remove from list
+    // Open Anthropic (unified card), verify header back breadcrumb + OAuth | API Key SegmentedControl, then remove from list
     openCard(view, 'Anthropic');
     const anthropicEl = view.getByRole('article', { name: 'Anthropic' });
-    expect(anthropicEl.querySelector('.ura-subpage-back-btn')?.textContent?.trim()).toBe(
-      'Providers',
-    );
-    expect(within(anthropicEl).getByRole('tab', { name: 'OAuth' })).toBeTruthy();
-    expect(within(anthropicEl).getByRole('tab', { name: 'API Key' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Providers' })).toBeTruthy();
+    expect(within(anthropicEl).getByRole('button', { name: 'OAuth' })).toBeTruthy();
+    expect(within(anthropicEl).getByRole('button', { name: 'API Key' })).toBeTruthy();
     fireEvent.click(within(anthropicEl).getByRole('button', { name: 'More actions' }));
     fireEvent.click(view.getByRole('menuitem', { name: 'Remove from list' }));
 
@@ -1662,7 +1659,7 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
       </PrimitiveI18nProvider>
     ));
     const subArticle = within(subView.getByRole('article', { name: 'OpenAI' }));
-    expect(subArticle.getByRole('tab', { name: 'OAuth' }).getAttribute('aria-selected')).toBe(
+    expect(subArticle.getByRole('button', { name: 'OAuth' }).getAttribute('aria-pressed')).toBe(
       'true',
     );
     expect(subArticle.queryByLabelText('API key')).toBeNull();
@@ -1673,7 +1670,7 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     fireEvent.click(subArticle.getByRole('button', { name: 'Connect' }));
     expect(commands).toEqual(['codex login']);
     // Switching to the API Key tab unlocks API key input and multi-harness selection.
-    fireEvent.click(subArticle.getByRole('tab', { name: 'API Key' }));
+    fireEvent.click(subArticle.getByRole('button', { name: 'API Key' }));
     expect(subView.getByLabelText('API key')).toBeTruthy();
     subViewSession.dispose();
   });
