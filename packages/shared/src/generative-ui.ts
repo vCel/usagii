@@ -403,7 +403,14 @@ export function normalizeUiMacro(candidate: unknown): UiMacro {
   else if (type === 'Table')
     props = pick(outer.props, ['title', 'cols', 'rows', 'sortable', 'pageSize']);
   else if (type === 'Choice') {
-    props = pick(outer.props, ['q', 'opts', 'submitLabel', 'multiple', 'layout']);
+    props = pick(outer.props, [
+      'q',
+      'opts',
+      'submitLabel',
+      'multiple',
+      'layout',
+      'allowCustomAnswer',
+    ]);
     if (Array.isArray(props.opts))
       props.opts = props.opts.map((item) => pick(item, ['id', 'label', 'desc']));
   } else if (type === 'Form') {

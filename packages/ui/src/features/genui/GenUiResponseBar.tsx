@@ -27,6 +27,10 @@ export interface GenUiResponseBarProps {
    * `onDismiss`. Off by default: only callers that forward the files to the engine opt in.
    */
   readonly allowAttachments?: boolean;
+  /** Most note attachments allowed, when the caller shares the file allowance with other inputs. */
+  readonly attachmentLimit?: number;
+  /** Reports how many note attachments are held, so a caller can share one file allowance. */
+  readonly onAttachmentCountChange?: (count: number) => void;
   readonly onSubmit?: (
     note: string | undefined,
     attachments?: readonly Record<string, unknown>[],
@@ -59,11 +63,21 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
     return list.length > 0 ? serializeInlineAttachments(list) : undefined;
   };
 
+  const updateNoteAttachments = (
+    next: (prev: readonly InlinePromptAttachment[]) => readonly InlinePromptAttachment[],
+  ): void => {
+    const list = next(noteAttachments());
+    setNoteAttachments(list);
+    props.onAttachmentCountChange?.(list.length);
+  };
+
+  const addNoteAttachments = (added: readonly InlinePromptAttachment[]): void => {
+    updateNoteAttachments((prev) => appendInlineAttachments(prev, added, props.attachmentLimit));
+  };
+
   const handlePaste = (event: ClipboardEvent): void => {
     if (!props.allowAttachments) return;
-    void extractClipboardAttachments(event).then((added) => {
-      setNoteAttachments((prev) => appendInlineAttachments(prev, added));
-    });
+    void extractClipboardAttachments(event).then(addNoteAttachments);
   };
 
   const visibleAttachedNote = (): string | undefined =>
@@ -92,8 +106,11 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
             <InlineAttachmentBar
               attachments={noteAttachments()}
               disabled={props.disabled}
-              onAdd={(added) => setNoteAttachments((prev) => appendInlineAttachments(prev, added))}
-              onRemove={(id) => setNoteAttachments((prev) => prev.filter((item) => item.id !== id))}
+              maxAttachments={props.attachmentLimit}
+              onAdd={addNoteAttachments}
+              onRemove={(id) =>
+                updateNoteAttachments((prev) => prev.filter((item) => item.id !== id))
+              }
             />
           </Show>
         </div>

@@ -8,6 +8,7 @@ import { GenUiKeyValueCard } from '../src/features/genui/GenUiKeyValueCard';
 import { JitInstallCard } from '../src/features/tools/JitInstallCard';
 import { parseInlineBadgeSegments, stripInlineBadgeMarkup } from '../src/lib/inline-badges';
 import { renderSafeMarkdown } from '../src/lib/markdown';
+import { appendInlineAttachments } from '../src/primitives/controls/InlineAttachmentBar';
 import { DataTable } from '../src/primitives/display/DataTable';
 
 afterEach(() => {
@@ -270,5 +271,39 @@ describe('PR 59 review fixes', () => {
     ));
     expect(container.textContent).not.toContain('__other__');
     expect(container.textContent).toContain('Other…');
+  });
+
+  test('a listed option that uses the custom id stays submittable without custom answers', () => {
+    const view = render(() => (
+      <GenUiChoice
+        question="Pick one"
+        options={[
+          { id: 'a', label: 'Option A' },
+          { id: '__other__', label: 'Something else' },
+        ]}
+        status="ready"
+        turnActive
+        onSubmit={async () => undefined}
+      />
+    ));
+    const submit = view.getByRole('button', { name: 'Submit' }) as HTMLButtonElement;
+    fireEvent.click(view.getByText('Something else'));
+    flush();
+    expect(submit.disabled).toBe(false);
+    expect(view.queryByText('Other…')).toBeNull();
+  });
+
+  test('appendInlineAttachments respects a shared limit and keeps what is already there', () => {
+    const make = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        id: `a${n}-${i}`,
+        name: `f${i}`,
+        mimeType: 'text/plain',
+        sizeBytes: 1,
+      }));
+    expect(appendInlineAttachments(make(2), make(5), 4)).toHaveLength(4);
+    expect(appendInlineAttachments(make(3), make(1), 0)).toHaveLength(3);
+    expect(appendInlineAttachments([], make(9))).toHaveLength(6);
+    expect(appendInlineAttachments([], make(9), 10)).toHaveLength(6);
   });
 });

@@ -18,6 +18,11 @@ export interface InlineAttachmentBarProps {
   readonly disabled?: boolean;
   readonly onAdd: (items: readonly InlinePromptAttachment[]) => void;
   readonly onRemove: (id: string) => void;
+  /**
+   * Most attachments this bar may hold, for callers that share one allowance across several bars.
+   * Defaults to `MAX_INLINE_ATTACHMENT_COUNT`.
+   */
+  readonly maxAttachments?: number;
   readonly class?: string;
 }
 
@@ -74,9 +79,11 @@ export async function readFileListAttachments(
   const out: InlinePromptAttachment[] = [];
   for (const file of list) {
     nextAttachmentSeq += 1;
+    // Taken before the read so overlapping reads never share an id.
+    const seq = nextAttachmentSeq;
     const dataUrl = await readFileAsDataUrl(file);
     out.push({
-      id: `att-${Date.now()}-${nextAttachmentSeq}`,
+      id: `att-${Date.now()}-${seq}`,
       name: file.name || (file.type.startsWith('image/') ? 'pasted-image.png' : 'attachment'),
       mimeType: file.type || 'application/octet-stream',
       sizeBytes: file.size,
@@ -111,13 +118,18 @@ export async function extractClipboardAttachments(
   return readFileListAttachments(collected);
 }
 
-/** Appends newly captured attachments, keeping at most `MAX_INLINE_ATTACHMENT_COUNT` in total. */
+/**
+ * Appends newly captured attachments, keeping at most `limit` in total (default
+ * `MAX_INLINE_ATTACHMENT_COUNT`, never more).
+ */
 export function appendInlineAttachments(
   current: readonly InlinePromptAttachment[],
   added: readonly InlinePromptAttachment[],
+  limit: number = MAX_INLINE_ATTACHMENT_COUNT,
 ): readonly InlinePromptAttachment[] {
   if (added.length === 0) return current;
-  return [...current, ...added].slice(0, MAX_INLINE_ATTACHMENT_COUNT);
+  const cap = Math.max(current.length, Math.min(limit, MAX_INLINE_ATTACHMENT_COUNT));
+  return [...current, ...added].slice(0, cap);
 }
 
 export function serializeInlineAttachments(
@@ -216,7 +228,12 @@ export function InlineAttachmentBar(props: InlineAttachmentBarProps): JSX.Elemen
         </ul>
       </Show>
 
-      <Show when={!props.disabled && props.attachments.length < MAX_INLINE_ATTACHMENT_COUNT}>
+      <Show
+        when={
+          !props.disabled &&
+          props.attachments.length < (props.maxAttachments ?? MAX_INLINE_ATTACHMENT_COUNT)
+        }
+      >
         <div class="ura-inline-attach-trigger-row">
           <Button
             size="xs"

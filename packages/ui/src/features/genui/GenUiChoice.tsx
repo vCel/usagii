@@ -10,6 +10,7 @@ import {
   extractClipboardAttachments,
   InlineAttachmentBar,
   type InlinePromptAttachment,
+  MAX_INLINE_ATTACHMENT_COUNT,
   serializeInlineAttachments,
 } from '../../primitives/controls/InlineAttachmentBar';
 import { RadioRowList } from '../../primitives/controls/RadioRowList';
@@ -98,6 +99,21 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
   const [customAttachments, setCustomAttachments] = createSignal<readonly InlinePromptAttachment[]>(
     [],
   );
+  const [noteAttachmentCount, setNoteAttachmentCount] = createSignal(0);
+
+  /** The custom answer and the note share one file allowance, so the engine never gets too many. */
+  const customAttachmentLimit = (): number =>
+    Math.max(0, MAX_INLINE_ATTACHMENT_COUNT - noteAttachmentCount());
+  const noteAttachmentLimit = (): number =>
+    Math.max(0, MAX_INLINE_ATTACHMENT_COUNT - customAttachments().length);
+  const addCustomAttachments = (added: readonly InlinePromptAttachment[]): void => {
+    setCustomAttachments((prev) => appendInlineAttachments(prev, added, customAttachmentLimit()));
+  };
+
+  /** The generated "Other…" row is offered only when no listed option already uses its id. */
+  const customAnswerOffered = (): boolean =>
+    Boolean(props.allowCustomAnswer) &&
+    !props.options.some((opt) => opt.id === CUSTOM_ANSWER_OPTION_ID);
 
   createEffect(
     () => ({
@@ -120,7 +136,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
   );
 
   const isCustomActive = (): boolean =>
-    Boolean(props.allowCustomAnswer) &&
+    customAnswerOffered() &&
     (props.multiple ? customChecked() : selected() === CUSTOM_ANSWER_OPTION_ID);
 
   const singleOptions = createMemo(() => {
@@ -129,7 +145,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
       label: opt.label,
       description: opt.desc,
     }));
-    if (!props.allowCustomAnswer) return base;
+    if (!customAnswerOffered()) return base;
     return [
       ...base,
       {
@@ -141,9 +157,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
   });
 
   const handleCustomPaste = (event: ClipboardEvent): void => {
-    void extractClipboardAttachments(event).then((added) => {
-      setCustomAttachments((prev) => appendInlineAttachments(prev, added));
-    });
+    void extractClipboardAttachments(event).then(addCustomAttachments);
   };
 
   const isDismissed = (): boolean =>
@@ -177,7 +191,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
     }
     const id = extractSubmittedChoiceId(props.submittedValue) ?? selected();
     const label =
-      id === CUSTOM_ANSWER_OPTION_ID && props.allowCustomAnswer
+      id === CUSTOM_ANSWER_OPTION_ID && customAnswerOffered()
         ? CUSTOM_ANSWER_LABEL
         : (props.options.find((opt) => opt.id === id)?.label ?? id ?? '');
     return label ? t('genui.choice.selected', { label }) : '';
@@ -205,7 +219,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
     if (props.multiple) {
       return multiSelected().length === 0 && !(isCustomActive() && hasCustomContent());
     }
-    if (selected() === CUSTOM_ANSWER_OPTION_ID) {
+    if (isCustomActive()) {
       return !hasCustomContent();
     }
     return selected() === null;
@@ -241,6 +255,8 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
       footer={
         <GenUiResponseBar
           allowAttachments
+          attachmentLimit={noteAttachmentLimit()}
+          onAttachmentCountChange={setNoteAttachmentCount}
           submitLabel={submitButtonLabel()}
           submitDisabled={submitDisabled()}
           loading={isBusy()}
@@ -311,7 +327,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
                 </div>
               )}
             </For>
-            <Show when={props.allowCustomAnswer}>
+            <Show when={customAnswerOffered()}>
               <div class="ura-genui-multi-row" data-checked={customChecked() ? 'true' : undefined}>
                 <Checkbox
                   label={CUSTOM_ANSWER_LABEL}
@@ -366,7 +382,8 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
           <InlineAttachmentBar
             attachments={customAttachments()}
             disabled={isDisabled()}
-            onAdd={(added) => setCustomAttachments((prev) => appendInlineAttachments(prev, added))}
+            maxAttachments={customAttachmentLimit()}
+            onAdd={addCustomAttachments}
             onRemove={(id) => setCustomAttachments((prev) => prev.filter((item) => item.id !== id))}
           />
         </div>
