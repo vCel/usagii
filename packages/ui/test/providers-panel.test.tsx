@@ -951,6 +951,26 @@ describe('S5.5 endpoint detail order and Assigned Harnesses', () => {
     expect(session.endpoints().some((p) => p.displayName === 'OpenAI Staging')).toBe(true);
     session.dispose();
   });
+
+  test('the overflow menu opens from the keyboard and arrow keys move between its actions', async () => {
+    const { session } = await loadWithEndpoints();
+    const view = renderPanel({ session, locale: 'en' });
+    openCard(view, 'OpenAI');
+    const trigger = within(view.getByRole('article', { name: 'OpenAI' })).getByRole('button', {
+      name: 'More actions',
+    });
+
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    const duplicate = view.getByRole('menuitem', { name: 'Duplicate' });
+    await waitFor(() => expect(document.activeElement).toBe(duplicate));
+    fireEvent.keyDown(duplicate, { key: 'ArrowDown' });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole('menuitem', { name: 'Remove from list' })),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
+    await waitFor(() => expect(view.queryByRole('menuitem', { name: 'Duplicate' })).toBeNull());
+    session.dispose();
+  });
 });
 
 describe('S5.8 Add provider catalog', () => {
@@ -1376,6 +1396,31 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     expectBefore(active, openaiCard);
     expectBefore(openaiCard, disabled);
     globalThis.localStorage?.removeItem('usagii.providers.added.v1');
+    session.dispose();
+  });
+
+  test('an enabled subscription with a harness issue stays Active and can still be turned off', async () => {
+    globalThis.localStorage?.removeItem('usagii.providers.added.v1');
+    globalThis.localStorage?.removeItem('usagii.providers.removed.v1');
+    const fake = createFakeProviderIpc();
+    // GitHub Copilot is saved enabled, but the Copilot CLI is not installed in this fixture.
+    await fake.ipc.setProviderEnabled('github-copilot', true);
+    const session = createProviderSession(fake.ipc);
+    await session.load();
+    const enableSpy = spyEnable(session);
+    const view = renderPanel({ session, locale: 'en' });
+
+    const card = gridCard(view, 'GitHub Copilot');
+    expectBefore(view.getByText(/^Active$/), card);
+    const disabledHeading = view.queryByText(/^Disabled$/);
+    if (disabledHeading) expectBefore(card, disabledHeading);
+    expect(card.querySelector('.ura-action-card-split')?.getAttribute('data-error')).toBe('true');
+    const toggle = within(card).getByRole<HTMLInputElement>('switch');
+    expect(toggle.checked || toggle.getAttribute('aria-checked') === 'true').toBe(true);
+    expect(toggle.disabled || toggle.getAttribute('aria-disabled') === 'true').toBe(false);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(enableSpy).toHaveBeenCalledWith('github-copilot', false));
+    enableSpy.mockRestore();
     session.dispose();
   });
 

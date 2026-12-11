@@ -46,7 +46,7 @@ import {
   RefreshCw,
   Trash2,
 } from '../primitives/icon';
-import { GlassPopover } from '../primitives/overlay';
+import { GlassMenu } from '../primitives/overlay';
 import { useIndexHeaderSearch, useIndexSubpage, useLeaveGuard } from '../primitives/tabs';
 import {
   AssignedHarnessesGrid,
@@ -560,21 +560,23 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
       ? provider.accountAlias
       : (provider.baseUrl ?? undefined);
 
-  const isEffectivelyActive = (provider: ProviderRecord): boolean => {
+  /** The operator's saved choice, independent of a temporary harness issue or availability. */
+  const isSavedEnabled = (provider: ProviderRecord): boolean => {
     const peer = oauthPeerOf(provider);
-    if (peer) return isSingleRecordActive(provider) || isSingleRecordActive(peer);
-    return isSingleRecordActive(provider);
+    return provider.enabled || (peer?.enabled ?? false);
   };
 
-  // Active and Disabled split on effective enabled state; top-right Switch toggles `enabled` (locked off on single-mode subscription errors).
+  // Active and Disabled split on the saved enabled value, so a temporary issue (missing CLI,
+  // sign-in needed) shows as an error on an Active card rather than as a saved disable. The
+  // Switch shows the saved value; an issue only blocks turning a provider on, never off.
   const providerItems = (active: boolean): ActionCardItem[] =>
     visibleProviders()
-      .filter((provider) => isEffectivelyActive(provider) === active)
+      .filter((provider) => isSavedEnabled(provider) === active)
       .map((provider) => {
         const peer = oauthPeerOf(provider);
         const issue = peer ? null : subscriptionIssueFor(provider, props.session.harnesses(), t);
-        const lockedOff = !provider.available || issue !== null;
-        const checked = isEffectivelyActive(provider);
+        const checked = isSavedEnabled(provider);
+        const lockedOff = !checked && (!provider.available || issue !== null);
         const isPending =
           enable.pending(provider.providerId) || (peer ? enable.pending(peer.providerId) : false);
         return {
@@ -592,7 +594,7 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
               loading={isPending}
               locale={props.locale}
               onChange={(next) => {
-                if (lockedOff) return;
+                if (next && lockedOff) return;
                 markAdded(provider.providerId);
                 void enable.set(provider.providerId, next);
                 if (peer) {
@@ -981,8 +983,6 @@ function ProviderDetail(
   const [hiddenOverrides, setHiddenOverrides] = createSignal<Readonly<Record<string, boolean>>>({});
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal<string>();
-  const [menuOpen, setMenuOpen] = createSignal(false);
-  const [menuAnchor, setMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
   const [testError, setTestError] = createSignal<string>();
 
   // Reset staged drafts when switching between paired auth peers (OAuth ↔ API Key) while keeping
@@ -1388,7 +1388,6 @@ function ProviderDetail(
   };
 
   const runDeleteCustom = async (): Promise<void> => {
-    setMenuOpen(false);
     setSaveError(undefined);
     await props.session.deleteEndpoint(props.providerId);
     if (props.session.endpoints().some((item) => item.providerId === props.providerId)) {
@@ -1505,79 +1504,54 @@ function ProviderDetail(
                 description={`${kindLabel(headerRecord())} · ${hasAuthPair() ? t('providers.auth.dualAuth') : props.accessLabel(record())}`}
               >
                 <div class={ACTIONS}>
-                  <Button
-                    ref={(el) => {
-                      setMenuAnchor(el);
-                    }}
-                    variant="ghost"
-                    size="sm"
-                    iconOnly
-                    ariaLabel={t('providers.detail.moreActions')}
-                    title={t('providers.detail.moreActions')}
-                    ariaHasPopup="menu"
-                    ariaExpanded={menuOpen()}
-                    disabled={busy()}
-                    locale={props.locale}
-                    onClick={() => setMenuOpen((prev) => !prev)}
-                  >
-                    <Ellipsis class="stroke-icon w-4 h-4" aria-hidden="true" />
-                  </Button>
-                  <GlassPopover
-                    open={menuOpen()}
-                    onClose={() => setMenuOpen(false)}
-                    anchorEl={menuAnchor}
+                  <GlassMenu
                     align="end"
                     placement="down"
-                    originBloom
-                    shadow
-                    role="menu"
                     ariaLabel={t('providers.detail.moreActions')}
-                  >
-                    <div class="ura-provider-overflow-menu">
-                      <Show when={!showingOAuthView()}>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          class="ura-provider-overflow-item"
-                          onClick={() => {
-                            setMenuOpen(false);
-                            props.onDuplicate(record());
-                          }}
-                        >
-                          <Copy class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{t('providers.detail.duplicate')}</span>
-                        </button>
-                        <hr class="ura-provider-overflow-sep border-0" />
-                      </Show>
-                      <Show
-                        when={record().kind === 'custom'}
-                        fallback={
-                          <button
-                            type="button"
-                            role="menuitem"
-                            class="ura-provider-overflow-item ura-provider-overflow-danger"
-                            onClick={() => {
-                              setMenuOpen(false);
-                              props.onRemoveFromList(record().providerId);
-                            }}
-                          >
-                            <Trash2 class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{t('providers.detail.removeFromList')}</span>
-                          </button>
-                        }
-                      >
-                        <button
-                          type="button"
-                          role="menuitem"
-                          class="ura-provider-overflow-item ura-provider-overflow-danger"
-                          onClick={() => void runDeleteCustom()}
-                        >
-                          <Trash2 class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{t('providers.endpoint.delete')}</span>
-                        </button>
-                      </Show>
-                    </div>
-                  </GlassPopover>
+                    tooltip={t('providers.detail.moreActions')}
+                    disabled={busy()}
+                    locale={props.locale}
+                    label={<Ellipsis class="stroke-icon w-4 h-4" aria-hidden="true" />}
+                    items={[
+                      ...(showingOAuthView()
+                        ? []
+                        : [
+                            {
+                              id: 'duplicate',
+                              label: (
+                                <span class="ura-provider-overflow-label">
+                                  <Copy class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>{t('providers.detail.duplicate')}</span>
+                                </span>
+                              ),
+                              onSelect: () => props.onDuplicate(record()),
+                            },
+                          ]),
+                      record().kind === 'custom'
+                        ? {
+                            id: 'delete',
+                            danger: true,
+                            label: (
+                              <span class="ura-provider-overflow-label">
+                                <Trash2 class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{t('providers.endpoint.delete')}</span>
+                              </span>
+                            ),
+                            onSelect: () => void runDeleteCustom(),
+                          }
+                        : {
+                            id: 'remove-from-list',
+                            danger: true,
+                            label: (
+                              <span class="ura-provider-overflow-label">
+                                <Trash2 class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{t('providers.detail.removeFromList')}</span>
+                              </span>
+                            ),
+                            onSelect: () => props.onRemoveFromList(record().providerId),
+                          },
+                    ]}
+                  />
                 </div>
               </PropertyRow>
               <Show when={props.enable.failure(props.providerId)}>
@@ -1620,12 +1594,13 @@ function ProviderDetail(
                 <Switch
                   label={t('providers.enable.label')}
                   ariaLabel={`${t('providers.enable.label')}: ${record().displayName}`}
-                  checked={record().enabled && !lockedOff()}
-                  disabled={busy() || lockedOff()}
+                  checked={record().enabled}
+                  disabled={busy() || (lockedOff() && !record().enabled)}
                   loading={props.enable.pending(props.providerId)}
                   locale={props.locale}
                   onChange={(next) => {
-                    if (lockedOff()) return;
+                    // An issue blocks turning the provider on; a saved enable can still be turned off.
+                    if (next && lockedOff()) return;
                     void props.enable.set(props.providerId, next);
                   }}
                 />
