@@ -166,8 +166,8 @@
   --ura-chip-thumb-size: 40px;
   --ura-message-max-w: 760px;
   --ura-modal-gutter: clamp(12px, 2vmin, 24px);
-  --ura-modal-split-frame-width: min(1440px, calc(100vw - 2 * var(--ura-modal-gutter)));
-  --ura-modal-split-frame-height: min(940px, calc(100vh - 2 * var(--ura-modal-gutter)));
+  --ura-modal-split-frame-width: min(1120px, calc(100vw - 2 * var(--ura-modal-gutter)));
+  --ura-modal-split-frame-height: min(780px, calc(100vh - 2 * var(--ura-modal-gutter)));
   --ura-chat-column-width: 740px;
   --ura-chat-input-max-height: 160px;
   --ura-chat-input-min-height: 64px;
