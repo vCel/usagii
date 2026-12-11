@@ -446,6 +446,14 @@ function ReasoningChipInput(props: {
           setAnchorEl(el);
         }}
         class="ura-chip-input-wrap"
+        onFocusOut={(event) => {
+          // Keyboard focus leaving both the field and its portalled preset list commits the typed
+          // level, so tabbing to Save and pressing it keeps a custom level.
+          const next = event.relatedTarget;
+          if (next instanceof Node && event.currentTarget.contains(next)) return;
+          if (next instanceof Element && next.closest('.ura-chip-glass-popover')) return;
+          if (open() || draft().trim()) closeAndCommit();
+        }}
       >
         <div ref={flipRef} class="ura-chip-input-box" data-focused={open() ? 'true' : undefined}>
           <For each={props.values}>
@@ -937,7 +945,8 @@ export function ModelListSection(props: {
         {(text) => <p class="m-0 text-caption text-fg-secondary">{text()}</p>}
       </Show>
 
-      <Show when={props.items.length > 8}>
+      {/* Stays while a query is active, so a query that now matches nothing can still be cleared. */}
+      <Show when={props.items.length > 8 || modelQuery().length > 0}>
         <div class="ura-models-search">
           <Input
             label={t('providers.model.search', { count: props.items.length })}

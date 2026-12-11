@@ -1662,6 +1662,55 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     session.dispose();
   });
 
+  test('a typed reasoning level is kept when keyboard focus moves on to Save Model', async () => {
+    const { session } = await loadWithEndpoints();
+    const view = renderPanel({ session, locale: 'en' });
+    openCard(view, 'OpenAI local');
+    const card = within(view.getByRole('article', { name: 'OpenAI local' }));
+
+    fireEvent.click(card.getByRole('button', { name: 'Edit model local-model' }));
+    const levels = card.getByLabelText('Reasoning levels');
+    fireEvent.focus(levels);
+    // No comma or Enter: the level stays a draft until focus leaves the field.
+    fireEvent.input(levels, { target: { value: 'ultra' } });
+    const save = card.getByRole('button', { name: 'Save Model' });
+    fireEvent.focusOut(levels, { relatedTarget: save });
+    fireEvent.click(save);
+    expect(card.getByRole('img', { name: 'Reasoning levels' })).toBeTruthy();
+    session.dispose();
+  });
+
+  test('model search stays visible while its query matches nothing, so it can be cleared', async () => {
+    const fake = createFakeProviderIpc();
+    await fake.ipc.upsertProvider(
+      endpointInput('custom:many', 'Many models', 'openai', 'direct', 'http://127.0.0.1:8100'),
+    );
+    // The endpoint fixture carries one model; eight more make nine, just over the search threshold.
+    for (let i = 1; i <= 8; i += 1) {
+      await fake.ipc.addProviderModel({ providerId: 'custom:many', modelId: `zz-model-${i}` });
+    }
+    const session = createProviderSession(fake.ipc);
+    await session.load();
+    const view = renderPanel({ session, locale: 'en' });
+    openCard(view, 'Many models');
+    const cardEl = view.getByRole('article', { name: 'Many models' });
+    const card = within(cardEl);
+
+    fireEvent.input(card.getByPlaceholderText(/^Filter \d+ models/), {
+      target: { value: 'zz-model-8' },
+    });
+    fireEvent.click(card.getByRole('button', { name: 'Edit model zz-model-8' }));
+    fireEvent.click(card.getByRole('button', { name: 'Remove model zz-model-8' }));
+    fireEvent.click(card.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(Boolean(cardEl.querySelector('.ura-sticky-save-bar'))).toBe(false));
+    // Eight models remain but the query still filters them, so the field must stay to clear it.
+    const search = card.getByPlaceholderText<HTMLInputElement>(/^Filter \d+ models/);
+    expect(search.value).toBe('zz-model-8');
+    fireEvent.input(search, { target: { value: '' } });
+    expect(card.getByText('zz-model-1', { exact: true })).toBeTruthy();
+    session.dispose();
+  });
+
   test('a failed model visibility save shows an alert and keeps the staged draft', async () => {
     const fake = createFakeProviderIpc();
     fake.ipc.updateProviderModel = async () => Promise.reject('network');
