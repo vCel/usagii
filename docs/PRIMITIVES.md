@@ -489,9 +489,10 @@ Invariants: maps `ask_user_choice`, `request_user_form`, and `render_diagram` de
 - **Native credential entry (host, UI feature and engine IPC):** `packages/ui/src/features/genui/GenUiSecretInput.tsx` calls `genui_secret_prompt` in `src-tauri/src/lib.rs`. The protected pipe frame in `src-tauri/src/native_key_prompt.rs` and `packages/engine/src/ipc/private-key.ts` carries the credential. The shared GenUI schema and Rust mirror reject raw `ephemeralValue` fields; chat sends only the reference and nonsecret receipt metadata. See [SECURITY.md](../SECURITY.md).
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:1dfac9c4960fe892f77faf7ab9c38d6fd6ab5fe8879519627cc616468a65772b -->
+<!-- coderabbit-ai-generated-section:v1:d1e26e012a648f18abd8b83c9343a83cef2020b2af470a66a8803eba8240c2b9 -->
 
-- **Resize restoration (UI primitive and host):** `packages/ui/src/primitives/webview-surface/WebView2Surface.tsx` keeps the mirror and screencast when restoration fails. It releases them after `src-tauri/src/webview2_bridge.rs` confirms native visibility. Resize alone parks native only after the canvas paints; stale sessions cannot clear a replacement canvas or release its pending guard. Consumers include browser preview and embedded WebViews.
+- **Resize restoration (UI primitive and host):** `packages/ui/src/primitives/webview-surface/WebView2Surface.tsx` keeps the mirror and screencast when restoration fails. It retries a parked generation up to three times and releases the mirror when native ownership ends or `src-tauri/src/webview2_bridge.rs` confirms native visibility. A modal opening during resize starts its own handoff. Resize alone parks native only after the canvas paints; stale sessions cannot clear a replacement canvas or release its pending guard. Consumers include browser preview and embedded WebViews.
+- **Engine delivery:** OpenRouter and compatible direct endpoints insert new UI answers before the prompt. The interaction coordinator reserves private bytes through journal append; failure restores only the remaining staging lifetime.
 
 <!-- /coderabbit-ai-generated:v1 -->
 - **Pagination slots (UI primitive):** `packages/ui/src/primitives/controls/Pagination.tsx` renders compact slots for positive safe integer counts and hides the control for unsupported counts. Consumers include `GenUiTable` and `DataTable`.

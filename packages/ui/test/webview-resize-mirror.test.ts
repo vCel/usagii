@@ -2,14 +2,26 @@ import './setup-dom';
 import { expect, mock, test } from 'bun:test';
 import { cleanup, render, waitFor } from '@solidjs/testing-library';
 import { createComponent, createSignal, flush } from 'solid-js';
-import { resetOverlayBoundsRegistry } from '../src/primitives/overlay/OverlayBoundsRegistry';
+import {
+  registerOverlayBounds,
+  resetOverlayBoundsRegistry,
+} from '../src/primitives/overlay/OverlayBoundsRegistry';
 import {
   createClonedBackdropBitmap,
   WebView2Surface,
   WebViewPopoverBackdrop,
 } from '../src/primitives/webview-surface';
 
-test.each([true, false, null, 'decode-failure'] as const)(
+test.each([
+  true,
+  false,
+  null,
+  'decode-failure',
+  'modal',
+  'retry',
+  'retired',
+  'unknown_target',
+] as const)(
   'keeps native visible without a resize frame and retains a painted mirror until restore (%s)',
   async (restoreSucceeded) => {
     const win = window as unknown as Record<string, unknown>;
@@ -64,11 +76,18 @@ test.each([true, false, null, 'decode-failure'] as const)(
         if (command === 'plugin:event|listen') return 1;
         if (command === 'webview2_bridge_stop_screencast') stopScreencast();
         if (command === 'webview2_bridge_capture_frame') {
-          return restoreSucceeded === null ? null : [137, 80, 78, 71];
+          return restoreSucceeded === null || restoreSucceeded === 'modal'
+            ? null
+            : [137, 80, 78, 71];
         }
         if (command === 'webview2_bridge_set_visible') {
           if (args.visible) {
             handoff.push('show');
+            if (
+              handoff.filter((step) => step === 'show').length > 1 &&
+              restoreSucceeded === 'retry'
+            )
+              return true;
             return restore.promise;
           }
           handoff.push('hide');
@@ -108,6 +127,15 @@ test.each([true, false, null, 'decode-failure'] as const)(
       resize();
       flush();
       expect(mode()).toBe('priming');
+      if (restoreSucceeded === 'modal') {
+        const overlay = document.createElement('div');
+        overlay.getBoundingClientRect = () => new window.DOMRect(20, 30, 520, 300);
+        const unregister = registerOverlayBounds({ kind: 'modal', element: overlay });
+        flush();
+        await waitFor(() => expect(handoff).toContain('hide'));
+        unregister();
+        return;
+      }
       if (restoreSucceeded === null || restoreSucceeded === 'decode-failure') {
         await waitFor(() => expect(stopScreencast).toHaveBeenCalledTimes(1));
         expect(mode()).toBe('native');
@@ -127,7 +155,10 @@ test.each([true, false, null, 'decode-failure'] as const)(
       await waitFor(() => expect(handoff).toContain('show'));
       expect(mode()).toBe('restoring');
       expect(handoff).toEqual(['bounds:400', 'hide', 'bounds:520', 'show']);
-      restore.resolve(restoreSucceeded);
+      if (restoreSucceeded === false || restoreSucceeded === 'retry')
+        restore.reject('restore_bounds_failed');
+      else if (restoreSucceeded === 'unknown_target') restore.reject('unknown_target');
+      else restore.resolve(restoreSucceeded !== 'retired');
       expect(phases.slice(0, 3)).toEqual(['priming', 'mirrored', 'restoring']);
       if (restoreSucceeded) {
         await waitFor(() => expect(mode()).toBe('native'));

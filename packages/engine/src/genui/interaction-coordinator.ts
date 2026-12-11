@@ -314,9 +314,9 @@ export class GenUiInteractionCoordinator {
   private readonly persistingBlocks = new Set<string>();
   private readonly stagedSecrets = new Map<
     string,
-    { bytes: Uint8Array; expiry: ReturnType<typeof setTimeout> }
+    { bytes: Uint8Array; expiresAt: number; expiry: ReturnType<typeof setTimeout> }
   >();
-  private readonly reservedSecretRefs = new Set<string>();
+  private readonly reservedSecrets = new Map<string, Uint8Array>();
   private readonly settledLocalActions = new Set<string>();
   private readonly knownBlocksByTurn = new Map<string, Set<string>>();
   private readonly ephemeralSecrets = new Map<
@@ -422,15 +422,22 @@ export class GenUiInteractionCoordinator {
     if (
       !GENUI_INPUT_REF_RE.test(ref) ||
       this.stagedSecrets.has(ref) ||
-      this.reservedSecretRefs.has(ref) ||
-      this.stagedSecrets.size >= 128
+      this.reservedSecrets.has(ref) ||
+      this.stagedSecrets.size + this.reservedSecrets.size >= 128
     ) {
       return false;
     }
-    const expiry = setTimeout(() => this.dropStagedSecret(ref), 60_000);
-    expiry.unref?.();
-    this.stagedSecrets.set(ref, { bytes: bytes.slice(), expiry });
+    this.storeStagedSecret(ref, bytes.slice(), Date.now() + 60_000);
     return true;
+  }
+
+  private storeStagedSecret(ref: string, bytes: Uint8Array, expiresAt: number): void {
+    const expiry = setTimeout(
+      () => this.dropStagedSecret(ref),
+      Math.max(0, expiresAt - Date.now()),
+    );
+    expiry.unref?.();
+    this.stagedSecrets.set(ref, { bytes, expiry, expiresAt });
   }
 
   private dropStagedSecret(ref: string): void {
@@ -450,15 +457,21 @@ export class GenUiInteractionCoordinator {
   }
 
   clearSecrets(): void {
+    for (const bytes of this.reservedSecrets.values()) bytes.fill(0);
+    this.reservedSecrets.clear();
     for (const ref of this.stagedSecrets.keys()) this.dropStagedSecret(ref);
     for (const key of this.ephemeralSecrets.keys()) this.dropEphemeralSecret(key);
   }
 
-  private redeemSecret(ref: string, blockKey: string, envVar: unknown): void {
+  private takeStagedSecret(ref: string) {
     const entry = this.stagedSecrets.get(ref);
-    if (!entry) return;
+    if (!entry) throw new Error('Secret reference is no longer staged');
     clearTimeout(entry.expiry);
     this.stagedSecrets.delete(ref);
+    return entry;
+  }
+
+  private installSecret(bytes: Uint8Array, blockKey: string, envVar: unknown): void {
     this.dropEphemeralSecret(blockKey);
     if (this.ephemeralSecrets.size >= 128) {
       const oldest = this.ephemeralSecrets.keys().next().value;
@@ -468,7 +481,7 @@ export class GenUiInteractionCoordinator {
     expiry.unref?.();
     this.ephemeralSecrets.set(blockKey, {
       ...(typeof envVar === 'string' && envVar.trim() ? { envVar: envVar.trim() } : {}),
-      bytes: entry.bytes,
+      bytes,
       receivedAt: Date.now(),
       expiry,
     });
@@ -568,7 +581,7 @@ export class GenUiInteractionCoordinator {
     const ref = record?.inputRef;
     if (
       ref !== undefined &&
-      (typeof ref !== 'string' || !this.stagedSecrets.has(ref) || this.reservedSecretRefs.has(ref))
+      (typeof ref !== 'string' || !this.stagedSecrets.has(ref) || this.reservedSecrets.has(ref))
     ) {
       return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
     }
@@ -585,7 +598,8 @@ export class GenUiInteractionCoordinator {
           return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
         }
         this.persistingBlocks.add(settlementKey);
-        if (typeof ref === 'string') this.reservedSecretRefs.add(ref);
+        const reserved = typeof ref === 'string' ? this.takeStagedSecret(ref) : undefined;
+        if (typeof ref === 'string' && reserved) this.reservedSecrets.set(ref, reserved.bytes);
         const result: UiActionResult = {
           type: 'ui_action_result',
           turnId: submit.turnId,
@@ -601,9 +615,18 @@ export class GenUiInteractionCoordinator {
             if (finished) return;
             finished = true;
             this.persistingBlocks.delete(settlementKey);
-            if (typeof ref === 'string') this.reservedSecretRefs.delete(ref);
+            if (typeof ref === 'string' && reserved) {
+              if (this.reservedSecrets.get(ref) !== reserved.bytes) {
+                if (persisted) throw new Error('Secret reservation was cleared');
+                return;
+              }
+              this.reservedSecrets.delete(ref);
+              if (persisted) this.installSecret(reserved.bytes, settlementKey, record?.envVar);
+              else if (reserved.expiresAt > Date.now())
+                this.storeStagedSecret(ref, reserved.bytes, reserved.expiresAt);
+              else reserved.bytes.fill(0);
+            }
             if (!persisted) return;
-            if (typeof ref === 'string') this.redeemSecret(ref, settlementKey, record?.envVar);
             this.settledBlocks.add(settlementKey);
             trimOldest(this.settledBlocks, 4096);
             this.emitResult(submit.threadId, result);
@@ -641,8 +664,8 @@ export class GenUiInteractionCoordinator {
     trimOldest(this.settledBlocks, 4096);
     entry.cleanup();
     if (typeof ref === 'string')
-      this.redeemSecret(
-        ref,
+      this.installSecret(
+        this.takeStagedSecret(ref).bytes,
         blockKey,
         entry.macro.type === 'SecretInput' ? entry.macro.props.envVar : undefined,
       );

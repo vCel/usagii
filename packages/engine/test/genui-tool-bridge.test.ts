@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
 import { UiActionResultSchema, UiSpecPatchSchema } from '@usagii/shared';
 import { AstWorkingSetLedger } from '../src/context/ast-ledger';
 import { HandoffCompiler } from '../src/context/handoff-compiler';
@@ -62,6 +62,37 @@ describe('GenUiToolBridge, GenUiInteractionCoordinator, and HandoffCompiler pref
       code: 'stale_action',
     });
   });
+
+  test.each([true, false])(
+    'secret reservation survives staging expiry during append (persisted: %s)',
+    (persisted) => {
+      jest.useFakeTimers();
+      try {
+        const coordinator = new GenUiInteractionCoordinator();
+        const ref = 'genui:0123456789abcdef0123456789abcdef';
+        const blockId = 'secret';
+        coordinator.registerKnownBlock(threadId, turnId, blockId);
+        expect(coordinator.stageSecret(ref, new TextEncoder().encode('private'))).toBe(true);
+        const submit = {
+          threadId,
+          turnId,
+          blockId,
+          actionId: 'submit',
+          interaction: { kind: 'submit' as const, value: { inputRef: ref } },
+        };
+        const outcome = coordinator.handleInteractionDetailed(submit);
+        jest.advanceTimersByTime(61_000);
+        expect(coordinator.stageSecret(ref, new Uint8Array(1))).toBe(false);
+        outcome.finishPersistence?.(persisted);
+        expect(coordinator.takeEphemeralSecret(threadId, blockId)?.value).toBe(
+          persisted ? 'private' : undefined,
+        );
+        if (!persisted) expect(coordinator.handleInteraction(submit).status).toBe('rejected');
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 
   test('render_diagram immediately emits a completed unified ui_spec_patch and returns { rendered: true }', async () => {
     const patches: unknown[] = [];

@@ -496,8 +496,8 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
 
   const intersection = createMemo(() => getSurfaceIntersection(slotRect()));
   const activeMode = createMemo(() => intersection().mode);
-  const effectiveSwapMode = createMemo<OverlayKind | null>(
-    () => activeMode() ?? (resizing() ? 'modal' : null),
+  const handoffReason = createMemo<OverlayKind | 'resize' | null>(
+    () => activeMode() ?? (resizing() ? 'resize' : null),
   );
 
   const updateSurfaceMode = (next: WebView2SurfaceMode): void => {
@@ -898,11 +898,13 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
         );
       }
       if (session.hidNative) {
-        const visible = await invoke<boolean>('webview2_bridge_set_visible', {
+        // false means this generation no longer owns the native park.
+        await invoke<boolean>('webview2_bridge_set_visible', {
           ...args,
           visible: true,
+        }).catch((error: unknown) => {
+          if (error !== 'unknown_target') throw error;
         });
-        if (visible !== true) return false;
         session.hidNative = false;
       }
       await waitNextFrame();
@@ -921,19 +923,45 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
 
   // Start/stop Chromium-native handoff only on intersection lifecycle/mode transitions.
   createEffect(
-    () => [(() => props.active)(), (() => props.targetLabel)(), effectiveSwapMode()] as const,
-    ([isActive, targetLabel, mode]) => {
+    () => [(() => props.active)(), (() => props.targetLabel)(), handoffReason()] as const,
+    ([isActive, targetLabel, reason]) => {
+      const resizeOnly = reason === 'resize';
+      const mode = resizeOnly ? 'modal' : reason;
       const myToken = ++sessionSeq;
       const measured = untrack(slotRect) ?? measureSlot();
       let cancelled = false;
 
-      void (async () => {
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      let retries = 0;
+      const transition = async () => {
         const prior = activeSession;
         if (prior) {
           clearPendingFlag();
           if (prior.hidNative || prior.appliedCutouts || prior.startedScreencast) {
             updateSurfaceMode('restoring');
-            if (!(await restoreSession(prior))) return;
+            if (!(await restoreSession(prior))) {
+              if (
+                !cancelled &&
+                sessionSeq === myToken &&
+                activeSession === prior &&
+                prior.hidNative &&
+                retries < 3
+              ) {
+                retryTimer = setTimeout(
+                  () => {
+                    if (
+                      !cancelled &&
+                      sessionSeq === myToken &&
+                      activeSession === prior &&
+                      prior.hidNative
+                    )
+                      void transition();
+                  },
+                  100 * 2 ** retries++,
+                );
+              }
+              return;
+            }
           }
           if (cancelled || sessionSeq !== myToken) return;
           activeSession = null;
@@ -954,7 +982,6 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
           return;
         }
 
-        const resizeOnly = !untrack(activeMode) && untrack(resizing);
         let paintedFrame = false;
         const session: ActiveSessionState = {
           generation: myToken,
@@ -1241,10 +1268,12 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
             updateSwapped(false);
           }
         }
-      })();
+      };
+      void transition();
 
       return () => {
         cancelled = true;
+        clearTimeout(retryTimer);
       };
     },
   );
