@@ -293,6 +293,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
           workspaceSession={props.workspaceSession}
           onOpenGit={props.onOpenGit}
           onOpenParallel={props.onOpenParallel}
+          onOpenSettings={props.composerModels?.onAddProvider}
           followStreaming={props.followStreaming}
           collapseLongUserMessages={props.collapseLongUserMessages}
           stickyUserHeader={props.stickyUserHeader}

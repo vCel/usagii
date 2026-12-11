@@ -1,6 +1,7 @@
 import type { JSX } from '@solidjs/web';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
+import { parseInlineBadgeSegments, stripInlineBadgeMarkup } from '../../lib/inline-badges';
 import { SmartScrollArea } from '../controls/SmartScrollArea';
 import { ArrowDown, ArrowUp, ArrowUpDown } from '../icon';
 
@@ -23,8 +24,8 @@ export interface DataTableProps {
 }
 
 function compareCellValues(aRaw: string, bRaw: string): number {
-  const aTrim = aRaw.trim();
-  const bTrim = bRaw.trim();
+  const aTrim = stripInlineBadgeMarkup(aRaw).trim();
+  const bTrim = stripInlineBadgeMarkup(bRaw).trim();
   const aNum = Number(aTrim.replaceAll(',', ''));
   const bNum = Number(bTrim.replaceAll(',', ''));
   if (aTrim.length > 0 && bTrim.length > 0 && Number.isFinite(aNum) && Number.isFinite(bNum)) {
@@ -169,7 +170,32 @@ export function DataTable(props: DataTableProps): JSX.Element {
               {(row) => (
                 <tr>
                   <For each={props.columns}>
-                    {(_, colIndex) => <td class="font-code">{row[colIndex()] ?? ''}</td>}
+                    {(_, colIndex) => {
+                      const raw = () => row[colIndex()] ?? '';
+                      const segments = createMemo(() => parseInlineBadgeSegments(raw()));
+                      return (
+                        <td class="font-code">
+                          <Show when={raw().includes(':badge[')} fallback={raw()}>
+                            <For each={segments()}>
+                              {(seg) =>
+                                seg.kind === 'badge' ? (
+                                  <span
+                                    class="ura-inline-badge"
+                                    data-tone={seg.badge.tone}
+                                    data-variant={seg.badge.variant}
+                                    data-shape={seg.badge.shape}
+                                  >
+                                    {seg.badge.label}
+                                  </span>
+                                ) : (
+                                  seg.text
+                                )
+                              }
+                            </For>
+                          </Show>
+                        </td>
+                      );
+                    }}
                   </For>
                 </tr>
               )}

@@ -55,6 +55,19 @@ describe('shared GenUI contracts', () => {
     });
   }
 
+  test('keeps Choice allowCustomAnswer through model normalization', () => {
+    const opts = [{ id: 'a', label: 'A' }];
+    for (const allowCustomAnswer of [true, false]) {
+      expect(
+        normalizeUiMacro({ type: 'Choice', props: { q: 'Choose', opts, allowCustomAnswer } }),
+      ).toEqual({ type: 'Choice', props: { q: 'Choose', opts, allowCustomAnswer } });
+    }
+    expect(normalizeUiMacro({ type: 'Choice', props: { q: 'Choose', opts } })).toEqual({
+      type: 'Choice',
+      props: { q: 'Choose', opts },
+    });
+  });
+
   test('rejects micro-primitives, invalid fields and duplicate input identifiers', () => {
     for (const type of ['Box', 'Row', 'Col', 'Text', 'McpUiResource']) {
       expect(() => normalizeUiMacro({ type, props: {} })).toThrow();

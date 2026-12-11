@@ -8521,7 +8521,12 @@ export class DurableChatService implements ContextChatDelegate {
         let genUiPersistSeq = 0;
 
         const enqueueGenUiPatch = (patch: UiSpecPatch): void => {
-          this.genUiCoordinator.registerKnownBlock(input.threadId, input.turnId, patch.blockId);
+          this.genUiCoordinator.registerKnownBlockPatch(
+            input.threadId,
+            input.turnId,
+            patch.blockId,
+            patch.patches,
+          );
           let accum = genUiBlockAccum.get(patch.blockId);
           if (!accum) {
             accum = { sourceTier: patch.sourceTier, patches: [] };

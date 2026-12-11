@@ -3,8 +3,7 @@ import type { JitInstallBlockPayload } from '@usagii/shared';
 import { createSignal, Show } from 'solid-js';
 import { Button } from '../../components/primitives/Button';
 import { cn } from '../../lib/cn';
-import { Download, Package } from '../../primitives/icon';
-import { CollapsibleCard } from '../../primitives/inline-block/CollapsibleCard';
+import { Check, Download, Package } from '../../primitives/icon';
 import type {
   InlineBlockComponentProps,
   InlineBlockRegistry,
@@ -23,7 +22,9 @@ export interface JitInstallCardProps extends InlineBlockComponentProps<JitInstal
  * @primitive JitInstallCard
  * @invariants
  * - Feature consumer mounted via `InlineBlockRegistry` (`'jit-tool-install'`) inside `<InlineBlockHost />`.
- * - Uses `<CollapsibleCard />` (`rounded-field`) and `9999px` pill `<Button />` controls on Warm Usagi semantic tokens; never renders raw fixed overlays or custom backdrops.
+ * - Renders a borderless tonal `rounded-card` surface with a circular icon well, single-line metadata,
+ *   and `9999px` pill `<Button />` controls on Warm Usagi semantic tokens; collapses to a single-line
+ *   installed receipt once `'ready'`. Never renders raw fixed overlays or custom backdrops.
  * - Pauses a workflow turn on `'not_installed'`, locks into local `'ready'` on completion to prevent double-installs even before parent props refresh, and resumes execution seamlessly.
  * @consumers `<InlineBlockHost />`, `InlineBlockRegistry`, `runWithJitInstallGate`
  */
@@ -75,45 +76,61 @@ export function JitInstallCard(props: JitInstallCardProps): JSX.Element {
   const displayedError = () => localError() ?? props.payload.errorMessage;
 
   return (
-    <CollapsibleCard
-      id={`jit-install-${props.id}`}
-      title={props.payload.displayName}
-      subtitle={props.payload.requestedCapability}
-      icon={<Package class="w-4 h-4 stroke-icon text-fg-secondary" aria-hidden="true" />}
-      statusBadge={
-        <span
-          role="status"
-          aria-live="polite"
-          data-jit-status={effectiveStatus()}
-          class={cn(
-            'inline-flex items-center rounded-pill border border-solid px-2 py-1 text-caption font-label',
-            {
-              'border-status-success-border bg-status-success-bg text-status-success-fg':
-                effectiveStatus() === 'ready',
-              'border-status-info-border bg-status-info-bg text-status-info-fg':
-                effectiveStatus() === 'installing',
-              'border-safety-error-border bg-safety-error-bg text-safety-error-fg':
-                effectiveStatus() === 'error',
-              'border-border-subtle bg-bg-subtle text-fg-secondary':
-                effectiveStatus() === 'not_installed',
-            },
-          )}
-        >
-          {statusLabel()}
-        </span>
+    <Show
+      when={effectiveStatus() !== 'ready'}
+      fallback={
+        <div id={`jit-install-${props.id}`} class="ura-jit-receipt font-ui">
+          <span class="ura-jit-receipt-icon" aria-hidden="true">
+            <Check class="w-3.5 h-3.5 stroke-icon" />
+          </span>
+          <span class="ura-jit-receipt-title">{props.payload.displayName}</span>
+          <span
+            class="ura-jit-receipt-meta"
+            role="status"
+            aria-live="polite"
+            data-jit-status="ready"
+          >
+            Ready
+          </span>
+        </div>
       }
-      defaultOpen
     >
-      <div class="flex flex-col gap-3 pt-1 font-ui">
+      <section
+        id={`jit-install-${props.id}`}
+        class="ura-jit-card font-ui"
+        aria-label={props.payload.displayName}
+      >
+        <div class="ura-jit-header">
+          <div class="ura-jit-title-group">
+            <span class="ura-jit-icon-well" aria-hidden="true">
+              <Package class="w-4 h-4 stroke-icon" />
+            </span>
+            <div class="ura-jit-heading">
+              <span class="ura-jit-title">{props.payload.displayName}</span>
+              <span class="ura-jit-subtitle">{props.payload.requestedCapability}</span>
+            </div>
+          </div>
+          <span
+            role="status"
+            aria-live="polite"
+            data-jit-status={effectiveStatus()}
+            class={cn('ura-jit-status-pill text-caption font-label', {
+              'is-installing': effectiveStatus() === 'installing',
+              'is-error': effectiveStatus() === 'error',
+            })}
+          >
+            {statusLabel()}
+          </span>
+        </div>
+
         <p class="m-0 text-body text-fg-secondary">{props.payload.description}</p>
 
-        <div class="flex flex-wrap items-center gap-2 rounded-field border border-solid border-border-subtle bg-bg-subtle px-3 py-2 text-caption text-fg-muted">
-          <span class="font-code text-fg-primary">{props.payload.toolId}</span>
-          <span>•</span>
+        <div class="ura-jit-meta-line text-caption text-fg-muted">
+          <span class="font-code text-fg-secondary">{props.payload.toolId}</span>
           <span>0 MB browser binaries (uses isolated preview CDP)</span>
           <Show when={props.payload.installPathHint}>
             {(hint) => (
-              <span class="ml-auto font-code text-fg-muted truncate" title={hint()}>
+              <span class="font-code text-fg-muted truncate" title={hint()}>
                 {hint()}
               </span>
             )}
@@ -122,44 +139,39 @@ export function JitInstallCard(props: JitInstallCardProps): JSX.Element {
 
         <Show when={displayedError()}>
           {(err) => (
-            <div
-              role="alert"
-              class="rounded-field border border-solid border-safety-error-border bg-safety-error-bg px-3 py-2 text-caption text-safety-error-fg"
-            >
+            <div role="alert" class="ura-jit-error text-caption">
               {err()}
             </div>
           )}
         </Show>
 
-        <Show when={effectiveStatus() !== 'ready'}>
-          <div class="flex items-center justify-end gap-2">
-            <Show when={props.handlers?.onCancel}>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={effectiveStatus() === 'installing'}
-                onClick={handleCancel}
-              >
-                Cancel
-              </Button>
-            </Show>
+        <div class="ura-jit-actions">
+          <Show when={props.handlers?.onCancel}>
             <Button
-              variant="primary"
+              variant="ghost"
               size="sm"
-              loading={effectiveStatus() === 'installing'}
               disabled={effectiveStatus() === 'installing'}
-              loadingLabel="Installing..."
-              onClick={() => {
-                void handleInstall();
-              }}
+              onClick={handleCancel}
             >
-              <Download class="w-4 h-4 stroke-icon" aria-hidden="true" />
-              <span>Install & Continue</span>
+              Cancel
             </Button>
-          </div>
-        </Show>
-      </div>
-    </CollapsibleCard>
+          </Show>
+          <Button
+            variant="primary"
+            size="sm"
+            loading={effectiveStatus() === 'installing'}
+            disabled={effectiveStatus() === 'installing'}
+            loadingLabel="Installing..."
+            onClick={() => {
+              void handleInstall();
+            }}
+          >
+            <Download class="w-4 h-4 stroke-icon" aria-hidden="true" />
+            <span>Install & Continue</span>
+          </Button>
+        </div>
+      </section>
+    </Show>
   );
 }
 

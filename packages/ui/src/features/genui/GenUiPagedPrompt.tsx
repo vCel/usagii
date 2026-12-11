@@ -4,6 +4,16 @@ import { createSignal, For, Match, Show, Switch } from 'solid-js';
 import { Badge, Button, Checkbox, Textarea } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { GenUiBlockStatus } from '../../lib/genui-store';
+import {
+  appendInlineAttachments,
+  createAttachmentReadTracker,
+  extractClipboardAttachments,
+  InlineAttachmentBar,
+  type InlinePromptAttachment,
+  inlineDataUrlChars,
+  MAX_INLINE_ATTACHMENT_COUNT,
+  serializeInlineAttachments,
+} from '../../primitives/controls/InlineAttachmentBar';
 import { RadioRowList } from '../../primitives/controls/RadioRowList';
 import { ProgressBar } from '../../primitives/display/ProgressBar';
 import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
@@ -37,6 +47,38 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
   const t = usePrimitiveTranslate();
   const [stepIndex, setStepIndex] = createSignal(0);
   const [answers, setAnswers] = createSignal<Record<string, string | readonly string[]>>({});
+  const [pageAttachments, setPageAttachments] = createSignal<
+    Record<string, readonly InlinePromptAttachment[]>
+  >({});
+
+  const pageReads = createAttachmentReadTracker();
+
+  const addPageAttachments = (pageId: string, added: readonly InlinePromptAttachment[]): void => {
+    if (added.length === 0) return;
+    setPageAttachments((prev) => {
+      // Every page's files travel in one answer, so they share one data budget.
+      let elsewhere = 0;
+      for (const [pid, items] of Object.entries(prev)) {
+        if (pid !== pageId) elsewhere += inlineDataUrlChars(items);
+      }
+      return {
+        ...prev,
+        [pageId]: appendInlineAttachments(
+          prev[pageId] ?? [],
+          added,
+          MAX_INLINE_ATTACHMENT_COUNT,
+          elsewhere,
+        ),
+      };
+    });
+  };
+
+  const removePageAttachment = (pageId: string, attachmentId: string): void => {
+    setPageAttachments((prev) => ({
+      ...prev,
+      [pageId]: (prev[pageId] ?? []).filter((item) => item.id !== attachmentId),
+    }));
+  };
 
   const totalPages = (): number => Math.max(1, props.pages.length);
   const currentPage = (): GenUiPagedPromptPage | undefined => props.pages[stepIndex()];
@@ -82,12 +124,25 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
       setStepIndex((i) => Math.min(totalPages() - 1, i + 1));
       return;
     }
-    const payload = { answers: { ...answers() } };
+    // A file still loading would be left out of the answer.
+    if (pageReads.reading()) return;
+    const serializedAttachments: Record<string, readonly Record<string, unknown>[]> = {};
+    for (const [pid, items] of Object.entries(pageAttachments())) {
+      if (items.length > 0) {
+        serializedAttachments[pid] = serializeInlineAttachments(items);
+      }
+    }
+    const payload = {
+      answers: { ...answers() },
+      ...(Object.keys(serializedAttachments).length > 0
+        ? { attachments: serializedAttachments }
+        : {}),
+    };
     void props.onSubmit(payload);
   };
 
   const handleDismiss = (): void => {
-    if (isDisabled()) return;
+    if (isDisabled() || pageReads.reading()) return;
     void props.onSubmit({ dismissed: true });
   };
 
@@ -199,16 +254,30 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
                 </Match>
 
                 <Match when={true}>
-                  <Textarea
-                    label={page.question}
-                    hideLabel
-                    value={
-                      typeof answers()[page.id] === 'string' ? (answers()[page.id] as string) : ''
-                    }
-                    placeholder={page.placeholder ?? 'Enter your response…'}
-                    disabled={isDisabled()}
-                    onInput={(val) => setAnswer(page.id, val)}
-                  />
+                  <div class="ura-genui-custom-answer">
+                    <Textarea
+                      label={page.question}
+                      hideLabel
+                      value={
+                        typeof answers()[page.id] === 'string' ? (answers()[page.id] as string) : ''
+                      }
+                      placeholder={page.placeholder ?? 'Enter your response or paste a file…'}
+                      disabled={isDisabled()}
+                      onInput={(val) => setAnswer(page.id, val)}
+                      onPaste={(event) => {
+                        void pageReads
+                          .track(extractClipboardAttachments(event))
+                          .then((added) => addPageAttachments(page.id, added));
+                      }}
+                    />
+                    <InlineAttachmentBar
+                      attachments={pageAttachments()[page.id] ?? []}
+                      trackRead={pageReads.track}
+                      disabled={isDisabled()}
+                      onAdd={(added) => addPageAttachments(page.id, added)}
+                      onRemove={(id) => removePageAttachment(page.id, id)}
+                    />
+                  </div>
                 </Match>
               </Switch>
             </div>
@@ -227,14 +296,19 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
             Back
           </Button>
           <div class="ura-genui-response-actions">
-            <Button size="sm" variant="ghost" disabled={isDisabled()} onClick={handleDismiss}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={isDisabled() || pageReads.reading()}
+              onClick={handleDismiss}
+            >
               Dismiss
             </Button>
             <Button
               size="sm"
               variant="primary"
               loading={isBusy()}
-              disabled={isDisabled()}
+              disabled={isDisabled() || (isLastPage() && pageReads.reading())}
               onClick={handleNextOrSubmit}
             >
               {isBusy()
