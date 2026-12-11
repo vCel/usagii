@@ -646,12 +646,12 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
                       {() => (
                         <div class="ura-model-skeleton">
                           <div class="ura-model-skeleton-col">
-                            <div class="ura-model-skeleton-bar" style={{ width: '140px' }} />
-                            <div class="ura-model-skeleton-bar is-sub" style={{ width: '96px' }} />
+                            <span class="ura-model-skeleton-bar ura-model-skeleton-title" />
+                            <span class="ura-model-skeleton-bar ura-model-skeleton-id" />
                           </div>
                           <div class="ura-model-skeleton-right">
-                            <div class="ura-model-skeleton-bar is-pill" style={{ width: '64px' }} />
-                            <div class="ura-model-skeleton-bar is-pill" style={{ width: '36px' }} />
+                            <span class="ura-model-skeleton-bar ura-model-skeleton-chip" />
+                            <span class="ura-model-skeleton-bar ura-model-skeleton-switch" />
                           </div>
                         </div>
                       )}
