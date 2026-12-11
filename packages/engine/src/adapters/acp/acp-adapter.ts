@@ -692,6 +692,9 @@ export class AcpAdapter implements AdapterContract {
             this.contextInjectedForSession = true;
           }
         }
+        if (policy.uiAnswerDelta?.length) {
+          promptParts.push(`<ui_responses>\n${policy.uiAnswerDelta.join('\n')}\n</ui_responses>`);
+        }
         promptParts.push(turnInput.prompt);
         const combinedPrompt = promptParts.join('\n\n');
 

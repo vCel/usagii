@@ -115,13 +115,15 @@ function collectSkillFiles(rootDir: string, maxDepth = 4): string[] {
   }
 
   const out: string[] = [];
-  const visit = (dir: string, depth: number): void => {
-    if (depth > maxDepth) return;
+  // Visit shallow paths first so an alias near the depth limit cannot hide descendants.
+  const visited = new Set([rootReal]);
+  const queue = [{ dir: rootReal, depth: 0 }];
+  for (const { dir, depth } of queue) {
     let entries: import('node:fs').Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
-      return;
+      continue;
     }
     for (const entry of entries) {
       const candidate = join(dir, entry.name);
@@ -141,14 +143,16 @@ function collectSkillFiles(rootDir: string, maxDepth = 4): string[] {
         continue;
       }
       if (targetStat.isDirectory()) {
-        visit(real, depth + 1);
+        if (depth < maxDepth && !visited.has(real)) {
+          visited.add(real);
+          queue.push({ dir: real, depth: depth + 1 });
+        }
       } else if (targetStat.isFile() && entry.name === 'SKILL.md') {
         out.push(real);
       }
     }
-  };
+  }
 
-  visit(rootReal, 0);
   out.sort((a, b) => a.localeCompare(b));
   return out;
 }

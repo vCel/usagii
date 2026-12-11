@@ -158,6 +158,12 @@
       "request": { "tabId": "preview-1", "visible": false },
       "response": null
     },
+    "tab_set_suspended": {
+      "method": "setTabSuspended",
+      "params": ["preview-1", true],
+      "request": { "tabId": "preview-1", "suspended": true },
+      "response": null
+    },
     "tab_back": {
       "method": "back",
       "params": ["preview-1"],
@@ -329,7 +335,13 @@
           },
           "openerTabId": "preview-1"
         },
-        { "tabId": "preview-0", "navigationGeneration": 0, "kind": "tab_closed" }
+        { "tabId": "preview-0", "navigationGeneration": 0, "kind": "tab_closed" },
+        {
+          "tabId": "preview-1",
+          "navigationGeneration": 3,
+          "kind": "process_failed",
+          "failureKind": 1
+        }
       ]
     },
     "preview-key-relay": {

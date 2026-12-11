@@ -52,6 +52,12 @@ describe('Slice 1–2 primitives: EmbeddedSection, ProgressBar, Pagination, Date
     expect(fill?.style.getPropertyValue('--ura-progress-pct')).toBe('100%');
   });
 
+  test('Pagination rejects non-finite and unsafe total page counts', () => {
+    expect(computePaginationSlots(2, Infinity)).toEqual([]);
+    expect(computePaginationSlots(2, Number.MAX_SAFE_INTEGER + 1)).toEqual([]);
+    expect(computePaginationSlots(2, Number.MAX_SAFE_INTEGER).length).toBeLessThanOrEqual(7);
+  });
+
   test('Pagination navigates pages, computes range text, and collapses large counts', () => {
     expect(computePaginationSlots(5, 12)).toEqual([
       1,

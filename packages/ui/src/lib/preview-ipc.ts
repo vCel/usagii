@@ -139,6 +139,7 @@ export interface PreviewIpcPort {
   navigateTab?(tabId: string, url: string): Promise<void>;
   setTabBounds?(tabId: string, bounds: PreviewViewportBounds): Promise<void>;
   setTabVisibility?(tabId: string, visible: boolean): Promise<void>;
+  setTabSuspended?(tabId: string, suspended: boolean): Promise<void>;
   back?(tabId: string): Promise<void>;
   forward?(tabId: string): Promise<void>;
   reload?(tabId: string): Promise<void>;
@@ -282,6 +283,7 @@ export function createTauriPreviewIpc(
     navigateTab: (tabId, url) => run<void>('tab_navigate', { tabId, url }),
     setTabBounds: (tabId, bounds) => run<void>('tab_set_bounds', { tabId, bounds }),
     setTabVisibility: (tabId, visible) => run<void>('tab_set_visibility', { tabId, visible }),
+    setTabSuspended: (tabId, suspended) => run<void>('tab_set_suspended', { tabId, suspended }),
     back: (tabId) => run<void>('tab_back', { tabId }),
     forward: (tabId) => run<void>('tab_forward', { tabId }),
     reload: (tabId) => run<void>('tab_reload', { tabId }),

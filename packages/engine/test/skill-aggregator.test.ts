@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { aggregateSkills } from '../src/skills/skill-aggregator';
@@ -76,6 +76,24 @@ describe('SkillAggregator', () => {
     const globalSkill = skills.find((s) => s.name === 'usagii-global');
     expect(globalSkill?.badge).toBe('Shared');
     expect(review?.contentHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test('follows a directory only once through aliases and cycles', () => {
+    const worktree = makeTempDir('usagii-skills-links-');
+    const userHomeDir = makeTempDir('usagii-skills-home-');
+    const root = join(worktree, '.agents', 'skills');
+    for (const name of ['alpha', 'beta']) {
+      const path = join(root, name);
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(path, 'SKILL.md'), `---\nname: ${name}\n---\n${name}`);
+    }
+    symlinkSync(join(root, 'alpha'), join(root, 'alias'), 'junction');
+    symlinkSync(root, join(root, 'alpha', 'cycle'), 'junction');
+    const result = aggregateSkills({ worktreeRoot: worktree, userHomeDir });
+    expect(result.map((skill) => [skill.name, skill.sources.length])).toEqual([
+      ['alpha', 1],
+      ['beta', 1],
+    ]);
   });
 
   test('keeps duplicate skills within a single non-shared root marked Local (not Shared)', () => {

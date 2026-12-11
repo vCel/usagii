@@ -13,12 +13,14 @@ export const STATUS_REJECTED = 1 as const;
 export const PROVIDER_VERSION_BYTE = 2 as const;
 export const PROVIDER_OP_SET = 1 as const;
 export const PROVIDER_OP_REMOVE = 2 as const;
+export const GENUI_OP_STAGE = 3 as const;
 export const MAX_PROVIDER_ID_BYTES = 64 as const;
 export const MAX_PROVIDER_FRAME_BYTES = 3 + MAX_PROVIDER_ID_BYTES + 2 + MAX_FRAME_BYTES;
+export const GENUI_INPUT_REF_RE = /^genui:[0-9a-f]{32}$/;
 const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
 
 export interface ProviderKeyFrame {
-  readonly op: 'set' | 'remove';
+  readonly op: 'set' | 'remove' | 'stage-genui';
   readonly providerId: string;
   /** Copy of the key bytes for `set`; null for `remove`. */
   readonly key: Uint8Array | null;
@@ -41,11 +43,11 @@ export function providerFrameLength(buf: Uint8Array): number | null {
 export function parseProviderKeyFrame(frame: Uint8Array): ProviderKeyFrame | null {
   if (frame[0] !== PROVIDER_VERSION_BYTE) return null;
   const op = frame[1];
-  if (op !== PROVIDER_OP_SET && op !== PROVIDER_OP_REMOVE) return null;
+  if (op !== PROVIDER_OP_SET && op !== PROVIDER_OP_REMOVE && op !== GENUI_OP_STAGE) return null;
   if (providerFrameLength(frame) !== frame.length) return null;
   const idLen = frame[2] ?? 0;
   const providerId = new TextDecoder().decode(frame.subarray(3, 3 + idLen));
-  if (!PROVIDER_ID_RE.test(providerId)) return null;
+  if (!(op === GENUI_OP_STAGE ? GENUI_INPUT_REF_RE : PROVIDER_ID_RE).test(providerId)) return null;
   const declared = (frame[3 + idLen] ?? 0) | ((frame[4 + idLen] ?? 0) << 8);
   const body = frame.subarray(5 + idLen);
   if (op === PROVIDER_OP_REMOVE) {
@@ -55,7 +57,7 @@ export function parseProviderKeyFrame(frame: Uint8Array): ProviderKeyFrame | nul
   for (const byte of body) {
     if (byte < 0x21 || byte > 0x7e) return null;
   }
-  return { op: 'set', providerId, key: body.slice() };
+  return { op: op === GENUI_OP_STAGE ? 'stage-genui' : 'set', providerId, key: body.slice() };
 }
 
 export interface CredentialReceiverPort {

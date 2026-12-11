@@ -870,18 +870,34 @@ export class EnginePipeServer {
     }
     const activeDone = Promise.all([...this.streams.values()].map((e) => e.done));
     await this.abortAll();
-    // The schema already bounds this; clamp again where the timer is armed so a caller that
-    // bypasses decoding can never pin the engine open.
+    // The schema already bounds this; clamp again and drain in fixed-size ticks so no
+    // caller-controlled duration is ever passed to `setTimeout`.
     const drainMs = Math.min(Math.max(0, Math.trunc(drainTimeoutMs) || 0), MAX_QUIT_DRAIN_MS);
     if (drainMs > 0) {
-      let drainTimer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        activeDone,
-        new Promise((r) => {
-          drainTimer = setTimeout(r, drainMs);
-        }),
-      ]);
-      clearTimeout(drainTimer);
+      const QUIT_DRAIN_TICK_MS = 10;
+      let settled = false;
+      let tickTimer: ReturnType<typeof setTimeout> | undefined;
+      let wakeTick: (() => void) | undefined;
+      void activeDone.finally(() => {
+        settled = true;
+        if (tickTimer !== undefined) {
+          clearTimeout(tickTimer);
+          tickTimer = undefined;
+        }
+        wakeTick?.();
+      });
+      const deadline = Date.now() + drainMs;
+      const maxTicks = Math.ceil(MAX_QUIT_DRAIN_MS / QUIT_DRAIN_TICK_MS);
+      for (let tick = 0; tick < maxTicks && !settled && Date.now() < deadline; tick += 1) {
+        await new Promise<void>((resolve) => {
+          wakeTick = resolve;
+          tickTimer = setTimeout(() => {
+            tickTimer = undefined;
+            wakeTick = undefined;
+            resolve();
+          }, QUIT_DRAIN_TICK_MS);
+        });
+      }
     }
     await new Promise((r) => setTimeout(r, 20));
     await this.close();

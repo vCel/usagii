@@ -169,12 +169,26 @@ export function Timeline(props: TimelineProps): JSX.Element {
     sendMidStream: (_mode, prompt) => props.session.sendMidStream('queue', prompt),
   };
   let continuationChain: Promise<void> = Promise.resolve();
-  const enqueueContinuation = (sourceThreadId: string, message: string): Promise<void> => {
+  const enqueueContinuation = (
+    sourceThreadId: string,
+    message: string,
+    context?: Readonly<Record<string, unknown>>,
+  ): Promise<void> => {
     const run = continuationChain
       .catch(() => undefined)
       .then(async () => {
         if (props.session.activeThreadId() !== sourceThreadId) return;
-        await sendSubagentPrompt(continuationPromptPort, message);
+        let prompt = message;
+        if (context) {
+          const extraEntries = Object.entries(context).filter(
+            ([k, v]) => k !== 'message' && k !== 'component' && v !== undefined,
+          );
+          if (extraEntries.length > 0) {
+            const extraObj = Object.fromEntries(extraEntries);
+            prompt = `${message}\n\nContext: ${JSON.stringify(extraObj)}`;
+          }
+        }
+        await sendSubagentPrompt(continuationPromptPort, prompt);
       });
     continuationChain = run;
     return run;
@@ -791,10 +805,14 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                                 onQuote: props.onQuoteGenUiBlock
                                                   ? (req) => setActiveQuoteRequest(req)
                                                   : undefined,
-                                                onContinueConversation: async (message) => {
+                                                onContinueConversation: async (
+                                                  message,
+                                                  context,
+                                                ) => {
                                                   await enqueueContinuation(
                                                     block.threadId,
                                                     message,
+                                                    context,
                                                   );
                                                 },
                                               }}

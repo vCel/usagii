@@ -732,6 +732,7 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
           }
           hiddenNative={isNativeHidden()}
           viewportInset={viewportInset()}
+          mirrorOnResize
           dataNativePreviewSlot
           refSlot={(el) => {
             slotRef = el;

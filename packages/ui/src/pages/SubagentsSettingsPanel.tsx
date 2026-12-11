@@ -780,6 +780,18 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
   const [descEditing, setDescEditing] = createSignal(false);
   const [instEditing, setInstEditing] = createSignal(false);
 
+  // Track the last seen profile snapshot while mounted so onCleanup never reads `props.profile`
+  // during `<Show>` teardown (which throws `Stale read from <Show>` in Solid 2.0 when a custom
+  // role is deleted). Pending debounced edits on a deleted role are intentionally discarded.
+  let lastProfile: SubagentProfile = props.profile;
+  let deleted = false;
+  createEffect(
+    () => props.profile,
+    (p) => {
+      lastProfile = p;
+    },
+  );
+
   // Sync drafts when profile changes externally (e.g. hydration or Restore defaults).
   createEffect(
     () => (nameEditing() ? null : props.profile.name),
@@ -826,12 +838,21 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
     if (next !== props.profile.instructions) props.onPatch({ instructions: next });
   };
 
-  // Unmount with debounced edits still pending: build the patch now (reads only), then commit it after
-  // disposal. `onPatch` writes the parent's feedback state, which Solid 2.0 forbids during teardown; the
-  // empty-draft reset is skipped because the draft dies with the editor.
+  // Unmount with debounced edits still pending: build the patch now from the last mounted snapshot
+  // (never reading `props.profile`, which throws `Stale read from <Show>` when a role is deleted),
+  // then commit it after disposal. Pending edits on a deleted role are discarded.
   onCleanup(() => {
+    if (
+      deleted ||
+      (nameTimer === undefined && descTimer === undefined && instructionsTimer === undefined)
+    ) {
+      if (nameTimer !== undefined) clearTimeout(nameTimer);
+      if (descTimer !== undefined) clearTimeout(descTimer);
+      if (instructionsTimer !== undefined) clearTimeout(instructionsTimer);
+      return;
+    }
     const patch: Partial<SubagentProfile> = {};
-    const profile = props.profile;
+    const profile = lastProfile;
     if (nameTimer !== undefined) {
       clearTimeout(nameTimer);
       const next = nameDraft().trim();
@@ -1986,7 +2007,10 @@ function SubagentRoleEditor(props: SubagentRoleEditorProps): JSX.Element {
               confirmedLabel={t('subagents.settings.role.deleted')}
               icon={<Trash2 class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />}
               disabled={props.disabled}
-              onConfirm={() => props.onDelete()}
+              onConfirm={() => {
+                deleted = true;
+                props.onDelete();
+              }}
             />
           </PropertyRow>
         </Show>

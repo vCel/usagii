@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
+import { projectRecordSchema } from '@usagii/shared';
 import { createProjectStore } from '../db/project-store';
 import { createTurnStore } from '../db/turn-store';
 import { classifyPath } from '../wsl/paths';
@@ -231,6 +232,17 @@ function inferEnvKind(rootPath: string): { envKind: 'windows' | 'wsl'; distro: s
   return { envKind: 'windows', distro: null };
 }
 
+function clampUtf8(input: string, maxBytes: number): string {
+  let bytes = 0;
+  let out = '';
+  for (const char of input) {
+    bytes += Buffer.byteLength(char, 'utf8');
+    if (bytes > maxBytes) break;
+    out += char;
+  }
+  return out;
+}
+
 /**
  * Imports existing `~/.claude` and `~/.codex` projects & conversation threads into `bun:sqlite`
  * WAL idempotently, skipping credential/token files.
@@ -268,15 +280,20 @@ export async function importExternalProjects(
       const existing = projectStore.getProject({ projectId });
       if (!existing) {
         const { envKind, distro } = inferEnvKind(session.projectPath);
-        projectStore.upsertProject({
+        const rawName = basename(session.projectPath.replace(/[\\/]+$/, '')) || 'Project';
+        const displayName = clampUtf8(rawName, 128) || 'Project';
+        const candidate = {
           projectId,
-          name: basename(session.projectPath.replace(/[\\/]+$/, '')) || 'Project',
+          name: displayName,
           rootPath: session.projectPath,
           envKind,
-          distro,
+          distro: distro ? distro.slice(0, 64) : null,
           defaultBranch: 'main',
-        });
-        projectsImported += 1;
+        };
+        if (projectRecordSchema.safeParse({ ...candidate, createdAt: 0, updatedAt: 0 }).success) {
+          projectStore.upsertProject(candidate);
+          projectsImported += 1;
+        }
       }
       seenProjects.add(projectId);
     }

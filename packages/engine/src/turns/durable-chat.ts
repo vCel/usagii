@@ -137,6 +137,7 @@ import {
   GenUiInteractionCoordinator,
   GenUiToolBridge,
   mapElicitationToCard,
+  redactSecretSubmission,
   type resolveTurnGenUiBundle,
   resolveTurnGenUiRouting,
 } from '../genui';
@@ -1703,6 +1704,11 @@ export class DurableChatService implements ContextChatDelegate {
     return this.keyStore.set(providerId, keyBytes);
   }
 
+  /** Stages a GenUI credential received exclusively on the private pipe. */
+  stageGenUiSecret(ref: string, bytes: Uint8Array): boolean {
+    return this.genUiCoordinator.stageSecret(ref, bytes);
+  }
+
   /** Drops one provider's key; true when a key existed. */
   removeProviderKey(providerId: string): boolean {
     return this.keyStore.remove(providerId);
@@ -1715,6 +1721,7 @@ export class DurableChatService implements ContextChatDelegate {
   /** Zeroes every key held by this service (engine shutdown). */
   clearAllKeys(): void {
     this.keyStore.clear();
+    this.genUiCoordinator.clearSecrets();
   }
   /**
    * Subscribes to unsolicited outbound v1 frames: 16ms-batched GenUI `ui_spec_patch` and
@@ -5669,12 +5676,14 @@ export class DurableChatService implements ContextChatDelegate {
       }
 
       case 'ui_interaction_submit': {
-        const result = this.genUiCoordinator.handleInteraction(msg.payload);
+        const { result, deliveredToWaiter, finishPersistence } =
+          this.genUiCoordinator.handleInteractionDetailed(msg.payload);
         if (result.status === 'ok' && msg.payload.interaction.kind === 'submit') {
           const activeTurn = this.activeTurns.get(msg.payload.threadId);
           const safeAction = result.actionId.replace(/[^A-Za-z0-9._:+-]/g, '_').slice(0, 32);
-          await this.worker
-            .acpOp('appendAcpEvent', {
+          const persistedValue = redactSecretSubmission(msg.payload.interaction.value);
+          try {
+            await this.worker.acpOp('appendAcpEvent', {
               principalId: this.principalId,
               threadId: msg.payload.threadId,
               turnId: result.turnId,
@@ -5686,10 +5695,25 @@ export class DurableChatService implements ContextChatDelegate {
                 blockId: result.blockId,
                 actionId: result.actionId,
                 status: 'ok',
-                submittedValue: msg.payload.interaction.value,
+                deliveredToWaiter,
+                submittedValue: persistedValue,
               },
-            })
-            .catch(() => undefined);
+            });
+            finishPersistence?.(true);
+          } catch {
+            finishPersistence?.(false);
+            if (!deliveredToWaiter) {
+              return {
+                v: PROTOCOL_VERSION,
+                id: msg.id,
+                type: 'error',
+                payload: {
+                  code: 'worker_failed',
+                  message: 'Failed to persist UI interaction result',
+                },
+              };
+            }
+          }
         } else if (
           result.status === 'ok' &&
           msg.payload.interaction.kind === 'local' &&
@@ -5697,8 +5721,8 @@ export class DurableChatService implements ContextChatDelegate {
         ) {
           const activeTurn = this.activeTurns.get(msg.payload.threadId);
           const safeAction = result.actionId.replace(/[^A-Za-z0-9._:+-]/g, '_').slice(0, 32);
-          await this.worker
-            .acpOp('appendAcpEvent', {
+          try {
+            await this.worker.acpOp('appendAcpEvent', {
               principalId: this.principalId,
               threadId: msg.payload.threadId,
               turnId: result.turnId,
@@ -5712,8 +5736,18 @@ export class DurableChatService implements ContextChatDelegate {
                 patches: msg.payload.interaction.patches,
                 isComplete: true,
               },
-            })
-            .catch(() => undefined);
+            });
+          } catch {
+            return {
+              v: PROTOCOL_VERSION,
+              id: msg.id,
+              type: 'error',
+              payload: {
+                code: 'worker_failed',
+                message: 'Failed to persist local UI state patch',
+              },
+            };
+          }
         }
         return {
           v: PROTOCOL_VERSION,
@@ -8313,13 +8347,14 @@ export class DurableChatService implements ContextChatDelegate {
         const pins = await this.worker.contextOp<ContextPin[]>('listContextPins', {
           threadId: input.threadId,
         });
-        const context = await this.worker.threadOp<
+        const { context, uiAnswerDelta } = await this.worker.threadOp<
           ReturnType<ThreadOpsStore['getTurnContextMessages']>
         >('getTurnContextMessages', {
           principalId: this.principalId,
           threadId: input.threadId,
           beforeTurnId: input.turnId,
           afterTurnId: checkpoint?.upToTurnId,
+          afterEventSeq: checkpoint?.upToEventId,
         });
 
         let handoffPrefix: string | undefined;
@@ -8356,6 +8391,7 @@ export class DurableChatService implements ContextChatDelegate {
         });
         const estimatedInputTokens =
           this.tokenCounter.countMessages(context, targetFamily) +
+          this.tokenCounter.countTokens(uiAnswerDelta.join('\n'), targetFamily) +
           this.tokenCounter.countTokens(handoffPrefix ?? '', targetFamily) +
           this.tokenCounter.countTokens(input.prompt, targetFamily);
         const genUiBundle = genUiRouting.bundle;
@@ -8594,6 +8630,7 @@ export class DurableChatService implements ContextChatDelegate {
             mode: snapshot.mode,
             instructions: staticPrefix.instructions,
             context,
+            uiAnswerDelta,
             handoffPrefix,
             ...(effectiveMcpServers ? { mcpServers: effectiveMcpServers } : {}),
             ...(turnSemanticTools.length > 0

@@ -427,6 +427,13 @@ export class BackgroundCompactor {
       const targetTurnIds = new Set(turnIds.slice(checkpointIdx + 1, turnIds.length - keepRecent));
       const targetRows = rows.filter((r) => r.turnId && targetTurnIds.has(r.turnId));
       const cutoffEventSeq = targetRows.reduce<number | null>((max, row) => {
+        // Late updates on old turns do not extend the checkpoint's event watermark.
+        if (
+          row.turnId !== cutoffTurnId ||
+          (row.kind !== 'turn.started' && row.kind !== 'turn.ended')
+        ) {
+          return max;
+        }
         const parsed = Number(row.seq);
         if (!Number.isSafeInteger(parsed)) return max;
         return max === null || parsed > max ? parsed : max;

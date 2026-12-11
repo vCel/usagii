@@ -32,6 +32,13 @@ export interface GenUiDocument {
   readonly state: Readonly<Record<string, unknown>>;
 }
 
+export interface GenUiChildSubmissionState {
+  readonly status: GenUiBlockStatus;
+  readonly submittedValue?: unknown;
+  readonly rejectionCode?: UiActionRejectionCode;
+  readonly transportError?: boolean;
+}
+
 export interface GenUiBlockState extends GenUiDocument {
   readonly blockId: string;
   readonly turnId: string;
@@ -41,7 +48,18 @@ export interface GenUiBlockState extends GenUiDocument {
   readonly status: GenUiBlockStatus;
   readonly submittedValue?: unknown;
   readonly rejectionCode?: UiActionRejectionCode;
+  readonly transportError?: boolean;
+  readonly localSaveError?: boolean;
+  readonly childSubmissions?: Readonly<Record<string, GenUiChildSubmissionState>>;
   readonly appliedFrameIds?: readonly string[];
+}
+
+export function extractSubmittedComponentKey(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const raw = (value as Record<string, unknown>).componentKey;
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 const UNSAFE_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
@@ -392,22 +410,63 @@ export function applyUiSpecPatchToBlock(
     status,
     ...(existing?.submittedValue !== undefined ? { submittedValue: existing.submittedValue } : {}),
     ...(existing?.rejectionCode !== undefined ? { rejectionCode: existing.rejectionCode } : {}),
+    ...(existing?.transportError ? { transportError: true } : {}),
+    ...(existing?.localSaveError ? { localSaveError: true } : {}),
+    ...(existing?.childSubmissions ? { childSubmissions: existing.childSubmissions } : {}),
     ...(frameIds ? { appliedFrameIds: frameIds } : {}),
   };
 }
 
-/** Applies a `ui_action_result` settlement to a block's interaction state. */
+/** Applies a `ui_action_result` settlement to a block's (or scoped interactive child's) interaction state. */
 export function applyUiActionResultToBlock(
   block: GenUiBlockState,
   result: UiActionResultWirePayload,
   submittedValue?: unknown,
+  explicitComponentKey?: string,
 ): GenUiBlockState {
+  const componentKey = explicitComponentKey ?? extractSubmittedComponentKey(submittedValue);
+  if (componentKey) {
+    const prevChild = block.childSubmissions?.[componentKey];
+    let nextChild: GenUiChildSubmissionState;
+    if (result.status === 'ok') {
+      nextChild = {
+        status: 'submitted',
+        ...(submittedValue !== undefined ? { submittedValue } : {}),
+        rejectionCode: undefined,
+        transportError: undefined,
+      };
+    } else if (result.code === 'aborted') {
+      nextChild = {
+        status: 'aborted',
+        rejectionCode: result.code,
+        transportError: undefined,
+      };
+    } else {
+      nextChild = {
+        status: prevChild?.status === 'submitted' ? 'submitted' : 'rejected',
+        ...(prevChild?.submittedValue !== undefined
+          ? { submittedValue: prevChild.submittedValue }
+          : {}),
+        rejectionCode: result.code,
+        transportError: undefined,
+      };
+    }
+    return {
+      ...block,
+      childSubmissions: {
+        ...(block.childSubmissions ?? {}),
+        [componentKey]: nextChild,
+      },
+    };
+  }
+
   if (result.status === 'ok') {
     return {
       ...block,
       status: 'submitted',
       ...(submittedValue !== undefined ? { submittedValue } : {}),
       rejectionCode: undefined,
+      transportError: undefined,
     };
   }
 
@@ -416,6 +475,7 @@ export function applyUiActionResultToBlock(
       ...block,
       status: 'aborted',
       rejectionCode: result.code,
+      transportError: undefined,
     };
   }
 
@@ -423,6 +483,36 @@ export function applyUiActionResultToBlock(
     ...block,
     status: block.status === 'submitted' ? 'submitted' : 'rejected',
     rejectionCode: result.code,
+    transportError: undefined,
+  };
+}
+
+/** Marks an interactive submission as retryable after an IPC transport failure (not `stale_action`). */
+export function applyUiTransportErrorToBlock(
+  block: GenUiBlockState,
+  componentKey?: string,
+): GenUiBlockState {
+  if (componentKey) {
+    const prevChild = block.childSubmissions?.[componentKey];
+    if (prevChild?.status === 'submitted') return block;
+    return {
+      ...block,
+      childSubmissions: {
+        ...(block.childSubmissions ?? {}),
+        [componentKey]: {
+          status: 'rejected',
+          rejectionCode: undefined,
+          transportError: true,
+        },
+      },
+    };
+  }
+  if (block.status === 'submitted') return block;
+  return {
+    ...block,
+    status: 'rejected',
+    rejectionCode: undefined,
+    transportError: true,
   };
 }
 
@@ -497,6 +587,11 @@ export function mergeGenUiBlocks(
         ? prev.status
         : liveBlock.status;
 
+    const mergedChildSubmissions =
+      prev.childSubmissions || liveBlock.childSubmissions
+        ? { ...(prev.childSubmissions ?? {}), ...(liveBlock.childSubmissions ?? {}) }
+        : undefined;
+
     byId.set(liveBlock.blockId, {
       ...prev,
       ...liveBlock,
@@ -508,6 +603,12 @@ export function mergeGenUiBlocks(
       submittedValue: liveBlock.submittedValue ?? prev.submittedValue,
       rejectionCode:
         status === 'submitted' ? undefined : (liveBlock.rejectionCode ?? prev.rejectionCode),
+      ...(mergedChildSubmissions ? { childSubmissions: mergedChildSubmissions } : {}),
+      ...(liveBlock.localSaveError !== undefined
+        ? { localSaveError: liveBlock.localSaveError }
+        : prev.localSaveError !== undefined
+          ? { localSaveError: prev.localSaveError }
+          : {}),
     });
   }
 

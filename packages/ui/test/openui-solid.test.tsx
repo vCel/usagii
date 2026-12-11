@@ -152,6 +152,37 @@ describe('openui-solid standalone SolidJS renderer', () => {
     expect(counterMounts).toBe(1);
   });
 
+  test('preserves edits and updates untouched defaults when the host echoes a full snapshot', () => {
+    const Panel = defineComponent({
+      name: 'Panel',
+      description: 'Two local values',
+      props: z.object({ edited: z.number(), untouched: z.number() }),
+      component: (ctx) => (
+        <button type="button" onClick={() => ctx.setState('$edited', 9)}>
+          {ctx.props.edited}:{ctx.props.untouched}
+        </button>
+      ),
+    });
+    const library = defineLibrary({ components: [Panel] });
+    const [state, setState] = createSignal<Readonly<Record<string, unknown>>>({ $edited: 8 });
+    const [source, setSource] = createSignal(
+      '$edited = 1\n$untouched = 2\nroot = Panel($edited, $untouched)',
+    );
+    const view = render(() => (
+      <OpenUiRenderer
+        library={library}
+        streamText={source()}
+        initialState={state()}
+        onStateChange={setState}
+        isStreaming
+      />
+    ));
+    expect(view.getByRole('button').textContent).toBe('8:2');
+    fireEvent.click(view.getByRole('button'));
+    setSource('$edited = 3\n$untouched = 4\nroot = Panel($edited, $untouched)');
+    expect(view.getByRole('button').textContent).toBe('9:4');
+  });
+
   test('dispatches structured onAction payloads with actionName, sourceComponentId, and context', () => {
     const actions: OpenUiActionPayload[] = [];
 
@@ -245,8 +276,76 @@ describe('openui-solid standalone SolidJS renderer', () => {
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
-      expect(submitted).toEqual([{ choiceId: 'staging' }]);
+      expect(submitted).toEqual([{ choiceId: 'staging', componentKey: expect.any(String) }]);
     });
+  });
+
+  test('keeps inline and named Choice receipts separate and wraps OpenUI form fields', async () => {
+    const submitted: unknown[] = [];
+    const i18n = createI18n('en');
+    const registry = createInlineBlockRegistry();
+    registerGenUiInlineBlocks(registry);
+
+    const openuiSource = [
+      'root = Stack([Choice("First?", [{id: "a", label: "Alpha"}], "Send first"), root_0, form], "vertical", "md")',
+      'root_0 = Choice("Second?", [{id: "b", label: "Beta"}], "Send second")',
+      'form = Form("Routing", [{name: "componentKey", label: "Custom routing", type: "text", def: "user-value"}])',
+    ].join('\n');
+
+    const [block, setBlock] = createSignal<GenUiBlockState>({
+      blockId: 'openui-blk-1',
+      turnId: TURN_ID,
+      threadId: THREAD_ID,
+      sourceTier: 'frontier-spec' as UiCapabilityTier,
+      root: null,
+      elements: {},
+      state: { openuiSource },
+      isComplete: true,
+      status: 'ready',
+    });
+
+    const view = render(() => (
+      <PrimitiveI18nProvider i18n={i18n}>
+        <InlineBlockHost<GenUiBlockPayload>
+          id="host-openui-1"
+          kind="genui-block"
+          registry={registry}
+          payload={{
+            block: block(),
+            turnActive: true,
+            onSubmit: async (value) => {
+              submitted.push(value);
+              const { componentKey } = value as { componentKey: string };
+              setBlock((previous) => ({
+                ...previous,
+                childSubmissions: {
+                  ...previous.childSubmissions,
+                  [componentKey]: { status: 'submitted', submittedValue: value },
+                },
+              }));
+            },
+            onLocalPatch: () => undefined,
+          }}
+        />
+      </PrimitiveI18nProvider>
+    ));
+
+    fireEvent.click(view.getByLabelText('Alpha'));
+    fireEvent.click(view.getByRole('button', { name: 'Send first' }));
+    expect(view.getByText(/Selected: Alpha/i)).toBeTruthy();
+    fireEvent.click(view.getByLabelText('Beta'));
+    fireEvent.click(view.getByRole('button', { name: 'Send second' }));
+    expect(view.getByText(/Selected: Beta/i)).toBeTruthy();
+
+    fireEvent.click(view.getByRole('button', { name: 'Submit' }));
+    expect(submitted).toEqual([
+      { choiceId: 'a', componentKey: expect.any(String) },
+      { choiceId: 'b', componentKey: expect.any(String) },
+      { values: { componentKey: 'user-value' }, componentKey: expect.any(String) },
+    ]);
+    expect((submitted[0] as { componentKey: string }).componentKey).not.toBe(
+      (submitted[1] as { componentKey: string }).componentKey,
+    );
   });
 
   test('usagiiOpenUiLibrary registers all 23 GenUI primitives, reactive controls, and layout wrappers', () => {

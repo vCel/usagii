@@ -1,7 +1,7 @@
 import type { JSX } from '@solidjs/web';
 import type { JsonPatchOp } from '@usagii/shared';
-import { createMemo, Match, Switch } from 'solid-js';
-import { Badge } from '../../components/primitives';
+import { createMemo, Match, Show, Switch } from 'solid-js';
+import { Badge, Button } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import { type GenUiBlockState, resolveRootMacro } from '../../lib/genui-store';
 import { type OpenUiActionPayload, OpenUiRenderer } from '../../primitives/genui/openui-solid';
@@ -90,6 +90,22 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
     status: () => props.payload.block.status,
     submittedValue: () => props.payload.block.submittedValue,
     rejectionCode: () => props.payload.block.rejectionCode,
+    childStatus: (scopeKey) => {
+      if (!scopeKey) return props.payload.block.status;
+      const child = props.payload.block.childSubmissions?.[scopeKey];
+      if (child) return child.status;
+      return props.payload.block.status === 'aborted' || props.payload.block.status === 'streaming'
+        ? props.payload.block.status
+        : 'ready';
+    },
+    childSubmittedValue: (scopeKey) => {
+      if (!scopeKey) return props.payload.block.submittedValue;
+      return props.payload.block.childSubmissions?.[scopeKey]?.submittedValue;
+    },
+    childRejectionCode: (scopeKey) => {
+      if (!scopeKey) return props.payload.block.rejectionCode;
+      return props.payload.block.childSubmissions?.[scopeKey]?.rejectionCode;
+    },
     turnActive: () => props.payload.turnActive,
     blockState: () => props.payload.block.state,
     makeQuoteHandler,
@@ -144,6 +160,26 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
       <Match when={openuiSource()}>
         {(source) => (
           <GenUiOpenUiHostContext value={hostContext}>
+            <Show when={props.payload.block.localSaveError}>
+              <div
+                class="flex items-center justify-between gap-2 px-3 py-1.5 mb-2 rounded-field border border-safety-warning-border bg-safety-warning-bg text-caption text-safety-warning-fg"
+                role="status"
+              >
+                <span>Changes not saved to history yet.</span>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    const vars = persistedOpenUiVars();
+                    if (vars) {
+                      handleOpenUiStateChange(vars);
+                    }
+                  }}
+                >
+                  Retry save
+                </Button>
+              </div>
+            </Show>
             <OpenUiRenderer
               library={usagiiOpenUiLibrary}
               streamText={source()}
@@ -314,7 +350,6 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
               title={m.props.title}
               envVar={m.props.envVar}
               description={m.props.description}
-              placeholder={m.props.placeholder}
               submitLabel={m.props.submitLabel}
               status={props.payload.block.status}
               submittedValue={props.payload.block.submittedValue}

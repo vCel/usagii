@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { ChartSchema, PagedPromptSchema } from '@usagii/shared';
 import {
   applyJsonPatchOps,
   applyLocalPatchesToBlock,
   applyUiActionResultToBlock,
   applyUiSpecPatchToBlock,
+  applyUiTransportErrorToBlock,
   type GenUiBlockState,
   mergeGenUiBlocks,
   resolveRootMacro,
@@ -197,5 +199,65 @@ describe('GenUI RFC 6902 store', () => {
     expect(merged).toHaveLength(1);
     expect(merged[0]?.status).toBe('submitted');
     expect(merged[0]?.state.activeTab).toBe(1);
+  });
+
+  test('scopes child submissions by componentKey and keeps transport errors retryable', () => {
+    const base = applyUiSpecPatchToBlock(undefined, {
+      threadId: THREAD_ID,
+      turnId: TURN_ID,
+      blockId: 'blk-multi',
+      sourceTier: 'frontier-spec',
+      patches: [{ op: 'add', path: '/state/openuiSource', value: 'root = Stack([c1, c2])' }],
+      isComplete: true,
+    });
+
+    const settledC1 = applyUiActionResultToBlock(
+      base,
+      {
+        threadId: THREAD_ID,
+        turnId: TURN_ID,
+        blockId: 'blk-multi',
+        actionId: 'a1',
+        status: 'ok',
+      },
+      { componentKey: 'c1', choiceId: 'yes' },
+    );
+    expect(settledC1.status).toBe('ready');
+    expect(settledC1.childSubmissions?.c1?.status).toBe('submitted');
+    expect(settledC1.childSubmissions?.c2).toBeUndefined();
+
+    const transportErr = applyUiTransportErrorToBlock(settledC1, 'c2');
+    expect(transportErr.childSubmissions?.c2?.status).toBe('rejected');
+    expect(transportErr.childSubmissions?.c2?.rejectionCode).toBeUndefined();
+    expect(transportErr.childSubmissions?.c2?.transportError).toBe(true);
+    expect(transportErr.childSubmissions?.c1?.status).toBe('submitted');
+  });
+
+  test('PagedPromptSchema rejects duplicate page IDs and ChartSchema rejects negative donut/radar values', () => {
+    expect(
+      PagedPromptSchema.safeParse({
+        title: 'Dupes',
+        pages: [
+          { id: 'region', question: 'First?', kind: 'text' },
+          { id: 'region', question: 'Second?', kind: 'text' },
+        ],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      ChartSchema.safeParse({
+        kind: 'donut',
+        labels: ['A', 'B'],
+        series: [{ name: 'S', values: [10, -5] }],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      ChartSchema.safeParse({
+        kind: 'bar',
+        labels: ['A', 'B'],
+        series: [{ name: 'S', values: [10, -5] }],
+      }).success,
+    ).toBe(true);
   });
 });

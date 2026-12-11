@@ -33,6 +33,8 @@ export interface TurnPolicy {
   readonly instructions?: string;
   /** Optional prior turns; bounded by the adapter to the newest whole turns within 32 KiB. */
   readonly context?: readonly ContextMessage[];
+  /** Newly submitted UI answers, sent even when the harness retains its own history. */
+  readonly uiAnswerDelta?: readonly string[];
   /** Optional one-shot full-fidelity handoff replay prefix injected on first turn after switch. */
   readonly handoffPrefix?: string;
   /** Optional gated MCP server definitions passed on session creation. */

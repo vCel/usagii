@@ -125,14 +125,15 @@ export class PrivateKeyPipeServer {
             return;
           }
           const parsed = parseProviderKeyFrame(buf);
-          if (!parsed || !this.onProviderKey) {
+          if (!parsed) {
             finish(false);
             return;
           }
-          const accepted = this.onProviderKey(parsed);
-          // The callee copies what it keeps; zero our copy on every path.
-          parsed.key?.fill(0);
-          finish(accepted);
+          try {
+            finish(this.onProviderKey?.(parsed) ?? false);
+          } finally {
+            parsed.key?.fill(0);
+          }
           return;
         }
         const declared = (buf[1] ?? 0) | ((buf[2] ?? 0) << 8);

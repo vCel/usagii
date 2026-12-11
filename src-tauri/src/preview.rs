@@ -34,6 +34,133 @@ pub fn prewarm_preview_environment_dir(base_dir: &Path) -> Result<PathBuf, Strin
     Ok(dir)
 }
 
+const MAX_PROFILE_ID_LEN: usize = 64;
+
+/// Sentinel file placed inside ephemeral preview profile folders so startup orphan sweeps only
+/// remove directories created as ephemeral.
+pub const EPHEMERAL_PROFILE_SENTINEL: &str = ".usagii-ephemeral";
+
+const WINDOWS_RESERVED_PROFILE_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Validates a preview profile identifier so it can never perform path traversal or collide with
+/// Windows reserved device names.
+pub fn sanitize_profile_id(profile_id: &str) -> Result<String, String> {
+    if profile_id.is_empty() || profile_id.len() > MAX_PROFILE_ID_LEN {
+        return Err("invalid_profile_id".to_string());
+    }
+    if !profile_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("invalid_profile_id".to_string());
+    }
+    let upper = profile_id.to_ascii_uppercase();
+    if WINDOWS_RESERVED_PROFILE_NAMES.contains(&upper.as_str()) {
+        return Err("invalid_profile_id".to_string());
+    }
+    Ok(profile_id.to_string())
+}
+
+/// Resolves a preview profile directory guaranteed to live strictly inside
+/// `preview_data_directory(base_dir)/profiles/`.
+pub fn resolve_preview_profile_dir(
+    base_dir: &Path,
+    profile_id: &str,
+    instance_id: u64,
+    ephemeral: bool,
+) -> Result<PathBuf, String> {
+    let safe = sanitize_profile_id(profile_id)?;
+    let profiles_root = preview_data_directory(base_dir).join("profiles");
+    let leaf = if ephemeral {
+        format!("{safe}-ephemeral-{}-{instance_id}", std::process::id())
+    } else {
+        safe
+    };
+    let candidate = profiles_root.join(leaf);
+    if candidate
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("path_traversal".to_string());
+    }
+    Ok(candidate)
+}
+
+/// Verifies `target` is a strict descendant of `preview_data_directory(base_dir)/profiles/`
+/// before any recursive delete.
+pub fn verify_safe_ephemeral_delete(base_dir: &Path, target: &Path) -> Result<(), String> {
+    let profiles_root = preview_data_directory(base_dir).join("profiles");
+    if target == profiles_root || !target.starts_with(&profiles_root) {
+        return Err("path_traversal".to_string());
+    }
+    if target
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("path_traversal".to_string());
+    }
+    if profiles_root.exists() && target.exists() {
+        let canon_root = fs::canonicalize(&profiles_root).map_err(|_| "path_traversal".to_string())?;
+        let canon_target = fs::canonicalize(target).map_err(|_| "path_traversal".to_string())?;
+        if canon_target == canon_root || !canon_target.starts_with(&canon_root) {
+            return Err("path_traversal".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Sweeps any orphaned ephemeral profile folders (marked with `EPHEMERAL_PROFILE_SENTINEL`)
+/// left behind after a crash. Persistent profiles without the sentinel are untouched.
+pub fn sweep_orphaned_ephemeral_profiles(base_dir: &Path) -> usize {
+    let profiles_root = preview_data_directory(base_dir).join("profiles");
+    let Ok(entries) = fs::read_dir(&profiles_root) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir()
+            && path.join(EPHEMERAL_PROFILE_SENTINEL).exists()
+            && verify_safe_ephemeral_delete(base_dir, &path).is_ok()
+            && fs::remove_dir_all(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Spawns a background thread to sweep orphaned ephemeral preview profiles without blocking startup.
+pub fn spawn_async_ephemeral_orphan_sweep(base_dir: PathBuf) {
+    std::thread::spawn(move || {
+        let _ = sweep_orphaned_ephemeral_profiles(&base_dir);
+    });
+}
+
+/// Removes an ephemeral preview profile directory on a background retry-reaper thread so closing
+/// a preview instance never blocks the Win32 UI thread while WebView2 releases `EBWebView/` handles.
+pub fn schedule_ephemeral_profile_cleanup(base_dir: PathBuf, target: PathBuf) {
+    if verify_safe_ephemeral_delete(&base_dir, &target).is_err() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for delay_ms in [0u64, 100, 200, 400, 800, 1500] {
+            if delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            if verify_safe_ephemeral_delete(&base_dir, &target).is_err() {
+                return;
+            }
+            if !target.exists() || fs::remove_dir_all(&target).is_ok() {
+                return;
+            }
+        }
+    });
+}
+
 /// Builds WebView2 additional browser args while preserving wry defaults and omitting `--user-data-dir`
 /// (WebView2 ignores `--user-data-dir` in args; use `WebviewWindowBuilder::data_directory`).
 /// Passing `debug_port = None` (required in production) exposes no TCP debug port.
@@ -808,5 +935,70 @@ mod tests {
                 .unwrap_err(),
             "synthetic subscribe failure"
         );
+    }
+
+    #[test]
+    fn sanitize_profile_id_blocks_traversal_and_windows_reserved_names() {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../windows",
+            "..\\system32",
+            "foo/bar",
+            "C:\\Users",
+            "work\0null",
+            "CON",
+            "con",
+            "NUL",
+            "PRN",
+            "AUX",
+            "COM1",
+            "lpt9",
+            &"a".repeat(65),
+        ] {
+            assert!(
+                sanitize_profile_id(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+        assert_eq!(
+            sanitize_profile_id("work_profile-1").unwrap(),
+            "work_profile-1"
+        );
+        assert_eq!(sanitize_profile_id("console").unwrap(), "console");
+    }
+
+    #[test]
+    fn resolve_preview_profile_dir_is_deterministic_and_sweeps_only_ephemeral() {
+        let base = std::env::temp_dir().join(format!(
+            "usagii_preview_profiles_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        let p1 = resolve_preview_profile_dir(&base, "work", 1, false).unwrap();
+        let p2 = resolve_preview_profile_dir(&base, "work", 99, false).unwrap();
+        assert_eq!(p1, p2);
+        assert_eq!(
+            p1,
+            preview_data_directory(&base).join("profiles").join("work")
+        );
+
+        let eph = resolve_preview_profile_dir(&base, "anon", 7, true).unwrap();
+        fs::create_dir_all(&p1).unwrap();
+        fs::create_dir_all(&eph).unwrap();
+        fs::write(eph.join(EPHEMERAL_PROFILE_SENTINEL), b"1").unwrap();
+
+        assert!(verify_safe_ephemeral_delete(&base, &eph).is_ok());
+        assert!(verify_safe_ephemeral_delete(&base, &preview_data_directory(&base).join("profiles")).is_err());
+        assert!(verify_safe_ephemeral_delete(&base, Path::new("/etc")).is_err());
+
+        let swept = sweep_orphaned_ephemeral_profiles(&base);
+        assert_eq!(swept, 1);
+        assert!(!eph.exists());
+        assert!(p1.exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

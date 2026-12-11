@@ -19,7 +19,12 @@ const MAX_JSON_BYTES = 65_536;
 const encoder = new TextEncoder();
 
 function unsafeName(name: string): boolean {
-  return PROTOTYPE_NAMES.has(name) || UNSAFE_NAMES.test(name) || /^(?:key|token)$/i.test(name);
+  return (
+    name.toLowerCase() === 'ephemeralvalue' ||
+    PROTOTYPE_NAMES.has(name) ||
+    UNSAFE_NAMES.test(name) ||
+    /^(?:key|token)$/i.test(name)
+  );
 }
 
 /** Validate opaque data without exposing a recursive public type to DeepKeys. */
@@ -71,7 +76,7 @@ function isSafeJson(value: unknown): boolean {
   }
 }
 
-const SafeJsonSchema = z.unknown().refine(isSafeJson, 'invalid GenUI JSON');
+export const SafeJsonSchema = z.unknown().refine(isSafeJson, 'invalid GenUI JSON');
 const shortText = z.string().min(1).max(512);
 const text = z.string().max(4096);
 const id = z
@@ -244,10 +249,27 @@ const PagedPromptPageSchema = z.strictObject({
   opts: z.array(ChoiceOptionSchema).max(32).optional(),
   placeholder: shortText.optional(),
 });
-export const PagedPromptSchema = z.strictObject({
-  title: shortText,
-  pages: z.array(PagedPromptPageSchema).min(1).max(12),
-});
+export const PagedPromptSchema = z
+  .strictObject({
+    title: shortText,
+    pages: z.array(PagedPromptPageSchema).min(1).max(12),
+  })
+  .superRefine((val, ctx) => {
+    const seen = new Set<string>();
+    for (let i = 0; i < val.pages.length; i += 1) {
+      const pageId = val.pages[i]?.id;
+      if (pageId === undefined) continue;
+      if (seen.has(pageId)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pages', i, 'id'],
+          message: `Duplicate page id "${pageId}"`,
+        });
+      } else {
+        seen.add(pageId);
+      }
+    }
+  });
 
 const StatRowItemSchema = z.strictObject({
   value: shortText,
@@ -265,13 +287,31 @@ const ChartSeriesSchema = z.strictObject({
   values: z.array(z.number().finite()).min(1).max(48),
   tone: VisualToneSchema.optional(),
 });
-export const ChartSchema = z.strictObject({
-  title: shortText.optional(),
-  kind: z.enum(['bar', 'line', 'donut', 'radar']),
-  labels: z.array(shortText).min(1).max(48),
-  series: z.array(ChartSeriesSchema).min(1).max(6),
-  caption: text.optional(),
-});
+export const ChartSchema = z
+  .strictObject({
+    title: shortText.optional(),
+    kind: z.enum(['bar', 'line', 'donut', 'radar']),
+    labels: z.array(shortText).min(1).max(48),
+    series: z.array(ChartSeriesSchema).min(1).max(6),
+    caption: text.optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.kind !== 'donut' && val.kind !== 'radar') return;
+    for (let sIdx = 0; sIdx < val.series.length; sIdx += 1) {
+      const series = val.series[sIdx];
+      if (!series) continue;
+      for (let vIdx = 0; vIdx < series.values.length; vIdx += 1) {
+        const value = series.values[vIdx];
+        if (value !== undefined && value < 0) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['series', sIdx, 'values', vIdx],
+            message: `${val.kind} charts require non-negative values`,
+          });
+        }
+      }
+    }
+  });
 
 const InfoCardGridItemSchema = z.strictObject({
   title: shortText,

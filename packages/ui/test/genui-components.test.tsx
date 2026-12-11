@@ -296,6 +296,10 @@ describe('GenUI frontend macro components', () => {
 
   test('Timeline + ChatSession end-to-end live subscribeGenUi and submitUiInteraction', async () => {
     let emitPatch: ((payload: PayloadOf<'ui_spec_patch'>, frameId?: string) => void) | undefined;
+    const openedThreads: string[] = [];
+    const otherThreadId = '33333333-3333-4333-8333-333333333333';
+    const delayedSubmit = Promise.withResolvers<never>();
+    let failSubmit = false;
     const submittedFrames: Array<PayloadOf<'ui_interaction_submit'>> = [];
 
     const ipc: ChatSessionIpc = {
@@ -319,36 +323,39 @@ describe('GenUI frontend macro components', () => {
         ],
         nextCursor: null,
       }),
-      openThread: async () => ({
-        threadId: THREAD_ID,
-        title: 'GenUI Live Thread',
-        archived: false,
-        pinned: false,
-        nextAfterSeq: null,
-        rows: [
-          {
-            seq: '1',
-            turnId: TURN_ID,
-            kind: 'turn.started',
-            presetId: 'builder',
-            presetVersion: 1,
-            createdAt: 1000,
-            payloadJson: JSON.stringify({
-              prompt: 'Show choices',
-              agent: { route: 'openrouter', model: 'deepseek/deepseek-v3', harnessId: null },
-            }),
-          },
-          {
-            seq: '2',
-            turnId: TURN_ID,
-            kind: 'text.range',
-            presetId: 'builder',
-            presetVersion: 1,
-            createdAt: 1005,
-            payloadJson: JSON.stringify({ startByte: 0, text: 'Please select an option:' }),
-          },
-        ],
-      }),
+      openThread: async (threadId) => {
+        openedThreads.push(threadId);
+        return {
+          threadId,
+          title: 'GenUI Live Thread',
+          archived: false,
+          pinned: false,
+          nextAfterSeq: null,
+          rows: [
+            {
+              seq: '1',
+              turnId: TURN_ID,
+              kind: 'turn.started',
+              presetId: 'builder',
+              presetVersion: 1,
+              createdAt: 1000,
+              payloadJson: JSON.stringify({
+                prompt: 'Show choices',
+                agent: { route: 'openrouter', model: 'deepseek/deepseek-v3', harnessId: null },
+              }),
+            },
+            {
+              seq: '2',
+              turnId: TURN_ID,
+              kind: 'text.range',
+              presetId: 'builder',
+              presetVersion: 1,
+              createdAt: 1005,
+              payloadJson: JSON.stringify({ startByte: 0, text: 'Please select an option:' }),
+            },
+          ],
+        };
+      },
       sendTurn: async () => ({ threadId: THREAD_ID, turnId: TURN_ID, firstSeq: '1', lastSeq: '2' }),
       stopTurn: async () => ({ threadId: THREAD_ID, turnId: TURN_ID, firstSeq: '1', lastSeq: '2' }),
       retryTurn: async () => ({
@@ -439,6 +446,7 @@ describe('GenUI frontend macro components', () => {
       },
       submitUiInteraction: async (input) => {
         submittedFrames.push(input);
+        if (failSubmit) await delayedSubmit.promise;
         return {
           threadId: input.threadId,
           turnId: input.turnId,
@@ -505,6 +513,20 @@ describe('GenUI frontend macro components', () => {
       });
       expect(view.getByText('Submitted')).toBeTruthy();
     });
+
+    failSubmit = true;
+    const pending = session.submitUiInteraction?.({
+      turnId: TURN_ID,
+      blockId: 'tool-live-1',
+      value: { choiceId: 'safe' },
+    });
+    expect(pending).toBeDefined();
+    await session.selectThread(otherThreadId);
+    const opensBeforeFailure = openedThreads.length;
+    delayedSubmit.reject(new Error('Mock IPC failure'));
+    await pending;
+    expect(session.activeThreadId()).toBe(otherThreadId);
+    expect(openedThreads).toHaveLength(opensBeforeFailure);
 
     session.dispose();
   });

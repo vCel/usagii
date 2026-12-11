@@ -48,6 +48,22 @@ fn routes_strict_schema_payloads_only_to_main() {
             json!({"kind": "failed", "errorCode": "operation_failed"}),
         ),
         (
+            ProcessFailed,
+            TabEventFields {
+                failure_kind: Some(0),
+                ..Default::default()
+            },
+            json!({"kind": "process_failed", "failureKind": 0}),
+        ),
+        (
+            ProcessFailed,
+            TabEventFields {
+                failure_kind: Some(2),
+                ..Default::default()
+            },
+            json!({"kind": "process_failed", "failureKind": 2}),
+        ),
+        (
             UrlChanged,
             TabEventFields {
                 url: Some(url.into()),

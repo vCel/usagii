@@ -31,7 +31,13 @@ function onLine(line: string): void {
       send({
         jsonrpc: '2.0',
         id,
-        result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {
+            loadSession: true,
+            sessionResume: process.env.MOCK_ACP_RESUME === '1',
+          },
+        },
       });
       return;
     case 'session/new':
@@ -39,7 +45,8 @@ function onLine(line: string): void {
       send({ jsonrpc: '2.0', id, result: { sessionId } });
       return;
     case 'session/load':
-      record('session/load', params);
+    case 'session/resume':
+      record(msg.method, params);
       sessionId = typeof params.sessionId === 'string' ? params.sessionId : sessionId;
       send({ jsonrpc: '2.0', id, result: {} });
       return;

@@ -560,13 +560,15 @@ describe('Backend Single-Model Generative UI end-to-end suite', () => {
     expect(joinedProse).not.toContain('```openui');
     expect(joinedProse).not.toContain('KeyValueCard');
 
-    // 3 incremental line patches + 1 terminal isComplete frame.
-    expect(patches).toHaveLength(4);
+    // At least the initial live patch, final source snapshot, and terminal isComplete frame
+    // (intermediate lines within the live-snapshot throttle window coalesce into the final flush).
+    expect(patches.length).toBeGreaterThanOrEqual(2);
     expect(patches[0]?.isComplete).toBe(false);
     expect(patches[0]?.patches).toEqual([
       { op: 'add', path: '/state/openuiSource', value: '$tab = "info"' },
     ]);
-    expect(patches[2]?.patches).toEqual([
+    const lastContentPatch = patches[patches.length - 2];
+    expect(lastContentPatch?.patches).toEqual([
       {
         op: 'replace',
         path: '/state/openuiSource',
@@ -577,7 +579,8 @@ describe('Backend Single-Model Generative UI end-to-end suite', () => {
         ].join('\n'),
       },
     ]);
-    expect(patches[3]?.isComplete).toBe(true);
-    expect(patches[3]?.patches).toEqual([]);
+    const terminalPatch = patches[patches.length - 1];
+    expect(terminalPatch?.isComplete).toBe(true);
+    expect(terminalPatch?.patches).toEqual([]);
   });
 });
