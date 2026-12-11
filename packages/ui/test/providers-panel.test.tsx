@@ -965,40 +965,86 @@ describe('S5.8 Add provider catalog', () => {
     return entry;
   }
 
-  test('+ Add opens a searchable list of the built-in provider records the session exposes, with no install text', async () => {
+  test('+ Add opens Popular (7 presets + Custom endpoint), borderless Providers back button, type filter, and Show All', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
     openCatalog(view);
 
-    const builtIns = session.providers().filter((provider) => provider.kind !== 'custom');
-    expect(builtIns.length).toBeGreaterThan(0);
-    for (const provider of builtIns) {
-      expect(view.getByText(provider.displayName)).toBeTruthy();
+    // Borderless back button + All / API / OAuth filter rail (no Local in catalog)
+    const backBtn = view.container.querySelector('.ura-subpage-back-btn');
+    expect(backBtn?.textContent?.trim()).toBe('Providers');
+    expect(view.getByRole('button', { name: 'All' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'API' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'OAuth' })).toBeTruthy();
+
+    // Popular section shows Custom endpoint + the 7 popular presets
+    const popularList = view.getByRole('list', { name: 'Popular' });
+    expect(within(popularList).getByRole('button', { name: 'Custom endpoint' })).toBeTruthy();
+    for (const name of [
+      'ChatGPT Subscription',
+      'Claude Subscription',
+      'Gemini AI Plan',
+      'Grok Subscription',
+      'GitHub Copilot',
+      'OpenCode Go',
+      'OpenRouter',
+    ]) {
+      expect(within(popularList).getByText(name)).toBeTruthy();
     }
+
+    // All Providers starts collapsed behind Show All (N) and excludes local endpoints
+    const nonLocalBuiltIns = session
+      .providers()
+      .filter((provider) => provider.kind !== 'custom' && provider.accessMode !== 'local');
+    const showAllBtn = view.getByRole('button', {
+      name: new RegExp(`Show All \\(${nonLocalBuiltIns.length}\\)`),
+    });
+    expect(showAllBtn).toBeTruthy();
+    expect(view.queryByText('Ollama (Local)')).toBeNull();
+    expect(view.queryByText('LM Studio (Local)')).toBeNull();
     expect(view.getByRole('textbox')).toBeTruthy();
     expect(view.queryByText(/install/i)).toBeNull();
     session.dispose();
   });
 
-  test('typing in the catalog search filters entries by label and by provider id', async () => {
+  test('typing in the catalog search filters by label, provider id, and hidden aliases, and type filter switches API/OAuth', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
     openCatalog(view);
     const search = view.getByRole('textbox');
 
+    // Hidden alias search: "claude" matches both Anthropic API and Claude Subscription
+    fireEvent.input(search, { target: { value: 'claude' } });
+    const allList = view.getByRole('list', { name: 'All Providers' });
+    expect(within(allList).getByText('Anthropic')).toBeTruthy();
+    expect(within(allList).getByText('Claude Subscription')).toBeTruthy();
+
+    // Hidden alias search: "anthropic" also matches both
+    fireEvent.input(search, { target: { value: 'anthropic' } });
+    expect(within(allList).getByText('Anthropic')).toBeTruthy();
+    expect(within(allList).getByText('Claude Subscription')).toBeTruthy();
+
+    // Direct provider id / label match
     fireEvent.input(search, { target: { value: 'groq' } });
-    expect(view.getByText('Groq')).toBeTruthy();
-    expect(view.queryByText('OpenAI')).toBeNull();
+    expect(within(allList).getByText('Groq')).toBeTruthy();
+    expect(within(allList).queryByText('OpenAI')).toBeNull();
 
-    fireEvent.input(search, { target: { value: 'LM STUDIO' } });
-    expect(view.getByText('LM Studio (Local)')).toBeTruthy();
-    expect(view.queryByText('Groq')).toBeNull();
+    // Clear search and test OAuth & API filter rail (OpenCode Go appears under both!)
+    fireEvent.input(search, { target: { value: '' } });
+    fireEvent.click(view.getByRole('button', { name: 'OAuth' }));
+    const oauthList = view.getByRole('list', { name: 'All Providers' });
+    expect(within(oauthList).getByText('Claude Subscription')).toBeTruthy();
+    expect(within(oauthList).getByText('OpenCode Go')).toBeTruthy();
+    expect(within(oauthList).queryByText('Groq')).toBeNull();
 
-    fireEvent.input(search, { target: { value: 'lmstudio' } });
-    expect(view.getByText('LM Studio (Local)')).toBeTruthy();
-    expect(view.queryByText('Groq')).toBeNull();
+    fireEvent.click(view.getByRole('button', { name: 'API' }));
+    const apiList = view.getByRole('list', { name: 'All Providers' });
+    expect(within(apiList).getByText('OpenCode Go')).toBeTruthy();
+    expect(within(apiList).getByText('Token Harbor API')).toBeTruthy();
+    expect(within(apiList).getByText('OpenKodo API')).toBeTruthy();
+    expect(within(apiList).queryByText('Claude Subscription')).toBeNull();
     session.dispose();
   });
 
@@ -1007,8 +1053,10 @@ describe('S5.8 Add provider catalog', () => {
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
     openCatalog(view);
+    const search = view.getByRole('textbox');
 
     for (const label of UNAVAILABLE_BUILTINS) {
+      fireEvent.input(search, { target: { value: label } });
       const entry = catalogEntry(view, label);
       expect(within(entry).queryAllByRole('button', { name: /\b(add|install)\b/i })).toHaveLength(
         0,
@@ -1096,13 +1144,43 @@ describe('S5.8 Add provider catalog', () => {
     openCatalog(view);
 
     // Built-in catalog uses the same tall card grid anatomy as the main Providers grid.
-    const list = view.getByRole('list', { name: 'Built-in providers' });
-    expect(list.classList.contains('ura-action-grid-tall')).toBe(true);
+    const popularList = view.getByRole('list', { name: 'Popular' });
+    expect(popularList.classList.contains('ura-action-grid-tall')).toBe(true);
+
+    fireEvent.click(view.getByRole('button', { name: /Show All/i }));
+    const allList = view.getByRole('list', { name: 'All Providers' });
+    expect(allList.classList.contains('ura-action-grid-tall')).toBe(true);
 
     fireEvent.click(catalogEntry(view, 'OpenAI'));
     expect(view.getByRole('article', { name: 'OpenAI' })).toBeTruthy();
     for (const spy of writes) expect(spy).not.toHaveBeenCalled();
     expect(selectRoute).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  test('Remove from list hides a built-in provider from the grid and re-opening it from Add provider restores it', async () => {
+    globalThis.localStorage?.removeItem('usagii.providers.removed.v1');
+    const session = createProviderSession(createFakeProviderIpc().ipc);
+    await session.load();
+    const view = renderPanel({ session, locale: 'en' });
+
+    // Open Claude Subscription and remove it from list via the overflow menu
+    fireEvent.click(view.getByText('Claude Subscription'));
+    expect(view.getByRole('article', { name: 'Claude Subscription' })).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'More actions' }));
+    fireEvent.click(view.getByRole('menuitem', { name: 'Remove from list' }));
+
+    // Returned to grid and Claude Subscription is hidden
+    expect(view.getByRole('list', { name: 'Providers' })).toBeTruthy();
+    expect(view.queryByText('Claude Subscription')).toBeNull();
+
+    // Re-add from Add provider Popular section
+    openCatalog(view);
+    fireEvent.click(catalogEntry(view, 'Claude Subscription'));
+    expect(view.getByRole('article', { name: 'Claude Subscription' })).toBeTruthy();
+    backToGrid(view);
+    expect(view.getByText('Claude Subscription')).toBeTruthy();
+    globalThis.localStorage?.removeItem('usagii.providers.removed.v1');
     session.dispose();
   });
 });

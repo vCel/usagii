@@ -335,7 +335,72 @@ export const SUBSCRIPTION_ALLOWED_HARNESSES: Readonly<Record<string, readonly st
     'claude-subscription': ['claude-code'],
     'chatgpt-subscription': ['codex'],
     'gemini-subscription': ['gemini-cli'],
+    'grok-subscription': ['grok-build'],
+    'github-copilot': ['copilot-cli'],
+    'opencode-go': ['opencode'],
   });
+
+/**
+ * Providers that support both CLI OAuth and direct API key authentication
+ * (e.g. OpenCode Go supports OpenCode CLI OAuth and `https://opencode.ai/zen/go/v1` API keys).
+ */
+export const DUAL_AUTH_PROVIDER_IDS: ReadonlySet<string> = new Set(['opencode-go']);
+
+/** Returns true when a provider supports both OAuth CLI auth and direct API key auth. */
+export function isDualAuthProvider(providerId: string): boolean {
+  return DUAL_AUTH_PROVIDER_IDS.has(providerId);
+}
+
+/**
+ * @primitive POPULAR_PROVIDER_IDS & matchesProviderSearch
+ * @invariants
+ * - Ordered list of the 7 popular provider presets displayed first in the Add Provider catalog.
+ * - Hidden search aliases improve discoverability without rendering extra text in the UI.
+ * @consumers ProvidersPanel
+ */
+export const POPULAR_PROVIDER_IDS: readonly string[] = Object.freeze([
+  'chatgpt-subscription',
+  'claude-subscription',
+  'gemini-subscription',
+  'grok-subscription',
+  'github-copilot',
+  'opencode-go',
+  'openrouter',
+]);
+
+export const PROVIDER_SEARCH_ALIASES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  anthropic: ['claude', 'claude api'],
+  'claude-subscription': ['anthropic', 'anthropic subscription', 'claude code'],
+  openai: ['chatgpt', 'gpt', 'codex'],
+  'chatgpt-subscription': ['openai', 'openai subscription', 'codex', 'gpt'],
+  google: ['gemini', 'gemini api'],
+  'gemini-subscription': ['google', 'google subscription', 'gemini subscription', 'gemini cli'],
+  xai: ['grok', 'grok api'],
+  'grok-subscription': ['xai', 'xai subscription', 'grok build'],
+  'github-copilot': ['copilot', 'copilot subscription', 'github'],
+  'opencode-go': ['opencode', 'opencode subscription'],
+  tokenharbor: ['token harbor'],
+  openkodo: ['open kodo'],
+  bedrock: ['aws', 'amazon'],
+  vertex: ['gcp', 'google cloud'],
+});
+
+/** Matches a provider against a user search query using displayName, providerId, and hidden aliases. */
+export function matchesProviderSearch(
+  provider: Pick<ProviderRecord, 'providerId' | 'displayName'>,
+  rawQuery: string,
+): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (q.length === 0) return true;
+  if (
+    provider.displayName.toLowerCase().includes(q) ||
+    provider.providerId.toLowerCase().includes(q)
+  ) {
+    return true;
+  }
+  const aliases = PROVIDER_SEARCH_ALIASES[provider.providerId];
+  return aliases ? aliases.some((alias) => alias.includes(q)) : false;
+}
 
 /** Returns the official CLI harness IDs permitted to carry a consumer subscription provider. */
 export function allowedHarnessesForSubscription(providerId: string): readonly string[] {
@@ -528,7 +593,7 @@ const RAW_BUILTIN_PROVIDERS: readonly ProviderRecord[] = [
   }),
   providerRecordSchema.parse({
     providerId: 'gemini-subscription',
-    displayName: 'Gemini Subscription',
+    displayName: 'Gemini AI Plan',
     kind: 'builtin',
     compatibility: 'google',
     baseUrl: 'https://gemini.google.com',
@@ -541,6 +606,87 @@ const RAW_BUILTIN_PROVIDERS: readonly ProviderRecord[] = [
     apiStyle: 'openai',
     useWith: 'gemini-cli',
     useWiths: ['gemini-cli'],
+    updatedAt: 0,
+  }),
+  providerRecordSchema.parse({
+    providerId: 'grok-subscription',
+    displayName: 'Grok Subscription',
+    kind: 'builtin',
+    compatibility: 'xai',
+    baseUrl: 'https://grok.com',
+    modelsEndpoint: '/v1/models',
+    accessMode: 'subscription',
+    accountAlias: 'Official CLI OAuth',
+    enabled: false,
+    available: true,
+    unavailableReason: null,
+    apiStyle: 'openai',
+    useWith: 'grok-build',
+    useWiths: ['grok-build'],
+    updatedAt: 0,
+  }),
+  providerRecordSchema.parse({
+    providerId: 'github-copilot',
+    displayName: 'GitHub Copilot',
+    kind: 'builtin',
+    compatibility: 'openai',
+    baseUrl: 'https://github.com/features/copilot',
+    modelsEndpoint: '/v1/models',
+    accessMode: 'subscription',
+    accountAlias: 'Official CLI OAuth',
+    enabled: false,
+    available: true,
+    unavailableReason: null,
+    apiStyle: 'openai',
+    useWith: 'copilot-cli',
+    useWiths: ['copilot-cli'],
+    updatedAt: 0,
+  }),
+  providerRecordSchema.parse({
+    providerId: 'opencode-go',
+    displayName: 'OpenCode Go',
+    kind: 'builtin',
+    compatibility: 'openai-compatible',
+    baseUrl: 'https://opencode.ai/zen/go/v1',
+    modelsEndpoint: '/v1/models',
+    accessMode: 'subscription',
+    accountAlias: 'OAuth or API key',
+    enabled: false,
+    available: true,
+    unavailableReason: null,
+    apiStyle: 'openai',
+    useWith: 'opencode',
+    useWiths: ['opencode'],
+    updatedAt: 0,
+  }),
+  providerRecordSchema.parse({
+    providerId: 'tokenharbor',
+    displayName: 'Token Harbor API',
+    kind: 'builtin',
+    compatibility: 'openai-compatible',
+    baseUrl: 'https://tokenharbor.ai/v1',
+    modelsEndpoint: '/v1/models',
+    accessMode: 'api_key',
+    accountAlias: 'Token Harbor API',
+    enabled: false,
+    available: true,
+    unavailableReason: null,
+    apiStyle: 'openai',
+    updatedAt: 0,
+  }),
+  providerRecordSchema.parse({
+    providerId: 'openkodo',
+    displayName: 'OpenKodo API',
+    kind: 'builtin',
+    compatibility: 'openai-compatible',
+    baseUrl: 'https://api.openkodo.ai/v1',
+    modelsEndpoint: '/v1/models',
+    accessMode: 'api_key',
+    accountAlias: 'OpenKodo API',
+    enabled: false,
+    available: true,
+    unavailableReason: null,
+    apiStyle: 'openai',
     updatedAt: 0,
   }),
   providerRecordSchema.parse({

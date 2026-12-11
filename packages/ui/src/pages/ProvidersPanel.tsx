@@ -4,14 +4,26 @@ import {
   type CustomProviderUpsert,
   type EndpointModel,
   type HarnessRosterEntry,
+  isDualAuthProvider,
   type ModelModality,
   type ModelRouteRecord,
+  matchesProviderSearch,
   OPENROUTER_BASE_URLS,
+  POPULAR_PROVIDER_IDS,
   type ProviderApiStyle,
   type ProviderRecord,
   providerBindingsOf,
 } from '@usagii/shared';
-import { createEffect, createMemo, createSignal, flush, onCleanup, Show, untrack } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  flush,
+  onCleanup,
+  Show,
+  untrack,
+} from 'solid-js';
 import { Button, Input, Select } from '../components/primitives';
 import { Switch } from '../components/primitives/Switch';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
@@ -20,7 +32,12 @@ import { HarnessLogo } from '../lib/HarnessLogo';
 import { getHarnessCliCommands } from '../lib/harness-icon-catalog';
 import { getProviderIcon, providerIconTint, providerIconUrl } from '../lib/provider-icon-catalog';
 import type { ProviderSession } from '../lib/provider-session';
-import { ActionCardGrid, type ActionCardItem, InlineAlert } from '../primitives/controls';
+import {
+  ActionCardGrid,
+  type ActionCardItem,
+  InlineAlert,
+  SubpageBackButton,
+} from '../primitives/controls';
 import { PropertyGroup, PropertyRow, StickySaveBar } from '../primitives/form';
 import { Copy, Ellipsis, Plug, Trash2 } from '../primitives/icon';
 import { GlassPopover } from '../primitives/overlay';
@@ -53,6 +70,32 @@ type View =
   | { readonly kind: 'provider'; readonly id: string };
 
 type Translate = ReturnType<typeof usePrimitiveTranslate>;
+
+type CatalogTypeFilter = 'all' | 'api' | 'oauth';
+
+const REMOVED_PROVIDERS_STORAGE_KEY = 'usagii.providers.removed.v1';
+const CATALOG_INITIAL_VISIBLE = 8;
+const CATALOG_LOAD_BATCH = 4;
+
+function readRemovedProviderIds(): ReadonlySet<string> {
+  try {
+    const raw = globalThis.localStorage?.getItem(REMOVED_PROVIDERS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((entry): entry is string => typeof entry === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+function writeRemovedProviderIds(ids: ReadonlySet<string>): void {
+  try {
+    globalThis.localStorage?.setItem(REMOVED_PROVIDERS_STORAGE_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Ignore storage quota / SSR errors.
+  }
+}
 
 const CAPTION = 'm-0 text-caption text-fg-secondary';
 const ACTIONS = 'flex flex-wrap items-center gap-2';
@@ -144,6 +187,8 @@ function subscriptionIssueFor(
   t: Translate,
 ): SubscriptionIssue | null {
   if (provider.accessMode !== 'subscription') return null;
+  // Dual-auth providers (e.g. OpenCode Go) can authenticate via API key without requiring the CLI binary.
+  if (isDualAuthProvider(provider.providerId)) return null;
   // When no harnesses have been loaded yet (e.g. initial load or minimal test fixtures), don't falsely lock.
   if (harnesses.length === 0) return null;
   const allowed = allowedHarnessesForSubscription(provider.providerId);
@@ -208,7 +253,32 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
   const [view, setView] = createSignal<View>({ kind: 'grid' });
   const [query, setQuery] = createSignal('');
   const [catalogQuery, setCatalogQuery] = createSignal('');
+  const [catalogType, setCatalogType] = createSignal<CatalogTypeFilter>('all');
+  const [showAllCatalog, setShowAllCatalog] = createSignal(false);
+  const [catalogVisibleCount, setCatalogVisibleCount] = createSignal(CATALOG_INITIAL_VISIBLE);
+  const [catalogSentinelEl, setCatalogSentinelEl] = createSignal<HTMLDivElement | null>(null);
+  const [removedIds, setRemovedIds] = createSignal<ReadonlySet<string>>(readRemovedProviderIds());
   const enable = createEnableControl(props.session, t);
+
+  const removeFromList = (id: string): void => {
+    const next = new Set(removedIds());
+    next.add(id);
+    setRemovedIds(next);
+    writeRemovedProviderIds(next);
+    const rec = providerById(id);
+    if (rec?.enabled) void props.session.setProviderEnabled(id, false);
+    setView({ kind: 'grid' });
+  };
+
+  const openFromCatalog = (id: string): void => {
+    if (removedIds().has(id)) {
+      const next = new Set(removedIds());
+      next.delete(id);
+      setRemovedIds(next);
+      writeRemovedProviderIds(next);
+    }
+    setView({ kind: 'provider', id });
+  };
 
   const providerById = (id: string): ProviderRecord | undefined =>
     props.session.providers().find((provider) => provider.providerId === id);
@@ -269,6 +339,9 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
     if (provider.accessMode === 'cloud_iam_unavailable' || !provider.available) {
       return t('providers.auth.outsidePolicy');
     }
+    if (isDualAuthProvider(provider.providerId)) {
+      return t('providers.auth.dualAuth');
+    }
     if (provider.accessMode === 'subscription') {
       return t('providers.auth.subscription', { alias: provider.accountAlias });
     }
@@ -279,10 +352,12 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
   }
 
   const visibleProviders = createMemo(() => {
-    const text = query().trim().toLowerCase();
+    const hidden = removedIds();
+    const q = query();
     return props.session
       .providers()
-      .filter((provider) => text.length === 0 || provider.displayName.toLowerCase().includes(text));
+      .filter((provider) => !hidden.has(provider.providerId))
+      .filter((provider) => matchesProviderSearch(provider, q));
   });
 
   const emptyText = (total: number): string =>
@@ -293,7 +368,11 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
         : t('providers.grid.empty');
 
   const providerFooter =
-    (provider: ProviderRecord, issue: SubscriptionIssue | null): (() => JSX.Element) =>
+    (
+      provider: ProviderRecord,
+      issue: SubscriptionIssue | null,
+      options?: { readonly inCatalog?: boolean },
+    ): (() => JSX.Element) =>
     () => (
       <>
         <span class="ura-provider-card-meta">
@@ -308,9 +387,17 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
                     : 'providers.card.api',
             )}
           </span>
+          <Show when={isDualAuthProvider(provider.providerId)}>
+            <span class="ura-provider-access">{t('providers.card.api')}</span>
+          </Show>
           <Show when={provider.kind === 'custom'}>
             <span class="ura-provider-card-status" data-tone="neutral">
               {t('providers.grid.custom')}
+            </span>
+          </Show>
+          <Show when={options?.inCatalog && !removedIds().has(provider.providerId)}>
+            <span class="ura-provider-card-status" data-tone="neutral">
+              {t('providers.catalog.added')}
             </span>
           </Show>
           <Show when={issue}>
@@ -373,28 +460,99 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
         };
       });
 
-  // Built-in catalog uses the same tall uniform card anatomy as the main Providers grid.
-  const catalogItems = (): ActionCardItem[] => {
-    const text = catalogQuery().trim().toLowerCase();
-    return props.session
-      .providers()
-      .filter((provider) => provider.kind !== 'custom')
-      .filter(
-        (provider) =>
-          text.length === 0 ||
-          provider.displayName.toLowerCase().includes(text) ||
-          provider.providerId.toLowerCase().includes(text),
-      )
-      .map(
-        (provider): ActionCardItem => ({
-          id: provider.providerId,
-          label: provider.displayName,
-          description: cardSubtitle(provider),
-          leading: () => <ProviderLogo record={provider} />,
-          footer: providerFooter(provider, null),
-        }),
-      );
+  const matchesCatalogType = (provider: ProviderRecord, filter: CatalogTypeFilter): boolean => {
+    if (filter === 'all') return true;
+    if (filter === 'api') {
+      return provider.accessMode === 'api_key' || isDualAuthProvider(provider.providerId);
+    }
+    return provider.accessMode === 'subscription';
   };
+
+  // Built-in catalog excludes custom endpoints and local servers (local endpoints live under Custom).
+  const catalogBaseProviders = createMemo(() =>
+    props.session
+      .providers()
+      .filter((provider) => provider.kind !== 'custom' && provider.accessMode !== 'local'),
+  );
+
+  const catalogFilteredProviders = createMemo(() => {
+    const q = catalogQuery();
+    const filter = catalogType();
+    return catalogBaseProviders().filter(
+      (provider) => matchesCatalogType(provider, filter) && matchesProviderSearch(provider, q),
+    );
+  });
+
+  const toCatalogCard = (provider: ProviderRecord): ActionCardItem => ({
+    id: provider.providerId,
+    label: provider.displayName,
+    description: cardSubtitle(provider),
+    leading: () => <ProviderLogo record={provider} />,
+    footer: providerFooter(provider, null, { inCatalog: true }),
+  });
+
+  const popularCatalogItems = createMemo((): ActionCardItem[] => {
+    const byId = new Map(catalogFilteredProviders().map((p) => [p.providerId, p]));
+    const ordered: ProviderRecord[] = [];
+    for (const id of POPULAR_PROVIDER_IDS) {
+      const hit = byId.get(id);
+      if (hit) ordered.push(hit);
+    }
+    return ordered.map(toCatalogCard);
+  });
+
+  const isCatalogFiltering = () => catalogQuery().trim().length > 0 || catalogType() !== 'all';
+  const catalogAllExpanded = () => showAllCatalog() || isCatalogFiltering();
+
+  const visibleAllCatalogItems = createMemo((): ActionCardItem[] => {
+    const all = catalogFilteredProviders();
+    const limit = isCatalogFiltering() ? all.length : catalogVisibleCount();
+    return all.slice(0, limit).map(toCatalogCard);
+  });
+
+  const catalogHasMore = () =>
+    catalogAllExpanded() &&
+    !isCatalogFiltering() &&
+    catalogVisibleCount() < catalogFilteredProviders().length;
+
+  // Reset lazy-load batch size when entering the Add Provider page or changing filters.
+  createEffect(
+    () => ({
+      inAdd: view().kind === 'add',
+      q: catalogQuery(),
+      filter: catalogType(),
+    }),
+    ({ inAdd }) => {
+      if (!inAdd) {
+        setShowAllCatalog(false);
+        setCatalogQuery('');
+        setCatalogType('all');
+      }
+      setCatalogVisibleCount(CATALOG_INITIAL_VISIBLE);
+    },
+  );
+
+  // Lazy-load more rows in "All Providers" as the sentinel enters the viewport.
+  createEffect(
+    () => ({
+      el: catalogSentinelEl(),
+      hasMore: catalogHasMore(),
+      total: catalogFilteredProviders().length,
+    }),
+    ({ el, hasMore, total }) => {
+      if (!el || !hasMore || typeof IntersectionObserver === 'undefined') return;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            setCatalogVisibleCount((prev) => Math.min(prev + CATALOG_LOAD_BATCH, total));
+          }
+        },
+        { rootMargin: '120px' },
+      );
+      observer.observe(el);
+      return () => observer.disconnect();
+    },
+  );
 
   const activeItems = () => providerItems(true);
   const disabledItems = () => providerItems(false);
@@ -475,20 +633,111 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
               onInput={setCatalogQuery}
             />
           </div>
-          <Button variant="secondary" onClick={() => setView({ kind: 'custom' })}>
-            {t('providers.catalog.custom')}
-          </Button>
         </div>
 
-        <PropertyGroup label={t('providers.catalog.heading')} bare>
-          <ActionCardGrid
-            ariaLabel={t('providers.catalog.heading')}
-            items={catalogItems()}
-            density="tall"
-            onOpen={(id) => setView({ kind: 'provider', id })}
-            empty={<p class={CAPTION}>{t('providers.catalog.empty')}</p>}
+        <div class="ura-subpage-bar">
+          <SubpageBackButton
+            label={t('providers.grid.heading')}
+            onClick={() => setView({ kind: 'grid' })}
           />
-        </PropertyGroup>
+          <fieldset class="ura-type-filter-rail" aria-label={t('providers.grid.filter')}>
+            <For
+              each={
+                [
+                  { id: 'all', label: t('providers.catalog.filterAll') },
+                  { id: 'api', label: t('providers.catalog.filterApi') },
+                  { id: 'oauth', label: t('providers.catalog.filterSubscription') },
+                ] as const
+              }
+            >
+              {(opt) => (
+                <button
+                  type="button"
+                  class="ura-type-filter-seg"
+                  aria-pressed={catalogType() === opt.id ? 'true' : 'false'}
+                  onClick={() => setCatalogType(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              )}
+            </For>
+          </fieldset>
+        </div>
+
+        <Show when={!isCatalogFiltering() || popularCatalogItems().length > 0}>
+          <PropertyGroup label={t('providers.catalog.popular')} bare>
+            <ActionCardGrid
+              ariaLabel={t('providers.catalog.popular')}
+              items={popularCatalogItems()}
+              density="tall"
+              leadingAction={
+                isCatalogFiltering()
+                  ? undefined
+                  : {
+                      label: t('providers.catalog.custom'),
+                      description: t('providers.catalog.customDescription'),
+                      ariaLabel: t('providers.catalog.custom'),
+                      onClick: () => setView({ kind: 'custom' }),
+                    }
+              }
+              onOpen={openFromCatalog}
+            />
+          </PropertyGroup>
+        </Show>
+
+        <div class="ura-providers-disabled">
+          <PropertyGroup label={t('providers.catalog.allProviders')} bare>
+            <Show
+              when={catalogAllExpanded()}
+              fallback={
+                <div class="ura-catalog-all-wrap">
+                  <button
+                    type="button"
+                    class="ura-catalog-show-all"
+                    onClick={() => setShowAllCatalog(true)}
+                  >
+                    <span class="ura-catalog-show-all-title">
+                      {t('providers.catalog.showAll', {
+                        count: catalogFilteredProviders().length,
+                      })}
+                    </span>
+                    <span class="ura-catalog-show-all-hint">
+                      {t('providers.catalog.showAllHint', {
+                        count: catalogFilteredProviders().length,
+                      })}
+                    </span>
+                  </button>
+                </div>
+              }
+            >
+              <ActionCardGrid
+                ariaLabel={t('providers.catalog.allProviders')}
+                items={visibleAllCatalogItems()}
+                density="tall"
+                onOpen={openFromCatalog}
+                empty={<p class={CAPTION}>{t('providers.catalog.empty')}</p>}
+              />
+              <Show when={catalogHasMore()}>
+                <div
+                  ref={(el) => {
+                    setCatalogSentinelEl(el);
+                  }}
+                  class="ura-catalog-skeleton-grid"
+                  aria-hidden="true"
+                >
+                  <For each={[0, 1, 2, 3]}>
+                    {() => (
+                      <div class="ura-catalog-skeleton-card">
+                        <div class="ura-catalog-skeleton-line" />
+                        <div class="ura-catalog-skeleton-line is-short" />
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </Show>
+          </PropertyGroup>
+        </div>
       </Show>
 
       <Show when={view().kind === 'custom'}>
@@ -526,6 +775,7 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
             accessLabel={accessLabel}
             enable={enable}
             onDuplicate={(source) => setView({ kind: 'custom', template: source })}
+            onRemoveFromList={removeFromList}
           />
         )}
       </Show>
@@ -544,6 +794,7 @@ function ProviderDetail(
     readonly accessLabel: (provider: ProviderRecord) => string;
     readonly enable: ReturnType<typeof createEnableControl>;
     readonly onDuplicate: (source: ProviderRecord) => void;
+    readonly onRemoveFromList: (providerId: string) => void;
   },
 ): JSX.Element {
   const t = usePrimitiveTranslate(() => props.locale);
@@ -593,6 +844,10 @@ function ProviderDetail(
     t(record.kind === 'custom' ? 'providers.detail.typeCustom' : 'providers.detail.typeBuiltin');
 
   const isSubscription = () => provider()?.accessMode === 'subscription';
+  const isDualAuth = () => {
+    const rec = provider();
+    return rec ? isDualAuthProvider(rec.providerId) : false;
+  };
 
   const mergedModels = createMemo((): readonly UnifiedModelItem[] => {
     const rec = provider();
@@ -618,7 +873,7 @@ function ProviderDetail(
           });
         }
       }
-      return [...byId.values()];
+      if (!isDualAuthProvider(rec.providerId)) return [...byId.values()];
     }
 
     for (const route of routes()) {
@@ -923,6 +1178,7 @@ function ProviderDetail(
 
   const canTestConnection = (rec: ProviderRecord): boolean =>
     isEditableProvider(rec) ||
+    isDualAuthProvider(rec.providerId) ||
     (rec.available && (rec.accessMode === 'api_key' || rec.accessMode === 'local'));
 
   const testResult = () => props.session.testResults()[props.providerId];
@@ -967,36 +1223,36 @@ function ProviderDetail(
                       void props.enable.set(props.providerId, next);
                     }}
                   />
-                  <Show when={!isSubscription()}>
-                    <Button
-                      ref={(el) => {
-                        setMenuAnchor(el);
-                      }}
-                      variant="ghost"
-                      size="sm"
-                      iconOnly
-                      ariaLabel={t('providers.detail.moreActions')}
-                      title={t('providers.detail.moreActions')}
-                      ariaHasPopup="menu"
-                      ariaExpanded={menuOpen()}
-                      disabled={busy()}
-                      locale={props.locale}
-                      onClick={() => setMenuOpen((prev) => !prev)}
-                    >
-                      <Ellipsis class="stroke-icon w-4 h-4" aria-hidden="true" />
-                    </Button>
-                    <GlassPopover
-                      open={menuOpen()}
-                      onClose={() => setMenuOpen(false)}
-                      anchorEl={menuAnchor}
-                      align="end"
-                      placement="down"
-                      originBloom
-                      shadow
-                      role="menu"
-                      ariaLabel={t('providers.detail.moreActions')}
-                    >
-                      <div class="ura-provider-overflow-menu">
+                  <Button
+                    ref={(el) => {
+                      setMenuAnchor(el);
+                    }}
+                    variant="ghost"
+                    size="sm"
+                    iconOnly
+                    ariaLabel={t('providers.detail.moreActions')}
+                    title={t('providers.detail.moreActions')}
+                    ariaHasPopup="menu"
+                    ariaExpanded={menuOpen()}
+                    disabled={busy()}
+                    locale={props.locale}
+                    onClick={() => setMenuOpen((prev) => !prev)}
+                  >
+                    <Ellipsis class="stroke-icon w-4 h-4" aria-hidden="true" />
+                  </Button>
+                  <GlassPopover
+                    open={menuOpen()}
+                    onClose={() => setMenuOpen(false)}
+                    anchorEl={menuAnchor}
+                    align="end"
+                    placement="down"
+                    originBloom
+                    shadow
+                    role="menu"
+                    ariaLabel={t('providers.detail.moreActions')}
+                  >
+                    <div class="ura-provider-overflow-menu">
+                      <Show when={!isSubscription()}>
                         <button
                           type="button"
                           role="menuitem"
@@ -1009,21 +1265,37 @@ function ProviderDetail(
                           <Copy class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
                           <span>{t('providers.detail.duplicate')}</span>
                         </button>
-                        <Show when={record().kind === 'custom'}>
-                          <hr class="ura-provider-overflow-sep border-0" />
+                        <hr class="ura-provider-overflow-sep border-0" />
+                      </Show>
+                      <Show
+                        when={record().kind === 'custom'}
+                        fallback={
                           <button
                             type="button"
                             role="menuitem"
                             class="ura-provider-overflow-item ura-provider-overflow-danger"
-                            onClick={() => void runDeleteCustom()}
+                            onClick={() => {
+                              setMenuOpen(false);
+                              props.onRemoveFromList(record().providerId);
+                            }}
                           >
                             <Trash2 class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{t('providers.endpoint.delete')}</span>
+                            <span>{t('providers.detail.removeFromList')}</span>
                           </button>
-                        </Show>
-                      </div>
-                    </GlassPopover>
-                  </Show>
+                        }
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="ura-provider-overflow-item ura-provider-overflow-danger"
+                          onClick={() => void runDeleteCustom()}
+                        >
+                          <Trash2 class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{t('providers.endpoint.delete')}</span>
+                        </button>
+                      </Show>
+                    </div>
+                  </GlassPopover>
                 </div>
               </PropertyRow>
               <Show when={props.enable.failure(props.providerId)}>
@@ -1036,9 +1308,8 @@ function ProviderDetail(
             </div>
 
             <PropertyGroup label={t('providers.detail.connection')} inset>
-              <Show
-                when={!isSubscription()}
-                fallback={(() => {
+              <Show when={isSubscription()}>
+                {(() => {
                   const officialIds = () => allowedHarnessesForSubscription(record().providerId);
                   const boundHarnessId = (): string =>
                     officialIds()[0] ?? providerBindingsOf(record())[0] ?? record().useWith;
@@ -1115,11 +1386,14 @@ function ProviderDetail(
                           </Button>
                         </div>
                       </div>
-                      <p class={CAPTION}>{t('providers.detail.subscriptionNote')}</p>
+                      <Show when={!isDualAuth()}>
+                        <p class={CAPTION}>{t('providers.detail.subscriptionNote')}</p>
+                      </Show>
                     </div>
                   );
                 })()}
-              >
+              </Show>
+              <Show when={!isSubscription() || isDualAuth()}>
                 <Show when={isCustom()}>
                   <PropertyRow layout="stacked" label={t('providers.endpoint.name')}>
                     <Input
@@ -1134,7 +1408,11 @@ function ProviderDetail(
 
                 <PropertyRow layout="stacked" label={t('providers.endpoint.apiKey')}>
                   <Show
-                    when={record().accessMode === 'api_key' || isEditableProvider(record())}
+                    when={
+                      record().accessMode === 'api_key' ||
+                      isEditableProvider(record()) ||
+                      isDualAuth()
+                    }
                     fallback={
                       <p class={CAPTION}>
                         {t(

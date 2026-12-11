@@ -22,9 +22,14 @@ const UNSAFE_PATTERNS: readonly { readonly name: string; readonly pattern: RegEx
   { name: 'entity declaration', pattern: /<!ENTITY/i },
 ];
 
+/** Built-in providers with no MIT-licensed vendor mark (none in LobeHub or Orca); they use the default Plug glyph. */
+const UNCOVERED_PROVIDER_IDS = new Set(['tokenharbor', 'openkodo']);
+
 describe('provider icon catalog', () => {
   test('covers every built-in provider from the shared catalog', () => {
-    const ids = BUILTIN_PROVIDERS.map((p) => p.providerId);
+    const ids = BUILTIN_PROVIDERS.map((p) => p.providerId).filter(
+      (id) => !UNCOVERED_PROVIDER_IDS.has(id),
+    );
     expect(Object.keys(PROVIDER_ICON_CATALOG).sort()).toEqual([...ids].sort());
   });
 
@@ -34,15 +39,21 @@ describe('provider icon catalog', () => {
     expect(PROVIDER_ICON_CATALOG['claude-subscription']?.assetPath).toBe('claude.svg');
     expect(PROVIDER_ICON_CATALOG['chatgpt-subscription']?.assetPath).toBe('openai.svg');
     expect(PROVIDER_ICON_CATALOG['gemini-subscription']?.assetPath).toBe('gemini.svg');
+    expect(PROVIDER_ICON_CATALOG['grok-subscription']?.assetPath).toBe('grok.svg');
+    expect(PROVIDER_ICON_CATALOG['github-copilot']?.assetPath).toBe('githubcopilot.svg');
+    expect(PROVIDER_ICON_CATALOG['opencode-go']?.assetPath).toBe('opencode.svg');
     const mapped = new Set([
       'google',
       'vertex',
       'claude-subscription',
       'chatgpt-subscription',
       'gemini-subscription',
+      'grok-subscription',
+      'github-copilot',
+      'opencode-go',
     ]);
     for (const { providerId } of BUILTIN_PROVIDERS) {
-      if (mapped.has(providerId)) continue;
+      if (mapped.has(providerId) || UNCOVERED_PROVIDER_IDS.has(providerId)) continue;
       expect(PROVIDER_ICON_CATALOG[providerId]?.assetPath).toBe(`${providerId}.svg`);
     }
   });
