@@ -1,7 +1,6 @@
 import type { JSX } from '@solidjs/web';
 import {
   type CustomAcpHarness,
-  customAcpHarnessSchema,
   type HarnessRosterEntry,
   type ProviderRecord,
   providerBindingsOf,
@@ -17,7 +16,7 @@ import { getHarnessCliCommands } from '../lib/harness-icon-catalog';
 import { harnessTabs, orderHarnessTabs } from '../lib/model-catalog';
 import type { ProviderSession } from '../lib/provider-session';
 import { PropertyGroup } from '../primitives/form';
-import { ChevronDown, GripVertical, RefreshCw } from '../primitives/icon';
+import { ChevronDown, GripVertical } from '../primitives/icon';
 import { Collapse, createFlipList, motionAnimate } from '../primitives/motion';
 import { ProviderLogo } from './ProvidersPanel';
 
@@ -34,56 +33,45 @@ interface UnifiedHarnessRow {
   readonly id: string;
   readonly pickerId: string;
   readonly displayName: string;
-  readonly adapterLabel: string;
-  readonly description: string;
+  readonly installed: boolean;
   readonly command: string;
   readonly args: string;
   readonly version: string;
+  readonly authKind: 'official' | 'endpoint';
   readonly statusKind: 'ready' | 'sign_in' | 'not_installed' | 'blocked';
   readonly bindingId: string;
 }
 
-function adapterLabelFor(entry: HarnessRosterEntry): string {
-  switch (entry.adapterMode) {
-    case 'acp':
-      return entry.manifest.acpArgs.includes('--stdio') ? 'ACP stdio' : 'Native ACP';
-    case 'rpc':
-      return 'RPC';
-    case 'structured_cli':
-      return 'Official CLI';
-    default:
-      return 'PTY';
-  }
+function isEntryInstalled(entry: HarnessRosterEntry): boolean {
+  if (entry.manifest.certification.blocker === 'binary_not_found') return false;
+  return (
+    entry.manifest.certification.state === 'available' ||
+    Boolean(entry.binaryPath) ||
+    Boolean(entry.manifest.certification.verifiedVersion)
+  );
 }
 
 function statusKindFor(entry: HarnessRosterEntry): UnifiedHarnessRow['statusKind'] {
   if (entry.manifest.certification.state === 'available') return 'ready';
   const blocker = entry.manifest.certification.blocker;
   if (blocker === 'auth_required') return 'sign_in';
-  if (blocker === 'binary_not_found') return 'not_installed';
+  if (blocker === 'binary_not_found' || !isEntryInstalled(entry)) return 'not_installed';
   return 'blocked';
 }
 
 /**
- * Unified Harnesses settings: single list of official CLI and custom ACP harnesses with drag-handle
- * FLIP reordering, picker visibility switches, pure-color logos, terminal-launched Connect/Install
- * commands, and smoothly animated compact expanded panels.
+ * Harnesses settings: split into Installed (with drag-handle FLIP reordering and picker switches)
+ * and Not Installed (muted rows with Install button next to a disabled switch), plus compact
+ * recessed metadata details on expand.
  */
 export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
   const t = usePrimitiveTranslate(() => props.locale);
   const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set());
   const [query, setQuery] = createSignal('');
-  const [addingCustom, setAddingCustom] = createSignal(false);
-  const [customId, setCustomId] = createSignal('');
-  const [customName, setCustomName] = createSignal('');
-  const [customCmd, setCustomCmd] = createSignal('');
-  const [customArgs, setCustomArgs] = createSignal('--stdio');
-  const [customError, setCustomError] = createSignal<string>();
-  const [customBusy, setCustomBusy] = createSignal(false);
   const [draggingId, setDraggingId] = createSignal<string | null>(null);
   const [dragOffsetY, setDragOffsetY] = createSignal(0);
   const flipListRef = createFlipList({ spring: 'soft', exitGhosts: false });
-  let listEl: HTMLOListElement | undefined;
+  let installedListEl: HTMLOListElement | undefined;
   let dragLastY = 0;
   let cleanupDragListeners: (() => void) | null = null;
 
@@ -94,8 +82,10 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
     cleanupDragListeners = null;
     setDraggingId(null);
     setDragOffsetY(0);
-    if (animateSettle && activeId && listEl && Math.abs(lastDy) > 1) {
-      const settledEl = listEl.querySelector<HTMLElement>(`[data-harness-row-id="${activeId}"]`);
+    if (animateSettle && activeId && installedListEl && Math.abs(lastDy) > 1) {
+      const settledEl = installedListEl.querySelector<HTMLElement>(
+        `[data-harness-row-id="${activeId}"]`,
+      );
       if (settledEl) {
         motionAnimate(
           settledEl,
@@ -105,7 +95,7 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
       }
     }
   };
-  // On disposal only detach the window listeners; the drag signals die with the component.
+
   onCleanup(() => {
     cleanupDragListeners?.();
     cleanupDragListeners = null;
@@ -118,12 +108,14 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
     setDragOffsetY(0);
 
     const onMove = (event: PointerEvent): void => {
-      if (draggingId() !== rowId || !listEl) return;
+      if (draggingId() !== rowId || !installedListEl) return;
       setDragOffsetY(event.clientY - dragLastY);
-      const listTop = listEl.getBoundingClientRect().top;
+      const listTop = installedListEl.getBoundingClientRect().top;
       const pointerInListY = event.clientY - listTop;
-      const items = Array.from(listEl.querySelectorAll<HTMLElement>(':scope > .ura-harness-item'));
-      const ids = visibleRowIds();
+      const items = Array.from(
+        installedListEl.querySelectorAll<HTMLElement>(':scope > .ura-harness-item'),
+      );
+      const ids = installedRowIds();
       const srcIdx = ids.indexOf(rowId);
       if (srcIdx < 0) return;
 
@@ -132,16 +124,17 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
         if (!targetId || targetId === rowId) continue;
         const dstIdx = ids.indexOf(targetId);
         if (dstIdx < 0) continue;
-        // Use transform-free layout geometry so mid-FLIP neighbors never cause swap oscillation.
         const midY = itemEl.offsetTop + itemEl.offsetHeight / 2;
         if (
           (srcIdx < dstIdx && pointerInListY > midY) ||
           (srcIdx > dstIdx && pointerInListY < midY)
         ) {
-          const srcEl = listEl.querySelector<HTMLElement>(`[data-harness-row-id="${rowId}"]`);
+          const srcEl = installedListEl.querySelector<HTMLElement>(
+            `[data-harness-row-id="${rowId}"]`,
+          );
           const beforeTop = srcEl?.offsetTop;
           reorderTo(pickerId, targetId);
-          const afterTop = listEl.querySelector<HTMLElement>(
+          const afterTop = installedListEl.querySelector<HTMLElement>(
             `[data-harness-row-id="${rowId}"]`,
           )?.offsetTop;
           if (beforeTop !== undefined && afterTop !== undefined) {
@@ -193,41 +186,33 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
     const rows: UnifiedHarnessRow[] = [];
     const included = new Set<string>();
 
+    const toRow = (id: string, entry: HarnessRosterEntry): UnifiedHarnessRow => ({
+      id,
+      pickerId: id,
+      displayName: entry.manifest.displayName,
+      installed: isEntryInstalled(entry),
+      command: entry.binaryPath ?? entry.manifest.executableCandidates.win32[0] ?? '—',
+      args: entry.manifest.acpArgs.join(' ') || '—',
+      version: entry.manifest.certification.verifiedVersion ?? '—',
+      authKind:
+        entry.manifest.customEndpoint && !entry.manifest.models?.length ? 'endpoint' : 'official',
+      statusKind: statusKindFor(entry),
+      bindingId: id,
+    });
+
     for (const tab of ordered) {
       if (tab.id === 'fake') continue;
       const entry = rosterById.get(tab.id);
       if (entry) {
         included.add(tab.id);
-        rows.push({
-          id: tab.id,
-          pickerId: tab.id,
-          displayName: entry.manifest.displayName,
-          adapterLabel: adapterLabelFor(entry),
-          description: entry.subscriptionLabel,
-          command: entry.binaryPath ?? entry.manifest.executableCandidates.win32[0] ?? '—',
-          args: entry.manifest.acpArgs.join(' ') || '—',
-          version: entry.manifest.certification.verifiedVersion ?? '—',
-          statusKind: statusKindFor(entry),
-          bindingId: tab.id,
-        });
+        rows.push(toRow(tab.id, entry));
       }
     }
 
     for (const entry of props.session.harnesses()) {
       const id = entry.manifest.harnessId;
       if (included.has(id)) continue;
-      rows.push({
-        id,
-        pickerId: id,
-        displayName: entry.manifest.displayName,
-        adapterLabel: adapterLabelFor(entry),
-        description: entry.subscriptionLabel,
-        command: entry.binaryPath ?? entry.manifest.executableCandidates.win32[0] ?? '—',
-        args: entry.manifest.acpArgs.join(' ') || '—',
-        version: entry.manifest.certification.verifiedVersion ?? '—',
-        statusKind: statusKindFor(entry),
-        bindingId: id,
-      });
+      rows.push(toRow(id, entry));
     }
 
     return rows;
@@ -241,8 +226,17 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
     );
   });
 
-  const visibleRowMap = createMemo(() => new Map(visibleRows().map((row) => [row.id, row])));
-  const visibleRowIds = createMemo(() => visibleRows().map((row) => row.id));
+  const rowMap = createMemo(() => new Map(visibleRows().map((row) => [row.id, row])));
+  const installedRowIds = createMemo(() =>
+    visibleRows()
+      .filter((row) => row.installed)
+      .map((row) => row.id),
+  );
+  const notInstalledRowIds = createMemo(() =>
+    visibleRows()
+      .filter((row) => !row.installed)
+      .map((row) => row.id),
+  );
 
   const setRowOpen = (id: string, open: boolean): void => {
     setExpanded((current) => {
@@ -273,7 +267,7 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
 
   function reorderTo(sourceId: string, targetId: string): void {
     if (sourceId === targetId) return;
-    const order = unifiedRows().map((r) => r.pickerId);
+    const order = [...installedRowIds(), ...notInstalledRowIds()];
     const fromIdx = order.indexOf(sourceId);
     const toIdx = order.indexOf(targetId);
     if (fromIdx < 0 || toIdx < 0) return;
@@ -286,63 +280,240 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
   }
 
   function moveBy(pickerId: string, direction: -1 | 1): void {
-    const order = unifiedRows().map((r) => r.pickerId);
+    const order = installedRowIds();
     const index = order.indexOf(pickerId);
     const target = order[index + direction];
     if (index < 0 || target === undefined) return;
     reorderTo(pickerId, target);
   }
 
-  async function submitCustomHarness(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
-    if (!props.onAddCustomHarness || customBusy()) return;
-    const rawSlug = customId()
-      .trim()
-      .toLowerCase()
-      .replace(/^custom:/, '')
-      .replace(/[^a-z0-9-]+/g, '-');
-    const args = customArgs()
-      .trim()
-      .split(/\s+/)
-      .filter((part) => part.length > 0);
-    const parsed = customAcpHarnessSchema.safeParse({
-      harnessId: `custom:${rawSlug}`,
-      displayName: customName().trim(),
-      command: customCmd().trim(),
-      args,
-      envAllowlist: [],
-    });
-    if (!parsed.success) {
-      setCustomError(parsed.error.issues[0]?.message ?? t('providers.endpoint.failed'));
-      return;
-    }
-    setCustomError(undefined);
-    setCustomBusy(true);
-    try {
-      await props.onAddCustomHarness(parsed.data);
-      setCustomId('');
-      setCustomName('');
-      setCustomCmd('');
-      setCustomArgs('--stdio');
-      setAddingCustom(false);
-    } catch {
-      setCustomError(t('providers.endpoint.failed'));
-    } finally {
-      setCustomBusy(false);
-    }
-  }
+  const renderHarnessItem = (rowId: string, draggable: boolean): JSX.Element => {
+    const row = () => rowMap().get(rowId) as UnifiedHarnessRow;
+    const open = (): boolean => expanded().has(rowId);
+    const panelId = createUniqueId();
+    const shown = () => row().installed && !pickerState().hidden.includes(row().pickerId);
+    const cli = () => getHarnessCliCommands(rowId);
+    const providers = () => assignedProviders(row().bindingId);
+    const canDrag = () => draggable && !query().trim();
+    const isDragging = () => draggingId() === rowId;
 
-  const statusLabel = (kind: UnifiedHarnessRow['statusKind']): string => {
-    switch (kind) {
-      case 'ready':
-        return t('harnesses.state.ready');
-      case 'sign_in':
-        return t('harnesses.state.signIn');
-      case 'not_installed':
-        return t('harnesses.state.notInstalled');
-      default:
-        return t('harnesses.roster.stateBlocked');
-    }
+    return (
+      <li
+        class="ura-harness-item"
+        data-flip-item={draggable && !isDragging() ? '' : undefined}
+        data-harness-row-id={rowId}
+        data-installed={row().installed ? 'true' : 'false'}
+        data-dragging={isDragging() ? 'true' : undefined}
+        style={isDragging() ? { transform: `translateY(${dragOffsetY()}px)` } : undefined}
+      >
+        <div class="ura-harness-card" data-installed={row().installed ? 'true' : 'false'}>
+          <div class="ura-harness-row-head">
+            <Show when={canDrag()}>
+              <button
+                type="button"
+                class="ura-harness-drag-handle"
+                aria-label={t('harnesses.action.reorder', {
+                  harness: row().displayName,
+                })}
+                title={t('harnesses.action.reorder', {
+                  harness: row().displayName,
+                })}
+                onPointerDown={(event) => {
+                  if (!canDrag() || event.button !== 0) return;
+                  event.preventDefault();
+                  startWindowDrag(rowId, row().pickerId, event.clientY);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    moveBy(row().pickerId, -1);
+                  } else if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    moveBy(row().pickerId, 1);
+                  }
+                }}
+              >
+                <GripVertical class="stroke-icon w-4 h-4" aria-hidden="true" />
+              </button>
+            </Show>
+
+            <button
+              type="button"
+              aria-expanded={open() ? 'true' : 'false'}
+              aria-controls={panelId}
+              onClick={() => setRowOpen(rowId, !open())}
+              class="ura-harness-row-trigger"
+            >
+              <HarnessLogo harnessId={rowId} />
+              <span class="ura-harness-row-name">{row().displayName}</span>
+              <Show when={row().installed && row().statusKind === 'sign_in'}>
+                <span class="ura-harness-status-pill" data-status="sign_in">
+                  {t('harnesses.state.signIn')}
+                </span>
+              </Show>
+              <Show when={row().installed && row().statusKind === 'blocked'}>
+                <span class="ura-harness-status-pill" data-status="blocked">
+                  {t('harnesses.roster.stateBlocked')}
+                </span>
+              </Show>
+              <ChevronDown
+                class="ura-harness-chevron stroke-icon w-3 h-3"
+                data-open={open() ? 'true' : undefined}
+                aria-hidden="true"
+              />
+            </button>
+
+            <div class="ura-harness-row-controls">
+              <Show
+                when={
+                  row().installed &&
+                  row().statusKind === 'sign_in' &&
+                  cli().connect &&
+                  props.onRunCommand
+                }
+              >
+                <Button
+                  variant="primary"
+                  size="xs"
+                  onClick={() => {
+                    const cmd = cli().connect;
+                    if (cmd) props.onRunCommand?.(cmd);
+                  }}
+                >
+                  {t('harnesses.action.connect')}
+                </Button>
+              </Show>
+              <Show when={!row().installed && cli().install && props.onRunCommand}>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => {
+                    const cmd = cli().install;
+                    if (cmd) props.onRunCommand?.(cmd);
+                  }}
+                >
+                  {t('harnesses.action.install')}
+                </Button>
+              </Show>
+              <Switch
+                ariaLabel={t('providers.harnessPicker.show', {
+                  harness: row().displayName,
+                })}
+                checked={shown()}
+                disabled={!row().installed}
+                locale={props.locale}
+                onChange={(next) => {
+                  if (!row().installed) return;
+                  updateVisibility(row().pickerId, next);
+                }}
+              />
+            </div>
+          </div>
+
+          <Collapse id={panelId} open={open()} class="ura-divider-t">
+            <div class="ura-harness-detail">
+              <div class="ura-harness-meta-well">
+                <div class="ura-harness-kv">
+                  <span class="ura-harness-kv-label">{t('harnesses.field.command')}</span>
+                  <span class="ura-harness-kv-val" title={row().command}>
+                    {row().command}
+                  </span>
+                </div>
+                <div class="ura-harness-kv">
+                  <span class="ura-harness-kv-label">{t('harnesses.field.args')}</span>
+                  <span class="ura-harness-kv-val" title={row().args}>
+                    {row().args}
+                  </span>
+                </div>
+                <div class="ura-harness-kv">
+                  <span class="ura-harness-kv-label">{t('harnesses.field.version')}</span>
+                  <span
+                    class="ura-harness-kv-val"
+                    data-muted={row().version === '—' ? 'true' : undefined}
+                  >
+                    {row().version}
+                  </span>
+                </div>
+                <div class="ura-harness-kv">
+                  <span class="ura-harness-kv-label">{t('harnesses.field.auth')}</span>
+                  <span class="ura-harness-kv-val">
+                    {t(
+                      row().authKind === 'endpoint'
+                        ? 'harnesses.field.authEndpoint'
+                        : 'harnesses.field.authOfficial',
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              <div class="ura-harness-detail-bar">
+                <div class="ura-harness-providers-list">
+                  <span class="ura-harness-providers-label">
+                    {t('harnesses.roster.providers')}:
+                  </span>
+                  <Show
+                    when={providers().length > 0}
+                    fallback={
+                      <span class="text-caption text-fg-muted">
+                        {t('harnesses.roster.noProviders')}
+                      </span>
+                    }
+                  >
+                    <For each={providers()}>
+                      {(provider) => (
+                        <button
+                          type="button"
+                          class="ura-harness-provider-pill"
+                          onClick={() => props.onOpenProvider?.(provider.providerId)}
+                        >
+                          <ProviderLogo record={provider} compact />
+                          <span>{provider.displayName}</span>
+                        </button>
+                      )}
+                    </For>
+                  </Show>
+                </div>
+
+                <div class="ura-harness-detail-actions">
+                  <Show when={!row().installed && cli().install && props.onRunCommand}>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => {
+                        const cmd = cli().install;
+                        if (cmd) props.onRunCommand?.(cmd);
+                      }}
+                    >
+                      {t('harnesses.action.install')}
+                    </Button>
+                  </Show>
+                  <Show when={row().installed && cli().connect && props.onRunCommand}>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => {
+                        const cmd = cli().connect;
+                        if (cmd) props.onRunCommand?.(cmd);
+                      }}
+                    >
+                      {t('harnesses.action.connect')}
+                    </Button>
+                  </Show>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={props.session.busy()}
+                    onClick={() => void probe()}
+                  >
+                    {t('harnesses.action.probe')}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </Collapse>
+        </div>
+      </li>
+    );
   };
 
   return (
@@ -362,82 +533,7 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
             onInput={setQuery}
           />
         </div>
-        <span class="contents" data-setting-id="harnesses.reprobe">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={props.session.busy()}
-            onClick={() => void probe()}
-          >
-            <RefreshCw class="stroke-icon w-3 h-3" aria-hidden="true" />
-            {t('harnesses.action.scan')}
-          </Button>
-        </span>
-        <Show when={props.onAddCustomHarness}>
-          <Button
-            variant={addingCustom() ? 'secondary' : 'primary'}
-            size="sm"
-            disabled={customBusy()}
-            onClick={() => {
-              setCustomError(undefined);
-              setAddingCustom((prev) => !prev);
-            }}
-          >
-            {addingCustom() ? t('providers.endpoint.cancel') : t('harnesses.action.addCustom')}
-          </Button>
-        </Show>
       </div>
-
-      <Collapse open={addingCustom()}>
-        <div class="mb-4">
-          <PropertyGroup label={t('harnesses.custom.title')} inset>
-            <form class="flex flex-col gap-3" onSubmit={(e) => void submitCustomHarness(e)}>
-              <div class="ura-harness-custom-grid">
-                <Input
-                  label={t('harnesses.custom.id')}
-                  placeholder="my-agent"
-                  value={customId()}
-                  disabled={customBusy()}
-                  onInput={setCustomId}
-                />
-                <Input
-                  label={t('harnesses.custom.name')}
-                  placeholder="My ACP Agent"
-                  value={customName()}
-                  disabled={customBusy()}
-                  onInput={setCustomName}
-                />
-                <Input
-                  label={t('harnesses.custom.command')}
-                  placeholder="my-agent-acp"
-                  value={customCmd()}
-                  disabled={customBusy()}
-                  onInput={setCustomCmd}
-                />
-                <Input
-                  label={t('harnesses.custom.args')}
-                  placeholder="--stdio"
-                  value={customArgs()}
-                  disabled={customBusy()}
-                  onInput={setCustomArgs}
-                />
-              </div>
-              <div class="flex items-center justify-between gap-2">
-                <Show when={customError()} fallback={<span />}>
-                  {(err) => (
-                    <p role="alert" class="m-0 text-caption text-safety-error-fg">
-                      {err()}
-                    </p>
-                  )}
-                </Show>
-                <Button type="submit" variant="primary" size="sm" disabled={customBusy()}>
-                  {t('providers.endpoint.save')}
-                </Button>
-              </div>
-            </form>
-          </PropertyGroup>
-        </div>
-      </Collapse>
 
       <Show
         when={unifiedRows().length > 0}
@@ -451,236 +547,37 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
           when={visibleRows().length > 0}
           fallback={<p class="m-0 text-caption text-fg-secondary">{t('providers.grid.empty')}</p>}
         >
-          <ol
-            ref={(el) => {
-              listEl = el;
-              flipListRef(el);
-            }}
-            aria-label={t('providers.cli.heading')}
-            class="ura-harness-list"
-            data-setting-id="harnesses.picker"
-          >
-            <For each={visibleRowIds()}>
-              {(rowId) => {
-                const row = () => visibleRowMap().get(rowId) as UnifiedHarnessRow;
-                const open = (): boolean => expanded().has(rowId);
-                const panelId = createUniqueId();
-                const shown = () => !pickerState().hidden.includes(row().pickerId);
-                const cli = () => getHarnessCliCommands(rowId);
-                const providers = () => assignedProviders(row().bindingId);
-                const canDrag = () => !query().trim();
-                const isDragging = () => draggingId() === rowId;
+          <Show when={installedRowIds().length > 0}>
+            <PropertyGroup label={t('harnesses.section.installed')} bare>
+              <ol
+                ref={(el) => {
+                  installedListEl = el;
+                  flipListRef(el);
+                }}
+                aria-label={t('harnesses.section.installed')}
+                class="ura-harness-list"
+                data-setting-id="harnesses.picker"
+              >
+                <For each={installedRowIds()}>{(rowId) => renderHarnessItem(rowId, true)}</For>
+              </ol>
+            </PropertyGroup>
+          </Show>
 
-                return (
-                  <li
-                    class="ura-harness-item"
-                    data-flip-item={isDragging() ? undefined : ''}
-                    data-harness-row-id={rowId}
-                    data-dragging={isDragging() ? 'true' : undefined}
-                    style={
-                      isDragging() ? { transform: `translateY(${dragOffsetY()}px)` } : undefined
-                    }
-                  >
-                    <div class="ura-harness-card">
-                      <div class="ura-harness-row-head">
-                        <Show when={canDrag()}>
-                          <button
-                            type="button"
-                            class="ura-harness-drag-handle"
-                            aria-label={t('harnesses.action.reorder', {
-                              harness: row().displayName,
-                            })}
-                            title={t('harnesses.action.reorder', {
-                              harness: row().displayName,
-                            })}
-                            onPointerDown={(event) => {
-                              if (!canDrag() || event.button !== 0) return;
-                              event.preventDefault();
-                              startWindowDrag(rowId, row().pickerId, event.clientY);
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.key === 'ArrowUp') {
-                                event.preventDefault();
-                                moveBy(row().pickerId, -1);
-                              } else if (event.key === 'ArrowDown') {
-                                event.preventDefault();
-                                moveBy(row().pickerId, 1);
-                              }
-                            }}
-                          >
-                            <GripVertical class="stroke-icon w-4 h-4" aria-hidden="true" />
-                          </button>
-                        </Show>
-
-                        <button
-                          type="button"
-                          aria-expanded={open() ? 'true' : 'false'}
-                          aria-controls={panelId}
-                          onClick={() => setRowOpen(rowId, !open())}
-                          class="ura-harness-row-trigger"
-                        >
-                          <HarnessLogo harnessId={rowId} />
-                          <span class="ura-harness-row-name">{row().displayName}</span>
-                          <span class="ura-harness-pill">{row().adapterLabel}</span>
-                          <span class="ura-harness-status-pill" data-status={row().statusKind}>
-                            {statusLabel(row().statusKind)}
-                          </span>
-                          <ChevronDown
-                            class="ura-harness-chevron stroke-icon w-3 h-3"
-                            data-open={open() ? 'true' : undefined}
-                            aria-hidden="true"
-                          />
-                        </button>
-
-                        <div class="ura-harness-row-controls">
-                          <Show
-                            when={
-                              row().statusKind === 'sign_in' && cli().connect && props.onRunCommand
-                            }
-                          >
-                            <Button
-                              variant="primary"
-                              size="xs"
-                              onClick={() => {
-                                const cmd = cli().connect;
-                                if (cmd) props.onRunCommand?.(cmd);
-                              }}
-                            >
-                              {t('harnesses.action.connect')}
-                            </Button>
-                          </Show>
-                          <Show
-                            when={
-                              row().statusKind === 'not_installed' &&
-                              cli().install &&
-                              props.onRunCommand
-                            }
-                          >
-                            <Button
-                              variant="secondary"
-                              size="xs"
-                              onClick={() => {
-                                const cmd = cli().install;
-                                if (cmd) props.onRunCommand?.(cmd);
-                              }}
-                            >
-                              {t('harnesses.action.install')}
-                            </Button>
-                          </Show>
-                          <Switch
-                            ariaLabel={t('providers.harnessPicker.show', {
-                              harness: row().displayName,
-                            })}
-                            checked={shown()}
-                            locale={props.locale}
-                            onChange={(next) => updateVisibility(row().pickerId, next)}
-                          />
-                        </div>
-                      </div>
-
-                      <Collapse id={panelId} open={open()} class="ura-divider-t">
-                        <div class="ura-harness-detail">
-                          <p class="ura-harness-detail-desc">{row().description}</p>
-                          <div class="ura-harness-detail-fields">
-                            <div class="ura-harness-field">
-                              <span class="ura-harness-field-label">
-                                {t('harnesses.field.command')}
-                              </span>
-                              <span class="ura-harness-field-value">{row().command}</span>
-                            </div>
-                            <div class="ura-harness-field">
-                              <span class="ura-harness-field-label">
-                                {t('harnesses.field.args')}
-                              </span>
-                              <span class="ura-harness-field-value">{row().args}</span>
-                            </div>
-                            <div class="ura-harness-field">
-                              <span class="ura-harness-field-label">
-                                {t('harnesses.field.version')}
-                              </span>
-                              <span class="ura-harness-field-value">{row().version}</span>
-                            </div>
-                          </div>
-                          <div class="ura-harness-detail-footer">
-                            <div class="ura-harness-providers-list">
-                              <span class="ura-harness-providers-label">
-                                {t('harnesses.roster.providers')}:
-                              </span>
-                              <Show
-                                when={providers().length > 0}
-                                fallback={
-                                  <span class="text-caption text-fg-muted">
-                                    {t('harnesses.roster.noProviders')}
-                                  </span>
-                                }
-                              >
-                                <For each={providers()}>
-                                  {(provider) => (
-                                    <button
-                                      type="button"
-                                      class="ura-harness-provider-pill"
-                                      onClick={() => props.onOpenProvider?.(provider.providerId)}
-                                    >
-                                      <ProviderLogo record={provider} compact />
-                                      <span>{provider.displayName}</span>
-                                    </button>
-                                  )}
-                                </For>
-                              </Show>
-                            </div>
-                            <Show
-                              when={
-                                row().statusKind === 'not_installed' &&
-                                cli().install &&
-                                props.onRunCommand
-                              }
-                            >
-                              <Button
-                                variant="secondary"
-                                size="xs"
-                                onClick={() => {
-                                  const cmd = cli().install;
-                                  if (cmd) props.onRunCommand?.(cmd);
-                                }}
-                              >
-                                {t('harnesses.action.install')}
-                              </Button>
-                            </Show>
-                            <Show
-                              when={
-                                row().statusKind !== 'not_installed' &&
-                                cli().connect &&
-                                props.onRunCommand
-                              }
-                            >
-                              <Button
-                                variant="secondary"
-                                size="xs"
-                                onClick={() => {
-                                  const cmd = cli().connect;
-                                  if (cmd) props.onRunCommand?.(cmd);
-                                }}
-                              >
-                                {t('harnesses.action.connect')}
-                              </Button>
-                            </Show>
-                            <Button
-                              variant="secondary"
-                              size="xs"
-                              disabled={props.session.busy()}
-                              onClick={() => void probe()}
-                            >
-                              {t('harnesses.action.probe')}
-                            </Button>
-                          </div>
-                        </div>
-                      </Collapse>
-                    </div>
-                  </li>
-                );
-              }}
-            </For>
-          </ol>
+          <Show when={notInstalledRowIds().length > 0}>
+            <div class="ura-harnesses-not-installed">
+              <PropertyGroup label={t('harnesses.section.notInstalled')} bare>
+                <ol
+                  aria-label={t('harnesses.section.notInstalled')}
+                  class="ura-harness-list"
+                  data-setting-id={installedRowIds().length === 0 ? 'harnesses.picker' : undefined}
+                >
+                  <For each={notInstalledRowIds()}>
+                    {(rowId) => renderHarnessItem(rowId, false)}
+                  </For>
+                </ol>
+              </PropertyGroup>
+            </div>
+          </Show>
         </Show>
       </Show>
     </section>

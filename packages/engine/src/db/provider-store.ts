@@ -90,7 +90,8 @@ function parseUseWiths(raw: string, fallback: string): string[] {
 }
 
 function toProviderRecord(row: ProviderRow): ProviderRecord {
-  const apiStyle = row.api_style === 'anthropic' ? 'anthropic' : 'openai';
+  const apiStyle =
+    row.api_style === 'anthropic' || row.compatibility === 'anthropic' ? 'anthropic' : 'openai';
   const openRouter = row.provider_id === 'openrouter';
   const useWiths = parseUseWiths(row.use_withs_json, row.use_with);
   return {

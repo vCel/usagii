@@ -1,7 +1,9 @@
 import type { JSX } from '@solidjs/web';
 import {
+  allowedHarnessesForSubscription,
   type CustomProviderUpsert,
   type EndpointModel,
+  type HarnessRosterEntry,
   type ModelModality,
   type ModelRouteRecord,
   OPENROUTER_BASE_URLS,
@@ -9,27 +11,19 @@ import {
   type ProviderRecord,
   providerBindingsOf,
 } from '@usagii/shared';
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  flush,
-  onCleanup,
-  Show,
-  untrack,
-} from 'solid-js';
+import { createEffect, createMemo, createSignal, flush, onCleanup, Show, untrack } from 'solid-js';
 import { Button, Input, Select } from '../components/primitives';
 import { Switch } from '../components/primitives/Switch';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
 import type { SupportedLocale } from '../i18n/types';
+import { HarnessLogo } from '../lib/HarnessLogo';
 import { getHarnessCliCommands } from '../lib/harness-icon-catalog';
 import { getProviderIcon, providerIconTint, providerIconUrl } from '../lib/provider-icon-catalog';
 import type { ProviderSession } from '../lib/provider-session';
-import { ActionCardGrid, type ActionCardItem } from '../primitives/controls';
-import type { ChoiceCardBadge } from '../primitives/controls/ChoiceCardGrid';
+import { ActionCardGrid, type ActionCardItem, InlineAlert } from '../primitives/controls';
 import { PropertyGroup, PropertyRow, StickySaveBar } from '../primitives/form';
-import { Copy, Plug } from '../primitives/icon';
+import { Copy, Ellipsis, Plug, Trash2 } from '../primitives/icon';
+import { GlassPopover } from '../primitives/overlay';
 import { useIndexSubpage, useLeaveGuard } from '../primitives/tabs';
 import {
   AssignedHarnessesGrid,
@@ -38,7 +32,6 @@ import {
   installedHarnessOptions,
   isEditableProvider,
   ModelListSection,
-  ProviderActions,
   toEndpointModel,
   type UnifiedModelItem,
   validateBaseUrl,
@@ -124,6 +117,66 @@ function createEnableControl(session: ProviderSession, t: Translate) {
   };
 }
 
+interface SubscriptionIssue {
+  readonly kind: 'not_installed' | 'sign_in' | 'blocked';
+  readonly harnessId: string;
+  readonly harnessName: string;
+  readonly message: string;
+}
+
+function isHarnessInstalledEntry(entry: HarnessRosterEntry | undefined): boolean {
+  if (!entry) return false;
+  if (entry.manifest.certification.blocker === 'binary_not_found') return false;
+  return (
+    entry.manifest.certification.state === 'available' ||
+    Boolean(entry.binaryPath) ||
+    Boolean(entry.manifest.certification.verifiedVersion)
+  );
+}
+
+/**
+ * Resolves the blocking issue for a consumer subscription provider, if any.
+ * When non-null, the subscription cannot be enabled and displays an error state on its card & detail page.
+ */
+function subscriptionIssueFor(
+  provider: ProviderRecord,
+  harnesses: readonly HarnessRosterEntry[],
+  t: Translate,
+): SubscriptionIssue | null {
+  if (provider.accessMode !== 'subscription') return null;
+  // When no harnesses have been loaded yet (e.g. initial load or minimal test fixtures), don't falsely lock.
+  if (harnesses.length === 0) return null;
+  const allowed = allowedHarnessesForSubscription(provider.providerId);
+  const officialId = allowed[0] ?? providerBindingsOf(provider)[0] ?? provider.useWith;
+  if (!officialId) return null;
+  const entry = harnesses.find((h) => h.manifest.harnessId === officialId);
+  const harnessName = entry?.manifest.displayName ?? officialId;
+  if (!isHarnessInstalledEntry(entry)) {
+    return {
+      kind: 'not_installed',
+      harnessId: officialId,
+      harnessName,
+      message: t('providers.subscription.notInstalledError', { harness: harnessName }),
+    };
+  }
+  const cert = entry?.manifest.certification;
+  if (cert?.state === 'available') return null;
+  if (cert?.blocker === 'auth_required') {
+    return {
+      kind: 'sign_in',
+      harnessId: officialId,
+      harnessName,
+      message: t('providers.subscription.signInError', { harness: harnessName }),
+    };
+  }
+  return {
+    kind: 'blocked',
+    harnessId: officialId,
+    harnessName,
+    message: t('providers.subscription.blockedError', { harness: harnessName }),
+  };
+}
+
 function uniqueModelCount(
   provider: ProviderRecord,
   allRoutes: readonly ModelRouteRecord[],
@@ -131,7 +184,8 @@ function uniqueModelCount(
 ): number {
   const ids = new Set<string>();
   if (provider.accessMode === 'subscription') {
-    const bindings = new Set(providerBindingsOf(provider));
+    const allowed = allowedHarnessesForSubscription(provider.providerId);
+    const bindings = new Set(allowed.length > 0 ? allowed : providerBindingsOf(provider));
     for (const h of session.harnesses()) {
       if (!bindings.has(h.manifest.harnessId)) continue;
       for (const m of h.manifest.models ?? []) ids.add(m.modelId);
@@ -224,18 +278,6 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
     return t('providers.auth.apiKey', { alias: provider.accountAlias });
   }
 
-  const providerChips = (provider: ProviderRecord): ChoiceCardBadge[] => {
-    const chips: ChoiceCardBadge[] = [];
-    if (!provider.available || provider.accessMode === 'cloud_iam_unavailable') {
-      chips.push({ label: t('providers.grid.unavailable') });
-    }
-    if (provider.hasKey) {
-      chips.push({ label: t('providers.endpoint.keySaved'), tone: 'success' });
-    }
-    if (provider.kind === 'custom') chips.push({ label: t('providers.grid.custom') });
-    return chips;
-  };
-
   const visibleProviders = createMemo(() => {
     const text = query().trim().toLowerCase();
     return props.session
@@ -251,7 +293,7 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
         : t('providers.grid.empty');
 
   const providerFooter =
-    (provider: ProviderRecord): (() => JSX.Element) =>
+    (provider: ProviderRecord, issue: SubscriptionIssue | null): (() => JSX.Element) =>
     () => (
       <>
         <span class="ura-provider-card-meta">
@@ -266,13 +308,21 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
                     : 'providers.card.api',
             )}
           </span>
-          <For each={providerChips(provider)}>
-            {(chip) => (
-              <span class="ura-provider-card-status" data-tone={chip.tone ?? 'neutral'}>
-                {chip.label}
-              </span>
+          <Show when={provider.kind === 'custom'}>
+            <span class="ura-provider-card-status" data-tone="neutral">
+              {t('providers.grid.custom')}
+            </span>
+          </Show>
+          <Show when={issue}>
+            {(err) => (
+              <span
+                role="img"
+                class="ura-provider-error-dot"
+                title={err().message}
+                aria-label={err().message}
+              />
             )}
-          </For>
+          </Show>
         </span>
         <span class="ura-provider-model-count">
           {t('providers.card.modelsCount', {
@@ -287,34 +337,41 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
       ? provider.accountAlias
       : (provider.baseUrl ?? undefined);
 
-  // Active and Disabled split on the record's `enabled` only; the Enable / Disable button is a sibling of the open target.
-  const providerItems = (enabled: boolean): ActionCardItem[] =>
+  const isEffectivelyActive = (provider: ProviderRecord): boolean =>
+    provider.enabled &&
+    provider.available &&
+    subscriptionIssueFor(provider, props.session.harnesses(), t) === null;
+
+  // Active and Disabled split on effective enabled state; top-right Switch toggles `enabled` (locked off on subscription errors).
+  const providerItems = (active: boolean): ActionCardItem[] =>
     visibleProviders()
-      .filter((provider) => provider.enabled === enabled)
-      .map((provider) => ({
-        id: provider.providerId,
-        label: provider.displayName,
-        description: cardSubtitle(provider),
-        leading: () => <ProviderLogo record={provider} />,
-        trailing: () => (
-          <Button
-            variant="secondary"
-            size="xs"
-            class={
-              provider.enabled
-                ? 'ura-provider-toggle-btn'
-                : 'ura-provider-toggle-btn ura-provider-toggle-enable'
-            }
-            ariaLabel={`${t(provider.enabled ? 'providers.enable.disable' : 'providers.enable.enable')}: ${provider.displayName}`}
-            disabled={props.session.busy() || enable.pending(provider.providerId)}
-            locale={props.locale}
-            onClick={() => void enable.set(provider.providerId, !provider.enabled)}
-          >
-            {t(provider.enabled ? 'providers.enable.disable' : 'providers.enable.enable')}
-          </Button>
-        ),
-        footer: providerFooter(provider),
-      }));
+      .filter((provider) => isEffectivelyActive(provider) === active)
+      .map((provider) => {
+        const issue = subscriptionIssueFor(provider, props.session.harnesses(), t);
+        const lockedOff = !provider.available || issue !== null;
+        return {
+          id: provider.providerId,
+          label: provider.displayName,
+          description: cardSubtitle(provider),
+          error: issue !== null,
+          title: issue?.message,
+          leading: () => <ProviderLogo record={provider} />,
+          trailing: () => (
+            <Switch
+              ariaLabel={`${t(provider.enabled && !lockedOff ? 'providers.enable.disable' : 'providers.enable.enable')}: ${provider.displayName}`}
+              checked={provider.enabled && !lockedOff}
+              disabled={lockedOff || props.session.busy() || enable.pending(provider.providerId)}
+              loading={enable.pending(provider.providerId)}
+              locale={props.locale}
+              onChange={(next) => {
+                if (lockedOff) return;
+                void enable.set(provider.providerId, next);
+              }}
+            />
+          ),
+          footer: providerFooter(provider, issue),
+        };
+      });
 
   // Built-in catalog uses the same tall uniform card anatomy as the main Providers grid.
   const catalogItems = (): ActionCardItem[] => {
@@ -334,7 +391,7 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
           label: provider.displayName,
           description: cardSubtitle(provider),
           leading: () => <ProviderLogo record={provider} />,
-          footer: providerFooter(provider),
+          footer: providerFooter(provider, null),
         }),
       );
   };
@@ -364,13 +421,6 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
               onInput={setQuery}
             />
           </div>
-          <Button
-            variant="primary"
-            ariaLabel={t('providers.custom.add')}
-            onClick={() => setView({ kind: 'add' })}
-          >
-            {t('providers.add.button')}
-          </Button>
         </div>
 
         <Show when={enable.firstFailure()}>
@@ -387,6 +437,12 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
               ariaLabel={t('providers.grid.heading')}
               items={activeItems()}
               density="tall"
+              leadingAction={{
+                label: t('providers.custom.add'),
+                description: t('providers.add.description'),
+                ariaLabel: t('providers.custom.add'),
+                onClick: () => setView({ kind: 'add' }),
+              }}
               onOpen={(id) => setView({ kind: 'provider', id })}
               empty={<p class={CAPTION}>{emptyText(props.session.providers().length)}</p>}
             />
@@ -523,6 +579,9 @@ function ProviderDetail(
   const [hiddenOverrides, setHiddenOverrides] = createSignal<Readonly<Record<string, boolean>>>({});
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal<string>();
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  const [menuAnchor, setMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
+  const [testError, setTestError] = createSignal<string>();
 
   const busy = () =>
     props.session.busy() ||
@@ -857,320 +916,476 @@ function ProviderDetail(
 
   const noop = (): void => {};
 
+  const subIssue = createMemo(() => {
+    const rec = provider();
+    return rec ? subscriptionIssueFor(rec, props.session.harnesses(), t) : null;
+  });
+
+  const canTestConnection = (rec: ProviderRecord): boolean =>
+    isEditableProvider(rec) ||
+    (rec.available && (rec.accessMode === 'api_key' || rec.accessMode === 'local'));
+
+  const testResult = () => props.session.testResults()[props.providerId];
+
+  const runConnectionTest = async (): Promise<void> => {
+    setTestError(undefined);
+    const tested = await props.session.testProvider(props.providerId);
+    if (!tested) setTestError(endpointError(t, props.session.errorCode()));
+  };
+
+  const runDeleteCustom = async (): Promise<void> => {
+    setMenuOpen(false);
+    setSaveError(undefined);
+    await props.session.deleteEndpoint(props.providerId);
+    if (props.session.endpoints().some((item) => item.providerId === props.providerId)) {
+      setSaveError(endpointError(t, props.session.errorCode()));
+    }
+  };
+
   return (
     <Show when={provider()}>
-      {(record) => (
-        <article class="ura-provider-form-body flex flex-col" aria-label={record().displayName}>
-          <div class="ura-provider-identity">
-            <PropertyRow
-              leading={<ProviderLogo record={record()} />}
-              label={record().displayName}
-              description={`${kindLabel(record())} · ${props.accessLabel(record())}`}
-            >
-              <div class={ACTIONS}>
-                <Show when={!isSubscription()}>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={busy()}
-                    locale={props.locale}
-                    onClick={() => props.onDuplicate(record())}
-                  >
-                    <Copy class="stroke-icon w-3 h-3" aria-hidden="true" />
-                    {t('providers.detail.duplicate')}
-                  </Button>
-                </Show>
-                <Switch
-                  label={t('providers.enable.label')}
-                  ariaLabel={`${t('providers.enable.label')}: ${record().displayName}`}
-                  checked={record().enabled}
-                  disabled={busy()}
-                  loading={props.enable.pending(props.providerId)}
-                  locale={props.locale}
-                  onChange={(next) => void props.enable.set(props.providerId, next)}
-                />
-              </div>
-            </PropertyRow>
-            <Show when={props.enable.failure(props.providerId)}>
-              {(message) => (
-                <p role="alert" class="ura-provider-enable-error ura-provider-detail-error">
-                  {message()}
-                </p>
-              )}
-            </Show>
-          </div>
-
-          <PropertyGroup label={t('providers.detail.connection')} inset>
-            <Show
-              when={!isSubscription()}
-              fallback={(() => {
-                const boundHarnessId = (): string =>
-                  providerBindingsOf(record())[0] ?? record().useWith;
-                const boundHarness = () =>
-                  props.session.harnesses().find((h) => h.manifest.harnessId === boundHarnessId());
-                const cli = () => getHarnessCliCommands(boundHarnessId());
-                const isNotInstalled = (): boolean =>
-                  boundHarness()?.manifest.certification.blocker === 'binary_not_found';
-                const statusText = (): string => {
-                  const cert = boundHarness()?.manifest.certification;
-                  if (!cert) return '';
-                  if (cert.state === 'available') return t('harnesses.state.ready');
-                  if (cert.blocker === 'auth_required') return t('harnesses.state.signIn');
-                  if (cert.blocker === 'binary_not_found') return t('harnesses.state.notInstalled');
-                  return t('harnesses.roster.stateBlocked');
-                };
-                return (
-                  <div class="flex flex-col gap-3">
-                    <p class={CAPTION}>{t('providers.detail.subscriptionNote')}</p>
-                    <div class={ACTIONS}>
-                      <Show when={statusText().length > 0}>
-                        <span
-                          class="ura-harness-status-pill"
-                          data-status={
-                            boundHarness()?.manifest.certification.state === 'available'
-                              ? 'ready'
-                              : boundHarness()?.manifest.certification.blocker === 'auth_required'
-                                ? 'sign_in'
-                                : isNotInstalled()
-                                  ? 'not_installed'
-                                  : 'blocked'
-                          }
-                        >
-                          {statusText()}
-                        </span>
-                      </Show>
-                      <Show when={!isNotInstalled() && cli().connect && props.onRunCommand}>
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          disabled={busy()}
-                          onClick={() => {
-                            const cmd = cli().connect;
-                            if (cmd) props.onRunCommand?.(cmd);
-                          }}
-                        >
-                          {t('harnesses.action.connect')}
-                        </Button>
-                      </Show>
-                      <Show when={isNotInstalled() && cli().install && props.onRunCommand}>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={busy()}
-                          onClick={() => {
-                            const cmd = cli().install;
-                            if (cmd) props.onRunCommand?.(cmd);
-                          }}
-                        >
-                          {t('harnesses.action.install')}
-                        </Button>
-                      </Show>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={busy()}
-                        onClick={() => void props.session.probeHarnesses()}
-                      >
-                        {t('harnesses.action.probe')}
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })()}
-            >
-              <Show when={isCustom()}>
-                <PropertyRow layout="stacked" label={t('providers.endpoint.name')}>
-                  <Input
-                    label={t('providers.endpoint.name')}
-                    hideLabel
-                    value={nameDraft()}
-                    disabled={busy()}
-                    onInput={setNameDraft}
-                  />
-                </PropertyRow>
-              </Show>
-
+      {(record) => {
+        const lockedOff = () => !record().available || subIssue() !== null;
+        return (
+          <article class="ura-provider-form-body flex flex-col" aria-label={record().displayName}>
+            <div class="ura-provider-identity">
               <PropertyRow
-                layout="stacked"
-                label={
-                  <span class="flex flex-wrap items-center justify-between gap-2">
-                    <span>{t('providers.endpoint.apiKey')}</span>
-                    <Show when={record().accessMode === 'api_key' || isEditableProvider(record())}>
-                      <span
-                        class={
-                          record().hasKey && !removeKeyPending()
-                            ? 'text-status-success-fg'
-                            : 'text-fg-muted'
-                        }
-                      >
-                        {t(
-                          record().hasKey && !removeKeyPending()
-                            ? 'providers.endpoint.keySaved'
-                            : 'providers.endpoint.noKey',
-                        )}
-                      </span>
-                    </Show>
-                  </span>
-                }
+                leading={<ProviderLogo record={record()} />}
+                label={record().displayName}
+                description={`${kindLabel(record())} · ${props.accessLabel(record())}`}
               >
-                <Show
-                  when={record().accessMode === 'api_key' || isEditableProvider(record())}
-                  fallback={
-                    <p class={CAPTION}>
-                      {t(
-                        record().accessMode === 'local'
-                          ? 'providers.detail.localNoKey'
-                          : 'providers.detail.iamNote',
-                      )}
-                    </p>
-                  }
-                >
-                  <Show when={record().hasKey && !removeKeyPending()}>
-                    <div class={ACTIONS}>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={busy()}
-                        onClick={() => {
-                          setKeyDraft('');
-                          setReplacingKey((prev) => !prev);
-                        }}
-                      >
-                        {t(
-                          replacingKey()
-                            ? 'providers.endpoint.cancel'
-                            : 'providers.endpoint.replaceKey',
-                        )}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={busy()}
-                        onClick={() => {
-                          setKeyDraft('');
-                          setReplacingKey(false);
-                          setRemoveKeyPending(true);
-                        }}
-                      >
-                        {t('providers.endpoint.removeKey')}
-                      </Button>
-                    </div>
-                  </Show>
-                  <Show when={!record().hasKey || replacingKey() || removeKeyPending()}>
-                    <Input
-                      label={t('providers.endpoint.apiKey')}
-                      hideLabel
-                      type="password"
-                      autocomplete="off"
-                      spellcheck={false}
-                      value={keyDraft()}
+                <div class={ACTIONS}>
+                  <Switch
+                    label={t('providers.enable.label')}
+                    ariaLabel={`${t('providers.enable.label')}: ${record().displayName}`}
+                    checked={record().enabled && !lockedOff()}
+                    disabled={busy() || lockedOff()}
+                    loading={props.enable.pending(props.providerId)}
+                    locale={props.locale}
+                    onChange={(next) => {
+                      if (lockedOff()) return;
+                      void props.enable.set(props.providerId, next);
+                    }}
+                  />
+                  <Show when={!isSubscription()}>
+                    <Button
+                      ref={(el) => {
+                        setMenuAnchor(el);
+                      }}
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
+                      ariaLabel={t('providers.detail.moreActions')}
+                      title={t('providers.detail.moreActions')}
+                      ariaHasPopup="menu"
+                      ariaExpanded={menuOpen()}
                       disabled={busy()}
-                      placeholder={
-                        record().hasKey && !removeKeyPending()
-                          ? t('providers.endpoint.keepSavedKey')
-                          : undefined
-                      }
-                      onInput={(val) => {
-                        setRemoveKeyPending(false);
-                        setKeyDraft(val);
+                      locale={props.locale}
+                      onClick={() => setMenuOpen((prev) => !prev)}
+                    >
+                      <Ellipsis class="stroke-icon w-4 h-4" aria-hidden="true" />
+                    </Button>
+                    <GlassPopover
+                      open={menuOpen()}
+                      onClose={() => setMenuOpen(false)}
+                      anchorEl={menuAnchor}
+                      align="end"
+                      placement="down"
+                      originBloom
+                      shadow
+                      role="menu"
+                      ariaLabel={t('providers.detail.moreActions')}
+                    >
+                      <div class="ura-provider-overflow-menu">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="ura-provider-overflow-item"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            props.onDuplicate(record());
+                          }}
+                        >
+                          <Copy class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{t('providers.detail.duplicate')}</span>
+                        </button>
+                        <Show when={record().kind === 'custom'}>
+                          <hr class="ura-provider-overflow-sep border-0" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="ura-provider-overflow-item ura-provider-overflow-danger"
+                            onClick={() => void runDeleteCustom()}
+                          >
+                            <Trash2 class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{t('providers.endpoint.delete')}</span>
+                          </button>
+                        </Show>
+                      </div>
+                    </GlassPopover>
+                  </Show>
+                </div>
+              </PropertyRow>
+              <Show when={props.enable.failure(props.providerId)}>
+                {(message) => (
+                  <p role="alert" class="ura-provider-enable-error ura-provider-detail-error">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+            </div>
+
+            <PropertyGroup label={t('providers.detail.connection')} inset>
+              <Show
+                when={!isSubscription()}
+                fallback={(() => {
+                  const officialIds = () => allowedHarnessesForSubscription(record().providerId);
+                  const boundHarnessId = (): string =>
+                    officialIds()[0] ?? providerBindingsOf(record())[0] ?? record().useWith;
+                  const boundHarness = () =>
+                    props.session
+                      .harnesses()
+                      .find((h) => h.manifest.harnessId === boundHarnessId());
+                  const cli = () => getHarnessCliCommands(boundHarnessId());
+                  const isInstalled = (): boolean => isHarnessInstalledEntry(boundHarness());
+                  const versionText = (): string => {
+                    const h = boundHarness();
+                    if (!h || !isInstalled()) return t('harnesses.state.notInstalled');
+                    const cmd = h.binaryPath ?? h.manifest.executableCandidates.win32[0] ?? '';
+                    const ver = h.manifest.certification.verifiedVersion;
+                    return ver ? `${cmd} · v${ver}` : cmd;
+                  };
+                  return (
+                    <div class="flex flex-col gap-3">
+                      <Show when={subIssue()}>
+                        {(issue) => (
+                          <InlineAlert
+                            tone="error"
+                            message={t('providers.subscription.resolveError', {
+                              reason: issue().message,
+                              provider: record().displayName,
+                            })}
+                          />
+                        )}
+                      </Show>
+                      <div class="ura-sub-cli-card">
+                        <div class="ura-sub-cli-left">
+                          <HarnessLogo harnessId={boundHarnessId()} />
+                          <div class="ura-sub-cli-meta">
+                            <span class="ura-sub-cli-name">
+                              {boundHarness()?.manifest.displayName ?? boundHarnessId()}
+                            </span>
+                            <span class="ura-sub-cli-path">{versionText()}</span>
+                          </div>
+                        </div>
+                        <div class={ACTIONS}>
+                          <Show when={isInstalled() && cli().connect && props.onRunCommand}>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              disabled={busy()}
+                              onClick={() => {
+                                const cmd = cli().connect;
+                                if (cmd) props.onRunCommand?.(cmd);
+                              }}
+                            >
+                              {t('harnesses.action.connect')}
+                            </Button>
+                          </Show>
+                          <Show when={!isInstalled() && cli().install && props.onRunCommand}>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              disabled={busy()}
+                              onClick={() => {
+                                const cmd = cli().install;
+                                if (cmd) props.onRunCommand?.(cmd);
+                              }}
+                            >
+                              {t('harnesses.action.install')}
+                            </Button>
+                          </Show>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={busy()}
+                            onClick={() => void props.session.probeHarnesses()}
+                          >
+                            {t('harnesses.action.probe')}
+                          </Button>
+                        </div>
+                      </div>
+                      <p class={CAPTION}>{t('providers.detail.subscriptionNote')}</p>
+                    </div>
+                  );
+                })()}
+              >
+                <Show when={isCustom()}>
+                  <PropertyRow layout="stacked" label={t('providers.endpoint.name')}>
+                    <Input
+                      label={t('providers.endpoint.name')}
+                      hideLabel
+                      value={nameDraft()}
+                      disabled={busy()}
+                      onInput={setNameDraft}
+                    />
+                  </PropertyRow>
+                </Show>
+
+                <PropertyRow layout="stacked" label={t('providers.endpoint.apiKey')}>
+                  <Show
+                    when={record().accessMode === 'api_key' || isEditableProvider(record())}
+                    fallback={
+                      <p class={CAPTION}>
+                        {t(
+                          record().accessMode === 'local'
+                            ? 'providers.detail.localNoKey'
+                            : 'providers.detail.iamNote',
+                        )}
+                      </p>
+                    }
+                  >
+                    <Show when={record().hasKey && !replacingKey() && !removeKeyPending()}>
+                      <div class="ura-key-saved-bar">
+                        <span class="ura-key-saved-mask">
+                          <span class="ura-status-dot" data-tone="success" aria-hidden="true" />
+                          <span>••••••••••••</span>
+                        </span>
+                        <div class={ACTIONS}>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={busy()}
+                            onClick={() => {
+                              setKeyDraft('');
+                              setReplacingKey(true);
+                            }}
+                          >
+                            {t('providers.endpoint.replaceKey')}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            class="ura-key-remove-btn"
+                            disabled={busy()}
+                            onClick={() => {
+                              setKeyDraft('');
+                              setReplacingKey(false);
+                              setRemoveKeyPending(true);
+                            }}
+                          >
+                            {t('providers.endpoint.removeKey')}
+                          </Button>
+                        </div>
+                      </div>
+                    </Show>
+                    <Show when={!record().hasKey || replacingKey() || removeKeyPending()}>
+                      <div class="ura-key-input-row">
+                        <div class="flex-1 min-w-0">
+                          <Input
+                            label={t('providers.endpoint.apiKey')}
+                            hideLabel
+                            type="password"
+                            autocomplete="off"
+                            spellcheck={false}
+                            value={keyDraft()}
+                            disabled={busy()}
+                            placeholder={
+                              record().hasKey && !removeKeyPending()
+                                ? t('providers.endpoint.keepSavedKey')
+                                : undefined
+                            }
+                            onInput={(val) => {
+                              setRemoveKeyPending(false);
+                              setKeyDraft(val);
+                            }}
+                          />
+                        </div>
+                        <Show when={record().hasKey && replacingKey()}>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={busy()}
+                            onClick={() => {
+                              setKeyDraft('');
+                              setReplacingKey(false);
+                            }}
+                          >
+                            {t('providers.endpoint.cancel')}
+                          </Button>
+                        </Show>
+                      </div>
+                    </Show>
+                  </Show>
+                </PropertyRow>
+
+                <div class="ura-provider-endpoint-grid">
+                  <PropertyRow layout="stacked" label={t('providers.detail.baseUrl')}>
+                    <Input
+                      label={t('providers.detail.baseUrl')}
+                      hideLabel
+                      type="url"
+                      value={isCustom() ? urlDraft() : record().baseUrl}
+                      readOnly={!isCustom()}
+                      disabled={isCustom() ? busy() : false}
+                      onInput={isCustom() ? setUrlDraft : noop}
+                    />
+                  </PropertyRow>
+
+                  <PropertyRow layout="stacked" label={t('providers.detail.apiStyle')}>
+                    <Select<ProviderApiStyle>
+                      label={t('providers.detail.apiStyle')}
+                      hideLabel
+                      locale={props.locale}
+                      value={styleDraft()}
+                      disabled={!isEditableProvider(record()) || busy()}
+                      options={[
+                        { value: 'openai', label: t('providers.endpoint.openai') },
+                        { value: 'anthropic', label: t('providers.endpoint.anthropic') },
+                      ]}
+                      onChange={(next) => {
+                        setStyleDraft(next);
+                        const nextOpts = installedHarnessOptions(props, t, next);
+                        const kept = bindingsDraft().filter((id) =>
+                          nextOpts.some((o) => o.id === id),
+                        );
+                        if (kept.length === 0 && nextOpts[0]) setBindingsDraft([nextOpts[0].id]);
+                        else setBindingsDraft(kept);
                       }}
                     />
-                  </Show>
+                  </PropertyRow>
+                </div>
+
+                <Show when={canTestConnection(record())}>
+                  <div class="ura-conn-test-bar">
+                    <div class="ura-conn-test-status" role="status">
+                      <span
+                        class="ura-status-dot"
+                        data-tone={
+                          testError()
+                            ? 'error'
+                            : testResult()
+                              ? testResult()?.ok
+                                ? 'success'
+                                : 'error'
+                              : 'neutral'
+                        }
+                        aria-hidden="true"
+                      />
+                      <span
+                        class="ura-conn-test-text"
+                        data-tone={
+                          testError()
+                            ? 'error'
+                            : testResult()
+                              ? testResult()?.ok
+                                ? 'success'
+                                : 'error'
+                              : 'neutral'
+                        }
+                      >
+                        {props.session.testingProviderId() === props.providerId
+                          ? t('providers.endpoint.testing')
+                          : testError()
+                            ? testError()
+                            : testResult()
+                              ? testResult()?.ok
+                                ? testResult()?.latencyMs === null
+                                  ? t('providers.endpoint.ok')
+                                  : t('providers.endpoint.okLatency', {
+                                      latency: testResult()?.latencyMs ?? 0,
+                                    })
+                                : endpointError(t, testResult()?.errorCode)
+                              : t('providers.detail.testHint')}
+                      </span>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={busy()}
+                      onClick={() => void runConnectionTest()}
+                    >
+                      {t(
+                        props.session.testingProviderId() === props.providerId
+                          ? 'providers.endpoint.testing'
+                          : 'providers.detail.testConnection',
+                      )}
+                    </Button>
+                  </div>
                 </Show>
-              </PropertyRow>
+              </Show>
+            </PropertyGroup>
 
-              <PropertyRow layout="stacked" label={t('providers.detail.baseUrl')}>
-                <Input
-                  label={t('providers.detail.baseUrl')}
-                  hideLabel
-                  type="url"
-                  value={isCustom() ? urlDraft() : record().baseUrl}
-                  readOnly={!isCustom()}
-                  disabled={isCustom() ? busy() : false}
-                  onInput={isCustom() ? setUrlDraft : noop}
-                />
-              </PropertyRow>
+            <PropertyGroup
+              label={
+                isSubscription()
+                  ? t('providers.subscription.officialHarness')
+                  : t('providers.endpoint.assignedHarnesses')
+              }
+              inset
+            >
+              <AssignedHarnessesGrid
+                {...props}
+                providerId={record().providerId}
+                style={styleDraft()}
+                selected={bindingsDraft()}
+                forSubscription={isSubscription()}
+                disabled={busy()}
+                onChange={setBindingsDraft}
+              />
+            </PropertyGroup>
 
-              <PropertyRow layout="stacked" label={t('providers.detail.apiStyle')}>
-                <Select<ProviderApiStyle>
-                  label={t('providers.detail.apiStyle')}
-                  hideLabel
-                  locale={props.locale}
-                  value={styleDraft()}
-                  disabled={!isEditableProvider(record()) || busy()}
-                  options={[
-                    { value: 'openai', label: t('providers.endpoint.openai') },
-                    { value: 'anthropic', label: t('providers.endpoint.anthropic') },
-                  ]}
-                  onChange={(next) => {
-                    setStyleDraft(next);
-                    const nextOpts = installedHarnessOptions(props, t, next);
-                    const kept = bindingsDraft().filter((id) => nextOpts.some((o) => o.id === id));
-                    if (kept.length === 0 && nextOpts[0]) setBindingsDraft([nextOpts[0].id]);
-                    else setBindingsDraft(kept);
-                  }}
-                />
-              </PropertyRow>
-            </Show>
-          </PropertyGroup>
-
-          <PropertyGroup label={t('providers.endpoint.assignedHarnesses')} inset>
-            <AssignedHarnessesGrid
-              {...props}
-              style={styleDraft()}
-              selected={bindingsDraft()}
-              forSubscription={isSubscription()}
-              disabled={busy()}
-              onChange={setBindingsDraft}
+            <ModelListSection
+              locale={props.locale}
+              items={mergedModels()}
+              busy={busy()}
+              readOnly={isSubscription()}
+              canFetch={record().available && !isSubscription()}
+              fetchLabelKey="providers.detail.autoFill"
+              fetchDiffText={fetchDiffText()}
+              onFetch={() => void props.session.fetchModels(props.providerId)}
+              onToggleEnabled={(item, next) =>
+                setHiddenOverrides((prev) => ({ ...prev, [item.modelId]: !next }))
+              }
+              onAddModel={(entry) => {
+                setRemovedModelIds((prev) => prev.filter((id) => id !== entry.modelId));
+                setAddedModels((prev) => [
+                  ...prev.filter((m) => m.modelId !== entry.modelId),
+                  entry,
+                ]);
+              }}
+              onUpdateModel={(entry) => {
+                setRemovedModelIds((prev) => prev.filter((id) => id !== entry.modelId));
+                setAddedModels((prev) => [
+                  ...prev.filter((m) => m.modelId !== entry.modelId),
+                  entry,
+                ]);
+              }}
+              onRemoveModel={(modelId) => {
+                setAddedModels((prev) => prev.filter((m) => m.modelId !== modelId));
+                setRemovedModelIds((prev) => (prev.includes(modelId) ? prev : [...prev, modelId]));
+              }}
             />
-          </PropertyGroup>
 
-          <ModelListSection
-            locale={props.locale}
-            items={mergedModels()}
-            busy={busy()}
-            readOnly={isSubscription()}
-            canFetch={record().available && !isSubscription()}
-            fetchLabelKey="providers.detail.autoFill"
-            fetchDiffText={fetchDiffText()}
-            onFetch={() => void props.session.fetchModels(props.providerId)}
-            onToggleEnabled={(item, next) =>
-              setHiddenOverrides((prev) => ({ ...prev, [item.modelId]: !next }))
-            }
-            onAddModel={(entry) => {
-              setRemovedModelIds((prev) => prev.filter((id) => id !== entry.modelId));
-              setAddedModels((prev) => [...prev.filter((m) => m.modelId !== entry.modelId), entry]);
-            }}
-            onUpdateModel={(entry) => {
-              setRemovedModelIds((prev) => prev.filter((id) => id !== entry.modelId));
-              setAddedModels((prev) => [...prev.filter((m) => m.modelId !== entry.modelId), entry]);
-            }}
-            onRemoveModel={(modelId) => {
-              setAddedModels((prev) => prev.filter((m) => m.modelId !== modelId));
-              setRemovedModelIds((prev) => (prev.includes(modelId) ? prev : [...prev, modelId]));
-            }}
-          />
+            <Show when={saveError()}>
+              <p role="alert" class="mt-4 mb-0 text-caption text-safety-error-fg">
+                {saveError()}
+              </p>
+            </Show>
 
-          <Show when={saveError()}>
-            <p role="alert" class="mt-4 mb-0 text-caption text-safety-error-fg">
-              {saveError()}
-            </p>
-          </Show>
-
-          <ProviderActions {...props} record={record()} busy={busy()} />
-
-          <StickySaveBar
-            visible={isDirty()}
-            label={t('settings.unsaved.barLabel')}
-            discardLabel={t('settings.unsaved.discard')}
-            saveLabel={t('settings.unsaved.saveChanges')}
-            busy={busy()}
-            locale={props.locale}
-            onDiscard={discardAll}
-            onSave={() => void saveAll()}
-          />
-        </article>
-      )}
+            <StickySaveBar
+              visible={isDirty()}
+              label={t('settings.unsaved.barLabel')}
+              discardLabel={t('settings.unsaved.discard')}
+              saveLabel={t('settings.unsaved.saveChanges')}
+              busy={busy()}
+              locale={props.locale}
+              onDiscard={discardAll}
+              onSave={() => void saveAll()}
+            />
+          </article>
+        );
+      }}
     </Show>
   );
 }

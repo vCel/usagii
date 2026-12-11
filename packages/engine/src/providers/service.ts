@@ -1,5 +1,6 @@
 import {
   ACP_CERTIFIABLE_HARNESS_IDS,
+  allowedHarnessesForSubscription,
   type CustomProviderUpsert,
   type EndpointModel,
   endpointModelSchema,
@@ -589,7 +590,8 @@ export class ProviderRegistryService {
         const deduped = [...new Set(msg.payload.useWiths)];
         for (const binding of deduped) {
           if (target.accessMode === 'subscription') {
-            if (!manifestIds.has(binding)) {
+            const allowed = allowedHarnessesForSubscription(target.providerId);
+            if (!manifestIds.has(binding) || (allowed.length > 0 && !allowed.includes(binding))) {
               throw new ProviderServiceError('unsupported_binding');
             }
             continue;

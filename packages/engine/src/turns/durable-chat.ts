@@ -46,6 +46,7 @@ import {
   type SubagentToolPolicy,
   type SwitchPreflight,
   type SwitchReplayMode,
+  subscriptionProviderForHarness,
   type ThreadFilter,
   type ToolPermissionRule,
   type UiCapabilityTier,
@@ -7578,6 +7579,18 @@ export class DurableChatService implements ContextChatDelegate {
       }
       if (endpoint && !launch.manifest.customEndpoint?.styles.includes(endpoint.apiStyle)) {
         throw new DurableChatError('harness_unavailable');
+      }
+      if (!endpoint) {
+        const subProviderId = subscriptionProviderForHarness(harnessId);
+        if (subProviderId) {
+          const providers = await this.worker
+            .providerOp<ProviderRecord[]>('listProviders')
+            .catch(() => [] as ProviderRecord[]);
+          const subRecord = providers.find((p) => p.providerId === subProviderId);
+          if (subRecord && !subRecord.enabled) {
+            throw new DurableChatError('harness_unavailable');
+          }
+        }
       }
       grants = await this.worker.acpOp<string[]>('listThreadToolGrants', {
         profile: this.profileId,

@@ -224,6 +224,7 @@ export {
   terminalProfileIdSchema,
 } from './m4-protocol';
 export {
+  allowedHarnessesForSubscription,
   BUILTIN_PROVIDER_MODELS,
   BUILTIN_PROVIDERS,
   type CustomProviderUpsert,
@@ -277,6 +278,8 @@ export {
   providerRecordSchema,
   providerTestResultSchema,
   providerUseWithSchema,
+  SUBSCRIPTION_ALLOWED_HARNESSES,
+  subscriptionProviderForHarness,
 } from './m6-protocol';
 export {
   type CandidateStatus,

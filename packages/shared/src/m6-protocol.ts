@@ -322,6 +322,34 @@ export function makeModelRouteId(harnessId: string, providerId: string, modelId:
   return `${harnessId}::${providerId}::${modelId}`;
 }
 
+/**
+ * @primitive SUBSCRIPTION_ALLOWED_HARNESSES & allowedHarnessesForSubscription
+ * @invariants
+ * - Disjoint vendor-official allowlist mapping each consumer subscription provider to the official
+ *   CLI harness(es) permitted under `OfficialBinaryRoute`.
+ * - Never permits cross-vendor or third-party harnesses to consume a vendor subscription.
+ * @consumers ProviderRegistryService, DurableChatService, model-catalog, ProvidersPanel, CustomEndpoints
+ */
+export const SUBSCRIPTION_ALLOWED_HARNESSES: Readonly<Record<string, readonly string[]>> =
+  Object.freeze({
+    'claude-subscription': ['claude-code'],
+    'chatgpt-subscription': ['codex'],
+    'gemini-subscription': ['gemini-cli'],
+  });
+
+/** Returns the official CLI harness IDs permitted to carry a consumer subscription provider. */
+export function allowedHarnessesForSubscription(providerId: string): readonly string[] {
+  return SUBSCRIPTION_ALLOWED_HARNESSES[providerId] ?? [];
+}
+
+/** Returns the consumer subscription provider ID associated with an official CLI harness, or null. */
+export function subscriptionProviderForHarness(harnessId: string): string | null {
+  for (const [providerId, harnesses] of Object.entries(SUBSCRIPTION_ALLOWED_HARNESSES)) {
+    if (harnesses.includes(harnessId)) return providerId;
+  }
+  return null;
+}
+
 const RAW_BUILTIN_PROVIDERS: readonly ProviderRecord[] = [
   providerRecordSchema.parse({
     providerId: 'anthropic',
@@ -335,6 +363,7 @@ const RAW_BUILTIN_PROVIDERS: readonly ProviderRecord[] = [
     enabled: true,
     available: true,
     unavailableReason: null,
+    apiStyle: 'anthropic',
     updatedAt: 0,
   }),
   providerRecordSchema.parse({

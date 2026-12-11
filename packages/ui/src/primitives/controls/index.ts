@@ -12,6 +12,7 @@ export {
   ActionCardGrid,
   type ActionCardGridProps,
   type ActionCardItem,
+  type ActionCardLeadingAction,
 } from './ActionCardGrid';
 export {
   ActionRow,

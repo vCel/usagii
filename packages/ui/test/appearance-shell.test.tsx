@@ -588,7 +588,7 @@ describe('AppShell views', () => {
     expect(view.queryByRole('list', { name: 'Official CLI harnesses' })).toBeNull();
     fireEvent.click(view.getByRole('tab', { name: 'Harnesses' }));
     await flush();
-    expect(view.getByRole('button', { name: 'Scan PATH / WSL2' })).toBeTruthy();
+    expect(view.getByLabelText('Search harnesses')).toBeTruthy();
     expect(view.queryByRole('list', { name: 'Providers' })).toBeNull();
 
     expect(view.queryByRole('tab', { name: 'Diagnostics' })).toBeNull();
@@ -1124,15 +1124,7 @@ describe('AppShell settings hub integration', () => {
     fireEvent.click(hit.querySelector('button') as HTMLElement);
     await flush();
     expect(textOf(settingsHub(), '.ura-index-nav-toggle-value')).toBe('Harnesses');
-    expect(within(settingsDialog()).getByRole('button', { name: 'Scan PATH / WSL2' })).toBeTruthy();
-
-    fireEvent.input(search(), { target: { value: 'Re-probe' } });
-    expect(
-      within(within(settingsDialog()).getByRole('list', { name: 'Matching settings' })).getByRole(
-        'button',
-        { name: /Re-probe binaries/ },
-      ),
-    ).toBeTruthy();
+    expect(within(settingsDialog()).getByLabelText('Search harnesses')).toBeTruthy();
 
     fireEvent.input(search(), { target: { value: 'providers' } });
     fireEvent.click(
@@ -1184,10 +1176,6 @@ describe('AppShell settings hub integration', () => {
     await choose('nimbus', 'Provider: Nimbus Relay');
     expect(section()).toBe('Providers');
     expect(anchor('providers.roster').contains(document.activeElement)).toBe(true);
-
-    await choose('re-probe', 'Re-probe binaries');
-    expect(section()).toBe('Harnesses');
-    expect(document.activeElement?.closest('[data-setting-id="harnesses.reprobe"]')).not.toBeNull();
 
     await choose('model picker', 'Model picker');
     expect(section()).toBe('Harnesses');

@@ -6,6 +6,7 @@ import {
   openRouterModelSlug,
   type ProviderRecord,
   providerBindingsOf,
+  subscriptionProviderForHarness,
 } from '@usagii/shared';
 import type { ComposerTarget, HarnessPickerPreferences } from './composer-preferences';
 
@@ -52,13 +53,21 @@ export function modelCatalog(options: ModelCatalogOptions): CatalogModel[] {
   }
   if (route === 'acp') {
     const harness = harnesses?.find((entry) => entry.harnessId === harnessId);
-    const builtIn = (harness?.models ?? []).map(
-      (model): CatalogModel => ({
-        ...model,
-        favorite: favorite(model.modelId),
-        reasoningEffort: harness?.supportsEffort ? 'supported' : 'unsupported',
-      }),
-    );
+    const subProviderId = harnessId ? subscriptionProviderForHarness(harnessId) : null;
+    const subProvider =
+      subProviderId && providers
+        ? providers.find((entry) => entry.providerId === subProviderId)
+        : undefined;
+    const subscriptionDisabled = subProvider !== undefined && !subProvider.enabled;
+    const builtIn = subscriptionDisabled
+      ? []
+      : (harness?.models ?? []).map(
+          (model): CatalogModel => ({
+            ...model,
+            favorite: favorite(model.modelId),
+            reasoningEffort: harness?.supportsEffort ? 'supported' : 'unsupported',
+          }),
+        );
     return [...builtIn, ...endpointModels(providers, models, harnessId ?? '', favorite)];
   }
   // No direct/no-harness route: models require a real harness.

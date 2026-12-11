@@ -304,17 +304,26 @@ describe('Harnesses settings section', () => {
     session.dispose();
   });
 
-  test('the unified harnesses list folds CLI roster and picker controls into one list and expands in place', async () => {
+  test('the harnesses page splits into Installed and Not Installed categories and expands in place', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     const chat = createChat();
     await session.load();
     const view = renderSections({ session, chat });
     fireEvent.click(view.view.getByRole('tab', { name: 'Harnesses' }));
 
-    const lists = view.view.getAllByRole('list', { name: 'Official CLI harnesses' });
-    expect(lists).toHaveLength(1);
-    const grid = within(lists[0] as HTMLElement);
-    expect(grid.getAllByRole('listitem')).toHaveLength(BUILTIN_HARNESS_MANIFESTS.length);
+    const installedList = view.view.getByRole('list', { name: 'Installed' });
+    const notInstalledList = view.view.getByRole('list', { name: 'Not Installed' });
+    expect(within(installedList).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(notInstalledList).getAllByRole('listitem')).toHaveLength(
+      BUILTIN_HARNESS_MANIFESTS.length - 2,
+    );
+    // Not Installed rows have their picker switches disabled and unchecked.
+    const geminiSwitch = within(notInstalledList).getByRole<HTMLInputElement>('switch', {
+      name: 'Show Gemini CLI in the model picker',
+    });
+    expect(geminiSwitch.disabled || geminiSwitch.getAttribute('aria-disabled') === 'true').toBe(
+      true,
+    );
     expect(view.view.queryByText('Direct APIs')).toBeNull();
     expect(view.view.queryByRole('list', { name: 'Providers' })).toBeNull();
     expect(view.view.queryByRole('region', { name: 'Model providers' })).toBeNull();
@@ -323,13 +332,14 @@ describe('Harnesses settings section', () => {
     expect(panel?.textContent).toContain('Command');
     expect(panel?.textContent).toContain('Args');
     expect(panel?.textContent).toContain('Version');
+    expect(panel?.textContent).toContain('Auth');
     const crumb = view.view.container.querySelector('.ura-index-crumb');
     expect(crumb?.textContent ?? '').not.toContain('OpenCode');
     chat.dispose();
     session.dispose();
   });
 
-  test('Scan PATH / WSL2 calls probeHarnesses and then refreshHarnesses, once each', async () => {
+  test('Probe Binary inside an expanded row calls probeHarnesses and refreshHarnesses, once each', async () => {
     const fake = createFakeProviderIpc();
     const session = createProviderSession(fake.ipc);
     const chat = createChat();
@@ -339,8 +349,8 @@ describe('Harnesses settings section', () => {
     const view = renderSections({ session, chat });
     fireEvent.click(view.view.getByRole('tab', { name: 'Harnesses' }));
 
-    openRow(view.view.container, /^OpenCode\b/);
-    fireEvent.click(view.view.getByRole('button', { name: 'Scan PATH / WSL2' }));
+    const { panel } = openRow(view.view.container, /^OpenCode\b/);
+    fireEvent.click(within(panel as HTMLElement).getByRole('button', { name: 'Probe Binary' }));
     await view.view.findByText('2.3.2');
     expect(probe).toHaveBeenCalledTimes(1);
     expect(refresh).toHaveBeenCalledTimes(1);
@@ -349,7 +359,7 @@ describe('Harnesses settings section', () => {
     session.dispose();
   }, 60_000);
 
-  test('moving and hiding a harness in the unified list saves the picker and never asks to leave', async () => {
+  test('moving and hiding an installed harness saves the picker and never asks to leave', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     const chat = createChat();
     await session.load();
@@ -363,7 +373,7 @@ describe('Harnesses settings section', () => {
     fireEvent.click(view.view.getByRole('tab', { name: 'Harnesses' }));
 
     const dragHandle = view.view.getByRole('button', { name: 'Drag to reorder OpenAI Codex' });
-    fireEvent.keyDown(dragHandle, { key: 'ArrowDown' });
+    fireEvent.keyDown(dragHandle, { key: 'ArrowUp' });
     expect(save.mock.calls.at(-1)?.[0].order).toContain('codex');
     fireEvent.click(view.view.getByRole('switch', { name: 'Show OpenCode in the model picker' }));
     expect(save.mock.calls.at(-1)?.[0].hidden).toContain('opencode');
@@ -400,9 +410,10 @@ describe('Harnesses settings section', () => {
     fireEvent.input(view.view.getByLabelText('Base URL'), {
       target: { value: 'http://127.0.0.1:8000' },
     });
-    fireEvent.click(view.view.getByRole('button', { name: '+ Add Model' }));
-    fireEvent.input(view.view.getByLabelText('Model ID'), { target: { value: 'local-model' } });
     fireEvent.click(view.view.getByRole('button', { name: 'Add model' }));
+    fireEvent.input(view.view.getByLabelText('Model ID'), { target: { value: 'local-model' } });
+    const addButtons = view.view.getAllByRole('button', { name: 'Add model' });
+    fireEvent.click(addButtons[addButtons.length - 1] as HTMLElement);
     failSave = true;
     fireEvent.click(view.view.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(failedSaveCount()).toBe(1));
@@ -411,17 +422,17 @@ describe('Harnesses settings section', () => {
 
     fireEvent.click(view.view.getByRole('tab', { name: 'Harnesses' }));
     expect(asked).toHaveLength(1);
-    expect(view.view.queryByRole('list', { name: 'Official CLI harnesses' })).toBeNull();
+    expect(view.view.queryByRole('list', { name: 'Installed' })).toBeNull();
     expect(view.view.getByLabelText<HTMLInputElement>('Name').value).toBe('Local vLLM');
 
     asked[0]?.();
-    expect(view.view.getByRole('list', { name: 'Official CLI harnesses' })).toBeTruthy();
+    expect(view.view.getByRole('list', { name: 'Installed' })).toBeTruthy();
     expect(view.view.queryByLabelText('Name')).toBeNull();
     chat.dispose();
     session.dispose();
   });
 
-  test('the toolbar holds search and Scan PATH / WSL2 without unimplemented pool controls', async () => {
+  test('the toolbar holds search only without Scan PATH, Custom ACP, or unimplemented pool controls', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     const chat = createChat();
     await session.load();
@@ -433,8 +444,9 @@ describe('Harnesses settings section', () => {
     );
     expect(header).not.toBeNull();
     const scope = within(header as HTMLElement);
-    expect(scope.getByRole('button', { name: 'Scan PATH / WSL2' })).toBeTruthy();
     expect(scope.getByLabelText('Search harnesses')).toBeTruthy();
+    expect(scope.queryByRole('button', { name: 'Scan PATH / WSL2' })).toBeNull();
+    expect(scope.queryByRole('button', { name: /\+ Custom ACP/i })).toBeNull();
     expect(scope.queryByRole('switch')).toBeNull();
     expect(
       view.view.getByRole('region', { name: 'Official CLI harnesses' }).textContent,
@@ -452,26 +464,27 @@ describe('Harnesses settings section', () => {
     const search = view.view.getByLabelText<HTMLInputElement>('Search harnesses');
 
     fireEvent.input(search, { target: { value: 'codex' } });
-    const roster = within(view.view.getByRole('list', { name: 'Official CLI harnesses' }));
+    const roster = within(view.view.getByRole('list', { name: 'Installed' }));
     expect(roster.getAllByRole('listitem')).toHaveLength(1);
     expect(roster.getByRole('button', { name: /^OpenAI Codex/ })).toBeTruthy();
 
     fireEvent.input(search, { target: { value: 'zzz-no-harness' } });
-    expect(view.view.queryByRole('list', { name: 'Official CLI harnesses' })).toBeNull();
+    expect(view.view.queryByRole('list', { name: 'Installed' })).toBeNull();
+    expect(view.view.queryByRole('list', { name: 'Not Installed' })).toBeNull();
     expect(view.view.getByText(createI18n('en').t('providers.grid.empty'))).toBeTruthy();
     chat.dispose();
     session.dispose();
   });
 
-  test('each unified harness row is collapsed by default and toggles through an accessible button', async () => {
+  test('each harness row is collapsed by default and toggles through an accessible button', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     const chat = createChat();
     await session.load();
     const view = renderSections({ session, chat });
     fireEvent.click(view.view.getByRole('tab', { name: 'Harnesses' }));
 
-    const list = view.view.getByRole('list', { name: 'Official CLI harnesses' });
-    const rows = within(list).getAllByRole('listitem');
+    const region = view.view.getByRole('region', { name: 'Official CLI harnesses' });
+    const rows = within(region).getAllByRole('listitem');
     expect(rows).toHaveLength(BUILTIN_HARNESS_MANIFESTS.length);
     for (const row of rows)
       expect(within(row).getByRole('button', { expanded: false })).toBeTruthy();
@@ -491,7 +504,7 @@ describe('Harnesses settings section', () => {
     session.dispose();
   });
 
-  test('expanded rows show compact Command, Args, Version, Providers and Probe Binary', async () => {
+  test('expanded rows show compact Command, Args, Version, Auth, Providers and Probe Binary', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     const chat = createChat();
     await session.load();
@@ -501,7 +514,7 @@ describe('Harnesses settings section', () => {
 
     const opencode = openRow(root, /^OpenCode\b/);
     expect(opencode.panel?.textContent).toContain('C:\\bin\\opencode.exe');
-    expect(opencode.panel?.textContent).toContain('Vendor-managed subscription');
+    expect(opencode.panel?.textContent).toContain('Auth');
     expect(
       within(opencode.panel as HTMLElement).getByRole('button', { name: 'Probe Binary' }),
     ).toBeTruthy();
@@ -517,7 +530,7 @@ describe('Harnesses settings section', () => {
     session.dispose();
   });
 
-  test('installed harnesses expose official CLI Connect login button and missing binaries expose Install', async () => {
+  test('installed harnesses expose Connect login button and not-installed binaries expose Install', async () => {
     const commands: string[] = [];
     const base = createFakeProviderIpc().ipc;
     const ipc: ProviderSessionIpc = {
@@ -530,6 +543,7 @@ describe('Harnesses settings section', () => {
             entry.manifest.harnessId === 'gemini-cli'
               ? {
                   ...entry,
+                  binaryPath: null,
                   manifest: {
                     ...entry.manifest,
                     certification: {
@@ -562,17 +576,10 @@ describe('Harnesses settings section', () => {
     const { panel } = openRow(view.container, /^OpenCode\b/);
     fireEvent.click(within(panel as HTMLElement).getByRole('button', { name: 'Connect' }));
 
-    const claude = openRow(view.container, /^Claude Code\b/);
-    fireEvent.click(within(claude.panel as HTMLElement).getByRole('button', { name: 'Connect' }));
-
     const gemini = openRow(view.container, /^Gemini CLI\b/);
     fireEvent.click(within(gemini.panel as HTMLElement).getByRole('button', { name: 'Install' }));
 
-    expect(commands).toEqual([
-      'opencode auth login',
-      'claude auth login',
-      'npm install -g @google/gemini-cli',
-    ]);
+    expect(commands).toEqual(['opencode auth login', 'npm install -g @google/gemini-cli']);
     chat.dispose();
     session.dispose();
   });

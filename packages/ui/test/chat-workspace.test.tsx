@@ -1298,7 +1298,7 @@ describe('Step 5 ChatWorkspace & AppShell M2 Phase 4 UI', () => {
     const card = within(settings.getByRole('article', { name: 'Acme API' }));
     fireEvent.input(card.getByLabelText('API key'), { target: { value: 'fake-acme-key' } });
     fireEvent.click(card.getByRole('button', { name: 'Save Changes' }));
-    await settings.findByText('Key saved');
+    await settings.findByRole('button', { name: 'Replace' });
     await waitFor(() =>
       expect(Boolean(settingsEl.querySelector('.ura-sticky-save-bar'))).toBe(false),
     );

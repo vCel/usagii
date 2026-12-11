@@ -1,5 +1,6 @@
 import type { JSX } from '@solidjs/web';
 import {
+  allowedHarnessesForSubscription,
   type CustomProviderUpsert,
   type EndpointModel,
   endpointModelSchema,
@@ -24,7 +25,6 @@ import {
   Image as ImageIcon,
   Pencil,
   Plus,
-  RefreshCw,
   Sparkles,
   Trash2 as Trash,
   Type as TypeIcon,
@@ -175,24 +175,27 @@ export interface SelectableHarnessOption {
 /**
  * Installed harnesses that can be assigned to a provider for the given API style.
  * Filters out harnesses that are not installed so users only pick working targets.
+ * For consumer subscriptions, strictly restricts to the vendor's official CLI allowlist.
  */
 export function installedHarnessOptions(
   props: ProvidersPanelProps,
   _t: Translate,
   style: ProviderApiStyle,
   forSubscription = false,
-  selected: readonly string[] = [],
+  providerId?: string,
 ): SelectableHarnessOption[] {
   const out: SelectableHarnessOption[] = [];
   const seen = new Set<string>();
   if (forSubscription) {
+    const allowed = providerId ? allowedHarnessesForSubscription(providerId) : [];
     for (const h of props.session.harnesses()) {
       const id = h.manifest.harnessId;
+      if (allowed.length > 0 && !allowed.includes(id)) continue;
       const installed =
         h.manifest.certification.state === 'available' ||
         Boolean(h.binaryPath) ||
         Boolean(h.manifest.certification.verifiedVersion);
-      if (!installed && !selected.includes(id)) continue;
+      if (!installed) continue;
       if (seen.has(id)) continue;
       seen.add(id);
       out.push({ id, label: h.manifest.displayName });
@@ -235,6 +238,7 @@ export function AssignedHarnessesGrid(
   props: ProvidersPanelProps & {
     readonly style: ProviderApiStyle;
     readonly selected: readonly string[];
+    readonly providerId?: string;
     readonly forSubscription?: boolean;
     readonly disabled?: boolean;
     readonly onChange: (next: readonly string[]) => void;
@@ -247,14 +251,14 @@ export function AssignedHarnessesGrid(
       t,
       props.style,
       props.forSubscription,
-      props.forSubscription ? props.selected : undefined,
+      props.forSubscription ? props.providerId : undefined,
     ),
   );
   const optionIds = createMemo(() => options().map((o) => o.id));
   const optionMap = createMemo(() => new Map(options().map((o) => [o.id, o])));
 
   function toggle(id: string): void {
-    if (props.disabled) return;
+    if (props.disabled || props.forSubscription) return;
     const current = props.selected;
     if (current.includes(id)) {
       if (current.length <= 1) return;
@@ -264,10 +268,18 @@ export function AssignedHarnessesGrid(
     }
   }
 
+  const hintText = (): string => {
+    const first = options()[0];
+    if (props.forSubscription && first) {
+      return t('providers.subscription.exclusiveHint', { harness: first.label });
+    }
+    return t('providers.binding.multiHint');
+  };
+
   return (
     <Show when={optionIds().length > 0} fallback={<NoHarnessesAlert {...props} />}>
       <div class="flex flex-col gap-3">
-        <p class={CAPTION}>{t('providers.binding.multiHint')}</p>
+        <p class={CAPTION}>{hintText()}</p>
         <fieldset
           aria-label={t('providers.endpoint.assignedHarnesses')}
           class="ura-harness-select-grid border-0 m-0 p-0"
@@ -275,18 +287,26 @@ export function AssignedHarnessesGrid(
           <For each={optionIds()}>
             {(optionId) => {
               const label = () => optionMap().get(optionId)?.label ?? optionId;
-              const isSelected = () => props.selected.includes(optionId);
+              const isSelected = () =>
+                props.forSubscription ? true : props.selected.includes(optionId);
               return (
                 <button
                   type="button"
                   aria-pressed={isSelected() ? 'true' : 'false'}
-                  disabled={props.disabled}
+                  disabled={props.disabled || props.forSubscription}
                   class="ura-harness-select-card"
                   data-selected={isSelected() ? 'true' : undefined}
                   onClick={() => toggle(optionId)}
                 >
                   <HarnessLogo harnessId={optionId} compact />
-                  <span class="ura-harness-select-label">{label()}</span>
+                  <span class="ura-harness-select-copy">
+                    <span class="ura-harness-select-label">{label()}</span>
+                    <Show when={props.forSubscription}>
+                      <span class="ura-harness-select-sub">
+                        {t('providers.subscription.exclusiveTag')}
+                      </span>
+                    </Show>
+                  </span>
                   <span class="ura-harness-select-mark" aria-hidden="true">
                     <Show
                       when={isSelected()}
@@ -383,7 +403,7 @@ function ReasoningChipInput(props: {
   const flipRef = createFlipList({ spring: 'soft' });
   const [draft, setDraft] = createSignal('');
   const [open, setOpen] = createSignal(false);
-  let wrapRef: HTMLDivElement | undefined;
+  const [anchorEl, setAnchorEl] = createSignal<HTMLElement | undefined>(undefined);
   let inputRef: HTMLInputElement | undefined;
 
   const suggestions = createMemo(() => {
@@ -414,17 +434,7 @@ function ReasoningChipInput(props: {
     setOpen(false);
   };
 
-  // Close cleanly on outside pointerdown without blur-timeout race conditions.
-  createEffect(open, (isOpen) => {
-    if (!isOpen || typeof document === 'undefined') return;
-    const onPointerDown = (event: PointerEvent): void => {
-      const target = event.target;
-      if (target instanceof Node && wrapRef?.contains(target)) return;
-      closeAndCommit();
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    return () => document.removeEventListener('pointerdown', onPointerDown, true);
-  });
+  const showPopover = () => open() && (suggestions().length > 0 || draft().trim().length > 0);
 
   return (
     <div class="ura-chip-field">
@@ -432,13 +442,10 @@ function ReasoningChipInput(props: {
         {props.label}
       </label>
       <div
-        ref={wrapRef}
-        class="ura-chip-input-wrap"
-        onFocusOut={(event) => {
-          const next = event.relatedTarget;
-          if (next instanceof Node && wrapRef?.contains(next)) return;
-          if (next instanceof Node) closeAndCommit();
+        ref={(el) => {
+          setAnchorEl(el);
         }}
+        class="ura-chip-input-wrap"
       >
         <div ref={flipRef} class="ura-chip-input-box" data-focused={open() ? 'true' : undefined}>
           <For each={props.values}>
@@ -520,8 +527,19 @@ function ReasoningChipInput(props: {
           </button>
         </div>
 
-        <Show when={open() && (suggestions().length > 0 || draft().trim().length > 0)}>
-          <div class="ura-chip-dropdown" role="listbox" aria-label={props.label}>
+        <GlassPopover
+          open={showPopover()}
+          onClose={closeAndCommit}
+          anchorEl={anchorEl}
+          align="start"
+          placement="down"
+          originBloom
+          shadow
+          role="listbox"
+          ariaLabel={props.label}
+          class="ura-chip-glass-popover"
+        >
+          <div class="ura-chip-dropdown-list">
             <For each={suggestions()}>
               {(preset) => (
                 <button
@@ -557,7 +575,7 @@ function ReasoningChipInput(props: {
               </button>
             </Show>
           </div>
-        </Show>
+        </GlassPopover>
       </div>
     </div>
   );
@@ -575,6 +593,7 @@ function ModelSpecFields(props: {
   readonly busy: boolean;
   readonly submitLabel: string;
   readonly onSubmit: (entry: EndpointModel) => void;
+  readonly onCancel?: () => void;
   readonly onDelete?: () => void;
 }): JSX.Element {
   const t = usePrimitiveTranslate(() => props.locale);
@@ -677,76 +696,87 @@ function ModelSpecFields(props: {
       />
 
       <div class="ura-model-cap-section">
-        <span class="ura-model-cap-heading">{t('providers.model.inputCaps')}</span>
-        <div class="ura-model-cap-checks">
-          <For each={ALL_MODALITIES}>
-            {(mod) => {
-              const active = () => inputMods().includes(mod);
-              return (
-                <button
-                  type="button"
-                  aria-pressed={active() ? 'true' : 'false'}
-                  disabled={props.busy}
-                  class="ura-cap-toggle-btn"
-                  data-active={active() ? 'true' : undefined}
-                  onClick={() => toggleModality(setInputMods, mod)}
-                >
-                  {modalityIcon(mod)}
-                  <span>{modalityLabel(t, mod)}</span>
-                </button>
-              );
-            }}
-          </For>
+        <span class="ura-model-cap-heading">{t('providers.model.modalities')}</span>
+        <div class="ura-mod-card">
+          <div class="ura-mod-row">
+            <span class="ura-mod-row-label">{t('providers.model.input')}</span>
+            <fieldset class="ura-mod-rail border-0 m-0" aria-label={t('providers.model.inputCaps')}>
+              <For each={ALL_MODALITIES}>
+                {(mod) => {
+                  const active = () => inputMods().includes(mod);
+                  return (
+                    <button
+                      type="button"
+                      aria-pressed={active() ? 'true' : 'false'}
+                      disabled={props.busy}
+                      class="ura-mod-seg"
+                      data-active={active() ? 'true' : undefined}
+                      onClick={() => toggleModality(setInputMods, mod)}
+                    >
+                      {modalityIcon(mod)}
+                      <span>{modalityLabel(t, mod)}</span>
+                    </button>
+                  );
+                }}
+              </For>
+            </fieldset>
+          </div>
+          <div class="ura-mod-row">
+            <span class="ura-mod-row-label">{t('providers.model.output')}</span>
+            <fieldset
+              class="ura-mod-rail border-0 m-0"
+              aria-label={t('providers.model.outputCaps')}
+            >
+              <For each={ALL_MODALITIES}>
+                {(mod) => {
+                  const active = () => outputMods().includes(mod);
+                  return (
+                    <button
+                      type="button"
+                      aria-pressed={active() ? 'true' : 'false'}
+                      disabled={props.busy}
+                      class="ura-mod-seg"
+                      data-active={active() ? 'true' : undefined}
+                      onClick={() => toggleModality(setOutputMods, mod)}
+                    >
+                      {modalityIcon(mod)}
+                      <span>{modalityLabel(t, mod)}</span>
+                    </button>
+                  );
+                }}
+              </For>
+            </fieldset>
+          </div>
         </div>
       </div>
 
-      <div class="ura-model-cap-section">
-        <span class="ura-model-cap-heading">{t('providers.model.outputCaps')}</span>
-        <div class="ura-model-cap-checks">
-          <For each={ALL_MODALITIES}>
-            {(mod) => {
-              const active = () => outputMods().includes(mod);
-              return (
-                <button
-                  type="button"
-                  aria-pressed={active() ? 'true' : 'false'}
-                  disabled={props.busy}
-                  class="ura-cap-toggle-btn"
-                  data-active={active() ? 'true' : undefined}
-                  onClick={() => toggleModality(setOutputMods, mod)}
-                >
-                  {modalityIcon(mod)}
-                  <span>{modalityLabel(t, mod)}</span>
-                </button>
-              );
-            }}
-          </For>
+      <div class="ura-cap-switch-grid">
+        <div class="ura-cap-switch-row">
+          <div class="ura-cap-switch-copy">
+            <span class="ura-cap-switch-title">{t('providers.model.toolCalls')}</span>
+            <span class="ura-cap-switch-sub">{t('providers.model.toolCallsSub')}</span>
+          </div>
+          <Switch
+            ariaLabel={t('providers.model.toolCalls')}
+            checked={toolCalls()}
+            disabled={props.busy}
+            locale={props.locale}
+            onChange={setToolCalls}
+          />
         </div>
-      </div>
-
-      <div class="ura-model-cap-toggles">
-        <button
-          type="button"
-          aria-pressed={imageGen() ? 'true' : 'false'}
-          disabled={props.busy}
-          class="ura-cap-toggle-btn"
-          data-active={imageGen() ? 'true' : undefined}
-          onClick={() => setImageGen((prev) => !prev)}
-        >
-          <Sparkles class="stroke-icon w-3 h-3" aria-hidden="true" />
-          <span>{t('providers.model.imageGen')}</span>
-        </button>
-        <button
-          type="button"
-          aria-pressed={toolCalls() ? 'true' : 'false'}
-          disabled={props.busy}
-          class="ura-cap-toggle-btn"
-          data-active={toolCalls() ? 'true' : undefined}
-          onClick={() => setToolCalls((prev) => !prev)}
-        >
-          <Wrench class="stroke-icon w-3 h-3" aria-hidden="true" />
-          <span>{t('providers.model.toolCalls')}</span>
-        </button>
+        <div class="ura-cap-switch-row">
+          <div class="ura-cap-switch-copy">
+            <span class="ura-cap-switch-title">{t('providers.model.imageGen')}</span>
+            <span class="ura-cap-switch-sub">{t('providers.model.imageGenSub')}</span>
+          </div>
+          <Switch
+            ariaLabel={t('providers.model.imageGen')}
+            checked={imageGen()}
+            disabled={props.busy}
+            locale={props.locale}
+            onChange={setImageGen}
+          />
+        </div>
       </div>
 
       <Show when={error()}>
@@ -758,42 +788,60 @@ function ModelSpecFields(props: {
       </Show>
 
       <div class="ura-model-spec-footer">
-        <Show when={props.onDelete}>
+        <Show when={props.onDelete} fallback={<span />}>
           {(onDel) => (
             <Button
-              variant="destructive"
+              variant="ghost"
               size="sm"
+              iconOnly
+              class="ura-model-bin-btn"
               ariaLabel={
                 props.initial
                   ? t('providers.endpoint.removeModel', { model: props.initial.modelId })
-                  : t('providers.endpoint.delete')
+                  : t('providers.model.removeTooltip')
               }
+              title={t('providers.model.removeTooltip')}
               disabled={props.busy}
               onClick={() => onDel()()}
             >
-              <Trash class="stroke-icon w-3 h-3" aria-hidden="true" />
-              {t('providers.endpoint.delete')}
+              <Trash class="stroke-icon w-4 h-4" aria-hidden="true" />
             </Button>
           )}
         </Show>
-        <Button
-          type="submit"
-          variant="primary"
-          size="sm"
-          disabled={props.busy || !modelId().trim()}
-        >
-          {props.submitLabel}
-        </Button>
+        <div class={ACTIONS}>
+          <Show when={props.onCancel}>
+            {(onCancel) => (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={props.busy}
+                onClick={() => onCancel()()}
+              >
+                {t('providers.endpoint.cancel')}
+              </Button>
+            )}
+          </Show>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            disabled={props.busy || !modelId().trim()}
+          >
+            {props.submitLabel}
+          </Button>
+        </div>
       </div>
     </form>
   );
 }
 
+const INITIAL_VISIBLE_MODELS = 15;
+const LOAD_MORE_MODELS_STEP = 5;
+
 /**
- * Unified Models section: `MODELS (X/Y ENABLED)` header, `Auto-Fill` / `Find Models`, smooth
- * collapsible `+ Add Model` form with full capability fields, and rows with context/output pill,
- * input capability icons, enable Switch, and an Edit button opening a `<GlassPopover />` for
- * editing capabilities or permanently deleting the model.
+ * Unified Models section: header with `Auto-Fill` (`<Sparkles />`), inline filter search for large
+ * lists, morphing dashed `+ Add model` container, progressive scroll lazy-loading (first 15, then
+ * 5 at a time with shimmer skeleton rows), and inline `<Collapse />` edit accordions.
  */
 export function ModelListSection(props: {
   readonly locale?: ProvidersPanelProps['locale'];
@@ -813,15 +861,44 @@ export function ModelListSection(props: {
   const [adding, setAdding] = createSignal(false);
   const [addVersion, setAddVersion] = createSignal(0);
   const [editingId, setEditingId] = createSignal<string | null>(null);
-  const [anchorEl, setAnchorEl] = createSignal<HTMLElement | undefined>(undefined);
+  const [modelQuery, setModelQuery] = createSignal('');
+  const [visibleCount, setVisibleCount] = createSignal(INITIAL_VISIBLE_MODELS);
+  const [sentinelEl, setSentinelEl] = createSignal<HTMLDivElement | undefined>(undefined);
 
   const enabledCount = () => props.items.filter((m) => m.enabled).length;
-  const itemIds = createMemo(() => props.items.map((m) => m.modelId));
   const itemMap = createMemo(() => new Map(props.items.map((m) => [m.modelId, m])));
-  const editingItem = createMemo(() => {
-    const id = editingId();
-    return id ? itemMap().get(id) : undefined;
+  const filteredIds = createMemo(() => {
+    const q = modelQuery().trim().toLowerCase();
+    if (!q) return props.items.map((m) => m.modelId);
+    return props.items
+      .filter((m) => m.displayName.toLowerCase().includes(q) || m.modelId.toLowerCase().includes(q))
+      .map((m) => m.modelId);
   });
+
+  // Reset progressive batch window whenever search filter changes.
+  createEffect(modelQuery, () => {
+    setVisibleCount(INITIAL_VISIBLE_MODELS);
+  });
+
+  const visibleIds = createMemo(() => filteredIds().slice(0, visibleCount()));
+  const remainingCount = () => Math.max(0, filteredIds().length - visibleIds().length);
+
+  // Automatic scroll lazy-loading: first 15, then 5 at a time via IntersectionObserver.
+  createEffect(
+    () => ({ el: sentinelEl(), hasMore: remainingCount() > 0 }),
+    ({ el, hasMore }) => {
+      if (!el || !hasMore || typeof IntersectionObserver === 'undefined') return;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+          setVisibleCount((prev) => prev + LOAD_MORE_MODELS_STEP);
+        },
+        { rootMargin: '140px' },
+      );
+      observer.observe(el);
+      return () => observer.disconnect();
+    },
+  );
 
   const heading = () =>
     t('providers.detail.modelsEnabled', {
@@ -842,32 +919,17 @@ export function ModelListSection(props: {
       label={heading()}
       inset
       actions={
-        <Show when={!props.readOnly}>
-          <div class={ACTIONS}>
-            <Show when={props.canFetch}>
-              <Button
-                variant="secondary"
-                size="sm"
-                locale={props.locale}
-                disabled={props.busy}
-                onClick={props.onFetch}
-              >
-                <RefreshCw class="stroke-icon w-3 h-3" aria-hidden="true" />
-                {t(props.fetchLabelKey)}
-              </Button>
-            </Show>
-            <Button
-              variant={adding() ? 'secondary' : 'primary'}
-              size="sm"
-              locale={props.locale}
-              disabled={props.busy}
-              onClick={() => {
-                setAdding((prev) => !prev);
-              }}
-            >
-              {adding() ? t('providers.endpoint.cancel') : t('providers.detail.addModel')}
-            </Button>
-          </div>
+        <Show when={!props.readOnly && props.canFetch}>
+          <Button
+            variant="ghost"
+            size="sm"
+            locale={props.locale}
+            disabled={props.busy}
+            onClick={props.onFetch}
+          >
+            <Sparkles class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+            {t(props.fetchLabelKey)}
+          </Button>
         </Show>
       }
     >
@@ -875,204 +937,250 @@ export function ModelListSection(props: {
         {(text) => <p class="m-0 text-caption text-fg-secondary">{text()}</p>}
       </Show>
 
-      <Collapse open={adding()}>
-        <div class="ura-model-add-form">
-          <Show when={addVersion() + 1} keyed>
-            {(_v) => (
-              <ModelSpecFields
-                locale={props.locale}
-                busy={props.busy}
-                submitLabel={t('providers.endpoint.addModel')}
-                onSubmit={(entry) => {
-                  props.onAddModel(entry);
-                  setAddVersion((v) => v + 1);
-                  setAdding(false);
-                }}
-              />
-            )}
-          </Show>
+      <Show when={props.items.length > 8}>
+        <div class="ura-models-search">
+          <Input
+            label={t('providers.model.search', { count: props.items.length })}
+            hideLabel
+            placeholder={t('providers.model.search', { count: props.items.length })}
+            value={modelQuery()}
+            locale={props.locale}
+            onInput={setModelQuery}
+          />
         </div>
-      </Collapse>
-
-      <Show
-        when={props.items.length > 0}
-        fallback={<p class={CAPTION}>{t('providers.detail.noModels')}</p>}
-      >
-        <ul class="ura-model-list" aria-label={t('providers.detail.models')}>
-          <For each={itemIds()}>
-            {(modelId) => {
-              const item = () => itemMap().get(modelId) as UnifiedModelItem;
-              const summary = () => ctxSummary(item());
-              const hasTools = () => Boolean(item().toolCalls);
-              const hasReasoning = () => (item().reasoningLevels?.length ?? 0) > 0;
-              const hasImage = () => item().inputModalities?.includes('image') === true;
-              const hasAudio = () => item().inputModalities?.includes('audio') === true;
-              const hasVideo = () => item().inputModalities?.includes('video') === true;
-              const hasPdf = () => item().inputModalities?.includes('pdf') === true;
-              let editBtnRef: HTMLButtonElement | undefined;
-
-              return (
-                <li class="ura-model-card-row">
-                  <div class="ura-model-card-info">
-                    <span class="ura-model-card-name">{item().displayName}</span>
-                    <Show when={item().displayName !== modelId}>
-                      <span class="ura-model-card-id">{modelId}</span>
-                    </Show>
-                  </div>
-
-                  <div class="ura-model-card-caps">
-                    <Show when={summary()}>
-                      {(text) => <span class="ura-model-ctx-pill">{text()}</span>}
-                    </Show>
-                    <Show when={hasTools()}>
-                      <span
-                        role="img"
-                        class="ura-model-cap-chip"
-                        title={t('providers.model.toolCalls')}
-                        aria-label={t('providers.model.toolCalls')}
-                      >
-                        <Wrench class="stroke-icon w-3 h-3" aria-hidden="true" />
-                      </span>
-                    </Show>
-                    <Show when={hasReasoning()}>
-                      <span
-                        role="img"
-                        class="ura-model-cap-chip"
-                        title={t('providers.model.reasoningLevels')}
-                        aria-label={t('providers.model.reasoningLevels')}
-                      >
-                        <Brain class="stroke-icon w-3 h-3" aria-hidden="true" />
-                      </span>
-                    </Show>
-                    <Show when={hasImage()}>
-                      <span
-                        role="img"
-                        class="ura-model-cap-chip"
-                        title={t('providers.model.modalityImage')}
-                        aria-label={t('providers.model.modalityImage')}
-                      >
-                        <ImageIcon class="stroke-icon w-3 h-3" aria-hidden="true" />
-                      </span>
-                    </Show>
-                    <Show when={hasAudio()}>
-                      <span
-                        role="img"
-                        class="ura-model-cap-chip"
-                        title={t('providers.model.modalityAudio')}
-                        aria-label={t('providers.model.modalityAudio')}
-                      >
-                        <Volume2 class="stroke-icon w-3 h-3" aria-hidden="true" />
-                      </span>
-                    </Show>
-                    <Show when={hasVideo()}>
-                      <span
-                        role="img"
-                        class="ura-model-cap-chip"
-                        title={t('providers.model.modalityVideo')}
-                        aria-label={t('providers.model.modalityVideo')}
-                      >
-                        <Video class="stroke-icon w-3 h-3" aria-hidden="true" />
-                      </span>
-                    </Show>
-                    <Show when={hasPdf()}>
-                      <span
-                        role="img"
-                        class="ura-model-cap-chip"
-                        title={t('providers.model.modalityPdf')}
-                        aria-label={t('providers.model.modalityPdf')}
-                      >
-                        <FileText class="stroke-icon w-3 h-3" aria-hidden="true" />
-                      </span>
-                    </Show>
-                  </div>
-
-                  <Show when={!props.readOnly}>
-                    <div class="ura-model-card-controls">
-                      <Switch
-                        ariaLabel={t('providers.detail.modelEnabled', {
-                          model: item().displayName,
-                        })}
-                        checked={item().enabled}
-                        disabled={props.busy}
-                        locale={props.locale}
-                        onChange={(next) => props.onToggleEnabled(item(), next)}
-                      />
-                      <Button
-                        ref={(el) => {
-                          editBtnRef = el;
-                        }}
-                        variant="ghost"
-                        size="xs"
-                        iconOnly
-                        ariaLabel={t('providers.model.edit', { model: modelId })}
-                        title={t('providers.model.edit', { model: modelId })}
-                        ariaHasPopup="dialog"
-                        ariaExpanded={editingId() === modelId}
-                        disabled={props.busy}
-                        onClick={() => {
-                          if (editingId() === modelId) {
-                            setEditingId(null);
-                          } else {
-                            setAnchorEl(editBtnRef);
-                            setEditingId(modelId);
-                          }
-                        }}
-                      >
-                        <Pencil class="stroke-icon w-3 h-3" aria-hidden="true" />
-                      </Button>
-                    </div>
-                  </Show>
-                </li>
-              );
-            }}
-          </For>
-        </ul>
       </Show>
 
-      <GlassPopover
-        open={editingItem() !== undefined}
-        onClose={() => setEditingId(null)}
-        anchorEl={anchorEl}
-        align="end"
-        placement="down"
-        originBloom
-        shadow
-        role="dialog"
-        ariaLabel={
-          editingItem()
-            ? t('providers.model.edit', { model: editingItem()?.modelId ?? '' })
-            : undefined
-        }
-        class="ura-model-edit-popover whitespace-normal"
-      >
-        <Show when={editingItem()} keyed>
-          {(target) => (
-            <div class="ura-model-edit-inner">
-              <div class="ura-model-edit-head">
-                <div class="ura-model-card-info">
-                  <span class="ura-model-card-name">{target.displayName}</span>
-                  <span class="ura-model-card-id">{target.modelId}</span>
+      <div class="ura-models-stack">
+        <Show when={!props.readOnly}>
+          <div class="ura-add-model-morph" data-open={adding() ? 'true' : undefined}>
+            <button
+              type="button"
+              class="ura-add-model-trigger"
+              disabled={props.busy}
+              aria-expanded={adding() ? 'true' : 'false'}
+              onClick={() => setAdding(true)}
+            >
+              <Plus class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('providers.endpoint.addModel')}</span>
+            </button>
+            <Collapse open={adding()}>
+              <Show when={adding()}>
+                <div class="ura-model-add-form">
+                  <Show when={addVersion() + 1} keyed>
+                    {(_v) => (
+                      <ModelSpecFields
+                        locale={props.locale}
+                        busy={props.busy}
+                        submitLabel={t('providers.endpoint.addModel')}
+                        onCancel={() => setAdding(false)}
+                        onSubmit={(entry) => {
+                          props.onAddModel(entry);
+                          setAddVersion((v) => v + 1);
+                          setAdding(false);
+                        }}
+                      />
+                    )}
+                  </Show>
                 </div>
-              </div>
-              <ModelSpecFields
-                locale={props.locale}
-                initial={target}
-                lockModelId
-                busy={props.busy}
-                submitLabel={t('providers.model.apply')}
-                onSubmit={(entry) => {
-                  (props.onUpdateModel ?? props.onAddModel)(entry);
-                  setEditingId(null);
-                }}
-                onDelete={() => {
-                  props.onRemoveModel(target.modelId);
-                  setEditingId(null);
-                }}
-              />
-            </div>
-          )}
+              </Show>
+            </Collapse>
+          </div>
         </Show>
-      </GlassPopover>
+
+        <Show
+          when={filteredIds().length > 0}
+          fallback={
+            <p class={CAPTION}>
+              {props.items.length === 0
+                ? t('providers.detail.noModels')
+                : t('providers.grid.empty')}
+            </p>
+          }
+        >
+          <ul class="ura-model-list" aria-label={t('providers.detail.models')}>
+            <For each={visibleIds()}>
+              {(modelId) => {
+                const item = () => itemMap().get(modelId) as UnifiedModelItem;
+                const summary = () => ctxSummary(item());
+                const hasTools = () => Boolean(item().toolCalls);
+                const hasReasoning = () => (item().reasoningLevels?.length ?? 0) > 0;
+                const hasImage = () => item().inputModalities?.includes('image') === true;
+                const hasAudio = () => item().inputModalities?.includes('audio') === true;
+                const hasVideo = () => item().inputModalities?.includes('video') === true;
+                const hasPdf = () => item().inputModalities?.includes('pdf') === true;
+                const isEditing = () => !props.readOnly && editingId() === modelId;
+                const panelId = createUniqueId();
+                const toggleEdit = (): void => {
+                  if (props.readOnly || props.busy) return;
+                  setEditingId((prev) => (prev === modelId ? null : modelId));
+                };
+
+                return (
+                  <li class="ura-model-card-item" data-open={isEditing() ? 'true' : undefined}>
+                    <div class="ura-model-card-row">
+                      <button
+                        type="button"
+                        class="ura-model-card-info"
+                        disabled={props.readOnly}
+                        aria-expanded={props.readOnly ? undefined : isEditing() ? 'true' : 'false'}
+                        aria-controls={props.readOnly ? undefined : panelId}
+                        onClick={toggleEdit}
+                      >
+                        <span class="ura-model-card-name">{item().displayName}</span>
+                        <Show when={item().displayName !== modelId}>
+                          <span class="ura-model-card-id">{modelId}</span>
+                        </Show>
+                      </button>
+
+                      <div class="ura-model-card-caps">
+                        <Show when={summary()}>
+                          {(text) => <span class="ura-model-ctx-pill">{text()}</span>}
+                        </Show>
+                        <Show when={hasTools()}>
+                          <span
+                            role="img"
+                            class="ura-model-cap-chip"
+                            title={t('providers.model.toolCalls')}
+                            aria-label={t('providers.model.toolCalls')}
+                          >
+                            <Wrench class="stroke-icon w-3 h-3" aria-hidden="true" />
+                          </span>
+                        </Show>
+                        <Show when={hasReasoning()}>
+                          <span
+                            role="img"
+                            class="ura-model-cap-chip"
+                            title={t('providers.model.reasoningLevels')}
+                            aria-label={t('providers.model.reasoningLevels')}
+                          >
+                            <Brain class="stroke-icon w-3 h-3" aria-hidden="true" />
+                          </span>
+                        </Show>
+                        <Show when={hasImage()}>
+                          <span
+                            role="img"
+                            class="ura-model-cap-chip"
+                            title={t('providers.model.modalityImage')}
+                            aria-label={t('providers.model.modalityImage')}
+                          >
+                            <ImageIcon class="stroke-icon w-3 h-3" aria-hidden="true" />
+                          </span>
+                        </Show>
+                        <Show when={hasAudio()}>
+                          <span
+                            role="img"
+                            class="ura-model-cap-chip"
+                            title={t('providers.model.modalityAudio')}
+                            aria-label={t('providers.model.modalityAudio')}
+                          >
+                            <Volume2 class="stroke-icon w-3 h-3" aria-hidden="true" />
+                          </span>
+                        </Show>
+                        <Show when={hasVideo()}>
+                          <span
+                            role="img"
+                            class="ura-model-cap-chip"
+                            title={t('providers.model.modalityVideo')}
+                            aria-label={t('providers.model.modalityVideo')}
+                          >
+                            <Video class="stroke-icon w-3 h-3" aria-hidden="true" />
+                          </span>
+                        </Show>
+                        <Show when={hasPdf()}>
+                          <span
+                            role="img"
+                            class="ura-model-cap-chip"
+                            title={t('providers.model.modalityPdf')}
+                            aria-label={t('providers.model.modalityPdf')}
+                          >
+                            <FileText class="stroke-icon w-3 h-3" aria-hidden="true" />
+                          </span>
+                        </Show>
+                      </div>
+
+                      <Show when={!props.readOnly}>
+                        <div class="ura-model-card-controls">
+                          <Switch
+                            ariaLabel={t('providers.detail.modelEnabled', {
+                              model: item().displayName,
+                            })}
+                            checked={item().enabled}
+                            disabled={props.busy}
+                            locale={props.locale}
+                            onChange={(next) => props.onToggleEnabled(item(), next)}
+                          />
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            iconOnly
+                            class="ura-model-edit-btn"
+                            ariaLabel={t('providers.model.edit', { model: modelId })}
+                            title={t('providers.model.edit', { model: modelId })}
+                            ariaExpanded={isEditing()}
+                            disabled={props.busy}
+                            onClick={toggleEdit}
+                          >
+                            <Pencil class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+                          </Button>
+                        </div>
+                      </Show>
+                    </div>
+
+                    <Show when={!props.readOnly}>
+                      <Collapse id={panelId} open={isEditing()} class="ura-divider-t">
+                        <Show when={isEditing()}>
+                          <div class="ura-model-edit-panel">
+                            <ModelSpecFields
+                              locale={props.locale}
+                              initial={item()}
+                              lockModelId
+                              busy={props.busy}
+                              submitLabel={t('providers.model.save')}
+                              onSubmit={(entry) => {
+                                (props.onUpdateModel ?? props.onAddModel)(entry);
+                                setEditingId(null);
+                              }}
+                              onDelete={() => {
+                                props.onRemoveModel(modelId);
+                                setEditingId(null);
+                              }}
+                            />
+                          </div>
+                        </Show>
+                      </Collapse>
+                    </Show>
+                  </li>
+                );
+              }}
+            </For>
+          </ul>
+
+          <Show when={remainingCount() > 0}>
+            <div
+              ref={(el) => {
+                setSentinelEl(el);
+              }}
+              class="ura-model-lazy-sentinel"
+              aria-hidden="true"
+            >
+              <For each={Array.from({ length: Math.min(2, remainingCount()) })}>
+                {() => (
+                  <div class="ura-model-skeleton">
+                    <div class="ura-model-skeleton-col">
+                      <span class="ura-model-skeleton-bar ura-model-skeleton-title" />
+                      <span class="ura-model-skeleton-bar ura-model-skeleton-id" />
+                    </div>
+                    <div class="ura-model-skeleton-right">
+                      <span class="ura-model-skeleton-bar ura-model-skeleton-chip" />
+                      <span class="ura-model-skeleton-bar ura-model-skeleton-switch" />
+                    </div>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </Show>
+      </div>
     </PropertyGroup>
   );
 }
