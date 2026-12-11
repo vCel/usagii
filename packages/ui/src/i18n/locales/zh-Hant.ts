@@ -1072,7 +1072,7 @@ export const ZH_HANT_CATALOG = {
   'harnesses.action.addCustom': '+ 自訂 ACP 執行檔',
   'harnesses.action.connect': '連線',
   'harnesses.action.install': '安裝',
-  'harnesses.action.probe': '探測執行檔',
+  'harnesses.action.probe': '重新檢查',
   'harnesses.action.reorder': '拖曳排序 {harness}',
   'harnesses.field.command': '指令',
   'harnesses.field.args': '參數',

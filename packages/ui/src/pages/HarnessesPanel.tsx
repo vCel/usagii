@@ -24,7 +24,7 @@ import { getHarnessCliCommands } from '../lib/harness-icon-catalog';
 import { harnessTabs, orderHarnessTabs } from '../lib/model-catalog';
 import type { ProviderSession } from '../lib/provider-session';
 import { PropertyGroup } from '../primitives/form';
-import { ChevronDown, GripVertical } from '../primitives/icon';
+import { ChevronDown, Download, GripVertical, RefreshCw } from '../primitives/icon';
 import { Collapse, createFlipList, motionAnimate } from '../primitives/motion';
 import { useIndexHeaderSearch } from '../primitives/tabs';
 import { ProviderLogo } from './ProvidersPanel';
@@ -414,7 +414,8 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
                     if (cmd) props.onRunCommand?.(cmd);
                   }}
                 >
-                  {t('harnesses.action.install')}
+                  <Download class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('harnesses.action.install')}</span>
                 </Button>
               </Show>
               <Switch
@@ -497,18 +498,6 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
                 </div>
 
                 <div class="ura-harness-detail-actions">
-                  <Show when={!row().installed && cli().install && props.onRunCommand}>
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => {
-                        const cmd = cli().install;
-                        if (cmd) props.onRunCommand?.(cmd);
-                      }}
-                    >
-                      {t('harnesses.action.install')}
-                    </Button>
-                  </Show>
                   <Show when={row().installed && cli().connect && props.onRunCommand}>
                     <Button
                       variant="secondary"
@@ -522,12 +511,15 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
                     </Button>
                   </Show>
                   <Button
-                    variant="secondary"
+                    variant="ghost"
                     size="xs"
+                    iconOnly
+                    ariaLabel={t('harnesses.action.probe')}
+                    title={t('harnesses.action.probe')}
                     disabled={props.session.busy()}
                     onClick={() => void probe()}
                   >
-                    {t('harnesses.action.probe')}
+                    <RefreshCw class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
                   </Button>
                 </div>
               </div>

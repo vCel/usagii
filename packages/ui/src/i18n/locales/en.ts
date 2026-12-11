@@ -1102,7 +1102,7 @@ export const EN_CATALOG = {
   'harnesses.action.addCustom': '+ Custom ACP Binary',
   'harnesses.action.connect': 'Connect',
   'harnesses.action.install': 'Install',
-  'harnesses.action.probe': 'Probe Binary',
+  'harnesses.action.probe': 'Re-check',
   'harnesses.action.reorder': 'Drag to reorder {harness}',
   'harnesses.field.command': 'Command',
   'harnesses.field.args': 'Args',

@@ -36,7 +36,16 @@ import { getProviderIcon, providerIconTint, providerIconUrl } from '../lib/provi
 import type { ProviderSession } from '../lib/provider-session';
 import { ActionCardGrid, type ActionCardItem, InlineAlert } from '../primitives/controls';
 import { PropertyGroup, PropertyRow, StickySaveBar } from '../primitives/form';
-import { ChevronDown, Copy, Ellipsis, Layers, Plug, Trash2 } from '../primitives/icon';
+import {
+  ChevronDown,
+  Copy,
+  Download,
+  Ellipsis,
+  Layers,
+  Plug,
+  RefreshCw,
+  Trash2,
+} from '../primitives/icon';
 import { GlassPopover } from '../primitives/overlay';
 import { useIndexHeaderSearch, useIndexSubpage, useLeaveGuard } from '../primitives/tabs';
 import {
@@ -1674,16 +1683,20 @@ function ProviderDetail(
                                 if (cmd) props.onRunCommand?.(cmd);
                               }}
                             >
-                              {t('harnesses.action.install')}
+                              <Download class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+                              <span>{t('harnesses.action.install')}</span>
                             </Button>
                           </Show>
                           <Button
-                            variant="secondary"
+                            variant="ghost"
                             size="sm"
+                            iconOnly
+                            ariaLabel={t('harnesses.action.probe')}
+                            title={t('harnesses.action.probe')}
                             disabled={busy()}
                             onClick={() => void props.session.probeHarnesses()}
                           >
-                            {t('harnesses.action.probe')}
+                            <RefreshCw class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
                           </Button>
                         </div>
                       </div>

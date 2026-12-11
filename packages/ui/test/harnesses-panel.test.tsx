@@ -350,7 +350,7 @@ describe('Harnesses settings section', () => {
     fireEvent.click(view.view.getByRole('tab', { name: 'Harnesses' }));
 
     const { panel } = openRow(view.view.container, /^OpenCode\b/);
-    fireEvent.click(within(panel as HTMLElement).getByRole('button', { name: 'Probe Binary' }));
+    fireEvent.click(within(panel as HTMLElement).getByRole('button', { name: 'Re-check' }));
     await view.view.findByText('2.3.2');
     expect(probe).toHaveBeenCalledTimes(1);
     expect(refresh).toHaveBeenCalledTimes(1);
@@ -514,7 +514,7 @@ describe('Harnesses settings section', () => {
     expect(opencode.panel?.textContent).toContain('C:\\bin\\opencode.exe');
     expect(opencode.panel?.textContent).toContain('Auth');
     expect(
-      within(opencode.panel as HTMLElement).getByRole('button', { name: 'Probe Binary' }),
+      within(opencode.panel as HTMLElement).getByRole('button', { name: 'Re-check' }),
     ).toBeTruthy();
 
     const codex = openRow(root, /^OpenAI Codex\b/);
@@ -575,7 +575,10 @@ describe('Harnesses settings section', () => {
     fireEvent.click(within(panel as HTMLElement).getByRole('button', { name: 'Connect' }));
 
     const gemini = openRow(view.container, /^Gemini CLI\b/);
-    fireEvent.click(within(gemini.panel as HTMLElement).getByRole('button', { name: 'Install' }));
+    expect(
+      within(gemini.panel as HTMLElement).queryByRole('button', { name: 'Install' }),
+    ).toBeNull();
+    fireEvent.click(within(gemini.row).getByRole('button', { name: 'Install' }));
 
     expect(commands).toEqual(['opencode auth login', 'npm install -g @google/gemini-cli']);
     chat.dispose();

@@ -1125,7 +1125,7 @@ export const JA_CATALOG = {
   'harnesses.action.addCustom': '+ カスタム ACP バイナリ',
   'harnesses.action.connect': '接続',
   'harnesses.action.install': 'インストール',
-  'harnesses.action.probe': 'バイナリ検証',
+  'harnesses.action.probe': '再確認',
   'harnesses.action.reorder': '{harness} をドラッグして並び替え',
   'harnesses.field.command': 'コマンド',
   'harnesses.field.args': '引数',

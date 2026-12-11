@@ -1072,7 +1072,7 @@ export const ZH_HANS_CATALOG = {
   'harnesses.action.addCustom': '+ 自定义 ACP 可执行文件',
   'harnesses.action.connect': '连接',
   'harnesses.action.install': '安装',
-  'harnesses.action.probe': '探测可执行文件',
+  'harnesses.action.probe': '重新检查',
   'harnesses.action.reorder': '拖动排序 {harness}',
   'harnesses.field.command': '命令',
   'harnesses.field.args': '参数',
