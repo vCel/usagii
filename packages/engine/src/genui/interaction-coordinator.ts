@@ -14,7 +14,11 @@
  * @consumers GenUiToolBridge, DurableChatService, EnginePipeServer, genui tests.
  */
 import {
+  CHOICE_CUSTOM_ANSWER_ID,
   type JsonPatchOp,
+  MAX_CHOICE_CUSTOM_ANSWER_CHARS,
+  MAX_INLINE_ATTACHMENT_DATA_URL_CHARS,
+  MAX_INLINE_ATTACHMENTS,
   type UiActionRejectionCode,
   type UiActionResult,
   UiActionResultSchema,
@@ -76,18 +80,87 @@ function parseOptionalNote(
   return trimmed.length > 0 ? { ok: true, note: trimmed } : { ok: true };
 }
 
-function parseDismissal(
-  rawValue: unknown,
-): { readonly dismissed: true; readonly note?: string } | null {
+/** A file or image the user attached to an inline prompt (name, type and size; small files also inline their content). */
+interface InlineAnswerAttachment {
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly dataUrl?: string;
+}
+
+const ATTACHMENT_KEYS = new Set(['name', 'mimeType', 'sizeBytes', 'dataUrl']);
+
+/**
+ * Validates the optional `attachments` list sent by the inline attachment bar: at most
+ * `MAX_INLINE_ATTACHMENTS` plain `{ name, mimeType, sizeBytes, dataUrl? }` records, where an inline
+ * `dataUrl` must be a `data:` URL no longer than `MAX_INLINE_ATTACHMENT_DATA_URL_CHARS`.
+ */
+function parseOptionalAttachments(
+  rec: Record<string, unknown>,
+):
+  | { readonly ok: true; readonly attachments?: readonly InlineAnswerAttachment[] }
+  | { readonly ok: false } {
+  if (rec.attachments === undefined) return { ok: true };
+  if (!Array.isArray(rec.attachments) || rec.attachments.length > MAX_INLINE_ATTACHMENTS) {
+    return { ok: false };
+  }
+  const attachments: InlineAnswerAttachment[] = [];
+  for (const item of rec.attachments) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return { ok: false };
+    const att = item as Record<string, unknown>;
+    if (Object.keys(att).some((key) => !ATTACHMENT_KEYS.has(key))) return { ok: false };
+    const { name, mimeType, sizeBytes, dataUrl } = att;
+    if (typeof name !== 'string' || name.length === 0 || name.length > 512) return { ok: false };
+    if (typeof mimeType !== 'string' || mimeType.length === 0 || mimeType.length > 255) {
+      return { ok: false };
+    }
+    if (typeof sizeBytes !== 'number' || !Number.isInteger(sizeBytes) || sizeBytes < 0) {
+      return { ok: false };
+    }
+    if (
+      dataUrl !== undefined &&
+      (typeof dataUrl !== 'string' ||
+        !dataUrl.startsWith('data:') ||
+        dataUrl.length > MAX_INLINE_ATTACHMENT_DATA_URL_CHARS)
+    ) {
+      return { ok: false };
+    }
+    attachments.push({ name, mimeType, sizeBytes, ...(dataUrl ? { dataUrl } : {}) });
+  }
+  return attachments.length > 0 ? { ok: true, attachments } : { ok: true };
+}
+
+/** Validates the optional free-text `customAnswer` of a `Choice` with `allowCustomAnswer`. */
+function parseOptionalCustomAnswer(
+  rec: Record<string, unknown>,
+): { readonly ok: true; readonly customAnswer?: string } | { readonly ok: false } {
+  if (rec.customAnswer === undefined) return { ok: true };
+  if (typeof rec.customAnswer !== 'string') return { ok: false };
+  const trimmed = rec.customAnswer.trim();
+  if (trimmed.length > MAX_CHOICE_CUSTOM_ANSWER_CHARS) return { ok: false };
+  return trimmed.length > 0 ? { ok: true, customAnswer: trimmed } : { ok: true };
+}
+
+function parseDismissal(rawValue: unknown): {
+  readonly dismissed: true;
+  readonly note?: string;
+  readonly attachments?: readonly InlineAnswerAttachment[];
+} | null {
   if (typeof rawValue !== 'object' || rawValue === null || Array.isArray(rawValue)) return null;
   const rec = rawValue as Record<string, unknown>;
   if (rec.dismissed !== true) return null;
   for (const key of Object.keys(rec)) {
-    if (key !== 'dismissed' && key !== 'note') return null;
+    if (key !== 'dismissed' && key !== 'note' && key !== 'attachments') return null;
   }
   const noteRes = parseOptionalNote(rec);
   if (!noteRes.ok) return null;
-  return { dismissed: true, ...(noteRes.note ? { note: noteRes.note } : {}) };
+  const attRes = parseOptionalAttachments(rec);
+  if (!attRes.ok) return null;
+  return {
+    dismissed: true,
+    ...(noteRes.note ? { note: noteRes.note } : {}),
+    ...(attRes.attachments ? { attachments: attRes.attachments } : {}),
+  };
 }
 
 function validateInteractiveAnswer(
@@ -104,9 +177,21 @@ function validateInteractiveAnswer(
       const rec = rawValue as Record<string, unknown>;
       const noteRes = parseOptionalNote(rec);
       if (!noteRes.ok) return { ok: false };
+      const attRes = parseOptionalAttachments(rec);
+      if (!attRes.ok) return { ok: false };
+      const customRes = parseOptionalCustomAnswer(rec);
+      if (!customRes.ok) return { ok: false };
+      const allowCustom = macro.props.allowCustomAnswer === true;
+      // A custom answer is only accepted when the card offered "Other".
+      if (customRes.customAnswer !== undefined && !allowCustom) return { ok: false };
+      const extras = {
+        ...(customRes.customAnswer !== undefined ? { customAnswer: customRes.customAnswer } : {}),
+        ...(attRes.attachments ? { attachments: attRes.attachments } : {}),
+        ...(noteRes.note ? { note: noteRes.note } : {}),
+      };
 
       if (macro.props.multiple) {
-        if (!Array.isArray(rec.choiceIds) || rec.choiceIds.length === 0) return { ok: false };
+        if (!Array.isArray(rec.choiceIds)) return { ok: false };
         const seen = new Set<string>();
         const choiceIds: string[] = [];
         const labels: string[] = [];
@@ -120,24 +205,33 @@ function validateInteractiveAnswer(
             labels.push(option.label);
           }
         }
-        return {
-          ok: true,
-          answer: { choiceIds, labels, ...(noteRes.note ? { note: noteRes.note } : {}) },
-        };
+        // With "Other" ticked, a typed answer or an attached file alone is a valid pick.
+        const hasCustomContent =
+          allowCustom && (customRes.customAnswer !== undefined || attRes.attachments !== undefined);
+        if (choiceIds.length === 0 && !hasCustomContent) return { ok: false };
+        return { ok: true, answer: { choiceIds, labels, ...extras } };
       }
 
       const candidate = rec.id ?? rec.choiceId ?? rec.selected;
       if (typeof candidate !== 'string' || !candidate) return { ok: false };
       const option = macro.props.opts.find((opt) => opt.id === candidate);
-      if (!option) return { ok: false };
-      return {
-        ok: true,
-        answer: {
-          choiceId: option.id,
-          label: option.label,
-          ...(noteRes.note ? { note: noteRes.note } : {}),
-        },
-      };
+      if (option) {
+        // A custom answer only goes with the "Other" pick, never alongside a listed option.
+        if (customRes.customAnswer !== undefined) return { ok: false };
+        return { ok: true, answer: { choiceId: option.id, label: option.label, ...extras } };
+      }
+      if (candidate === CHOICE_CUSTOM_ANSWER_ID && allowCustom) {
+        if (customRes.customAnswer === undefined && !attRes.attachments) return { ok: false };
+        return {
+          ok: true,
+          answer: {
+            choiceId: CHOICE_CUSTOM_ANSWER_ID,
+            label: customRes.customAnswer ?? 'Other',
+            ...extras,
+          },
+        };
+      }
+      return { ok: false };
     }
 
     if (!macro.props.multiple && typeof rawValue === 'string' && rawValue.length > 0) {
@@ -172,9 +266,31 @@ function validateInteractiveAnswer(
         return { ok: false };
       }
     }
+    let pageAttachments: Record<string, readonly InlineAnswerAttachment[]> | undefined;
+    if (rec.attachments !== undefined) {
+      if (
+        typeof rec.attachments !== 'object' ||
+        rec.attachments === null ||
+        Array.isArray(rec.attachments)
+      ) {
+        return { ok: false };
+      }
+      pageAttachments = {};
+      for (const [pageId, list] of Object.entries(rec.attachments as Record<string, unknown>)) {
+        if (!pageById.has(pageId)) return { ok: false };
+        const attRes = parseOptionalAttachments({ attachments: list });
+        if (!attRes.ok) return { ok: false };
+        if (attRes.attachments) pageAttachments[pageId] = attRes.attachments;
+      }
+      if (Object.keys(pageAttachments).length === 0) pageAttachments = undefined;
+    }
     return {
       ok: true,
-      answer: { answers: normalized, ...(noteRes.note ? { note: noteRes.note } : {}) },
+      answer: {
+        answers: normalized,
+        ...(pageAttachments ? { attachments: pageAttachments } : {}),
+        ...(noteRes.note ? { note: noteRes.note } : {}),
+      },
     };
   }
 

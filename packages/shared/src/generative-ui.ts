@@ -100,6 +100,18 @@ export const TableSchema = z
     (value) => value.rows.every((row) => row.length === value.cols.length),
     'invalid table width',
   );
+/**
+ * Option id the UI submits when the user picks the extra "Other" row of a `Choice` with
+ * `allowCustomAnswer`; the typed text travels as `customAnswer`.
+ */
+export const CHOICE_CUSTOM_ANSWER_ID = '__other__';
+/** Longest `customAnswer` the engine accepts for a `Choice` "Other" answer. */
+export const MAX_CHOICE_CUSTOM_ANSWER_CHARS = 4096;
+/** Most files the inline attachment bar may send with one answer. */
+export const MAX_INLINE_ATTACHMENTS = 6;
+/** Longest inline `data:` URL an attachment may carry; larger files send name, type and size only. */
+export const MAX_INLINE_ATTACHMENT_DATA_URL_CHARS = 32_768;
+
 const ChoiceOptionSchema = z.strictObject({
   id: stateName,
   label: shortText,

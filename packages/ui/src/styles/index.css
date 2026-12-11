@@ -4813,7 +4813,10 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 }
 
 .ura-cg-header-action {
+  display: inline-flex;
   flex-shrink: 0;
+  align-items: center;
+  gap: var(--ura-space-2);
 }
 
 .ura-cg-card[data-variant="inline"] {

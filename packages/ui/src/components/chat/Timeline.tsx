@@ -832,14 +832,14 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                             </span>
                                             <span class="ura-chat-turn-error-title">
                                               {currentTurn.status === 'stopped'
-                                                ? 'Turn stopped'
-                                                : 'Request error'}
+                                                ? t('chat.timeline.error.stopped')
+                                                : t('chat.timeline.error.request')}
                                             </span>
                                           </div>
                                           <button
                                             type="button"
                                             class="ura-chat-turn-error-copy"
-                                            aria-label="Copy error message"
+                                            aria-label={t('chat.timeline.error.copy')}
                                             onClick={() => {
                                               handleCopyError(currentTurn.turnId, errorText());
                                             }}
@@ -883,7 +883,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                                     class="ura-chat-action-icon shrink-0"
                                                     aria-hidden="true"
                                                   />
-                                                  <span>Settings</span>
+                                                  <span>{t('chat.timeline.error.settings')}</span>
                                                 </button>
                                               )}
                                             </Show>

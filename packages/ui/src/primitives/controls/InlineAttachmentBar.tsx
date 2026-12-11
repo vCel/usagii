@@ -21,8 +21,14 @@ export interface InlineAttachmentBarProps {
   readonly class?: string;
 }
 
-const MAX_INLINE_DATA_URL_BYTES = 24_000;
-const MAX_ATTACHMENT_COUNT = 6;
+/**
+ * Longest inline `data:` URL kept for an attachment, counted in characters of the encoded URL
+ * (base64 is about a third larger than the file). Mirrors `MAX_INLINE_ATTACHMENT_DATA_URL_CHARS` in
+ * `@usagii/shared`, which the engine enforces; primitives stay free of shared imports.
+ */
+const MAX_INLINE_DATA_URL_CHARS = 32_768;
+/** Most attachments one prompt keeps. Mirrors `MAX_INLINE_ATTACHMENTS` in `@usagii/shared`. */
+export const MAX_INLINE_ATTACHMENT_COUNT = 6;
 
 let nextAttachmentSeq = 0;
 
@@ -33,14 +39,28 @@ function formatBytes(bytes: number): string {
   return `${(kb / 1024).toFixed(1)} MB`;
 }
 
+/** Length of `data:<mime>;base64,<payload>` for a file of `sizeBytes`. */
+function estimatedDataUrlLength(sizeBytes: number, mimeType: string): number {
+  return 'data:;base64,'.length + mimeType.length + Math.ceil(sizeBytes / 3) * 4;
+}
+
 function readFileAsDataUrl(file: File): Promise<string | undefined> {
-  if (file.size > MAX_INLINE_DATA_URL_BYTES || typeof FileReader === 'undefined') {
+  if (
+    estimatedDataUrlLength(file.size, file.type || 'application/octet-stream') >
+      MAX_INLINE_DATA_URL_CHARS ||
+    typeof FileReader === 'undefined'
+  ) {
     return Promise.resolve(undefined);
   }
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => {
-      resolve(typeof reader.result === 'string' ? reader.result : undefined);
+      const result = reader.result;
+      resolve(
+        typeof result === 'string' && result.length <= MAX_INLINE_DATA_URL_CHARS
+          ? result
+          : undefined,
+      );
     };
     reader.onerror = () => resolve(undefined);
     reader.readAsDataURL(file);
@@ -50,7 +70,7 @@ function readFileAsDataUrl(file: File): Promise<string | undefined> {
 export async function readFileListAttachments(
   files: FileList | readonly File[],
 ): Promise<readonly InlinePromptAttachment[]> {
-  const list = Array.from(files).slice(0, MAX_ATTACHMENT_COUNT);
+  const list = Array.from(files).slice(0, MAX_INLINE_ATTACHMENT_COUNT);
   const out: InlinePromptAttachment[] = [];
   for (const file of list) {
     nextAttachmentSeq += 1;
@@ -85,18 +105,29 @@ export async function extractClipboardAttachments(
     }
   }
   if (collected.length === 0) return [];
-  event.preventDefault();
+  // Keep the browser's own paste when the clipboard also holds text (e.g. cells copied from a
+  // spreadsheet carry both), so the typed answer still receives it.
+  if (!dt.getData?.('text/plain')) event.preventDefault();
   return readFileListAttachments(collected);
+}
+
+/** Appends newly captured attachments, keeping at most `MAX_INLINE_ATTACHMENT_COUNT` in total. */
+export function appendInlineAttachments(
+  current: readonly InlinePromptAttachment[],
+  added: readonly InlinePromptAttachment[],
+): readonly InlinePromptAttachment[] {
+  if (added.length === 0) return current;
+  return [...current, ...added].slice(0, MAX_INLINE_ATTACHMENT_COUNT);
 }
 
 export function serializeInlineAttachments(
   attachments: readonly InlinePromptAttachment[],
 ): readonly Record<string, unknown>[] {
-  return attachments.slice(0, MAX_ATTACHMENT_COUNT).map((item) => ({
+  return attachments.slice(0, MAX_INLINE_ATTACHMENT_COUNT).map((item) => ({
     name: item.name,
     mimeType: item.mimeType,
     sizeBytes: item.sizeBytes,
-    ...(item.dataUrl && item.dataUrl.length <= MAX_INLINE_DATA_URL_BYTES
+    ...(item.dataUrl && item.dataUrl.length <= MAX_INLINE_DATA_URL_CHARS
       ? { dataUrl: item.dataUrl }
       : {}),
   }));
@@ -107,7 +138,9 @@ export function serializeInlineAttachments(
  * @invariants
  * - Generic, domain-free file/image attachment strip for inline prompt inputs (clipboard paste + file picker).
  * - Owns the hidden `<input type="file" />` inside `primitives/controls/*` so feature modules never render raw inputs.
- * - Caps attached items and inline data URLs to stay well inside GenUI JSON payload bounds; uses Warm Usagi tokens only.
+ * - Caps attached items (`MAX_INLINE_ATTACHMENT_COUNT` in total, enforced by `appendInlineAttachments`) and inline
+ *   data URLs (by encoded length) to stay inside GenUI JSON payload bounds; a chip whose file was too large to
+ *   inline is marked "name only" so the user knows its content is not sent. Uses Warm Usagi tokens only.
  * @consumers `GenUiChoice`, `GenUiResponseBar`, `GenUiPagedPrompt`
  */
 export function InlineAttachmentBar(props: InlineAttachmentBarProps): JSX.Element {
@@ -158,6 +191,14 @@ export function InlineAttachmentBar(props: InlineAttachmentBarProps): JSX.Elemen
                   <span class="ura-inline-attach-size font-code text-fg-muted">
                     {formatBytes(item.sizeBytes)}
                   </span>
+                  <Show when={!item.dataUrl}>
+                    <span
+                      class="ura-inline-attach-size text-fg-muted"
+                      title="Too large to include, so only the file name and size are sent"
+                    >
+                      name only
+                    </span>
+                  </Show>
                   <Show when={!props.disabled}>
                     <button
                       type="button"
@@ -175,7 +216,7 @@ export function InlineAttachmentBar(props: InlineAttachmentBarProps): JSX.Elemen
         </ul>
       </Show>
 
-      <Show when={!props.disabled}>
+      <Show when={!props.disabled && props.attachments.length < MAX_INLINE_ATTACHMENT_COUNT}>
         <div class="ura-inline-attach-trigger-row">
           <Button
             size="xs"

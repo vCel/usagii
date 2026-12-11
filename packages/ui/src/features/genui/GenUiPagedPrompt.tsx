@@ -5,6 +5,7 @@ import { Badge, Button, Checkbox, Textarea } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { GenUiBlockStatus } from '../../lib/genui-store';
 import {
+  appendInlineAttachments,
   extractClipboardAttachments,
   InlineAttachmentBar,
   type InlinePromptAttachment,
@@ -51,7 +52,7 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
     if (added.length === 0) return;
     setPageAttachments((prev) => ({
       ...prev,
-      [pageId]: [...(prev[pageId] ?? []), ...added],
+      [pageId]: appendInlineAttachments(prev[pageId] ?? [], added),
     }));
   };
 

@@ -225,3 +225,50 @@ describe('GitGraphBlock inline CommitGraph variant', () => {
     expect(opened).toBe(2);
   });
 });
+
+describe('PR 59 review fixes', () => {
+  test('GitGraphBlock keeps the status label next to the Open Git action', () => {
+    const { container } = render(() => (
+      <GitGraphBlock
+        id="gg-status"
+        kind="git-graph"
+        payload={{
+          title: 'feat/inline-chat-polish',
+          statusLabel: 'Clean',
+          items: [
+            {
+              id: 'abc1234def',
+              shortId: 'abc1234',
+              title: 'Init',
+              author: 'Peter',
+              timeLabel: '1m',
+            },
+          ],
+          onOpenGit: () => undefined,
+        }}
+      />
+    ));
+    expect(container.querySelector('.ura-cg-status')?.textContent).toContain('Clean');
+    expect(
+      Array.from(container.querySelectorAll('button')).some((b) =>
+        b.textContent?.includes('Open Git'),
+      ),
+    ).toBe(true);
+  });
+
+  test('settled "Other" pick with no typed text reads as Other, not the internal id', () => {
+    const { container } = render(() => (
+      <GenUiChoice
+        question="Pick a strategy"
+        options={[{ id: 'a', label: 'Option A' }]}
+        allowCustomAnswer
+        status="submitted"
+        submittedValue={{ choiceId: '__other__', attachments: [] }}
+        turnActive
+        onSubmit={async () => undefined}
+      />
+    ));
+    expect(container.textContent).not.toContain('__other__');
+    expect(container.textContent).toContain('Other…');
+  });
+});

@@ -1,11 +1,12 @@
 import type { JSX } from '@solidjs/web';
-import type { UiActionRejectionCode } from '@usagii/shared';
+import { CHOICE_CUSTOM_ANSWER_ID, type UiActionRejectionCode } from '@usagii/shared';
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import { Badge, Checkbox, Textarea } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { GenUiBlockStatus } from '../../lib/genui-store';
 import { ChoiceCardGrid } from '../../primitives/controls/ChoiceCardGrid';
 import {
+  appendInlineAttachments,
   extractClipboardAttachments,
   InlineAttachmentBar,
   type InlinePromptAttachment,
@@ -15,7 +16,8 @@ import { RadioRowList } from '../../primitives/controls/RadioRowList';
 import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 import { GenUiResponseBar } from './GenUiResponseBar';
 
-const CUSTOM_ANSWER_OPTION_ID = '__other__';
+const CUSTOM_ANSWER_OPTION_ID = CHOICE_CUSTOM_ANSWER_ID;
+const CUSTOM_ANSWER_LABEL = 'Other…';
 
 export interface GenUiChoiceOption {
   readonly id: string;
@@ -132,7 +134,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
       ...base,
       {
         id: CUSTOM_ANSWER_OPTION_ID,
-        label: 'Other…',
+        label: CUSTOM_ANSWER_LABEL,
         description: 'Type a custom answer or paste a screenshot/file',
       },
     ];
@@ -140,9 +142,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
 
   const handleCustomPaste = (event: ClipboardEvent): void => {
     void extractClipboardAttachments(event).then((added) => {
-      if (added.length > 0) {
-        setCustomAttachments((prev) => [...prev, ...added]);
-      }
+      setCustomAttachments((prev) => appendInlineAttachments(prev, added));
     });
   };
 
@@ -174,7 +174,10 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
       return t('genui.choice.selected', { label: custom });
     }
     const id = extractSubmittedChoiceId(props.submittedValue) ?? selected();
-    const label = props.options.find((opt) => opt.id === id)?.label ?? id ?? '';
+    const label =
+      id === CUSTOM_ANSWER_OPTION_ID && props.allowCustomAnswer
+        ? CUSTOM_ANSWER_LABEL
+        : (props.options.find((opt) => opt.id === id)?.label ?? id ?? '');
     return label ? t('genui.choice.selected', { label }) : '';
   };
 
@@ -235,6 +238,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
       onQuote={props.onQuote}
       footer={
         <GenUiResponseBar
+          allowAttachments
           submitLabel={submitButtonLabel()}
           submitDisabled={submitDisabled()}
           loading={isBusy()}
@@ -308,7 +312,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
             <Show when={props.allowCustomAnswer}>
               <div class="ura-genui-multi-row" data-checked={customChecked() ? 'true' : undefined}>
                 <Checkbox
-                  label="Other…"
+                  label={CUSTOM_ANSWER_LABEL}
                   checked={customChecked()}
                   disabled={isDisabled()}
                   onChange={(checked) => setCustomChecked(checked)}
@@ -360,7 +364,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
           <InlineAttachmentBar
             attachments={customAttachments()}
             disabled={isDisabled()}
-            onAdd={(added) => setCustomAttachments((prev) => [...prev, ...added])}
+            onAdd={(added) => setCustomAttachments((prev) => appendInlineAttachments(prev, added))}
             onRemove={(id) => setCustomAttachments((prev) => prev.filter((item) => item.id !== id))}
           />
         </div>

@@ -266,9 +266,8 @@ export function CommitGraph(props: CommitGraphProps): JSX.Element {
               </Show>
             </div>
           </div>
-          <Show
-            when={props.headerAction}
-            fallback={
+          <Show when={props.statusLabel || props.headerAction}>
+            <div class="ura-cg-header-action">
               <Show when={props.statusLabel}>
                 {(status) => (
                   <span class="ura-cg-status" data-tone={props.statusTone ?? 'success'}>
@@ -277,9 +276,8 @@ export function CommitGraph(props: CommitGraphProps): JSX.Element {
                   </span>
                 )}
               </Show>
-            }
-          >
-            {(action) => <div class="ura-cg-header-action">{action()}</div>}
+              {props.headerAction}
+            </div>
           </Show>
         </div>
       </Show>

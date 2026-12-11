@@ -2,6 +2,7 @@ import type { JSX } from '@solidjs/web';
 import { createSignal, Show } from 'solid-js';
 import { Button, Textarea } from '../../components/primitives';
 import {
+  appendInlineAttachments,
   extractClipboardAttachments,
   InlineAttachmentBar,
   type InlinePromptAttachment,
@@ -21,6 +22,11 @@ export interface GenUiResponseBarProps {
   readonly attachedNote?: string;
   readonly disabled?: boolean;
   readonly notePlaceholder?: string;
+  /**
+   * Shows the file/image attachment strip in the note drawer and passes the files to `onSubmit` /
+   * `onDismiss`. Off by default: only callers that forward the files to the engine opt in.
+   */
+  readonly allowAttachments?: boolean;
   readonly onSubmit?: (
     note: string | undefined,
     attachments?: readonly Record<string, unknown>[],
@@ -48,15 +54,15 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
   };
 
   const serializedAttachments = (): readonly Record<string, unknown>[] | undefined => {
+    if (!props.allowAttachments) return undefined;
     const list = noteAttachments();
     return list.length > 0 ? serializeInlineAttachments(list) : undefined;
   };
 
   const handlePaste = (event: ClipboardEvent): void => {
+    if (!props.allowAttachments) return;
     void extractClipboardAttachments(event).then((added) => {
-      if (added.length > 0) {
-        setNoteAttachments((prev) => [...prev, ...added]);
-      }
+      setNoteAttachments((prev) => appendInlineAttachments(prev, added));
     });
   };
 
@@ -82,12 +88,14 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
             }}
             onPaste={handlePaste}
           />
-          <InlineAttachmentBar
-            attachments={noteAttachments()}
-            disabled={props.disabled}
-            onAdd={(added) => setNoteAttachments((prev) => [...prev, ...added])}
-            onRemove={(id) => setNoteAttachments((prev) => prev.filter((item) => item.id !== id))}
-          />
+          <Show when={props.allowAttachments}>
+            <InlineAttachmentBar
+              attachments={noteAttachments()}
+              disabled={props.disabled}
+              onAdd={(added) => setNoteAttachments((prev) => appendInlineAttachments(prev, added))}
+              onRemove={(id) => setNoteAttachments((prev) => prev.filter((item) => item.id !== id))}
+            />
+          </Show>
         </div>
       </Show>
 
