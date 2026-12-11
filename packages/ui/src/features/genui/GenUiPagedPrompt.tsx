@@ -6,6 +6,7 @@ import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { GenUiBlockStatus } from '../../lib/genui-store';
 import {
   appendInlineAttachments,
+  createAttachmentReadTracker,
   extractClipboardAttachments,
   InlineAttachmentBar,
   type InlinePromptAttachment,
@@ -49,6 +50,8 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
   const [pageAttachments, setPageAttachments] = createSignal<
     Record<string, readonly InlinePromptAttachment[]>
   >({});
+
+  const pageReads = createAttachmentReadTracker();
 
   const addPageAttachments = (pageId: string, added: readonly InlinePromptAttachment[]): void => {
     if (added.length === 0) return;
@@ -121,6 +124,8 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
       setStepIndex((i) => Math.min(totalPages() - 1, i + 1));
       return;
     }
+    // A file still loading would be left out of the answer.
+    if (pageReads.reading()) return;
     const serializedAttachments: Record<string, readonly Record<string, unknown>[]> = {};
     for (const [pid, items] of Object.entries(pageAttachments())) {
       if (items.length > 0) {
@@ -137,7 +142,7 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
   };
 
   const handleDismiss = (): void => {
-    if (isDisabled()) return;
+    if (isDisabled() || pageReads.reading()) return;
     void props.onSubmit({ dismissed: true });
   };
 
@@ -260,13 +265,14 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
                       disabled={isDisabled()}
                       onInput={(val) => setAnswer(page.id, val)}
                       onPaste={(event) => {
-                        void extractClipboardAttachments(event).then((added) =>
-                          addPageAttachments(page.id, added),
-                        );
+                        void pageReads
+                          .track(extractClipboardAttachments(event))
+                          .then((added) => addPageAttachments(page.id, added));
                       }}
                     />
                     <InlineAttachmentBar
                       attachments={pageAttachments()[page.id] ?? []}
+                      trackRead={pageReads.track}
                       disabled={isDisabled()}
                       onAdd={(added) => addPageAttachments(page.id, added)}
                       onRemove={(id) => removePageAttachment(page.id, id)}
@@ -290,14 +296,19 @@ export function GenUiPagedPrompt(props: GenUiPagedPromptProps): JSX.Element {
             Back
           </Button>
           <div class="ura-genui-response-actions">
-            <Button size="sm" variant="ghost" disabled={isDisabled()} onClick={handleDismiss}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={isDisabled() || pageReads.reading()}
+              onClick={handleDismiss}
+            >
               Dismiss
             </Button>
             <Button
               size="sm"
               variant="primary"
               loading={isBusy()}
-              disabled={isDisabled()}
+              disabled={isDisabled() || (isLastPage() && pageReads.reading())}
               onClick={handleNextOrSubmit}
             >
               {isBusy()

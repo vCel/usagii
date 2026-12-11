@@ -106,8 +106,8 @@ describe('GenUiInteractionCoordinator custom answers and attachments', () => {
     });
   });
 
-  test('note attachments pass through on a listed pick and on Dismiss', async () => {
-    const picked = setup(choice({}), 'blk-note-file');
+  test('note attachments pass through on a listed pick and on Dismiss when the card offers files', async () => {
+    const picked = setup(choice({ allowCustomAnswer: true }), 'blk-note-file');
     expect(
       picked.submit({ choiceId: 'a', note: 'See screenshot', attachments: [screenshot] }),
     ).toMatchObject({ status: 'ok' });
@@ -118,15 +118,78 @@ describe('GenUiInteractionCoordinator custom answers and attachments', () => {
       note: 'See screenshot',
     });
 
-    const dismissed = setup(choice({}), 'blk-dismiss-file');
+    const dismissed = setup(choice({ allowCustomAnswer: true }), 'blk-dismiss-file');
     expect(dismissed.submit({ dismissed: true, attachments: [screenshot] })).toMatchObject({
       status: 'ok',
     });
     expect(await dismissed.answer).toEqual({ dismissed: true, attachments: [screenshot] });
   });
 
+  test('files are rejected from a card that did not offer them', () => {
+    const reject = { status: 'rejected', code: 'invalid_value' };
+    const plain = setup(choice({}), 'blk-plain-files');
+    expect(plain.submit({ choiceId: 'a', attachments: [screenshot] })).toMatchObject(reject);
+    expect(plain.submit({ dismissed: true, attachments: [screenshot] })).toMatchObject(reject);
+    expect(plain.submit({ choiceId: 'a', note: 'fine' })).toMatchObject({ status: 'ok' });
+
+    const form = setup(
+      {
+        type: 'Form',
+        props: { title: 'Details', fields: [{ name: 'n', label: 'Name', type: 'text' }] },
+      } as PendingInteractiveMacro,
+      'blk-form-files',
+    );
+    expect(form.submit({ dismissed: true, attachments: [screenshot] })).toMatchObject(reject);
+
+    const paged = setup(
+      {
+        type: 'PagedPrompt',
+        props: {
+          title: 'Pick',
+          pages: [{ id: 'p', question: 'Which?', kind: 'choice', opts: [{ id: 'x', label: 'X' }] }],
+        },
+      } as PendingInteractiveMacro,
+      'blk-paged-choice-files',
+    );
+    expect(paged.submit({ answers: { p: 'x' }, attachments: { p: [screenshot] } })).toMatchObject(
+      reject,
+    );
+  });
+
+  test('a deferred submit for a known streamed block follows the same card rules', () => {
+    const coordinator = new GenUiInteractionCoordinator();
+    const blockId = 'blk-streamed';
+    coordinator.registerKnownBlockPatch(threadId, turnId, blockId, [
+      { op: 'add', path: '/root', value: 'main' },
+      { op: 'add', path: '/elements/main', value: choice({}) },
+    ]);
+    let seq = 0;
+    const submit = (value: unknown, id = blockId) => {
+      seq += 1;
+      return coordinator.handleInteraction({
+        threadId,
+        turnId,
+        blockId: id,
+        actionId: `act-deferred-${seq}`,
+        interaction: { kind: 'submit', value },
+      } as Parameters<GenUiInteractionCoordinator['handleInteraction']>[0]);
+    };
+    const reject = { status: 'rejected', code: 'invalid_value' };
+    expect(submit({ choiceId: 'a', attachments: [screenshot] })).toMatchObject(reject);
+    expect(submit({ choiceId: 'zzz' })).toMatchObject(reject);
+    expect(submit({ choiceId: 'a' })).toMatchObject({ status: 'ok' });
+
+    // A block whose macro is not known still gets the size and shape limits.
+    coordinator.registerKnownBlock(threadId, turnId, 'blk-opaque');
+    expect(submit({ customAnswer: 'x'.repeat(5000) }, 'blk-opaque')).toMatchObject(reject);
+    expect(submit({ attachments: [{ name: 'x' }] }, 'blk-opaque')).toMatchObject(reject);
+    expect(submit({ attachments: { page: [screenshot] } }, 'blk-opaque')).toMatchObject({
+      status: 'ok',
+    });
+  });
+
   test('malformed or oversized attachments are rejected', () => {
-    const { submit } = setup(choice({}), 'blk-bad-files');
+    const { submit } = setup(choice({ allowCustomAnswer: true }), 'blk-bad-files');
     const reject = { status: 'rejected', code: 'invalid_value' };
     expect(submit({ choiceId: 'a', attachments: 'nope' })).toMatchObject(reject);
     expect(submit({ choiceId: 'a', attachments: [{ ...screenshot, extra: 1 }] })).toMatchObject(

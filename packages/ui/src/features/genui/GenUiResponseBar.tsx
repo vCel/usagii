@@ -3,6 +3,7 @@ import { createSignal, Show } from 'solid-js';
 import { Button, Textarea } from '../../components/primitives';
 import {
   appendInlineAttachments,
+  createAttachmentReadTracker,
   extractClipboardAttachments,
   InlineAttachmentBar,
   type InlinePromptAttachment,
@@ -29,6 +30,11 @@ export interface GenUiResponseBarProps {
   readonly allowAttachments?: boolean;
   /** Most note attachments allowed, when the caller shares the file allowance with other inputs. */
   readonly attachmentLimit?: number;
+  /**
+   * True while files for the same answer are still being read elsewhere on the card; Submit and
+   * Dismiss wait for them, as they do for the note's own files.
+   */
+  readonly readingElsewhere?: boolean;
   /** Data URL characters the same answer already carries outside the note, for the shared budget. */
   readonly attachmentDataUrlCharsElsewhere?: number;
   /** Reports the note attachments held, so a caller can share one file allowance and budget. */
@@ -53,6 +59,9 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
   const [noteOpen, setNoteOpen] = createSignal(false);
   const [noteDraft, setNoteDraft] = createSignal('');
   const [noteAttachments, setNoteAttachments] = createSignal<readonly InlinePromptAttachment[]>([]);
+  const noteReads = createAttachmentReadTracker();
+  /** Files still loading would be left out of the answer, so the actions wait for them. */
+  const waitingForFiles = (): boolean => noteReads.reading() || Boolean(props.readingElsewhere);
 
   const trimmedNote = (): string | undefined => {
     const t = noteDraft().trim();
@@ -86,7 +95,7 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
 
   const handlePaste = (event: ClipboardEvent): void => {
     if (!props.allowAttachments) return;
-    void extractClipboardAttachments(event).then(addNoteAttachments);
+    void noteReads.track(extractClipboardAttachments(event)).then(addNoteAttachments);
   };
 
   const visibleAttachedNote = (): string | undefined =>
@@ -116,6 +125,7 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
               attachments={noteAttachments()}
               disabled={props.disabled}
               maxAttachments={props.attachmentLimit}
+              trackRead={noteReads.track}
               onAdd={addNoteAttachments}
               onRemove={(id) =>
                 updateNoteAttachments((prev) => prev.filter((item) => item.id !== id))
@@ -159,7 +169,7 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
                 <Button
                   size="sm"
                   variant="ghost"
-                  disabled={props.disabled}
+                  disabled={props.disabled || waitingForFiles()}
                   onClick={() => onDismiss()(trimmedNote(), serializedAttachments())}
                 >
                   Dismiss
@@ -171,7 +181,8 @@ export function GenUiResponseBar(props: GenUiResponseBarProps): JSX.Element {
               variant="primary"
               size="sm"
               loading={props.loading}
-              disabled={props.disabled || props.submitDisabled}
+              disabled={props.disabled || props.submitDisabled || waitingForFiles()}
+              title={waitingForFiles() ? 'Waiting for attached files to finish loading' : undefined}
               onClick={
                 props.submitType === 'submit'
                   ? undefined

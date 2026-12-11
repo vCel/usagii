@@ -6,6 +6,7 @@ import { flush } from 'solid-js';
 import { GitGraphBlock } from '../src/features/chat/ChatInlineBlocks';
 import { GenUiChoice } from '../src/features/genui/GenUiChoice';
 import { GenUiKeyValueCard } from '../src/features/genui/GenUiKeyValueCard';
+import { GenUiResponseBar } from '../src/features/genui/GenUiResponseBar';
 import { JitInstallCard } from '../src/features/tools/JitInstallCard';
 import { parseInlineBadgeSegments, stripInlineBadgeMarkup } from '../src/lib/inline-badges';
 import { renderSafeMarkdown } from '../src/lib/markdown';
@@ -340,5 +341,35 @@ describe('PR 59 review fixes', () => {
       attachments: serializeInlineAttachments([...custom, ...note]),
     };
     expect(SafeJsonSchema.safeParse(answer).success).toBe(true);
+  });
+
+  test('a Choice without "Other" offers no files in its note', () => {
+    const view = render(() => (
+      <GenUiChoice
+        question="Pick one"
+        options={[{ id: 'a', label: 'Option A' }]}
+        status="ready"
+        turnActive
+        onSubmit={async () => undefined}
+      />
+    ));
+    fireEvent.click(view.getByText('Add note'));
+    flush();
+    expect(view.queryByText('Attach or paste file')).toBeNull();
+  });
+
+  test('Submit and Dismiss wait while files elsewhere on the card are still loading', () => {
+    const view = render(() => (
+      <GenUiResponseBar
+        submitLabel="Submit"
+        readingElsewhere
+        onSubmit={() => undefined}
+        onDismiss={() => undefined}
+      />
+    ));
+    expect((view.getByRole('button', { name: 'Submit' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((view.getByRole('button', { name: 'Dismiss' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
   });
 });

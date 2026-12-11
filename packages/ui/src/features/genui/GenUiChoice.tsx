@@ -7,6 +7,7 @@ import type { GenUiBlockStatus } from '../../lib/genui-store';
 import { ChoiceCardGrid } from '../../primitives/controls/ChoiceCardGrid';
 import {
   appendInlineAttachments,
+  createAttachmentReadTracker,
   extractClipboardAttachments,
   InlineAttachmentBar,
   type InlinePromptAttachment,
@@ -101,6 +102,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
     [],
   );
   const [noteAttachments, setNoteAttachments] = createSignal<readonly InlinePromptAttachment[]>([]);
+  const customReads = createAttachmentReadTracker();
 
   /**
    * The custom answer and the note share one file allowance and one data budget, so the submitted
@@ -168,7 +170,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
   });
 
   const handleCustomPaste = (event: ClipboardEvent): void => {
-    void extractClipboardAttachments(event).then(addCustomAttachments);
+    void customReads.track(extractClipboardAttachments(event)).then(addCustomAttachments);
   };
 
   const isDismissed = (): boolean =>
@@ -265,7 +267,8 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
       onQuote={props.onQuote}
       footer={
         <GenUiResponseBar
-          allowAttachments
+          allowAttachments={customAnswerOffered()}
+          readingElsewhere={customReads.reading()}
           attachmentLimit={noteAttachmentLimit()}
           attachmentDataUrlCharsElsewhere={inlineDataUrlChars(customAttachments())}
           onAttachmentsChange={setNoteAttachments}
@@ -395,6 +398,7 @@ export function GenUiChoice(props: GenUiChoiceProps): JSX.Element {
             attachments={customAttachments()}
             disabled={isDisabled()}
             maxAttachments={customAttachmentLimit()}
+            trackRead={customReads.track}
             onAdd={addCustomAttachments}
             onRemove={(id) => setCustomAttachments((prev) => prev.filter((item) => item.id !== id))}
           />

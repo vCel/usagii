@@ -25,6 +25,7 @@ import {
   type UiInteractionSubmit,
   UiInteractionSubmitSchema,
   type UiMacro,
+  UiMacroSchema,
 } from '@usagii/shared';
 import { GENUI_INPUT_REF_RE } from '../ipc/private-key';
 
@@ -142,6 +143,14 @@ function parseOptionalCustomAnswer(
   return trimmed.length > 0 ? { ok: true, customAnswer: trimmed } : { ok: true };
 }
 
+/**
+ * Whether a card's note drawer offers files. Only a `Choice` with `allowCustomAnswer` does (the UI
+ * turns the note's attachment strip on for it alone); `PagedPrompt` takes files per text page.
+ */
+function cardOffersNoteFiles(macro: PendingInteractiveMacro): boolean {
+  return macro.type === 'Choice' && macro.props.allowCustomAnswer === true;
+}
+
 function parseDismissal(rawValue: unknown): {
   readonly dismissed: true;
   readonly note?: string;
@@ -170,6 +179,8 @@ function validateInteractiveAnswer(
 ): { readonly ok: true; readonly answer: unknown } | { readonly ok: false } {
   const dismissal = parseDismissal(rawValue);
   if (dismissal) {
+    // Files only travel with a dismissal from a card that offered them.
+    if (dismissal.attachments && !cardOffersNoteFiles(macro)) return { ok: false };
     return { ok: true, answer: dismissal };
   }
 
@@ -183,8 +194,9 @@ function validateInteractiveAnswer(
       const customRes = parseOptionalCustomAnswer(rec);
       if (!customRes.ok) return { ok: false };
       const allowCustom = macro.props.allowCustomAnswer === true;
-      // A custom answer is only accepted when the card offered "Other".
+      // A custom answer, and any file, is only accepted when the card offered "Other".
       if (customRes.customAnswer !== undefined && !allowCustom) return { ok: false };
+      if (attRes.attachments && !allowCustom) return { ok: false };
       const extras = {
         ...(customRes.customAnswer !== undefined ? { customAnswer: customRes.customAnswer } : {}),
         ...(attRes.attachments ? { attachments: attRes.attachments } : {}),
@@ -278,7 +290,8 @@ function validateInteractiveAnswer(
       }
       pageAttachments = {};
       for (const [pageId, list] of Object.entries(rec.attachments as Record<string, unknown>)) {
-        if (!pageById.has(pageId)) return { ok: false };
+        // Only free-text pages offer an attachment strip.
+        if (pageById.get(pageId)?.kind !== 'text') return { ok: false };
         const attRes = parseOptionalAttachments({ attachments: list });
         if (!attRes.ok) return { ok: false };
         if (attRes.attachments) pageAttachments[pageId] = attRes.attachments;
@@ -409,6 +422,39 @@ export function redactSecretSubmission(value: unknown): unknown {
   return copy;
 }
 
+function isInteractiveMacro(macro: UiMacro): macro is PendingInteractiveMacro {
+  return (
+    macro.type === 'Choice' ||
+    macro.type === 'Form' ||
+    macro.type === 'PagedPrompt' ||
+    macro.type === 'SecretInput'
+  );
+}
+
+/**
+ * Checks a submit for a streamed block that has no live waiter. A `Choice` or `PagedPrompt` whose
+ * macro is known gets the same rules as a live answer, so files and custom answers only reach the
+ * journal (and later replay) from a card that offered them. Any other submit that carries
+ * `customAnswer` or `attachments` must still keep their size and shape limits.
+ */
+function checkDeferredSubmission(
+  macro: PendingInteractiveMacro | undefined,
+  value: unknown,
+): boolean {
+  if (macro && (macro.type === 'Choice' || macro.type === 'PagedPrompt')) {
+    return validateInteractiveAnswer(macro, value).ok;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return true;
+  const rec = value as Record<string, unknown>;
+  if (!parseOptionalCustomAnswer(rec).ok) return false;
+  if (rec.attachments === undefined) return true;
+  if (Array.isArray(rec.attachments)) return parseOptionalAttachments(rec).ok;
+  if (typeof rec.attachments !== 'object' || rec.attachments === null) return false;
+  return Object.values(rec.attachments as Record<string, unknown>).every(
+    (list) => parseOptionalAttachments({ attachments: list }).ok,
+  );
+}
+
 function extractComponentKey(value: unknown): string | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const raw = (value as Record<string, unknown>).componentKey;
@@ -435,6 +481,13 @@ export class GenUiInteractionCoordinator {
   private readonly reservedSecretRefs = new Set<string>();
   private readonly settledLocalActions = new Set<string>();
   private readonly knownBlocksByTurn = new Map<string, Set<string>>();
+  /**
+   * The interactive macro a streamed block rendered, keyed `threadId:blockId`, so a deferred submit
+   * (no live waiter) is checked against the same card rules. Each block maps element ids to their
+   * latest macro; a block with more than one interactive element falls back to the shape checks in
+   * `checkDeferredSubmission`.
+   */
+  private readonly knownMacros = new Map<string, Map<string, PendingInteractiveMacro>>();
   private readonly ephemeralSecrets = new Map<
     string,
     Omit<EphemeralSecretEntry, 'value'> & {
@@ -457,6 +510,34 @@ export class GenUiInteractionCoordinator {
       trimOldest(this.knownBlocksByTurn, 512);
     }
     set.add(blockId);
+  }
+
+  /**
+   * Records the interactive macro that a streamed `ui_spec_patch` adds under `/elements/*`, so a
+   * deferred submit for that block is validated like a live one.
+   */
+  registerKnownBlockPatch(
+    threadId: string,
+    turnId: string,
+    blockId: string,
+    patches: readonly JsonPatchOp[],
+  ): void {
+    this.registerKnownBlock(threadId, turnId, blockId);
+    const key = `${threadId}:${blockId}`;
+    for (const op of patches) {
+      if ((op.op !== 'add' && op.op !== 'replace') || !op.path.startsWith('/elements/')) continue;
+      const elementId = op.path.slice('/elements/'.length);
+      if (elementId.length === 0 || elementId.includes('/')) continue;
+      const parsed = UiMacroSchema.safeParse(op.value);
+      if (!parsed.success || !isInteractiveMacro(parsed.data)) continue;
+      let elements = this.knownMacros.get(key);
+      if (!elements) {
+        elements = new Map();
+        this.knownMacros.set(key, elements);
+        trimOldest(this.knownMacros, 2048);
+      }
+      elements.set(elementId, parsed.data);
+    }
   }
 
   /**
@@ -698,6 +779,12 @@ export class GenUiInteractionCoordinator {
       const known = this.knownBlocksByTurn.get(`${submit.threadId}:${submit.turnId}`);
       if (known?.has(submit.blockId)) {
         if (submit.interaction.value === undefined || submit.interaction.value === null) {
+          return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
+        }
+        const elements = componentKey ? undefined : this.knownMacros.get(blockKey);
+        const knownMacro =
+          elements && elements.size === 1 ? elements.values().next().value : undefined;
+        if (!checkDeferredSubmission(knownMacro, submit.interaction.value)) {
           return { deliveredToWaiter: false, result: this.reject(submit, 'invalid_value') };
         }
         this.persistingBlocks.add(settlementKey);

@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import { Button } from '../../components/primitives/Button';
 import { cn } from '../../lib/cn';
 import { FileText, Image, Plus, X } from '../icon';
@@ -23,7 +23,29 @@ export interface InlineAttachmentBarProps {
    * Defaults to `MAX_INLINE_ATTACHMENT_COUNT`.
    */
   readonly maxAttachments?: number;
+  /** Wraps each file-picker read, so the caller can hold Submit until it finishes. */
+  readonly trackRead?: <T>(read: Promise<T>) => Promise<T>;
   readonly class?: string;
+}
+
+/** Counts attachment reads still in flight, so a form can wait for them before it submits. */
+export interface AttachmentReadTracker {
+  /** True while at least one tracked read has not finished. */
+  readonly reading: () => boolean;
+  /** Tracks `read` until it settles (a failed read counts as finished) and returns it. */
+  readonly track: <T>(read: Promise<T>) => Promise<T>;
+}
+
+/** Creates an {@link AttachmentReadTracker}. Call it inside a component. */
+export function createAttachmentReadTracker(): AttachmentReadTracker {
+  const [count, setCount] = createSignal(0);
+  return {
+    reading: () => count() > 0,
+    track: (read) => {
+      setCount((n) => n + 1);
+      return read.finally(() => setCount((n) => Math.max(0, n - 1)));
+    },
+  };
 }
 
 /**
@@ -189,7 +211,8 @@ export function InlineAttachmentBar(props: InlineAttachmentBarProps): JSX.Elemen
 
   const handleFilesSelected = (files: FileList | null): void => {
     if (!files || files.length === 0 || props.disabled) return;
-    void readFileListAttachments(files).then((added) => {
+    const read = readFileListAttachments(files);
+    void (props.trackRead ? props.trackRead(read) : read).then((added) => {
       if (added.length > 0) props.onAdd(added);
     });
   };
