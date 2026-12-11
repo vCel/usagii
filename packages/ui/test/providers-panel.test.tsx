@@ -657,7 +657,8 @@ describe('S5.1 Providers card grid and Add control', () => {
     const allIds = new Set(session.providers().map((p) => p.providerId));
     const canonical = session.providers().filter((p) => {
       const apiPeer = unifiedApiPeerId(p.providerId);
-      return !(apiPeer && allIds.has(apiPeer));
+      if (apiPeer && allIds.has(apiPeer)) return false;
+      return p.kind === 'custom' || p.enabled || p.hasKey;
     });
     expect(allItems).toHaveLength(canonical.length + 1);
     expect(allItems[0]?.querySelector('.ura-action-card-add')).not.toBeNull();
@@ -1337,15 +1338,27 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     return target;
   }
 
-  test('Active providers come first, then Disabled holding unavailable or error-locked subscriptions', async () => {
+  test('Active providers come first; unadded presets stay in catalog until added, then appear in Disabled when unavailable or error-locked', async () => {
+    globalThis.localStorage?.removeItem('usagii.providers.added.v1');
+    globalThis.localStorage?.removeItem('usagii.providers.removed.v1');
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
 
+    // Unadded disabled presets do not clutter the Disabled section by default.
+    expect(view.queryByText('GitHub Copilot')).toBeNull();
+    expect(view.queryByText('Amazon Bedrock')).toBeNull();
+
+    // Manually adding GitHub Copilot from Add provider places it in Disabled with an error outline (uninstalled CLI).
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
+    fireEvent.click(
+      within(view.getByRole('list', { name: 'Popular' })).getByText('GitHub Copilot'),
+    );
+    backToGrid(view);
+
     const active = view.getByText(/^Active$/);
     const disabled = view.getByText(/^Disabled$/);
     expectBefore(active, disabled);
-    // GitHub Copilot is OAuth-only with an uninstalled CLI in this fixture, so it is locked off in Disabled with an error outline.
     const copilotCard = gridCard(view, 'GitHub Copilot');
     expectBefore(disabled, copilotCard);
     expect(copilotCard.querySelector('.ura-action-card-split')?.getAttribute('data-error')).toBe(
@@ -1355,17 +1368,26 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     expect(copilotSwitch.disabled || copilotSwitch.getAttribute('aria-disabled') === 'true').toBe(
       true,
     );
-    // Unified OpenAI stays Active because both API and Codex OAuth are available.
     const openaiCard = gridCard(view, 'OpenAI');
     expectBefore(active, openaiCard);
     expectBefore(openaiCard, disabled);
+    globalThis.localStorage?.removeItem('usagii.providers.added.v1');
     session.dispose();
   });
 
   test('a disabled card stays focusable and opens its detail on activation', async () => {
+    globalThis.localStorage?.removeItem('usagii.providers.added.v1');
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
+
+    // Add Amazon Bedrock from catalog so it sits in Disabled, then verify keyboard focus & activation.
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
+    fireEvent.input(view.getByRole('searchbox'), { target: { value: 'Amazon Bedrock' } });
+    fireEvent.click(
+      within(view.getByRole('list', { name: 'All Providers' })).getByText('Amazon Bedrock'),
+    );
+    backToGrid(view);
 
     const target = openTargetOf(gridCard(view, 'Amazon Bedrock'));
     expect(target.disabled).toBe(false);
@@ -1376,6 +1398,7 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
 
     fireEvent.click(target);
     expect(view.getAllByText('Unavailable (IAM auth outside policy)').length).toBeGreaterThan(0);
+    globalThis.localStorage?.removeItem('usagii.providers.added.v1');
     session.dispose();
   });
 
@@ -1387,7 +1410,8 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     const allIds = new Set(session.providers().map((p) => p.providerId));
     const canonical = session.providers().filter((p) => {
       const apiPeer = unifiedApiPeerId(p.providerId);
-      return !(apiPeer && allIds.has(apiPeer));
+      if (apiPeer && allIds.has(apiPeer)) return false;
+      return p.kind === 'custom' || p.enabled || p.hasKey;
     });
     for (const provider of canonical) {
       const card = gridCard(view, provider.displayName);
@@ -1437,7 +1461,8 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     const allIds = new Set(session.providers().map((p) => p.providerId));
     const canonical = session.providers().filter((p) => {
       const apiPeer = unifiedApiPeerId(p.providerId);
-      return !(apiPeer && allIds.has(apiPeer));
+      if (apiPeer && allIds.has(apiPeer)) return false;
+      return p.kind === 'custom' || p.enabled || p.hasKey;
     });
     for (const provider of canonical) {
       const footer = gridCard(view, provider.displayName).querySelector<HTMLElement>(

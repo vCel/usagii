@@ -71,12 +71,13 @@ type Translate = ReturnType<typeof usePrimitiveTranslate>;
 type CatalogTypeFilter = 'all' | 'api' | 'oauth';
 
 const REMOVED_PROVIDERS_STORAGE_KEY = 'usagii.providers.removed.v1';
+const ADDED_PROVIDERS_STORAGE_KEY = 'usagii.providers.added.v1';
 const CATALOG_INITIAL_VISIBLE = 8;
 const CATALOG_LOAD_BATCH = 4;
 
-function readRemovedProviderIds(): ReadonlySet<string> {
+function readStoredIdSet(key: string): ReadonlySet<string> {
   try {
-    const raw = globalThis.localStorage?.getItem(REMOVED_PROVIDERS_STORAGE_KEY);
+    const raw = globalThis.localStorage?.getItem(key);
     if (!raw) return new Set();
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return new Set();
@@ -86,9 +87,9 @@ function readRemovedProviderIds(): ReadonlySet<string> {
   }
 }
 
-function writeRemovedProviderIds(ids: ReadonlySet<string>): void {
+function writeStoredIdSet(key: string, ids: ReadonlySet<string>): void {
   try {
-    globalThis.localStorage?.setItem(REMOVED_PROVIDERS_STORAGE_KEY, JSON.stringify([...ids]));
+    globalThis.localStorage?.setItem(key, JSON.stringify([...ids]));
   } catch {
     // Ignore storage quota / SSR errors.
   }
@@ -254,34 +255,59 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
   const [showAllCatalog, setShowAllCatalog] = createSignal(false);
   const [catalogVisibleCount, setCatalogVisibleCount] = createSignal(CATALOG_INITIAL_VISIBLE);
   const [catalogSentinelEl, setCatalogSentinelEl] = createSignal<HTMLDivElement | null>(null);
-  const [removedIds, setRemovedIds] = createSignal<ReadonlySet<string>>(readRemovedProviderIds());
+  const [removedIds, setRemovedIds] = createSignal<ReadonlySet<string>>(
+    readStoredIdSet(REMOVED_PROVIDERS_STORAGE_KEY),
+  );
+  const [addedIds, setAddedIds] = createSignal<ReadonlySet<string>>(
+    readStoredIdSet(ADDED_PROVIDERS_STORAGE_KEY),
+  );
   const enable = createEnableControl(props.session, t);
 
+  const markAdded = (id: string): void => {
+    const apiPeer = unifiedApiPeerId(id);
+    const oauthPeer = unifiedOAuthPeerId(id);
+    const targets = [id, apiPeer, oauthPeer].filter((x): x is string => Boolean(x));
+    const nextAdded = new Set(addedIds());
+    let changedAdded = false;
+    for (const tId of targets) {
+      if (!nextAdded.has(tId)) {
+        nextAdded.add(tId);
+        changedAdded = true;
+      }
+    }
+    if (changedAdded) {
+      setAddedIds(nextAdded);
+      writeStoredIdSet(ADDED_PROVIDERS_STORAGE_KEY, nextAdded);
+    }
+    if (targets.some((tId) => removedIds().has(tId))) {
+      const nextRemoved = new Set(removedIds());
+      for (const tId of targets) nextRemoved.delete(tId);
+      setRemovedIds(nextRemoved);
+      writeStoredIdSet(REMOVED_PROVIDERS_STORAGE_KEY, nextRemoved);
+    }
+  };
+
   const removeFromList = (id: string): void => {
-    const next = new Set(removedIds());
+    const nextRemoved = new Set(removedIds());
+    const nextAdded = new Set(addedIds());
     const apiPeer = unifiedApiPeerId(id);
     const oauthPeer = unifiedOAuthPeerId(id);
     const targets = [id, apiPeer, oauthPeer].filter((x): x is string => Boolean(x));
     for (const targetId of targets) {
-      next.add(targetId);
+      nextRemoved.add(targetId);
+      nextAdded.delete(targetId);
       const rec = providerById(targetId);
       if (rec?.enabled) void props.session.setProviderEnabled(targetId, false);
     }
-    setRemovedIds(next);
-    writeRemovedProviderIds(next);
+    setRemovedIds(nextRemoved);
+    setAddedIds(nextAdded);
+    writeStoredIdSet(REMOVED_PROVIDERS_STORAGE_KEY, nextRemoved);
+    writeStoredIdSet(ADDED_PROVIDERS_STORAGE_KEY, nextAdded);
     setView({ kind: 'grid' });
   };
 
   const openFromCatalog = (id: string): void => {
-    const apiPeer = unifiedApiPeerId(id);
-    const oauthPeer = unifiedOAuthPeerId(id);
-    const targets = [id, apiPeer, oauthPeer].filter((x): x is string => Boolean(x));
-    if (targets.some((tId) => removedIds().has(tId))) {
-      const next = new Set(removedIds());
-      for (const tId of targets) next.delete(tId);
-      setRemovedIds(next);
-      writeRemovedProviderIds(next);
-    }
+    markAdded(id);
     setView({ kind: 'provider', id });
   };
 
@@ -407,11 +433,19 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
     return t('providers.auth.apiKey', { alias: provider.accountAlias });
   }
 
+  const isInUserList = (provider: ProviderRecord): boolean => {
+    if (removedIds().has(provider.providerId)) return false;
+    if (provider.kind === 'custom') return true;
+    if (addedIds().has(provider.providerId)) return true;
+    const peer = oauthPeerOf(provider);
+    if (peer && addedIds().has(peer.providerId)) return true;
+    return Boolean(provider.enabled || provider.hasKey || peer?.enabled);
+  };
+
   const visibleProviders = createMemo(() => {
-    const hidden = removedIds();
     const q = query();
     return canonicalProviders()
-      .filter((provider) => !hidden.has(provider.providerId))
+      .filter(isInUserList)
       .filter((provider) => matchesProviderSearch(provider, q));
   });
 
@@ -483,7 +517,7 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
                 {t('providers.grid.custom')}
               </span>
             </Show>
-            <Show when={options?.inCatalog && !removedIds().has(provider.providerId)}>
+            <Show when={options?.inCatalog && isInUserList(provider)}>
               <span class="ura-provider-card-status" data-tone="neutral">
                 {t('providers.catalog.added')}
               </span>
@@ -544,6 +578,7 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
               locale={props.locale}
               onChange={(next) => {
                 if (lockedOff) return;
+                markAdded(provider.providerId);
                 void enable.set(provider.providerId, next);
                 if (peer) {
                   const peerIssue = subscriptionIssueFor(peer, props.session.harnesses(), t);
