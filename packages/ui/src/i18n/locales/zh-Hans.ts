@@ -998,7 +998,7 @@ export const ZH_HANS_CATALOG = {
   'providers.catalog.heading': '内置提供商',
   'providers.catalog.popular': '热门',
   'providers.catalog.allProviders': '全部提供商',
-  'providers.catalog.showAll': '显示全部 ({count})',
+  'providers.catalog.showAll': '显示全部提供商',
   'providers.catalog.showAllHint': '浏览全部 {count} 个内置提供商预设',
   'providers.catalog.added': '已添加',
   'providers.catalog.customDescription': '本地或自定义 API 端点',

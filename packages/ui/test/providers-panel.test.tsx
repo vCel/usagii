@@ -1010,7 +1010,7 @@ describe('S5.8 Add provider catalog', () => {
       return !(apiPeer && allIds.has(apiPeer));
     });
     const showAllBtn = view.getByRole('button', {
-      name: new RegExp(`Show All \\(${nonLocalCanonicalBuiltIns.length}\\)`),
+      name: new RegExp(`Show all providers\\s*${nonLocalCanonicalBuiltIns.length}`),
     });
     expect(showAllBtn).toBeTruthy();
     expect(view.queryByText('Ollama (Local)')).toBeNull();

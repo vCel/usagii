@@ -999,7 +999,7 @@ export const ZH_HANT_CATALOG = {
   'providers.catalog.heading': '內建提供者',
   'providers.catalog.popular': '熱門',
   'providers.catalog.allProviders': '全部供應商',
-  'providers.catalog.showAll': '顯示全部 ({count})',
+  'providers.catalog.showAll': '顯示全部供應商',
   'providers.catalog.showAllHint': '瀏覽全部 {count} 個內建供應商預設',
   'providers.catalog.added': '已新增',
   'providers.catalog.customDescription': '本機或自訂 API 端點',

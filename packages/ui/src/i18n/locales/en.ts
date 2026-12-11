@@ -1025,7 +1025,7 @@ export const EN_CATALOG = {
   'providers.catalog.heading': 'Built-in providers',
   'providers.catalog.popular': 'Popular',
   'providers.catalog.allProviders': 'All Providers',
-  'providers.catalog.showAll': 'Show All ({count})',
+  'providers.catalog.showAll': 'Show all providers',
   'providers.catalog.showAllHint': 'Browse all {count} built-in provider presets',
   'providers.catalog.added': 'Added',
   'providers.catalog.custom': 'Custom endpoint',

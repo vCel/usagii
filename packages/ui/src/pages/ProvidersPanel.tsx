@@ -41,7 +41,7 @@ import {
   SubpageBackButton,
 } from '../primitives/controls';
 import { PropertyGroup, PropertyRow, StickySaveBar } from '../primitives/form';
-import { Copy, Ellipsis, Plug, Trash2 } from '../primitives/icon';
+import { ChevronDown, Copy, Ellipsis, Layers, Plug, Trash2 } from '../primitives/icon';
 import { GlassPopover } from '../primitives/overlay';
 import { useIndexSubpage, useLeaveGuard } from '../primitives/tabs';
 import {
@@ -779,16 +779,15 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
                     class="ura-catalog-show-all"
                     onClick={() => setShowAllCatalog(true)}
                   >
-                    <span class="ura-catalog-show-all-title">
-                      {t('providers.catalog.showAll', {
-                        count: catalogFilteredProviders().length,
-                      })}
+                    <Layers class="stroke-icon w-3.5 h-3.5" aria-hidden="true" />
+                    <span class="ura-catalog-show-all-title">{t('providers.catalog.showAll')}</span>
+                    <span class="ura-catalog-show-all-count">
+                      {catalogFilteredProviders().length}
                     </span>
-                    <span class="ura-catalog-show-all-hint">
-                      {t('providers.catalog.showAllHint', {
-                        count: catalogFilteredProviders().length,
-                      })}
-                    </span>
+                    <ChevronDown
+                      class="stroke-icon w-3.5 h-3.5 ura-catalog-show-all-chevron"
+                      aria-hidden="true"
+                    />
                   </button>
                 </div>
               }

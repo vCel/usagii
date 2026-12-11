@@ -1042,7 +1042,7 @@ export const JA_CATALOG = {
   'providers.catalog.heading': '内蔵プロバイダー',
   'providers.catalog.popular': '人気',
   'providers.catalog.allProviders': 'すべてのプロバイダー',
-  'providers.catalog.showAll': 'すべて表示 ({count})',
+  'providers.catalog.showAll': 'すべてのプロバイダーを表示',
   'providers.catalog.showAllHint': '{count} 件の組み込みプリセットを表示',
   'providers.catalog.added': '追加済み',
   'providers.catalog.customDescription': 'ローカルまたはカスタム API エンドポイント',
