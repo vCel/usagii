@@ -349,7 +349,6 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
               title={m.props.title}
               envVar={m.props.envVar}
               description={m.props.description}
-              placeholder={m.props.placeholder}
               submitLabel={m.props.submitLabel}
               status={props.payload.block.status}
               submittedValue={props.payload.block.submittedValue}

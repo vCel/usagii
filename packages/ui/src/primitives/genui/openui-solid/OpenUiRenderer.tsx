@@ -220,6 +220,8 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
   const [stateRevision, setStateRevision] = createSignal(0);
 
   const langStore = createLangStore();
+  let seededInitialState = false;
+  let programLibraryId: string | undefined;
   let lastParseResult: ParseResult | null = null;
   let lastLibraryId: string | null = null;
   let streamParser: StreamParser | null = null;
@@ -254,11 +256,22 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
     props.onStateChange?.({ ...nextVars });
   };
 
-  const syncStoreAndEvaluate = (result: ParseResult | null, library: SolidLibrary): void => {
+  const syncStoreAndEvaluate = (
+    result: ParseResult | null,
+    library: SolidLibrary,
+    initialState: OpenUiRendererProps['initialState'],
+  ): void => {
+    if (library.__libraryId !== programLibraryId || (result === null && lastParseResult !== null)) {
+      langStore.dispose();
+      seededInitialState = false;
+      programLibraryId = library.__libraryId;
+    }
     lastParseResult = result;
     const defaults = normalizeRecordKeys(result?.stateDeclarations);
-    const initial = normalizeRecordKeys(props.initialState);
+    // The host echoes full snapshots after edits. Reapplying them makes untouched defaults dirty.
+    const initial = result && !seededInitialState ? normalizeRecordKeys(initialState) : {};
     langStore.initialize(defaults, initial);
+    if (result) seededInitialState = true;
     const nextVars = langStore.getSnapshot();
     const evaluated = evaluateParsedTree(result, library, langStore);
     applyEvaluatedTree(nextVars, evaluated);
@@ -275,7 +288,6 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
       externalResult: props.parseResult,
       text: props.streamText ?? '',
       streaming: Boolean(props.isStreaming),
-      initialState: props.initialState,
     }),
     ({ library, externalResult, text, streaming }) => {
       let parsed: ParseResult | null;
@@ -288,7 +300,11 @@ export function OpenUiRenderer(props: OpenUiRendererProps): JSX.Element {
         parsed = parser.set(text, !streaming);
       }
 
-      syncStoreAndEvaluate(parsed, library);
+      syncStoreAndEvaluate(
+        parsed,
+        library,
+        untrack(() => props.initialState),
+      );
       props.onParseResult?.(parsed);
     },
   );

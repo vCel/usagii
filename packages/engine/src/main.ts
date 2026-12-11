@@ -205,6 +205,9 @@ async function main(): Promise<void> {
       // Legacy v1 key frame: it always carried the OpenRouter provider key.
       onKey: (bytes) => chat?.installProviderKey(OPENROUTER_PROVIDER_ID, bytes) ?? false,
       onProviderKey: (frame) => {
+        if (frame.op === 'stage-genui') {
+          return Boolean(frame.key && chat?.stageGenUiSecret(frame.providerId, frame.key));
+        }
         if (frame.op === 'set' && frame.key) {
           return chat?.installProviderKey(frame.providerId, frame.key) ?? false;
         }

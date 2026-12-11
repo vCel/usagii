@@ -25,6 +25,7 @@ type PageSlot = number | 'ellipsis-left' | 'ellipsis-right';
 
 /** Computes compact page slots with ellipses for large page counts. */
 export function computePaginationSlots(page: number, totalPages: number): readonly PageSlot[] {
+  if (!Number.isSafeInteger(totalPages) || totalPages < 1) return [];
   if (totalPages <= 7) {
     return Array.from({ length: totalPages }, (_, i) => i + 1);
   }
@@ -47,7 +48,10 @@ export function computePaginationSlots(page: number, totalPages: number): readon
  * @consumers `GenUiTable`, `DataTable`, long `StatusCards` / Inspector / Settings lists
  */
 export function Pagination(props: PaginationProps): JSX.Element {
-  const safeTotal = (): number => Math.max(1, Math.floor(props.totalPages));
+  const safeTotal = (): number => {
+    const total = Math.floor(props.totalPages);
+    return Number.isSafeInteger(total) ? Math.max(1, total) : 1;
+  };
   const safePage = (): number => Math.max(1, Math.min(safeTotal(), Math.floor(props.page)));
   const slots = createMemo(() => computePaginationSlots(safePage(), safeTotal()));
 

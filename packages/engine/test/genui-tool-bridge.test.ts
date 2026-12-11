@@ -37,6 +37,32 @@ describe('GenUiToolBridge, GenUiInteractionCoordinator, and HandoffCompiler pref
     expect(networkAttempts).toBe(0);
   });
 
+  test('streamed submissions stay reserved during append and can retry after append fails', () => {
+    const coordinator = new GenUiInteractionCoordinator();
+    const blockId = 'streamed-retry';
+    coordinator.registerKnownBlock(threadId, turnId, blockId);
+    const submit = {
+      threadId,
+      turnId,
+      blockId,
+      actionId: 'first',
+      interaction: { kind: 'submit' as const, value: { choiceId: 'a' } },
+    };
+    const first = coordinator.handleInteractionDetailed(submit);
+    expect(first.result.status).toBe('ok');
+    const retry = { ...submit, actionId: 'retry' };
+    expect(coordinator.handleInteractionDetailed(retry).result).toMatchObject({
+      code: 'stale_action',
+    });
+    first.finishPersistence?.(false);
+    const second = coordinator.handleInteractionDetailed(retry);
+    expect(second.result.status).toBe('ok');
+    second.finishPersistence?.(true);
+    expect(coordinator.handleInteractionDetailed(retry).result).toMatchObject({
+      code: 'stale_action',
+    });
+  });
+
   test('render_diagram immediately emits a completed unified ui_spec_patch and returns { rendered: true }', async () => {
     const patches: unknown[] = [];
     const coordinator = new GenUiInteractionCoordinator();
@@ -510,14 +536,20 @@ describe('GenUiToolBridge, GenUiInteractionCoordinator, and HandoffCompiler pref
       }),
     ).toMatchObject({ status: 'ok' });
 
-    // 6. Streamed SecretInput stays in ephemeral channel and redactSecretSubmission strips raw value
+    // 6. Streamed SecretInput redeems a private reference and drops it from durable data
     coordinator.registerKnownBlock(threadId, turnId, 'blk-secret-stream');
     const secretPayload = {
       componentKey: 'sec1',
-      ephemeralValue: 'sk-live-secret-1234',
+      inputRef: 'genui:0123456789abcdef0123456789abcdef',
       maskedPreview: '••••••••••••1234',
       envVar: 'API_KEY',
     };
+    expect(
+      coordinator.stageSecret(
+        secretPayload.inputRef,
+        new TextEncoder().encode('sk-live-secret-1234'),
+      ),
+    ).toBe(true);
     expect(
       coordinator.handleInteraction({
         threadId,
@@ -533,7 +565,7 @@ describe('GenUiToolBridge, GenUiInteractionCoordinator, and HandoffCompiler pref
     expect(coordinator.takeEphemeralSecret(threadId, 'blk-secret-stream', 'sec1')).toBeUndefined();
 
     const redacted = redactSecretSubmission(secretPayload) as Record<string, unknown>;
-    expect(redacted.ephemeralValue).toBeUndefined();
+    expect(redacted.inputRef).toBeUndefined();
     expect(redacted.redacted).toBe(true);
     expect(redacted.maskedPreview).toBe('••••••••••••1234');
   });

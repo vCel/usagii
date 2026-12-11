@@ -19,7 +19,12 @@ const MAX_JSON_BYTES = 65_536;
 const encoder = new TextEncoder();
 
 function unsafeName(name: string): boolean {
-  return PROTOTYPE_NAMES.has(name) || UNSAFE_NAMES.test(name) || /^(?:key|token)$/i.test(name);
+  return (
+    name.toLowerCase() === 'ephemeralvalue' ||
+    PROTOTYPE_NAMES.has(name) ||
+    UNSAFE_NAMES.test(name) ||
+    /^(?:key|token)$/i.test(name)
+  );
 }
 
 /** Validate opaque data without exposing a recursive public type to DeepKeys. */
@@ -71,7 +76,7 @@ function isSafeJson(value: unknown): boolean {
   }
 }
 
-const SafeJsonSchema = z.unknown().refine(isSafeJson, 'invalid GenUI JSON');
+export const SafeJsonSchema = z.unknown().refine(isSafeJson, 'invalid GenUI JSON');
 const shortText = z.string().min(1).max(512);
 const text = z.string().max(4096);
 const id = z

@@ -111,6 +111,23 @@ describe('preview tabs v1', () => {
     }
   });
 
+  test('requires an integer failureKind only on process_failed events', () => {
+    const base = { tabId: snapshot.tabId, navigationGeneration: 3 };
+    const crash = { ...base, kind: 'process_failed' } as const;
+    for (const failureKind of [0, 2, 99]) {
+      const payload = { ...crash, failureKind };
+      expect(PreviewTabEventSchema.parse(JSON.parse(JSON.stringify(payload)))).toEqual(payload);
+    }
+    for (const input of [
+      crash,
+      ...[null, '2', 1.5, Infinity, NaN].map((failureKind) => ({ ...crash, failureKind })),
+      { ...crash, failureKind: 2, errorCode: 'unexpected' },
+      { ...base, kind: 'completed', failureKind: 2 },
+    ]) {
+      expect(PreviewTabEventSchema.safeParse(input).success).toBe(false);
+    }
+  });
+
   test('rejects malformed persistence objects and tab entries', () => {
     const [tab] = persisted.tabs;
     for (const input of [

@@ -2320,7 +2320,7 @@ fn is_unsafe_genui_name(name: &str) -> bool {
         return true;
     }
     let lower = name.to_ascii_lowercase();
-    if lower == "key" || lower == "token" {
+    if matches!(lower.as_str(), "key" | "token" | "ephemeralvalue") {
         return true;
     }
     const BANNED: [&str; 13] = [

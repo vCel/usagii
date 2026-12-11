@@ -394,6 +394,9 @@ export interface WebView2ViewportInset {
   readonly height: number;
 }
 
+/** Lifecycle state of the native-to-canvas mirror handoff. */
+export type WebView2SurfaceMode = 'native' | 'priming' | 'mirrored' | 'restoring';
+
 /** Props for {@link WebView2Surface}. */
 export interface WebView2SurfaceProps {
   readonly surfaceId: string;
@@ -401,13 +404,17 @@ export interface WebView2SurfaceProps {
   readonly active: boolean;
   readonly hiddenNative?: boolean;
   readonly viewportInset?: WebView2ViewportInset | null;
+  readonly mirrorOnResize?: boolean;
+  readonly resizeSettleMs?: number;
   readonly dataNativePreviewSlot?: boolean;
   readonly refSlot?: (el: HTMLDivElement) => void;
   readonly class?: string;
   readonly classList?: Record<string, boolean | undefined>;
   readonly onRectChange?: (rect: DOMRect) => void;
   readonly onSwapActiveChange?: (swapped: boolean) => void;
+  readonly onSurfaceModeChange?: (mode: WebView2SurfaceMode) => void;
   readonly onIntersectionChange?: (state: { active: boolean; mode: OverlayKind | null }) => void;
+  readonly onBackdropBitmap?: (bitmap: ImageBitmap, paneRect: DOMRectReadOnly) => void;
   readonly children?: JSX.Element;
 }
 
@@ -456,16 +463,32 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     lastCutoutKey: string;
     startedScreencast: boolean;
     unlistenScreencast?: () => void;
+    restoring?: Promise<boolean>;
   }
 
   let activeSession: ActiveSessionState | null = null;
+  let canvasOwner: ActiveSessionState | null = null;
 
   const [slotRect, setSlotRect] = createSignal<DOMRect | null>(null);
   const [swapped, setSwapped] = createSignal(false);
   const [hasFrame, setHasFrame] = createSignal(false);
+  const [resizing, setResizing] = createSignal(false);
+  const [surfaceMode, setSurfaceMode] = createSignal<WebView2SurfaceMode>('native');
+  let resizeGeneration = 0;
+  let resizeTimer: ReturnType<typeof setTimeout> | undefined;
 
   const intersection = createMemo(() => getSurfaceIntersection(slotRect()));
   const activeMode = createMemo(() => intersection().mode);
+  const effectiveSwapMode = createMemo<OverlayKind | null>(
+    () => activeMode() ?? (resizing() ? 'modal' : null),
+  );
+
+  const updateSurfaceMode = (next: WebView2SurfaceMode): void => {
+    const prev = untrack(surfaceMode);
+    if (prev === next) return;
+    setSurfaceMode(next);
+    props.onSurfaceModeChange?.(next);
+  };
 
   const clearPendingFlag = (): void => {
     if (pendingTimer !== undefined) {
@@ -495,12 +518,20 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     if (prev !== next) {
       props.onSwapActiveChange?.(next);
     }
+    if (next) {
+      updateSurfaceMode('mirrored');
+    } else {
+      updateSurfaceMode('native');
+    }
   };
 
   const disposeSessionResources = (sess: ActiveSessionState): void => {
     sess.unlistenScreencast?.();
     sess.unlistenScreencast = undefined;
-    sess.presenter?.clear();
+    if (canvasOwner === sess) {
+      sess.presenter?.clear();
+      canvasOwner = null;
+    }
     sess.presenter?.dispose();
     sess.presenter = null;
   };
@@ -537,6 +568,16 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
   const measureSlot = (): DOMRect | null => {
     if (!slotRef) return null;
     const rect = slotRef.getBoundingClientRect();
+    if (
+      !Number.isFinite(rect.left) ||
+      !Number.isFinite(rect.top) ||
+      !Number.isFinite(rect.right) ||
+      !Number.isFinite(rect.bottom) ||
+      !Number.isFinite(rect.width) ||
+      !Number.isFinite(rect.height)
+    ) {
+      return null;
+    }
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     const physLeft = Math.round(rect.left * dpr);
     const physTop = Math.round(rect.top * dpr);
@@ -580,6 +621,64 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     });
   };
 
+  const handleHostResized = (): void => {
+    if (
+      props.mirrorOnResize &&
+      lastRectKey !== '' &&
+      props.active &&
+      props.targetLabel &&
+      !props.hiddenNative &&
+      isTauriRuntime() &&
+      layoutMotionCount() === 0
+    ) {
+      if (slotRef) {
+        const rect = slotRef.getBoundingClientRect();
+        if (
+          Number.isFinite(rect.left) &&
+          Number.isFinite(rect.top) &&
+          Number.isFinite(rect.width) &&
+          Number.isFinite(rect.height)
+        ) {
+          const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+          const nextKey = `${Math.round(rect.left * dpr)}:${Math.round(rect.top * dpr)}:${Math.round(rect.width * dpr)}:${Math.round(rect.height * dpr)}`;
+          if (nextKey === lastRectKey) {
+            scheduleMeasureSlot();
+            return;
+          }
+        }
+      }
+      const gen = ++resizeGeneration;
+      if (!untrack(resizing)) {
+        setResizing(true);
+      }
+      if (resizeTimer !== undefined) {
+        clearTimeout(resizeTimer);
+      }
+      const settleMs =
+        typeof props.resizeSettleMs === 'number' &&
+        Number.isFinite(props.resizeSettleMs) &&
+        props.resizeSettleMs >= 0
+          ? props.resizeSettleMs
+          : 120;
+      resizeTimer = setTimeout(() => {
+        resizeTimer = undefined;
+        if (resizeGeneration !== gen) return;
+        measureSlot();
+        const finish = (): void => {
+          if (resizeGeneration !== gen) return;
+          setResizing(false);
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(finish);
+        } else {
+          finish();
+        }
+      }, settleMs);
+      return;
+    }
+    scheduleMeasureSlot();
+  };
+
   createEffect(
     () => undefined,
     () => {
@@ -589,7 +688,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       );
       const observer =
         typeof ResizeObserver !== 'undefined' && slotRef
-          ? new ResizeObserver(() => scheduleMeasureSlot())
+          ? new ResizeObserver(() => handleHostResized())
           : null;
       if (observer && slotRef) {
         observer.observe(slotRef);
@@ -620,6 +719,11 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       }
       return () => {
         sessionSeq += 1;
+        resizeGeneration += 1;
+        if (resizeTimer !== undefined) {
+          clearTimeout(resizeTimer);
+          resizeTimer = undefined;
+        }
         pendingAfterLayout = false;
         if (measureRaf !== undefined && typeof cancelAnimationFrame === 'function') {
           cancelAnimationFrame(measureRaf);
@@ -690,6 +794,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     bytes: Uint8Array,
     mime: string,
     myToken: number,
+    requirePaint: boolean,
   ): Promise<boolean> => {
     const measured = untrack(slotRect) ?? measureSlot();
     const inset = props.viewportInset;
@@ -702,156 +807,148 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     }
 
     const decoded = await decodeImageSource(bytes, mime);
-    if (sessionSeq !== myToken) {
+    if (sessionSeq !== myToken && (activeSession !== sess || !sess.hidNative)) {
       decoded?.release();
       return false;
     }
     if (decoded) {
       try {
+        if (
+          props.onBackdropBitmap &&
+          measured &&
+          typeof ImageBitmap !== 'undefined' &&
+          decoded.source instanceof ImageBitmap
+        ) {
+          const backdropRect: DOMRectReadOnly = inset
+            ? (() => {
+                const left = measured.left + inset.left;
+                const top = measured.top + inset.top;
+                const width = inset.width;
+                const height = inset.height;
+                const right = left + width;
+                const bottom = top + height;
+                return {
+                  x: left,
+                  y: top,
+                  left,
+                  top,
+                  width,
+                  height,
+                  right,
+                  bottom,
+                  toJSON: () => ({ x: left, y: top, left, top, width, height, right, bottom }),
+                };
+              })()
+            : measured;
+          props.onBackdropBitmap(decoded.source, backdropRect);
+        }
         if (sess.presenter) {
           const bgRgb = lastBgSync ? { r: lastBgSync.r, g: lastBgSync.g, b: lastBgSync.b } : null;
-          return sess.presenter.drawSource(decoded.source, pixelW, pixelH, bgRgb);
+          const painted = sess.presenter.drawSource(decoded.source, pixelW, pixelH, bgRgb);
+          if (painted) canvasOwner = sess;
+          return painted;
         }
       } finally {
         decoded.release();
       }
     }
     // Test DOM environments without createImageBitmap / Canvas 2D still advance the swap cleanly.
-    return bytes.byteLength > 0;
+    return !requirePaint && bytes.byteLength > 0;
+  };
+
+  const restoreSession = (session: ActiveSessionState): Promise<boolean> => {
+    if (session.restoring) return session.restoring;
+    const restore = async (): Promise<boolean> => {
+      if (!isTauriRuntime()) return true;
+      const { invoke } = await import('@tauri-apps/api/core');
+      const args = {
+        surfaceId: props.surfaceId,
+        targetLabel: session.targetLabel,
+        generation: session.generation,
+      };
+      if (session.appliedCutouts) {
+        await invoke('webview2_bridge_set_cutouts', { ...args, cutouts: [] }).catch(
+          () => undefined,
+        );
+      }
+      if (session.hidNative) {
+        const visible = await invoke<boolean>('webview2_bridge_set_visible', {
+          ...args,
+          visible: true,
+        });
+        if (visible !== true) return false;
+        session.hidNative = false;
+      }
+      await waitNextFrame();
+      if (session.startedScreencast) {
+        await invoke('webview2_bridge_stop_screencast', args).catch(() => undefined);
+      }
+      return true;
+    };
+    session.restoring = restore()
+      .catch(() => false)
+      .finally(() => {
+        session.restoring = undefined;
+      });
+    return session.restoring;
   };
 
   // Start/stop Chromium-native handoff only on intersection lifecycle/mode transitions.
   createEffect(
-    () => [(() => props.active)(), (() => props.targetLabel)(), activeMode()] as const,
+    () => [(() => props.active)(), (() => props.targetLabel)(), effectiveSwapMode()] as const,
     ([isActive, targetLabel, mode]) => {
       const myToken = ++sessionSeq;
       const measured = untrack(slotRect) ?? measureSlot();
+      let cancelled = false;
 
-      if (!isActive || !targetLabel || !mode || !isTauriRuntime()) {
-        clearPendingFlag();
-        lastScreencastConfig = null;
-        const prevSess = activeSession;
-        activeSession = null;
-
-        if (!prevSess) {
+      void (async () => {
+        const prior = activeSession;
+        if (prior) {
+          clearPendingFlag();
+          if (prior.hidNative || prior.appliedCutouts || prior.startedScreencast) {
+            updateSurfaceMode('restoring');
+            if (!(await restoreSession(prior))) return;
+          }
+          if (cancelled || sessionSeq !== myToken) return;
+          activeSession = null;
+          disposeSessionResources(prior);
+        }
+        if (
+          !isActive ||
+          !targetLabel ||
+          !mode ||
+          !isTauriRuntime() ||
+          !measured ||
+          measured.width <= 1 ||
+          measured.height <= 1
+        ) {
+          clearPendingFlag();
+          lastScreencastConfig = null;
           updateSwapped(false);
           return;
         }
 
-        prevSess.unlistenScreencast?.();
-        prevSess.unlistenScreencast = undefined;
+        const resizeOnly = !untrack(activeMode) && untrack(resizing);
+        let paintedFrame = false;
+        const session: ActiveSessionState = {
+          generation: myToken,
+          targetLabel,
+          mode,
+          presenter: null,
+          hidNative: false,
+          appliedCutouts: false,
+          lastCutoutKey: '',
+          startedScreencast: false,
+        };
+        activeSession = session;
+        lastScreencastConfig = null;
+        armPendingFlag();
+        updateSurfaceMode('priming');
 
-        if (
-          (prevSess.hidNative || prevSess.appliedCutouts || prevSess.startedScreencast) &&
-          isTauriRuntime()
-        ) {
-          void import('@tauri-apps/api/core')
-            .then(async ({ invoke }) => {
-              if (prevSess.appliedCutouts) {
-                await invoke('webview2_bridge_set_cutouts', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prevSess.targetLabel,
-                  cutouts: [],
-                  generation: prevSess.generation,
-                }).catch(() => undefined);
-              }
-              if (prevSess.hidNative) {
-                await invoke('webview2_bridge_set_visible', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prevSess.targetLabel,
-                  visible: true,
-                  generation: prevSess.generation,
-                }).catch(() => undefined);
-              }
-              await waitNextFrame();
-              if (prevSess.startedScreencast) {
-                await invoke('webview2_bridge_stop_screencast', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prevSess.targetLabel,
-                  generation: prevSess.generation,
-                }).catch(() => undefined);
-              }
-            })
-            .catch(() => undefined)
-            .finally(() => {
-              disposeSessionResources(prevSess);
-              if (sessionSeq === myToken) {
-                updateSwapped(false);
-              }
-            });
-        } else {
-          disposeSessionResources(prevSess);
-          updateSwapped(false);
-        }
-        return;
-      }
+        const inset = props.viewportInset;
+        const logicalWidth = Math.max(1, Math.round(inset?.width ?? measured.width));
+        const logicalHeight = Math.max(1, Math.round(inset?.height ?? measured.height));
 
-      if (!measured || measured.width <= 1 || measured.height <= 1) {
-        clearPendingFlag();
-        updateSwapped(false);
-        return;
-      }
-
-      if (activeSession) {
-        const prior = activeSession;
-        activeSession = null;
-        prior.unlistenScreencast?.();
-        prior.unlistenScreencast = undefined;
-        if (
-          (prior.hidNative || prior.appliedCutouts || prior.startedScreencast) &&
-          isTauriRuntime()
-        ) {
-          void import('@tauri-apps/api/core')
-            .then(async ({ invoke }) => {
-              if (prior.appliedCutouts) {
-                await invoke('webview2_bridge_set_cutouts', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prior.targetLabel,
-                  cutouts: [],
-                  generation: prior.generation,
-                }).catch(() => undefined);
-              }
-              if (prior.hidNative) {
-                await invoke('webview2_bridge_set_visible', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prior.targetLabel,
-                  visible: true,
-                  generation: prior.generation,
-                }).catch(() => undefined);
-              }
-              if (prior.startedScreencast) {
-                await invoke('webview2_bridge_stop_screencast', {
-                  surfaceId: props.surfaceId,
-                  targetLabel: prior.targetLabel,
-                  generation: prior.generation,
-                }).catch(() => undefined);
-              }
-            })
-            .catch(() => undefined);
-        }
-        disposeSessionResources(prior);
-      }
-
-      let cancelled = false;
-      const session: ActiveSessionState = {
-        generation: myToken,
-        targetLabel,
-        mode,
-        presenter: null,
-        hidNative: false,
-        appliedCutouts: false,
-        lastCutoutKey: '',
-        startedScreencast: false,
-      };
-      activeSession = session;
-      lastScreencastConfig = null;
-      armPendingFlag();
-
-      const inset = props.viewportInset;
-      const logicalWidth = Math.max(1, Math.round(inset?.width ?? measured.width));
-      const logicalHeight = Math.max(1, Math.round(inset?.height ?? measured.height));
-
-      void (async () => {
         try {
           const [{ invoke }, { listen }] = await Promise.all([
             import('@tauri-apps/api/core'),
@@ -864,8 +961,8 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
             (event) => {
               const payload = event.payload;
               if (
-                cancelled ||
-                sessionSeq !== myToken ||
+                ((cancelled || sessionSeq !== myToken) &&
+                  (activeSession !== session || !session.hidNative)) ||
                 payload.surfaceId !== props.surfaceId ||
                 payload.generation !== myToken
               ) {
@@ -873,14 +970,21 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
               }
               const bytes = decodeBase64ToBytes(payload.data);
               if (!bytes) return;
-              void paintBytesOntoCanvas(session, bytes, payload.mime || 'image/jpeg', myToken).then(
-                (ok) => {
-                  if (ok && !cancelled && sessionSeq === myToken) {
+              void paintBytesOntoCanvas(
+                session,
+                bytes,
+                payload.mime || 'image/jpeg',
+                myToken,
+                resizeOnly,
+              ).then((ok) => {
+                if (ok && !cancelled && sessionSeq === myToken) {
+                  paintedFrame = true;
+                  if (!resizeOnly || session.hidNative) {
                     setHasFrame(true);
                     updateSwapped(true);
                   }
-                },
-              );
+                }
+              });
             },
           );
           if (cancelled || sessionSeq !== myToken) {
@@ -928,7 +1032,14 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
 
           const pngBytes = toBlobPart(rawFrame);
           if (pngBytes && pngBytes.byteLength > 0) {
-            await paintBytesOntoCanvas(session, pngBytes, 'image/png', myToken);
+            const painted = await paintBytesOntoCanvas(
+              session,
+              pngBytes,
+              'image/png',
+              myToken,
+              resizeOnly,
+            );
+            paintedFrame ||= painted;
             if (cancelled || sessionSeq !== myToken) {
               if (session.startedScreencast) {
                 void invoke('webview2_bridge_stop_screencast', {
@@ -940,12 +1051,19 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
               disposeSessionResources(session);
               return;
             }
-            setHasFrame(true);
-            updateSwapped(true);
-            await waitNextFrame();
-          } else {
-            updateSwapped(true);
           }
+          if (resizeOnly && !paintedFrame) {
+            await restoreSession(session);
+            if (cancelled || sessionSeq !== myToken) return;
+            clearPendingFlag();
+            activeSession = null;
+            disposeSessionResources(session);
+            updateSwapped(false);
+            return;
+          }
+          if (paintedFrame) setHasFrame(true);
+          updateSwapped(true);
+          if (paintedFrame) await waitNextFrame();
           if (cancelled || sessionSeq !== myToken) {
             if (session.startedScreencast) {
               void invoke('webview2_bridge_stop_screencast', {
@@ -1059,7 +1177,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
           session.hidNative = true;
           clearPendingFlag();
         } catch {
-          clearPendingFlag();
+          if (!cancelled && sessionSeq === myToken) clearPendingFlag();
           if (session.appliedCutouts || session.hidNative || session.startedScreencast) {
             void import('@tauri-apps/api/core')
               .then(async ({ invoke }) => {
@@ -1425,6 +1543,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       }}
       data-webview2-surface={props.surfaceId}
       data-webview2-swapped={swapped() ? 'true' : 'false'}
+      data-webview2-mode={surfaceMode()}
       data-native-preview-slot={props.dataNativePreviewSlot ? 'true' : undefined}
       data-native-preview-hidden={
         props.dataNativePreviewSlot ? (props.hiddenNative ? 'true' : 'false') : undefined

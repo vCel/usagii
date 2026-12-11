@@ -102,6 +102,34 @@ describe('GenUI v1 IPC envelopes and normalized AgentEvent variants', () => {
     }
   });
 
+  test('ordinary GenUI IPC serializes a private reference but refuses the old raw credential field', () => {
+    const submit = {
+      v: 1 as const,
+      id: 'private-ref',
+      type: 'ui_interaction_submit' as const,
+      payload: {
+        threadId,
+        turnId,
+        blockId: 'blk-1',
+        actionId: 'act-1',
+        interaction: {
+          kind: 'submit' as const,
+          value: { inputRef: 'genui:0123456789abcdef0123456789abcdef' },
+        },
+      },
+    };
+    expect(decodeMessage(encodeMessage(submit))).toEqual(submit);
+    expect(() =>
+      encodeMessage({
+        ...submit,
+        payload: {
+          ...submit.payload,
+          interaction: { kind: 'submit', value: { ephemeralValue: 'mock-value' } },
+        },
+      }),
+    ).toThrow(ProtocolError);
+  });
+
   test('rejects invalid versions, smuggled authority/secret fields, and malformed pointers with fixed diagnostics', () => {
     expect(() =>
       decodeMessage({

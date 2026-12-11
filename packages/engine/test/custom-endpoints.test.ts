@@ -223,7 +223,7 @@ describe('ProviderKeyStore and the private provider-key frame', () => {
     expect(store.has('custom:b')).toBe(false);
   });
 
-  function frame(op: 1 | 2, id: string, key: string): Buffer {
+  function frame(op: number, id: string, key: string): Buffer {
     const idBytes = Buffer.from(id);
     const keyBytes = Buffer.from(key);
     return Buffer.concat([
@@ -248,11 +248,16 @@ describe('ProviderKeyStore and the private provider-key frame', () => {
 
   test('the private pipe installs and removes provider keys and still accepts the v1 frame', async () => {
     const store = new ProviderKeyStore();
+    const staged: Array<{ ref: string; value: string }> = [];
     const pipe = `\\\\.\\pipe\\usagii-ce-${randomUUID()}`;
     const server = new PrivateKeyPipeServer({
       pipeName: pipe,
       onKey: (b) => store.set('openrouter', b),
       onProviderKey: (f) => {
+        if (f.op === 'stage-genui' && f.key) {
+          staged.push({ ref: f.providerId, value: new TextDecoder().decode(f.key) });
+          return true;
+        }
         if (f.op === 'set' && f.key) return store.set(f.providerId, f.key);
         store.remove(f.providerId);
         return true;
@@ -271,9 +276,14 @@ describe('ProviderKeyStore and the private provider-key frame', () => {
       const v1 = Buffer.concat([Buffer.from([1, 6, 0]), Buffer.from('sk-or-')]);
       expect(await exchange(pipe, v1)).toBe(0);
       expect(store.get('openrouter')).toBe('sk-or-');
-      // Rejections: bad id, bad op, space in key, remove with a key, oversize id.
+      const ref = 'genui:0123456789abcdef0123456789abcdef';
+      expect(await exchange(pipe, frame(3, ref, KEY))).toBe(0);
+      expect(staged).toEqual([{ ref, value: KEY }]);
+      expect(store.has(ref)).toBe(false);
+      // Invalid provider ID, invalid GenUI reference, unknown op, or invalid key data.
       expect(await exchange(pipe, frame(1, 'Bad Id', KEY))).toBe(1);
-      expect(await exchange(pipe, frame(3 as 1, 'custom:acme', KEY))).toBe(1);
+      expect(await exchange(pipe, frame(3, 'custom:acme', KEY))).toBe(1);
+      expect(await exchange(pipe, frame(4, ref, KEY))).toBe(1);
       expect(await exchange(pipe, frame(1, 'custom:acme', 'has space'))).toBe(1);
       expect(await exchange(pipe, frame(2, 'custom:acme', 'k'))).toBe(1);
       expect(store.has('custom:acme')).toBe(false);

@@ -22,6 +22,7 @@ pub enum PreviewEventKind {
     HistoryChanged,
     TabOpened,
     TabClosed,
+    ProcessFailed,
 }
 
 /// Code-only event posted to the UI for one tab and navigation generation.
@@ -124,6 +125,7 @@ pub struct TabEventFields {
     /// Serialised `PreviewTabSnapshot`, required by `TabOpened`.
     pub tab: Option<serde_json::Value>,
     pub opener_tab_id: Option<String>,
+    pub failure_kind: Option<i32>,
 }
 
 /// Wire payload for the shell's strict per-kind event schema.
@@ -170,6 +172,9 @@ enum TabEventBody {
         opener_tab_id: Option<String>,
     },
     TabClosed,
+    ProcessFailed {
+        failure_kind: i32,
+    },
 }
 
 /// Delivery port for schema-valid tab events.
@@ -599,6 +604,9 @@ pub fn emit_tab_event(
                 .filter(|id| crate::preview_tabs::is_preview_tab_label(id)),
         },
         PreviewEventKind::TabClosed => TabEventBody::TabClosed,
+        PreviewEventKind::ProcessFailed => TabEventBody::ProcessFailed {
+            failure_kind: fields.failure_kind.unwrap_or(-1),
+        },
     };
     let navigation_generation = fields.navigation_generation.unwrap_or_else(|| {
         if kind == PreviewEventKind::Started {

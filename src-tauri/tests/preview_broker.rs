@@ -207,6 +207,8 @@ fn broker_verifies_peer_nonce_target_and_exclusive_attachment() {
         proven_isolation(),
     );
 
+    assert!(!broker.is_target_attached("preview-1"));
+
     let wrong_sid = BrokerPeer {
         sid: "S-1-5-21-999".to_string(),
         ..peer.clone()
@@ -233,10 +235,13 @@ fn broker_verifies_peer_nonce_target_and_exclusive_attachment() {
         BrokerErrorCode::ForbiddenTarget
     );
     assert_eq!(backend.call_count(), 0);
+    assert!(!broker.is_target_attached("preview-1"));
 
     broker
         .attach(&peer, "preview-1", "sess-1", "nonce-12345678")
         .expect("authorized first attach must succeed");
+    assert!(broker.is_target_attached("preview-1"));
+    assert!(!broker.is_target_attached("preview-2"));
 
     // Second attach fails closed while active.
     assert_eq!(
@@ -263,10 +268,13 @@ fn broker_verifies_peer_nonce_target_and_exclusive_attachment() {
     broker
         .detach(&peer, "preview-1", "sess-1")
         .expect("detach must succeed");
+    assert!(!broker.is_target_attached("preview-1"));
     broker
         .attach(&peer, "preview-1", "sess-2", "nonce-12345678")
         .expect("attach after detach must succeed");
+    assert!(broker.is_target_attached("preview-1"));
     broker.drop_connection("sess-2");
+    assert!(!broker.is_target_attached("preview-1"));
     broker
         .attach(&peer, "preview-1", "sess-3", "nonce-12345678")
         .expect("attach after connection drop must succeed");

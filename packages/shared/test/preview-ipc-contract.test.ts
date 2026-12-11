@@ -93,6 +93,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   tab_navigate: unit,
   tab_set_bounds: unit,
   tab_set_visibility: unit,
+  tab_set_suspended: unit,
   tab_back: unit,
   tab_forward: unit,
   tab_reload: unit,

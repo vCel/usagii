@@ -249,6 +249,17 @@ impl<V: PeerVerifier, B: CdpTransportBackend> PreviewCdpBroker<V, B> {
         }
     }
 
+    /// Returns true when an automation peer is currently attached to `target_id`.
+    pub fn is_target_attached(&self, target_id: &str) -> bool {
+        if target_id != self.target_id {
+            return false;
+        }
+        self.active_session
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false)
+    }
+
     fn ensure_isolation_proven(&self) -> Result<(), BrokerError> {
         match evaluate_isolation_verdict(&self.isolation_proof) {
             IsolationVerdict::Proven => Ok(()),
@@ -751,6 +762,7 @@ pub struct Win32PipeBrokerServer {
     pipe_name: String,
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
+    is_attached_fn: Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 #[cfg(windows)]
@@ -777,6 +789,9 @@ impl Win32PipeBrokerServer {
         let owned_name = pipe_name.to_string();
         let loop_name = owned_name.clone();
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let attached_broker = Arc::clone(&broker);
+        let is_attached_fn: Arc<dyn Fn(&str) -> bool + Send + Sync> =
+            Arc::new(move |target_id: &str| attached_broker.is_target_attached(target_id));
 
         let task = tokio::spawn(async move {
             let mut current = Some(initial);
@@ -863,11 +878,16 @@ impl Win32PipeBrokerServer {
             pipe_name: owned_name,
             shutdown_tx: Some(shutdown_tx),
             task: Some(task),
+            is_attached_fn,
         })
     }
 
     pub fn pipe_name(&self) -> &str {
         &self.pipe_name
+    }
+
+    pub fn is_target_attached(&self, target_id: &str) -> bool {
+        (self.is_attached_fn)(target_id)
     }
 
     pub async fn shutdown(mut self) {
