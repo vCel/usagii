@@ -131,6 +131,17 @@ export const customEndpointSchema = z.union([
         baseUrl: z.array(z.string().min(1).max(128)).min(1).max(8).optional(),
       })
       .optional(),
+    /**
+     * For adapters that read their config as one JSON object from an environment variable and
+     * ignore CLI config flags (codex-acp's `CODEX_CONFIG`): the launch sets `env` to
+     * `{ [baseUrlKey]: <endpoint URL> }` for that process only.
+     */
+    configJson: z
+      .strictObject({
+        env: z.string().regex(ENV_NAME_RE),
+        baseUrlKey: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+      })
+      .optional(),
   }),
   z.strictObject({
     styles: endpointStyles,
@@ -431,13 +442,14 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
       },
       readOnly: { configId: 'mode', value: 'read-only' },
     },
-    // Documented (not CLI-verified; codex is not installed here): the built-in `openai` provider
-    // reads OPENAI_API_KEY and its base URL is overridden by the `openai_base_url` config key,
-    // settable per run with `-c`. The model goes through the existing `--model` cliArg.
+    // The built-in `openai` provider reads OPENAI_API_KEY and its base URL is overridden by the
+    // `openai_base_url` config key. codex-acp ignores `-c` at ACP startup and instead merges the
+    // `CODEX_CONFIG` JSON into the session config (verified: 2.14.0 source), so the URL goes there.
+    // The model goes through the `model` session config option above.
     customEndpoint: {
       styles: ['openai'],
       env: { apiKey: 'OPENAI_API_KEY' },
-      args: { baseUrl: ['-c', 'openai_base_url="{baseUrl}"'] },
+      configJson: { env: 'CODEX_CONFIG', baseUrlKey: 'openai_base_url' },
     },
     models: [
       {

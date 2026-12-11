@@ -171,6 +171,11 @@ export function buildEndpointLaunch(
   const args = (mapping.args?.baseUrl ?? []).map((arg) =>
     arg.split('{baseUrl}').join(trimSlash(provider.baseUrl)),
   );
+  if (mapping.configJson) {
+    env[mapping.configJson.env] = JSON.stringify({
+      [mapping.configJson.baseUrlKey]: trimSlash(provider.baseUrl),
+    });
+  }
   return { env, args };
 }
 
