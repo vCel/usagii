@@ -491,7 +491,7 @@ export function FileExplorerPane(props: FileExplorerPaneProps): JSX.Element {
         fallback={
           <EmptyState
             icon={<Folder class="stroke-icon w-5 h-5" />}
-            title="No project open"
+            title={t('explorer.emptyTitle')}
             description={t('git.project.empty')}
           />
         }

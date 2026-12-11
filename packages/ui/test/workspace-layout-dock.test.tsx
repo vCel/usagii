@@ -78,12 +78,12 @@ function openMoreOptionsIfNeeded(view: ReturnType<typeof render>): HTMLElement {
 function selectProject(view: ReturnType<typeof render>, projectId: string) {
   const combobox = openMoreOptionsIfNeeded(view);
   fireEvent.click(combobox);
-  fireEvent.click(view.getByRole('option', { name: `${projectId} (windows)` }));
-  // Close More options popover if still open.
+  const option = view.getByRole('option', { name: `${projectId} (windows)` });
+  // Exercise pointerdown before click to verify parent GlassPopover does not dismiss on child portal.
+  fireEvent.pointerDown(option);
+  fireEvent.click(option);
   const trigger = view.queryByRole('button', { name: 'More options' });
-  if (trigger?.getAttribute('aria-expanded') === 'true') {
-    fireEvent.click(trigger);
-  }
+  expect(trigger?.getAttribute('aria-pressed')).toBe('false');
 }
 
 function readSelectedProject(view: ReturnType<typeof render>): string {

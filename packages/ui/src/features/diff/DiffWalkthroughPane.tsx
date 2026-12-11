@@ -473,7 +473,7 @@ export function DiffWalkthroughPane(props: DiffWalkthroughPaneProps): JSX.Elemen
             fallback={
               <EmptyState
                 icon={<FileText class="stroke-icon w-5 h-5" />}
-                title="No changes to review"
+                title={t('diff.walkthrough.emptyTitle')}
                 description={t('diff.walkthrough.empty')}
               />
             }

@@ -524,20 +524,38 @@ function parsePorcelainBlame(raw: string): GitBlameLine[] {
   return out;
 }
 
-/**
- * @primitive GitService
- * @invariants Routes commands through `which-git.ts`: WSL paths use
- * `wsl.exe ... --exec git`; Windows paths use `git.exe`. `getLog` returns
- * topologically ordered history reachable from the worktree's HEAD and omits
- * empty `parents` and `refs` arrays. Index mutations (`applyHunk`, `commit`)
- * are serialized per repo (and distro) inside one GitService instance: the
- * check -> mutate -> recompute sequence holds an async lock, so a concurrent
- * caller cannot pass the same index version check. Cross-process races are
- * still possible and are not covered by this in-instance lock.
- * @consumers `WorkspaceService` (including `git.log` IPC).
- */
+/** Parses `git diff --name-status -z` into a map from newPath to `GitDiffFile['status']`. */
+function parseNameStatusMap(stdout: string): Map<string, GitDiffFile['status']> {
+  const map = new Map<string, GitDiffFile['status']>();
+  const tokens = stdout.split('\u0000');
+  let i = 0;
+  while (i < tokens.length) {
+    const code = tokens[i];
+    i += 1;
+    if (!code) continue;
+    const kind = code[0];
+    if (kind === 'R' || kind === 'C') {
+      const _oldPath = tokens[i] ?? '';
+      const newPath = tokens[i + 1] ?? '';
+      i += 2;
+      if (newPath) map.set(newPath, kind === 'R' ? 'renamed' : 'added');
+    } else {
+      const path = tokens[i] ?? '';
+      i += 1;
+      if (!path) continue;
+      if (kind === 'A') map.set(path, 'added');
+      else if (kind === 'D') map.set(path, 'deleted');
+      else map.set(path, 'modified');
+    }
+  }
+  return map;
+}
+
 /** Parses `git diff --numstat -z` into lightweight `GitDiffFile` records with empty `hunks[]`. */
-export function parseNumstatDiff(stdout: string): GitDiffFile[] {
+export function parseNumstatDiff(
+  stdout: string,
+  statusByPath?: ReadonlyMap<string, GitDiffFile['status']>,
+): GitDiffFile[] {
   const files: GitDiffFile[] = [];
   const tokens = stdout.split('\u0000');
   let i = 0;
@@ -561,10 +579,11 @@ export function parseNumstatDiff(stdout: string): GitDiffFile[] {
       i += 2;
     }
     if (!newPath) continue;
+    const mappedStatus = statusByPath?.get(newPath);
     files.push({
       oldPath: oldPath || newPath,
       newPath,
-      status: oldPath && oldPath !== newPath ? 'renamed' : 'modified',
+      status: mappedStatus ?? (oldPath && oldPath !== newPath ? 'renamed' : 'modified'),
       isBinary,
       addedCount,
       removedCount,
@@ -575,6 +594,18 @@ export function parseNumstatDiff(stdout: string): GitDiffFile[] {
   return files;
 }
 
+/**
+ * @primitive GitService
+ * @invariants Routes commands through `which-git.ts`: WSL paths use
+ * `wsl.exe ... --exec git`; Windows paths use `git.exe`. `getLog` returns
+ * topologically ordered history reachable from the worktree's HEAD and omits
+ * empty `parents` and `refs` arrays. Index mutations (`applyHunk`, `commit`)
+ * are serialized per repo (and distro) inside one GitService instance: the
+ * check -> mutate -> recompute sequence holds an async lock, so a concurrent
+ * caller cannot pass the same index version check. Cross-process races are
+ * still possible and are not covered by this in-instance lock.
+ * @consumers `WorkspaceService` (including `git.log` IPC).
+ */
 export class GitService {
   private readonly execGit: GitExecFn;
   /** Tail promise per repo/distro key; deleted once the chain goes idle. */
@@ -697,6 +728,7 @@ export class GitService {
     readonly repoPath: string;
     readonly staged: boolean;
     readonly filePath?: string;
+    readonly oldFilePath?: string;
     readonly summaryOnly?: boolean;
     readonly distro?: string;
   }): Promise<{
@@ -705,12 +737,35 @@ export class GitService {
     readonly indexVersion: string;
     readonly files: GitDiffFile[];
   }> {
+    const pathspecs: string[] = [];
+    if (input.oldFilePath && input.oldFilePath !== input.filePath) {
+      pathspecs.push(`:(literal)${input.oldFilePath}`);
+    }
+    if (input.filePath) {
+      pathspecs.push(`:(literal)${input.filePath}`);
+    }
     const args = input.summaryOnly ? ['diff', '--numstat', '-z'] : ['diff', '--no-color'];
     if (input.staged) {
       args.push('--cached');
     }
-    if (input.filePath) {
-      args.push('--', input.filePath);
+    if (pathspecs.length > 0) {
+      args.push('--', ...pathspecs);
+    }
+    if (input.summaryOnly) {
+      const statusArgs = ['diff', '--name-status', '-z'];
+      if (input.staged) statusArgs.push('--cached');
+      if (pathspecs.length > 0) statusArgs.push('--', ...pathspecs);
+      const [diffRes, statusRes, indexVersion] = await Promise.all([
+        this.runGit(input.repoPath, args, { distro: input.distro }),
+        this.runGit(input.repoPath, statusArgs, { distro: input.distro }),
+        this.computeIndexVersion(input.repoPath, input.distro),
+      ]);
+      return {
+        repoPath: input.repoPath,
+        staged: input.staged,
+        indexVersion,
+        files: parseNumstatDiff(diffRes.stdout, parseNameStatusMap(statusRes.stdout)),
+      };
     }
     const [diffRes, indexVersion] = await Promise.all([
       this.runGit(input.repoPath, args, { distro: input.distro }),
@@ -720,9 +775,7 @@ export class GitService {
       repoPath: input.repoPath,
       staged: input.staged,
       indexVersion,
-      files: input.summaryOnly
-        ? parseNumstatDiff(diffRes.stdout)
-        : parseUnifiedDiff(diffRes.stdout),
+      files: parseUnifiedDiff(diffRes.stdout),
     };
   }
 
@@ -773,34 +826,44 @@ export class GitService {
       } else if (input.mode === 'stage_all') {
         await this.runGit(input.repoPath, ['add', '-A'], mut);
       } else if (input.mode === 'unstage_all') {
-        const resetRes = await this.runGit(input.repoPath, ['reset', 'HEAD'], {
+        const headCheck = await this.runGit(input.repoPath, ['rev-parse', '--verify', 'HEAD'], {
           ...mut,
           allowNonZero: true,
         });
-        if (resetRes.exitCode !== 0) {
-          await this.runGit(input.repoPath, ['rm', '-r', '--cached', '.'], {
-            ...mut,
-            allowNonZero: true,
-          });
+        if (headCheck.exitCode === 0) {
+          await this.runGit(input.repoPath, ['reset', 'HEAD'], mut);
+        } else {
+          // Unborn HEAD: remove only index entries (with `-f` so `AM` files keep working-tree edits).
+          await this.runGit(
+            input.repoPath,
+            ['rm', '-r', '-f', '--cached', '--ignore-unmatch', '.'],
+            mut,
+          );
         }
       } else if (input.mode === 'revert_file') {
         if (!input.filePath) throw new GitServiceError('git_failed');
-        await this.runGit(input.repoPath, ['checkout', '--', input.filePath], mut);
+        await this.runGit(input.repoPath, ['checkout', '--', `:(literal)${input.filePath}`], mut);
       } else if (input.mode === 'stage_file') {
         if (!input.filePath) throw new GitServiceError('git_failed');
-        await this.runGit(input.repoPath, ['add', '--', input.filePath], mut);
+        await this.runGit(input.repoPath, ['add', '--', `:(literal)${input.filePath}`], mut);
       } else {
         if (!input.filePath) throw new GitServiceError('git_failed');
-        const resetRes = await this.runGit(
-          input.repoPath,
-          ['reset', 'HEAD', '--', input.filePath],
-          {
-            ...mut,
-            allowNonZero: true,
-          },
-        );
-        if (resetRes.exitCode !== 0) {
-          await this.runGit(input.repoPath, ['rm', '--cached', '--', input.filePath], mut);
+        const headCheck = await this.runGit(input.repoPath, ['rev-parse', '--verify', 'HEAD'], {
+          ...mut,
+          allowNonZero: true,
+        });
+        if (headCheck.exitCode === 0) {
+          await this.runGit(
+            input.repoPath,
+            ['reset', 'HEAD', '--', `:(literal)${input.filePath}`],
+            mut,
+          );
+        } else {
+          await this.runGit(
+            input.repoPath,
+            ['rm', '-f', '--cached', '--', `:(literal)${input.filePath}`],
+            mut,
+          );
         }
       }
 
@@ -846,7 +909,7 @@ export class GitService {
   }> {
     return this.withIndexLock(input.repoPath, input.distro, async () => {
       const args =
-        input.action === 'create' ? ['checkout', '-b', input.branch] : ['checkout', input.branch];
+        input.action === 'create' ? ['switch', '-c', input.branch] : ['switch', input.branch];
       await this.runGit(input.repoPath, args, {
         distro: input.distro,
         timeoutMs: MUTATING_GIT_TIMEOUT_MS,
@@ -886,6 +949,15 @@ export class GitService {
     readonly oid: string | null;
   }> {
     return this.withIndexLock(input.repoPath, input.distro, async () => {
+      let prevStashOid: string | null = null;
+      if (input.action === 'stash_push') {
+        const prevStash = await this.runGit(
+          input.repoPath,
+          ['rev-parse', '-q', '--verify', 'refs/stash'],
+          { distro: input.distro, allowNonZero: true },
+        );
+        prevStashOid = prevStash.exitCode === 0 ? prevStash.stdout.trim() : null;
+      }
       let args: string[];
       switch (input.action) {
         case 'pull':
@@ -895,7 +967,9 @@ export class GitService {
           args = ['pull', 'origin'];
           break;
         case 'push':
-          args = input.branch ? ['push', 'origin', input.branch] : ['push'];
+          args = input.branch
+            ? ['push', 'origin', `refs/heads/${input.branch}:refs/heads/${input.branch}`]
+            : ['push'];
           break;
         case 'fetch':
           args = input.branch ? ['fetch', 'origin', input.branch] : ['fetch', 'origin'];
@@ -914,6 +988,16 @@ export class GitService {
         distro: input.distro,
         timeoutMs: MUTATING_GIT_TIMEOUT_MS,
       });
+      let applied = true;
+      if (input.action === 'stash_push') {
+        const nextStash = await this.runGit(
+          input.repoPath,
+          ['rev-parse', '-q', '--verify', 'refs/stash'],
+          { distro: input.distro, allowNonZero: true },
+        );
+        const nextStashOid = nextStash.exitCode === 0 ? nextStash.stdout.trim() : null;
+        applied = Boolean(nextStashOid && nextStashOid !== prevStashOid);
+      }
       const [headRes, nextVersion] = await Promise.all([
         this.runGit(input.repoPath, ['rev-parse', 'HEAD'], {
           distro: input.distro,
@@ -922,7 +1006,7 @@ export class GitService {
         this.computeIndexVersion(input.repoPath, input.distro),
       ]);
       return {
-        applied: true,
+        applied,
         stale: false,
         indexVersion: nextVersion,
         oid: headRes.exitCode === 0 ? headRes.stdout.trim() : null,

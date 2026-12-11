@@ -1095,9 +1095,15 @@ export function AppShell(props: AppShellProps): JSX.Element {
               chatSession.updateCurrentDraft((prev) => insertTextAt(prev, `${ref} `));
             }}
             onOpenFilePreview={(relPath) => {
-              void workspaceSession.openExplorerFile(relPath);
-              setRightPanesCollapsed(false);
-              layout.openSplit('file-explorer');
+              void workspaceSession.openExplorerFile(relPath).then((ok) => {
+                if (!ok) {
+                  spawnToast('error', i18n.t('git.explorer.openFailed'));
+                  return;
+                }
+                setRightPanesCollapsed(false);
+                layout.openSplit('file-explorer');
+                setPrimaryActiveTabId('primary-root');
+              });
             }}
             onOpenHistory={() => {
               setRightPanesCollapsed(false);
@@ -1256,9 +1262,25 @@ export function AppShell(props: AppShellProps): JSX.Element {
           }
           return null;
         };
+        createEffect(
+          () => workspaceSession.diffFiles(),
+          (summaries) => {
+            for (const f of summaries) {
+              if (!f.isBinary && f.hunks.length === 0) {
+                void workspaceSession.loadFileDiff(f.newPath, f.oldPath);
+              }
+            }
+          },
+        );
+        const resolvedDiffFiles = () => {
+          const details = workspaceSession.diffFileDetails();
+          return workspaceSession
+            .diffFiles()
+            .map((f) => (Object.hasOwn(details, f.newPath) ? (details[f.newPath] ?? f) : f));
+        };
         return (
           <DiffWalkthroughPane
-            files={workspaceSession.diffFiles()}
+            files={resolvedDiffFiles()}
             activeThreadId={chatSession.activeThreadId()}
             checkpointTurnId={latestCheckpointTurnId()}
             onRevertHunk={(filePath, patch) => {
@@ -1334,9 +1356,15 @@ export function AppShell(props: AppShellProps): JSX.Element {
               chatSession.updateCurrentDraft((prev) => insertTextAt(prev, `${ref} `));
             }}
             onOpenFilePreview={(relPath) => {
-              void workspaceSession.openExplorerFile(relPath);
-              setRightPanesCollapsed(false);
-              layout.openSplit('file-explorer');
+              void workspaceSession.openExplorerFile(relPath).then((ok) => {
+                if (!ok) {
+                  spawnToast('error', i18n.t('git.explorer.openFailed'));
+                  return;
+                }
+                setRightPanesCollapsed(false);
+                layout.openSplit('file-explorer');
+                setPrimaryActiveTabId('primary-root');
+              });
             }}
             onOpenHistory={() => {
               setRightPanesCollapsed(false);

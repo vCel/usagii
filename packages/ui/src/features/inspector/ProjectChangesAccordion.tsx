@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createUniqueId, For, Show } from 'solid-js';
+import { createEffect, createSignal, createUniqueId, For, Show } from 'solid-js';
 import { Button } from '../../components/primitives';
 import { usePrimitiveTranslate } from '../../components/primitives/shared';
 import type { ChatSession } from '../../lib/chat-session';
@@ -47,6 +47,21 @@ export function ProjectChangesAccordion(props: ProjectChangesAccordionProps): JS
   const changesId = createUniqueId();
 
   const diffFiles = () => props.workspaceSession?.diffFiles() ?? [];
+  const resolveFile = (file: typeof diffFiles extends () => readonly (infer T)[] ? T : never) => {
+    const details = props.workspaceSession?.diffFileDetails();
+    return details && Object.hasOwn(details, file.newPath) ? (details[file.newPath] ?? file) : file;
+  };
+
+  createEffect(
+    () => [changesExpanded(), diffFiles()] as const,
+    ([expanded, files]) => {
+      if (!expanded || files.length !== 1) return;
+      const only = files[0];
+      if (only && !only.isBinary && only.hunks.length === 0) {
+        void props.workspaceSession?.loadFileDiff(only.newPath, only.oldPath);
+      }
+    },
+  );
 
   const isFileExpanded = (filePath: string, hunkCount: number): boolean => {
     const explicit = expandedDiffFiles()[filePath];
@@ -54,9 +69,12 @@ export function ProjectChangesAccordion(props: ProjectChangesAccordionProps): JS
     return diffFiles().length === 1 && hunkCount <= 2;
   };
 
-  const toggleFileExpanded = (filePath: string, hunkCount: number): void => {
+  const toggleFileExpanded = (filePath: string, oldPath: string, hunkCount: number): void => {
     const next = !isFileExpanded(filePath, hunkCount);
     setExpandedDiffFiles((prev) => ({ ...prev, [filePath]: next }));
+    if (next && hunkCount === 0) {
+      void props.workspaceSession?.loadFileDiff(filePath, oldPath);
+    }
   };
 
   const diffBarCounts = (): { readonly greenCount: number; readonly redCount: number } => {
@@ -127,27 +145,35 @@ export function ProjectChangesAccordion(props: ProjectChangesAccordionProps): JS
               >
                 <div class="ura-ctx-diff-viewport ura-ctx-diff-list">
                   <For each={diffFiles().slice(0, visibleDiffCount())}>
-                    {(file) => {
-                      const parts = splitDiffPath(file.newPath);
-                      const hasHunks = () => file.hunks.length > 0;
-                      const expanded = () => isFileExpanded(file.newPath, file.hunks.length);
+                    {(summary) => {
+                      const file = () => resolveFile(summary);
+                      const parts = splitDiffPath(summary.newPath);
+                      const canExpand = () => !summary.isBinary;
+                      const hasHunks = () => file().hunks.length > 0;
+                      const expanded = () => isFileExpanded(summary.newPath, file().hunks.length);
                       const fileCollapseId = createUniqueId();
                       return (
                         <div class="ura-ctx-diff-card">
                           <UnstyledButton
                             variant="file-row"
-                            aria-expanded={hasHunks() ? (expanded() ? 'true' : 'false') : undefined}
-                            aria-controls={hasHunks() ? fileCollapseId : undefined}
-                            title={file.newPath}
+                            aria-expanded={
+                              canExpand() ? (expanded() ? 'true' : 'false') : undefined
+                            }
+                            aria-controls={canExpand() ? fileCollapseId : undefined}
+                            title={summary.newPath}
                             onClick={() => {
-                              if (hasHunks()) {
-                                toggleFileExpanded(file.newPath, file.hunks.length);
+                              if (canExpand()) {
+                                toggleFileExpanded(
+                                  summary.newPath,
+                                  summary.oldPath,
+                                  file().hunks.length,
+                                );
                               } else {
                                 props.onOpenGit?.();
                               }
                             }}
                           >
-                            <Show when={hasHunks()}>
+                            <Show when={canExpand()}>
                               <ChevronRight
                                 class="ura-ctx-diff-chev ura-chevron stroke-icon shrink-0"
                                 data-open={expanded() ? 'true' : 'false'}
@@ -159,22 +185,22 @@ export function ProjectChangesAccordion(props: ProjectChangesAccordionProps): JS
                               data-base={parts.base}
                               data-dir={parts.dir || undefined}
                             >
-                              <span class="sr-only">{file.newPath}</span>
+                              <span class="sr-only">{summary.newPath}</span>
                             </span>
-                            <Show when={file.hunks.length > 1}>
+                            <Show when={file().hunks.length > 1}>
                               <span class="font-code ura-ctx-diff-hunk-badge">
-                                {String(file.hunks.length)}
+                                {String(file().hunks.length)}
                               </span>
                             </Show>
                             <span class="font-code ura-ctx-diff-file-counts shrink-0">
-                              <span class="ura-ctx-diff-add">{`+${file.addedCount}`}</span>
-                              <span class="ura-ctx-diff-del">{`-${file.removedCount}`}</span>
+                              <span class="ura-ctx-diff-add">{`+${summary.addedCount}`}</span>
+                              <span class="ura-ctx-diff-del">{`-${summary.removedCount}`}</span>
                             </span>
                           </UnstyledButton>
                           <Show when={hasHunks()}>
                             <Collapse id={fileCollapseId} open={expanded()}>
                               <div class="ura-ctx-hunk-list">
-                                <For each={file.hunks}>
+                                <For each={file().hunks}>
                                   {(hunk) => {
                                     const startLine = hunk.newStart || hunk.oldStart || 1;
                                     const endLine =
@@ -202,7 +228,7 @@ export function ProjectChangesAccordion(props: ProjectChangesAccordionProps): JS
                                         <span class="ura-ctx-hunk-actions">
                                           <DiffHunkActions
                                             compact
-                                            filePath={file.newPath}
+                                            filePath={summary.newPath}
                                             startLine={startLine}
                                             endLine={endLine}
                                             onRevert={
@@ -210,7 +236,7 @@ export function ProjectChangesAccordion(props: ProjectChangesAccordionProps): JS
                                                 ? () => {
                                                     void props.workspaceSession?.applyHunk(
                                                       'revert_hunk',
-                                                      file.newPath,
+                                                      summary.newPath,
                                                       hunk.patch,
                                                       props.session.activeThreadId() ?? undefined,
                                                     );

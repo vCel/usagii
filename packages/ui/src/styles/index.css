@@ -5997,6 +5997,10 @@ span.ura-thinking-detail {
   overflow-wrap: normal;
 }
 
+[data-diff-wrap="false"] .ura-git-split-cell .ura-git-code-text {
+  overflow-x: auto;
+}
+
 /* Split view rows */
 .ura-git-split-row {
   display: grid;

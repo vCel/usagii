@@ -252,6 +252,8 @@ const gitDiff = m4Envelope(
     repoPath: pathText,
     staged: z.boolean(),
     filePath: relPathOpt,
+    /** Original path for a renamed file so Git detects the rename instead of synthesizing an addition. */
+    oldFilePath: relPathOpt,
     /** When true, runs lightweight `--numstat` only (empty `hunks[]`) so files load lazily on open. */
     summaryOnly: z.boolean().optional(),
     distro: distroOpt,

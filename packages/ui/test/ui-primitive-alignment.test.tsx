@@ -949,7 +949,11 @@ describe('UI Primitive & Registry Alignment', () => {
     );
     expect(css).toContain('border: var(--ura-hairline) solid transparent;');
     expect(css).toContain('.ura-pane-tab-bar .ura-strip-tab:first-child,');
-    expect(css).toContain('height: 36px;');
+    const stripTabBlock =
+      css.match(
+        /\.ura-pane-tab-bar \.ura-strip-tab,\s*\.ura-browser-tab-strip \.ura-strip-tab\s*\{[^}]+\}/,
+      )?.[0] ?? '';
+    expect(stripTabBlock).toContain('height: 36px;');
     expect(css).toContain('border-top: 0;');
     expect(css).toContain('border-top-left-radius: var(--ura-tab-flush-radius);');
     expect(css).toContain(

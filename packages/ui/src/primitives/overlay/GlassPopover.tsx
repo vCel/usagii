@@ -101,7 +101,11 @@ export function GlassPopover(props: GlassPopoverProps): JSX.Element {
     const handlePointerDown = (event: PointerEvent): void => {
       const target = event.target;
       if (!(target instanceof Node)) return;
-      if (panelEl()?.contains(target) || props.anchorEl?.()?.contains(target)) {
+      if (
+        panelEl()?.contains(target) ||
+        props.anchorEl?.()?.contains(target) ||
+        (target instanceof Element && target.closest('[data-popover-portal-layer="true"]') !== null)
+      ) {
         return;
       }
       props.onClose();

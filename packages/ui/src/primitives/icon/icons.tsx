@@ -129,7 +129,9 @@ function makeIcon(
 
 export const Activity = makeIcon(Activity01Icon);
 export const Archive = makeIcon(ArchiveIcon);
+/** @primitive ArchiveArrowUp @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `GitWorkspace` (pop stash). */
 export const ArchiveArrowUp = makeIcon(ArchiveArrowUpIcon);
+/** @primitive ArrowDataTransferVertical @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `GitWorkspace` (sync menu). */
 export const ArrowDataTransferVertical = makeIcon(ArrowDataTransferVerticalIcon);
 export const ArrowDown = makeIcon(ArrowDown02Icon);
 export const ArrowLeft = makeIcon(ArrowLeft02Icon);
@@ -196,6 +198,7 @@ export const PanelLeft = makeIcon(SidebarLeftIcon);
 export const PanelRight = makeIcon(SidebarRightIcon);
 export const Paperclip = makeIcon(Attachment01Icon);
 export const Pencil = makeIcon(PencilEdit01Icon);
+/** @primitive PencilLine @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `GitWorkspace` (edit/comment). */
 export const PencilLine = makeIcon(PencilLineIcon);
 export const PenLine = makeIcon(PencilEdit02Icon);
 export const Pin = makeIcon(PinIcon);
@@ -225,6 +228,7 @@ export const Terminal = makeIcon(CommandLineIcon);
 export const ThumbsUp = makeIcon(ThumbsUpIcon);
 export const Trash2 = makeIcon(Delete02Icon);
 export const Type = makeIcon(TextFontIcon);
+/** @primitive TextWrap @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `GitWorkspace` (wrap lines toggle). */
 export const TextWrap = makeIcon(TextWrapIcon);
 export const Video = makeIcon(Video01Icon);
 export const Volume2 = makeIcon(VolumeHighIcon);

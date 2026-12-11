@@ -233,15 +233,43 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
   const [commitLimit, setCommitLimit] = createSignal(INITIAL_COMMIT_BATCH);
   const [blameLimit, setBlameLimit] = createSignal(INITIAL_BLAME_BATCH);
 
-  // Reset pagination & collapsed state when switching worktree or staged/unstaged scope.
+  // Reset pagination, collapsed state & saved comments when switching repo, worktree, branch, or staged scope.
   createEffect(
-    () => [props.session.activeWorktreePath(), props.session.diffStaged()],
+    () => [
+      props.session.activeProjectId(),
+      props.session.activeWorktreePath(),
+      props.session.gitStatus()?.branch ?? null,
+      props.session.diffStaged(),
+    ],
     () => {
       setFileLimit(INITIAL_FILE_BATCH);
       setExpandedFiles({});
       setHunkLimits({});
+      setLineComments({});
       setActiveComment(null);
       setHoverPreview(null);
+    },
+  );
+
+  // Reload file details for cards that remain open after a refresh invalidates `diffFileDetails`.
+  createEffect(
+    () =>
+      [
+        props.session.diffFiles(),
+        props.session.diffFileDetails(),
+        props.session.loadingDiffFiles(),
+        props.session.failedDiffFiles?.() ?? {},
+        expandedFiles(),
+      ] as const,
+    ([files, details, loading, failed, expanded]) => {
+      for (const file of files) {
+        if (!expanded[file.newPath]) continue;
+        if (file.hunks.length > 0) continue;
+        if (Object.hasOwn(details, file.newPath)) continue;
+        if (Object.hasOwn(loading, file.newPath)) continue;
+        if (Object.hasOwn(failed, file.newPath)) continue;
+        void props.session.loadFileDiff(file.newPath, file.oldPath);
+      }
     },
   );
 
@@ -327,7 +355,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
     const next = !isFileExpanded(file.newPath);
     setExpandedFiles((prev) => ({ ...prev, [file.newPath]: next }));
     if (next) {
-      void props.session.loadFileDiff(file.newPath);
+      void props.session.loadFileDiff(file.newPath, file.oldPath);
     }
   };
 
@@ -385,6 +413,12 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
     const msg = commitMessage().trim();
     if (!msg || commitBusy()) return;
     const mode = modeOverride ?? commitMode();
+    const targetWorktree = props.session.activeWorktreePath();
+    const targetBranch = currentBranch();
+    const isSameCheckout = (): boolean =>
+      Boolean(targetWorktree) &&
+      props.session.activeWorktreePath() === targetWorktree &&
+      currentBranch() === targetBranch;
     setCommitBusy(true);
     try {
       const ok = await props.session.commit(msg);
@@ -392,12 +426,36 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
       setCommitMessage('');
       setCommitOpen(false);
       if (mode === 'commit_push') {
-        await props.session.syncGit('push', currentBranch());
-        toast.info(`Committed & pushed to ${currentBranch()}`);
+        if (!isSameCheckout()) {
+          toast.info('Committed locally (checkout changed before push)');
+          return;
+        }
+        const pushed = await props.session.syncGit('push', undefined, targetWorktree ?? undefined);
+        toast.info(
+          pushed
+            ? `Committed & pushed ${targetBranch}`
+            : `Committed locally (push failed for ${targetBranch})`,
+        );
       } else if (mode === 'commit_sync') {
-        await props.session.syncGit('pull', currentBranch());
-        await props.session.syncGit('push', currentBranch());
-        toast.info(`Committed & synced ${currentBranch()}`);
+        if (!isSameCheckout()) {
+          toast.info('Committed locally (checkout changed before sync)');
+          return;
+        }
+        const pulled = await props.session.syncGit('pull', undefined, targetWorktree ?? undefined);
+        if (!pulled) {
+          toast.info(`Committed locally (pull failed for ${targetBranch})`);
+          return;
+        }
+        if (!isSameCheckout()) {
+          toast.info('Committed & pulled locally (checkout changed before push)');
+          return;
+        }
+        const pushed = await props.session.syncGit('push', undefined, targetWorktree ?? undefined);
+        toast.info(
+          pushed
+            ? `Committed & synced ${targetBranch}`
+            : `Committed & pulled locally (push failed for ${targetBranch})`,
+        );
       } else {
         toast.info('Committed staged changes');
       }
@@ -408,12 +466,13 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
 
   const openLineCommentEditor = (
     filePath: string,
+    side: 'old' | 'new',
     lineNum: number,
     anchorEl: HTMLElement,
   ): void => {
     setHoverPreview(null);
     closeTopPopovers();
-    const key = `${filePath}::${lineNum}`;
+    const key = `${filePath}::${side}::${lineNum}`;
     const { base } = splitDiffPath(filePath);
     setCommentDraft(lineComments()[key] ?? '');
     setActiveComment({ key, filePath, base, lineNum, anchorEl });
@@ -424,10 +483,11 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
     const body = commentDraft().trim();
     if (!target || !body) return;
     setLineComments((prev) => ({ ...prev, [target.key]: body }));
-    props.onAskDiffReference?.(`${target.filePath}:L${target.lineNum} — ${body}`);
+    const sideLabel = target.key.includes('::old::') ? 'old ' : '';
+    props.onAskDiffReference?.(`${target.filePath}:${sideLabel}L${target.lineNum} — ${body}`);
     setActiveComment(null);
     setCommentDraft('');
-    toast.info(`Attached comment on ${target.base}:L${target.lineNum}`);
+    toast.info(`Attached comment on ${target.base}:${sideLabel}L${target.lineNum}`);
   };
 
   const deleteLineComment = (): void => {
@@ -442,9 +502,13 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
     setCommentDraft('');
   };
 
-  const renderCommentTrigger = (filePath: string, lineNum: number | null): JSX.Element => {
+  const renderCommentTrigger = (
+    filePath: string,
+    side: 'old' | 'new',
+    lineNum: number | null,
+  ): JSX.Element => {
     if (!lineNum) return <span class="ura-git-comment-slot" />;
-    const key = `${filePath}::${lineNum}`;
+    const key = `${filePath}::${side}::${lineNum}`;
     const savedText = () => lineComments()[key];
     const hasSaved = () => Boolean(savedText());
     return (
@@ -459,7 +523,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
           }
           onClick={(e) => {
             e.stopPropagation();
-            openLineCommentEditor(filePath, lineNum, e.currentTarget);
+            openLineCommentEditor(filePath, side, lineNum, e.currentTarget);
           }}
           onPointerEnter={(e) => {
             const text = savedText();
@@ -502,16 +566,18 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
             </Show>
           </div>
           <div class="flex items-center gap-1 shrink-0">
-            <IconButton
-              ariaLabel="Revert block"
-              title="Revert block"
-              size="xs"
-              variant="ghost"
-              icon={<RotateCcw class="stroke-icon w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
-              onClick={() => {
-                void props.session.applyHunk('revert_hunk', filePath, hunk.patch);
-              }}
-            />
+            <Show when={!props.session.diffStaged()}>
+              <IconButton
+                ariaLabel="Revert block"
+                title="Revert block"
+                size="xs"
+                variant="ghost"
+                icon={<RotateCcw class="stroke-icon w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                onClick={() => {
+                  void props.session.applyHunk('revert_hunk', filePath, hunk.patch);
+                }}
+              />
+            </Show>
             <Show when={props.onAskDiffReference}>
               {(onAsk) => (
                 <IconButton
@@ -557,17 +623,21 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
             <div class="ura-git-code-well">
               <For each={hunk.lines}>
                 {(line) => {
-                  const lineNum = line.newLine ?? line.oldLine ?? null;
+                  const side: 'old' | 'new' = line.kind === 'del' ? 'old' : 'new';
+                  const lineNum =
+                    side === 'old'
+                      ? (line.oldLine ?? null)
+                      : (line.newLine ?? line.oldLine ?? null);
                   const sign = line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ';
                   const hasComment = () =>
-                    lineNum !== null && Boolean(lineComments()[`${filePath}::${lineNum}`]);
+                    lineNum !== null && Boolean(lineComments()[`${filePath}::${side}::${lineNum}`]);
                   return (
                     <div
                       class="ura-git-code-row"
                       data-kind={line.kind}
                       data-has-comment={hasComment() ? 'true' : 'false'}
                     >
-                      {renderCommentTrigger(filePath, lineNum)}
+                      {renderCommentTrigger(filePath, side, lineNum)}
                       <span class="ura-git-code-ln ura-git-code-ln-old">{line.oldLine ?? ''}</span>
                       <span class="ura-git-code-ln ura-git-code-ln-new">{line.newLine ?? ''}</span>
                       <span class="ura-git-code-sign">{sign}</span>
@@ -584,7 +654,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
               {(pair) => (
                 <div class="ura-git-split-row">
                   <div class="ura-git-split-cell" data-kind={pair.left ? pair.left.kind : 'empty'}>
-                    {renderCommentTrigger(filePath, pair.left?.oldLine ?? null)}
+                    {renderCommentTrigger(filePath, 'old', pair.left?.oldLine ?? null)}
                     <span class="ura-git-code-ln">{pair.left?.oldLine ?? ''}</span>
                     <span class="ura-git-code-sign">
                       {pair.left?.kind === 'del' ? '-' : pair.left ? ' ' : ''}
@@ -597,7 +667,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                     class="ura-git-split-cell"
                     data-kind={pair.right ? pair.right.kind : 'empty'}
                   >
-                    {renderCommentTrigger(filePath, pair.right?.newLine ?? null)}
+                    {renderCommentTrigger(filePath, 'new', pair.right?.newLine ?? null)}
                     <span class="ura-git-code-ln">{pair.right?.newLine ?? ''}</span>
                     <span class="ura-git-code-sign">
                       {pair.right?.kind === 'add' ? '+' : pair.right ? ' ' : ''}
@@ -1061,8 +1131,8 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                         class="ura-git-menu-row"
                         onClick={() => {
                           setSyncOpen(false);
-                          void props.session.syncGit('push', currentBranch()).then((ok) => {
-                            if (ok) toast.info(`Pushed to ${currentBranch()}`);
+                          void props.session.syncGit('push').then((ok) => {
+                            if (ok) toast.info(`Pushed ${currentBranch()}`);
                           });
                         }}
                       >
@@ -1083,8 +1153,8 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                         class="ura-git-menu-row"
                         onClick={() => {
                           setSyncOpen(false);
-                          void props.session.syncGit('pull', currentBranch()).then((ok) => {
-                            if (ok) toast.info(`Pulled from ${currentBranch()}`);
+                          void props.session.syncGit('pull').then((ok) => {
+                            if (ok) toast.info(`Pulled ${currentBranch()}`);
                           });
                         }}
                       >
@@ -1417,9 +1487,17 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                     <EmptyState
                       icon={<Check class="stroke-icon w-5 h-5" />}
                       title={
-                        props.session.diffStaged() ? 'No staged changes' : 'Working tree clean'
+                        props.session.diffStaged()
+                          ? 'No staged changes'
+                          : unstagedFileCount() > 0
+                            ? 'No tracked diffs'
+                            : 'Working tree clean'
                       }
-                      description={t('git.changes.empty')}
+                      description={
+                        !props.session.diffStaged() && unstagedFileCount() > 0
+                          ? `${unstagedFileCount()} untracked file${unstagedFileCount() === 1 ? '' : 's'} — use Stage all in the menu to stage them.`
+                          : t('git.changes.empty')
+                      }
                     />
                   }
                 >
@@ -1429,11 +1507,26 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                         const parts = splitDiffPath(file.newPath);
                         const extBadge = getFileExtBadge(file.newPath);
                         const expanded = () => isFileExpanded(file.newPath);
-                        const detailed = () =>
-                          props.session.diffFileDetails()[file.newPath] ??
-                          (file.hunks.length > 0 ? file : null);
-                        const isLoading = () =>
-                          Boolean(props.session.loadingDiffFiles()[file.newPath]);
+                        const detailed = () => {
+                          const details = props.session.diffFileDetails();
+                          if (Object.hasOwn(details, file.newPath)) {
+                            const entry = details[file.newPath];
+                            if (entry && Array.isArray(entry.hunks)) return entry;
+                          }
+                          return file.hunks.length > 0 ? file : null;
+                        };
+                        const isLoading = () => {
+                          const loading = props.session.loadingDiffFiles();
+                          return (
+                            Object.hasOwn(loading, file.newPath) && Boolean(loading[file.newPath])
+                          );
+                        };
+                        const isFailed = () => {
+                          const failed = props.session.failedDiffFiles?.();
+                          return Boolean(
+                            failed && Object.hasOwn(failed, file.newPath) && failed[file.newPath],
+                          );
+                        };
                         const hunkCap = () => hunkLimits()[file.newPath] ?? INITIAL_HUNK_BATCH;
                         const statusLetter = () => {
                           const entry = statusEntryByPath().get(file.newPath);
@@ -1495,22 +1588,24 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                                   </span>
                                 </div>
                                 <div class="ura-git-diff-head-actions">
-                                  <IconButton
-                                    ariaLabel={`Revert ${parts.base}`}
-                                    title="Revert file"
-                                    size="xs"
-                                    variant="ghost"
-                                    icon={
-                                      <RotateCcw
-                                        class="stroke-icon w-3.5 h-3.5 shrink-0"
-                                        aria-hidden="true"
-                                      />
-                                    }
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void props.session.applyHunk('revert_file', file.newPath);
-                                    }}
-                                  />
+                                  <Show when={!props.session.diffStaged()}>
+                                    <IconButton
+                                      ariaLabel={`Revert ${parts.base}`}
+                                      title="Revert file"
+                                      size="xs"
+                                      variant="ghost"
+                                      icon={
+                                        <RotateCcw
+                                          class="stroke-icon w-3.5 h-3.5 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                      }
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void props.session.applyHunk('revert_file', file.newPath);
+                                      }}
+                                    />
+                                  </Show>
                                   <Show when={props.onAskDiffReference}>
                                     {(onAsk) => (
                                       <IconButton
@@ -1587,11 +1682,32 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                                 <Show
                                   when={!isLoading() && detailed()}
                                   fallback={
-                                    <div class="ura-git-skeleton" aria-busy="true">
-                                      <div class="ura-git-skel-line" />
-                                      <div class="ura-git-skel-line" />
-                                      <div class="ura-git-skel-line" />
-                                    </div>
+                                    <Show
+                                      when={isLoading() || !isFailed()}
+                                      fallback={
+                                        <div class="flex items-center justify-between gap-2 px-3 py-2 text-caption text-fg-muted">
+                                          <span>Could not load diff for this file.</span>
+                                          <Button
+                                            size="xs"
+                                            variant="ghost"
+                                            onClick={() =>
+                                              void props.session.loadFileDiff(
+                                                file.newPath,
+                                                file.oldPath,
+                                              )
+                                            }
+                                          >
+                                            Retry
+                                          </Button>
+                                        </div>
+                                      }
+                                    >
+                                      <div class="ura-git-skeleton" aria-busy="true">
+                                        <div class="ura-git-skel-line" />
+                                        <div class="ura-git-skel-line" />
+                                        <div class="ura-git-skel-line" />
+                                      </div>
+                                    </Show>
                                   }
                                 >
                                   {(loadedFile) => {
