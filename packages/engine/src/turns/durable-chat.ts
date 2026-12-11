@@ -22,6 +22,7 @@ import {
   harnessAllowsBlockingMcpTools,
   harnessSupportsMcpTools,
   inferSubagentRoleKind,
+  isDualAuthProvider,
   isRelativeWorktreePath,
   isSubagentInheritHarnessId,
   isSubagentProfileEnabled,
@@ -1291,6 +1292,8 @@ export function classifyTurnError(err: unknown): { errorCode: string; errorMessa
  * while an overlapping turn is active/launching or a write subagent runs, after waiting for
  * overlapping finished turns' adapter teardown; queued follow-ups refused by a rewind go back to
  * the front of the queue and are re-dispatched when it releases.
+ * A provider-less ACP turn enforces the enabled setting of a dedicated subscription provider;
+ * optional dual-auth presets such as OpenCode Go do not gate the harness's native route.
  * @consumers EnginePipeServer, ContextService, adapter implementations, `main.ts`
  */
 export class DurableChatService implements ContextChatDelegate {
@@ -7582,7 +7585,7 @@ export class DurableChatService implements ContextChatDelegate {
       }
       if (!endpoint) {
         const subProviderId = subscriptionProviderForHarness(harnessId);
-        if (subProviderId) {
+        if (subProviderId && !isDualAuthProvider(subProviderId)) {
           const providers = await this.worker
             .providerOp<ProviderRecord[]>('listProviders')
             .catch(() => [] as ProviderRecord[]);
