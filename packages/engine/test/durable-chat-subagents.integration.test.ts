@@ -365,6 +365,7 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
 
     return {
       chat,
+      worker,
       threadId,
       pipeName,
       launches,
@@ -645,6 +646,51 @@ describe('ACP subagent wiring end to end (R5, R7, R8, R9, R10)', () => {
       expect(run?.returnEnvelope).toContain('ran on codex');
       expect(launches.slice(before).map((l) => l.harnessId)).toEqual(['claude-code', 'codex']);
       expect(stoppedChildren).toEqual(['claude-code']);
+    });
+
+    test('a disabled vendor subscription skips its harness among subagent candidates', async () => {
+      const { chat, worker, threadId, updates, launches, launchParent } = await setup({
+        childScript: async function* ({ harnessId }) {
+          yield { kind: 'text', text: `ran on ${harnessId}`, tokenIndex: 0 };
+        },
+      });
+      const explore = DEFAULT_SUBAGENT_PROFILES.find((p) => p.id === 'explore');
+      if (!explore) throw new Error('missing explore profile');
+      await chat.handleCommand(
+        cmd('subagents.settings.set', {
+          settings: {
+            ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
+            enableSubagents: true,
+            profiles: [
+              ...DEFAULT_SUBAGENT_PROFILES,
+              {
+                ...explore,
+                id: 'scout',
+                name: 'Scout',
+                harnessId: 'claude-code',
+                modelId: 'sonnet',
+                fallbackModels: [{ harnessId: 'codex', providerId: 'openai', modelId: 'gpt-5' }],
+              },
+            ],
+          },
+        }),
+      );
+      const parent = await launchParent('full');
+      await parent.finishParent();
+      await worker.providerOp('setProviderEnabled', {
+        providerId: 'claude-subscription',
+        enabled: false,
+      });
+      const before = launches.length;
+      const res = payloadOf(
+        await chat.handleCommand(
+          cmd('subagent.dispatch', { threadId, profileId: 'scout', task: 'Look' }),
+        ),
+        'subagent.dispatch.result',
+      );
+      const run = await settledRun(updates, res.runId);
+      expect(run?.status).toBe('completed');
+      expect(launches.slice(before).map((l) => l.harnessId)).toEqual(['codex']);
     });
 
     test('fallback models: fails when all candidates fail and does not fall back after producing output', async () => {

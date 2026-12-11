@@ -4670,6 +4670,11 @@ export class DurableChatService implements ContextChatDelegate {
             launchResolved?.wslUnresolvedDistro ?? admittedResolved?.wslUnresolvedDistro;
           // Registers the active turn synchronously, so the hold can be released right after.
           try {
+            // Re-checked under the admission hold: a subscription disabled after the early check
+            // stops this launch (the turn is closed below) instead of starting the adapter.
+            if (route === 'acp' && harnessId && !prepared.endpoint) {
+              await this.assertSubscriptionHarnessEnabled(harnessId);
+            }
             this.launchTurnExecution({
               threadId,
               turnId: started.turnId,
@@ -4837,6 +4842,10 @@ export class DurableChatService implements ContextChatDelegate {
           const unresolvedWslDistro =
             launchResolved?.wslUnresolvedDistro ?? retryResolved?.wslUnresolvedDistro;
           try {
+            // Re-checked under the admission hold, as for a send.
+            if (meta.route === 'acp' && retryHarnessId && !prepared.endpoint) {
+              await this.assertSubscriptionHarnessEnabled(retryHarnessId);
+            }
             this.launchTurnExecution({
               threadId,
               turnId: started.turnId,
@@ -5369,6 +5378,12 @@ export class DurableChatService implements ContextChatDelegate {
                 throw new DurableChatError('harness_unavailable');
               }
               throw err;
+            }
+            // Refuse before the source turn is interrupted: a switch onto a disabled subscription
+            // would otherwise stop the source and leave a handoff no turn can consume. Turn
+            // admission re-checks, since eligibility can change after the switch.
+            if (!targetProviderId) {
+              await this.assertSubscriptionHarnessEnabled(targetHarnessId);
             }
           }
 
@@ -6648,11 +6663,26 @@ export class DurableChatService implements ContextChatDelegate {
     }
 
     await this.ensureRegistryHydrated();
+    // Child adapters launch on the harness's own CLI login (no API endpoint), so a disabled vendor
+    // subscription blocks its harness here too. An unreadable provider list blocks every
+    // subscription harness (fail closed); other harnesses are unaffected.
+    let disabledSubscriptions: ReadonlySet<string> | 'unreadable';
+    try {
+      disabledSubscriptions = await this.readDisabledSubscriptions();
+    } catch {
+      disabledSubscriptions = 'unreadable';
+    }
     // Primary model, then `fallbackModels` in order; only launchable harnesses are kept.
     // `'inherit'` (or a legacy `'direct-api'` profile) runs on the parent chat's harness.
     const candidates = subagentModelCandidates(profile).flatMap((ref) => {
       const inherits = isSubagentInheritHarnessId(ref.harnessId);
       const harnessId = inherits ? bridge.parentHarnessId : ref.harnessId;
+      const subProviderId = subscriptionProviderForHarness(harnessId);
+      const blocked =
+        disabledSubscriptions === 'unreadable'
+          ? subProviderId !== null && !isDualAuthProvider(subProviderId)
+          : DurableChatService.isSubscriptionHarnessDisabled(harnessId, disabledSubscriptions);
+      if (blocked) return [];
       try {
         return [
           { ...ref, inherits, harnessId, launch: this.registry.resolveLaunchable(harnessId) },
@@ -7507,6 +7537,48 @@ export class DurableChatService implements ContextChatDelegate {
       .catch(() => []);
   }
 
+  /**
+   * Reads the vendor subscriptions (`SUBSCRIPTION_ALLOWED_HARNESSES`) that are saved as disabled.
+   * Fails closed: an unreadable provider list throws `harness_unavailable`, because a failed read
+   * is not evidence that the subscription is enabled.
+   */
+  private async readDisabledSubscriptions(): Promise<ReadonlySet<string>> {
+    let providers: ProviderRecord[];
+    try {
+      providers = await this.worker.providerOp<ProviderRecord[]>('listProviders');
+    } catch {
+      throw new DurableChatError('harness_unavailable');
+    }
+    return new Set(providers.filter((p) => !p.enabled).map((p) => p.providerId));
+  }
+
+  /**
+   * True when launching `harnessId` without an API endpoint would consume a vendor subscription
+   * that is saved as disabled. Dual-auth providers (OpenCode Go) keep native CLI turns.
+   */
+  private static isSubscriptionHarnessDisabled(
+    harnessId: string,
+    disabled: ReadonlySet<string>,
+  ): boolean {
+    const subProviderId = subscriptionProviderForHarness(harnessId);
+    return (
+      subProviderId !== null && !isDualAuthProvider(subProviderId) && disabled.has(subProviderId)
+    );
+  }
+
+  /**
+   * Refuses (`harness_unavailable`) a launch of `harnessId` on its own CLI login (no API endpoint)
+   * when its vendor subscription is disabled. Turn admission, the launch hold, `harness.switch` and
+   * subagent child launches all call this; the provider list is read only for subscription harnesses.
+   */
+  private async assertSubscriptionHarnessEnabled(harnessId: string): Promise<void> {
+    if (subscriptionProviderForHarness(harnessId) === null) return;
+    const disabled = await this.readDisabledSubscriptions();
+    if (DurableChatService.isSubscriptionHarnessDisabled(harnessId, disabled)) {
+      throw new DurableChatError('harness_unavailable');
+    }
+  }
+
   private async prepareTurnLaunch(input: {
     readonly threadId: string;
     readonly presetId: PresetId;
@@ -7584,16 +7656,7 @@ export class DurableChatService implements ContextChatDelegate {
         throw new DurableChatError('harness_unavailable');
       }
       if (!endpoint) {
-        const subProviderId = subscriptionProviderForHarness(harnessId);
-        if (subProviderId && !isDualAuthProvider(subProviderId)) {
-          const providers = await this.worker
-            .providerOp<ProviderRecord[]>('listProviders')
-            .catch(() => [] as ProviderRecord[]);
-          const subRecord = providers.find((p) => p.providerId === subProviderId);
-          if (subRecord && !subRecord.enabled) {
-            throw new DurableChatError('harness_unavailable');
-          }
-        }
+        await this.assertSubscriptionHarnessEnabled(harnessId);
       }
       grants = await this.worker.acpOp<string[]>('listThreadToolGrants', {
         profile: this.profileId,
