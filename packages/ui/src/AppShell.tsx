@@ -1097,7 +1097,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
             onOpenFilePreview={(relPath) => {
               void workspaceSession.openExplorerFile(relPath).then((ok) => {
                 if (!ok) {
-                  spawnToast('error', i18n.t('git.explorer.openFailed'));
+                  spawnToast('error', i18n.t('git.explorer.previewFailed'));
                   return;
                 }
                 setRightPanesCollapsed(false);
@@ -1358,7 +1358,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
             onOpenFilePreview={(relPath) => {
               void workspaceSession.openExplorerFile(relPath).then((ok) => {
                 if (!ok) {
-                  spawnToast('error', i18n.t('git.explorer.openFailed'));
+                  spawnToast('error', i18n.t('git.explorer.previewFailed'));
                   return;
                 }
                 setRightPanesCollapsed(false);

@@ -196,9 +196,10 @@ export const Package = makeIcon(PackageIcon);
 export const Palette = makeIcon(PaintBoardIcon);
 export const PanelLeft = makeIcon(SidebarLeftIcon);
 export const PanelRight = makeIcon(SidebarRightIcon);
+/** @primitive Paperclip @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `GitWorkspace` (line-comment attach). */
 export const Paperclip = makeIcon(Attachment01Icon);
 export const Pencil = makeIcon(PencilEdit01Icon);
-/** @primitive PencilLine @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `GitWorkspace` (edit/comment). */
+/** @primitive PencilLine @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `QueuedFollowUpStrip`, `PendingSteersList` (edit queued message). */
 export const PencilLine = makeIcon(PencilLineIcon);
 export const PenLine = makeIcon(PencilEdit02Icon);
 export const Pin = makeIcon(PinIcon);

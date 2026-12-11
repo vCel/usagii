@@ -4,6 +4,7 @@ import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Badge, Button, Input, SegmentedControl, Select } from '../components/primitives';
 import { usePrimitiveTranslate } from '../components/primitives/shared';
 import { formatHunkReference } from '../features/diff/DiffHunkActions';
+import type { CatalogKey } from '../i18n/types';
 import type { WorkspaceSession } from '../lib/workspace-session';
 import { IconButton } from '../primitives/controls/IconButton';
 import { SmartScrollArea } from '../primitives/controls/SmartScrollArea';
@@ -57,10 +58,10 @@ interface LineCommentTarget {
   readonly anchorEl: HTMLElement;
 }
 
-const COMMIT_MODE_LABELS: Readonly<Record<CommitMode, string>> = {
-  commit: 'Commit',
-  commit_push: 'Commit & Push',
-  commit_sync: 'Commit & Sync',
+const COMMIT_MODE_LABEL_KEYS: Readonly<Record<CommitMode, CatalogKey>> = {
+  commit: 'git.commit.mode.commit',
+  commit_push: 'git.commit.mode.commitPush',
+  commit_sync: 'git.commit.mode.commitSync',
 };
 
 const CODE_TOKEN_RE =
@@ -390,7 +391,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
     void props.session.checkoutBranch(branch).then((ok) => {
       if (ok) {
         setRecentBranches((prev) => [branch, ...prev.filter((b) => b !== branch)].slice(0, 3));
-        toast.info(`Switched branch → ${branch}`);
+        toast.info(t('git.toast.switchedBranch', { branch }));
       }
     });
   };
@@ -404,7 +405,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
     void props.session.createBranch(name).then((ok) => {
       if (ok) {
         setRecentBranches((prev) => [name, ...prev.filter((b) => b !== name)].slice(0, 3));
-        toast.info(`Created & switched to ${name}`);
+        toast.info(t('git.toast.createdBranch', { branch: name }));
       }
     });
   };
@@ -427,37 +428,37 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
       setCommitOpen(false);
       if (mode === 'commit_push') {
         if (!isSameCheckout()) {
-          toast.info('Committed locally (checkout changed before push)');
+          toast.info(t('git.toast.committedCheckoutBeforePush'));
           return;
         }
         const pushed = await props.session.syncGit('push', undefined, targetWorktree ?? undefined);
         toast.info(
           pushed
-            ? `Committed & pushed ${targetBranch}`
-            : `Committed locally (push failed for ${targetBranch})`,
+            ? t('git.toast.committedPushed', { branch: targetBranch })
+            : t('git.toast.committedPushFailed', { branch: targetBranch }),
         );
       } else if (mode === 'commit_sync') {
         if (!isSameCheckout()) {
-          toast.info('Committed locally (checkout changed before sync)');
+          toast.info(t('git.toast.committedCheckoutBeforeSync'));
           return;
         }
         const pulled = await props.session.syncGit('pull', undefined, targetWorktree ?? undefined);
         if (!pulled) {
-          toast.info(`Committed locally (pull failed for ${targetBranch})`);
+          toast.info(t('git.toast.committedPullFailed', { branch: targetBranch }));
           return;
         }
         if (!isSameCheckout()) {
-          toast.info('Committed & pulled locally (checkout changed before push)');
+          toast.info(t('git.toast.pulledCheckoutBeforePush'));
           return;
         }
         const pushed = await props.session.syncGit('push', undefined, targetWorktree ?? undefined);
         toast.info(
           pushed
-            ? `Committed & synced ${targetBranch}`
-            : `Committed & pulled locally (push failed for ${targetBranch})`,
+            ? t('git.toast.committedSynced', { branch: targetBranch })
+            : t('git.toast.pulledPushFailed', { branch: targetBranch }),
         );
       } else {
-        toast.info('Committed staged changes');
+        toast.info(t('git.toast.committed'));
       }
     } finally {
       setCommitBusy(false);
@@ -487,7 +488,11 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
     props.onAskDiffReference?.(`${target.filePath}:${sideLabel}L${target.lineNum} — ${body}`);
     setActiveComment(null);
     setCommentDraft('');
-    toast.info(`Attached comment on ${target.base}:${sideLabel}L${target.lineNum}`);
+    toast.info(
+      t('git.toast.commentAttached', {
+        ref: `${target.base}:${sideLabel}L${target.lineNum}`,
+      }),
+    );
   };
 
   const deleteLineComment = (): void => {
@@ -517,9 +522,11 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
           type="button"
           class="ura-git-comment-btn"
           data-has-comment={hasSaved() ? 'true' : 'false'}
-          title={hasSaved() ? undefined : `Comment on Line ${lineNum}`}
+          title={hasSaved() ? undefined : t('git.comment.add', { line: lineNum })}
           aria-label={
-            hasSaved() ? `View or edit comment on Line ${lineNum}` : `Comment on Line ${lineNum}`
+            hasSaved()
+              ? t('git.comment.edit', { line: lineNum })
+              : t('git.comment.add', { line: lineNum })
           }
           onClick={(e) => {
             e.stopPropagation();
@@ -568,8 +575,8 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
           <div class="flex items-center gap-1 shrink-0">
             <Show when={!props.session.diffStaged()}>
               <IconButton
-                ariaLabel="Revert block"
-                title="Revert block"
+                ariaLabel={t('git.block.revert')}
+                title={t('git.block.revert')}
                 size="xs"
                 variant="ghost"
                 icon={<RotateCcw class="stroke-icon w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
@@ -581,8 +588,8 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
             <Show when={props.onAskDiffReference}>
               {(onAsk) => (
                 <IconButton
-                  ariaLabel="Ask & Fix block"
-                  title="Ask & Fix block"
+                  ariaLabel={t('git.block.askFix')}
+                  title={t('git.block.askFix')}
                   size="xs"
                   variant="ghost"
                   icon={
@@ -594,8 +601,8 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
             </Show>
             <Show when={showStageBlock}>
               <IconButton
-                ariaLabel={props.session.diffStaged() ? 'Unstage block' : 'Stage block'}
-                title={props.session.diffStaged() ? 'Unstage block' : 'Stage block'}
+                ariaLabel={t(props.session.diffStaged() ? 'git.block.unstage' : 'git.block.stage')}
+                title={t(props.session.diffStaged() ? 'git.block.unstage' : 'git.block.stage')}
                 size="xs"
                 variant="ghost"
                 icon={
@@ -803,7 +810,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
         fallback={
           <EmptyState
             icon={<GitBranch class="stroke-icon w-5 h-5" />}
-            title="No project open"
+            title={t('explorer.emptyTitle')}
             description={t('git.project.empty')}
           />
         }
@@ -859,8 +866,8 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                   {/* 1. Overflow Menu (Changes · Stash · Diff view · Refresh & History) */}
                   <div class="relative inline-flex" ref={setOverflowAnchor}>
                     <IconButton
-                      ariaLabel="More options"
-                      title="More options"
+                      ariaLabel={t('git.menu.more')}
+                      title={t('git.menu.more')}
                       size="sm"
                       active={overflowOpen()}
                       icon={<Ellipsis class="stroke-icon w-4 h-4 shrink-0" aria-hidden="true" />}
@@ -876,10 +883,10 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                       anchorEl={overflowAnchor}
                       align="end"
                       role="menu"
-                      ariaLabel="More Git options"
+                      ariaLabel={t('git.menu.moreGit')}
                       class="ura-git-menu-popover"
                     >
-                      <div class="ura-git-pop-section">Changes</div>
+                      <div class="ura-git-pop-section">{t('git.tabs.changes')}</div>
                       <button
                         type="button"
                         role="menuitem"
@@ -899,15 +906,17 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                             <Minus class="stroke-icon w-3.5 h-3.5 text-fg-muted" />
                           </Show>
                           <span>
-                            {props.session.diffStaged()
-                              ? 'Unstage all changes'
-                              : 'Stage all changes'}
+                            {t(
+                              props.session.diffStaged()
+                                ? 'git.menu.unstageAll'
+                                : 'git.menu.stageAll',
+                            )}
                           </span>
                         </span>
                       </button>
 
                       <div class="ura-git-pop-divider" />
-                      <div class="ura-git-pop-section">Stash</div>
+                      <div class="ura-git-pop-section">{t('git.menu.stash')}</div>
                       <button
                         type="button"
                         role="menuitem"
@@ -915,13 +924,13 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                         onClick={() => {
                           setOverflowOpen(false);
                           void props.session.syncGit('stash_push').then((ok) => {
-                            if (ok) toast.info('Stashed working tree changes');
+                            if (ok) toast.info(t('git.toast.stashed'));
                           });
                         }}
                       >
                         <span class="inline-flex items-center gap-2">
                           <Archive class="stroke-icon w-3.5 h-3.5 text-fg-muted" />
-                          <span>Stash changes</span>
+                          <span>{t('git.menu.stashPush')}</span>
                         </span>
                       </button>
                       <button
@@ -931,18 +940,18 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                         onClick={() => {
                           setOverflowOpen(false);
                           void props.session.syncGit('stash_pop').then((ok) => {
-                            if (ok) toast.info('Popped latest stash');
+                            if (ok) toast.info(t('git.toast.stashPopped'));
                           });
                         }}
                       >
                         <span class="inline-flex items-center gap-2">
                           <ArchiveArrowUp class="stroke-icon w-3.5 h-3.5 text-fg-muted" />
-                          <span>Pop latest stash</span>
+                          <span>{t('git.menu.stashPop')}</span>
                         </span>
                       </button>
 
                       <div class="ura-git-pop-divider" />
-                      <div class="ura-git-pop-section">Diff view</div>
+                      <div class="ura-git-pop-section">{t('git.menu.diffView')}</div>
                       <button
                         type="button"
                         role="menuitemradio"
@@ -991,7 +1000,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                       >
                         <span class="inline-flex items-center gap-2">
                           <TextWrap class="stroke-icon w-3.5 h-3.5 text-fg-muted" />
-                          <span>Wrap lines</span>
+                          <span>{t('git.explorer.wrapLines')}</span>
                         </span>
                         <Show when={wrapLines()}>
                           <Check class="stroke-icon w-3.5 h-3.5 text-accent-fg" />
@@ -1096,8 +1105,8 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                   {/* 2. Dedicated Git Sync Menu (Push · Pull · Fetch) */}
                   <div class="relative inline-flex" ref={setSyncAnchor}>
                     <IconButton
-                      ariaLabel="Push, pull & fetch"
-                      title="Push, pull & fetch"
+                      ariaLabel={t('git.sync.label')}
+                      title={t('git.sync.label')}
                       size="sm"
                       active={syncOpen()}
                       icon={
@@ -1121,10 +1130,10 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                       anchorEl={syncAnchor}
                       align="end"
                       role="menu"
-                      ariaLabel="Git sync"
+                      ariaLabel={t('git.sync.menuLabel')}
                       class="ura-git-menu-popover"
                     >
-                      <div class="ura-git-pop-section">Push</div>
+                      <div class="ura-git-pop-section">{t('git.sync.push')}</div>
                       <button
                         type="button"
                         role="menuitem"
@@ -1132,13 +1141,13 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                         onClick={() => {
                           setSyncOpen(false);
                           void props.session.syncGit('push').then((ok) => {
-                            if (ok) toast.info(`Pushed ${currentBranch()}`);
+                            if (ok) toast.info(t('git.toast.pushed', { branch: currentBranch() }));
                           });
                         }}
                       >
                         <span class="inline-flex items-center gap-2">
                           <ArrowUp class="stroke-icon w-3.5 h-3.5 text-fg-muted" />
-                          <span>{`Push to ${currentBranch()}`}</span>
+                          <span>{t('git.sync.pushTo', { branch: currentBranch() })}</span>
                         </span>
                         <Show when={aheadCount() > 0}>
                           <span class="ura-git-menu-badge">{`↑ ${aheadCount()}`}</span>
@@ -1146,7 +1155,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                       </button>
 
                       <div class="ura-git-pop-divider" />
-                      <div class="ura-git-pop-section">Pull</div>
+                      <div class="ura-git-pop-section">{t('git.sync.pull')}</div>
                       <button
                         type="button"
                         role="menuitem"
@@ -1154,13 +1163,13 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                         onClick={() => {
                           setSyncOpen(false);
                           void props.session.syncGit('pull').then((ok) => {
-                            if (ok) toast.info(`Pulled ${currentBranch()}`);
+                            if (ok) toast.info(t('git.toast.pulled', { branch: currentBranch() }));
                           });
                         }}
                       >
                         <span class="inline-flex items-center gap-2">
                           <ArrowDown class="stroke-icon w-3.5 h-3.5 text-fg-muted" />
-                          <span>{`Pull from ${currentBranch()}`}</span>
+                          <span>{t('git.sync.pullFrom', { branch: currentBranch() })}</span>
                         </span>
                         <Show when={behindCount() > 0}>
                           <span class="ura-git-menu-badge">{`↓ ${behindCount()}`}</span>
@@ -1173,18 +1182,18 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                         onClick={() => {
                           setSyncOpen(false);
                           void props.session.syncGit('pull_origin').then((ok) => {
-                            if (ok) toast.info('Pulled from origin');
+                            if (ok) toast.info(t('git.toast.pulledOrigin'));
                           });
                         }}
                       >
                         <span class="inline-flex items-center gap-2">
                           <ArrowDown class="stroke-icon w-3.5 h-3.5 text-fg-muted" />
-                          <span>Pull from origin</span>
+                          <span>{t('git.sync.pullOrigin')}</span>
                         </span>
                       </button>
 
                       <div class="ura-git-pop-divider" />
-                      <div class="ura-git-pop-section">Fetch</div>
+                      <div class="ura-git-pop-section">{t('git.sync.fetch')}</div>
                       <button
                         type="button"
                         role="menuitem"
@@ -1192,13 +1201,13 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                         onClick={() => {
                           setSyncOpen(false);
                           void props.session.syncGit('fetch', currentBranch()).then((ok) => {
-                            if (ok) toast.info(`Fetched ${currentBranch()}`);
+                            if (ok) toast.info(t('git.toast.fetched', { branch: currentBranch() }));
                           });
                         }}
                       >
                         <span class="inline-flex items-center gap-2">
                           <Download class="stroke-icon w-3.5 h-3.5 text-fg-muted" />
-                          <span>{`Fetch ${currentBranch()}`}</span>
+                          <span>{t('git.sync.fetchBranch', { branch: currentBranch() })}</span>
                         </span>
                       </button>
                       <button
@@ -1208,13 +1217,13 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                         onClick={() => {
                           setSyncOpen(false);
                           void props.session.syncGit('fetch_origin').then((ok) => {
-                            if (ok) toast.info('Fetched origin');
+                            if (ok) toast.info(t('git.toast.fetchedOrigin'));
                           });
                         }}
                       >
                         <span class="inline-flex items-center gap-2">
                           <Download class="stroke-icon w-3.5 h-3.5 text-fg-muted" />
-                          <span>Fetch origin</span>
+                          <span>{t('git.sync.fetchOrigin')}</span>
                         </span>
                       </button>
                     </GlassPopover>
@@ -1227,7 +1236,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                       class="ura-git-branch-trigger"
                       aria-expanded={branchOpen() ? 'true' : 'false'}
                       aria-haspopup="dialog"
-                      title="Switch branch"
+                      title={t('git.branch.switch')}
                       onClick={() => {
                         const next = !branchOpen();
                         closeTopPopovers();
@@ -1251,7 +1260,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                       anchorEl={branchAnchor}
                       align="end"
                       role="dialog"
-                      ariaLabel="Switch branch"
+                      ariaLabel={t('git.branch.switch')}
                       class="ura-git-branch-popover"
                     >
                       <div class="ura-git-pop-search">
@@ -1259,14 +1268,14 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                         <input
                           type="text"
                           value={branchQuery()}
-                          placeholder="Find or switch branch..."
-                          aria-label="Search branches"
+                          placeholder={t('git.branch.searchPlaceholder')}
+                          aria-label={t('git.branch.searchLabel')}
                           onInput={(e) => setBranchQuery(e.currentTarget.value)}
                         />
                       </div>
 
                       <Show when={filteredRecentBranches().length > 0}>
-                        <div class="ura-git-pop-section">Recent</div>
+                        <div class="ura-git-pop-section">{t('git.branch.recent')}</div>
                         <For each={filteredRecentBranches()}>
                           {(b) => (
                             <button
@@ -1294,7 +1303,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                       </Show>
 
                       <Show when={filteredLocalBranches().length > 0}>
-                        <div class="ura-git-pop-section">Local</div>
+                        <div class="ura-git-pop-section">{t('git.branch.local')}</div>
                         <For each={filteredLocalBranches()}>
                           {(b) => (
                             <button
@@ -1326,7 +1335,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                           >
                             <span class="inline-flex items-center gap-2">
                               <Plus class="stroke-icon w-3.5 h-3.5" />
-                              <span>New branch...</span>
+                              <span>{t('git.branch.new')}</span>
                             </span>
                           </button>
                         }
@@ -1335,7 +1344,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                           <div class="flex-1 min-w-0">
                             <Input
                               id="git-new-branch-input"
-                              label="New branch name"
+                              label={t('git.branch.newNameLabel')}
                               hideLabel
                               value={newBranchName()}
                               placeholder="feat/my-branch"
@@ -1384,7 +1393,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                       anchorEl={commitAnchor}
                       align="end"
                       role="dialog"
-                      ariaLabel="Commit changes"
+                      ariaLabel={t('git.commit.dialogLabel')}
                       class="ura-git-commit-popover"
                     >
                       <textarea
@@ -1404,12 +1413,12 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                       <div class="ura-git-composer-foot">
                         <span class="inline-flex items-center gap-1.5 text-caption text-fg-muted">
                           <span class="ura-git-staged-dot" aria-hidden="true" />
-                          <span>{`${stagedFileCount()} staged`}</span>
+                          <span>{t('git.commit.stagedCount', { count: stagedFileCount() })}</span>
                         </span>
                         <SplitMenuButton
-                          label={`${COMMIT_MODE_LABELS[commitMode()]} (Ctrl+Enter)`}
-                          textLabel={COMMIT_MODE_LABELS[commitMode()]}
-                          menuLabel="Commit options"
+                          label={`${t(COMMIT_MODE_LABEL_KEYS[commitMode()])} (Ctrl+Enter)`}
+                          textLabel={t(COMMIT_MODE_LABEL_KEYS[commitMode()])}
+                          menuLabel={t('git.commit.options')}
                           disabled={!commitMessage().trim() || commitBusy()}
                           icon={() => (
                             <GitCommitHorizontal
@@ -1423,20 +1432,20 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                           items={[
                             {
                               id: 'commit',
-                              label: 'Commit',
-                              hint: 'Local',
+                              label: t('git.commit.mode.commit'),
+                              hint: t('git.commit.hint.local'),
                               checked: commitMode() === 'commit',
                             },
                             {
                               id: 'commit_push',
-                              label: 'Commit & Push',
+                              label: t('git.commit.mode.commitPush'),
                               hint: '↑ origin',
                               checked: commitMode() === 'commit_push',
                             },
                             {
                               id: 'commit_sync',
-                              label: 'Commit & Sync',
-                              hint: '↓↑ sync',
+                              label: t('git.commit.mode.commitSync'),
+                              hint: t('git.commit.hint.sync'),
                               checked: commitMode() === 'commit_sync',
                             },
                           ]}
@@ -1488,14 +1497,19 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                       icon={<Check class="stroke-icon w-5 h-5" />}
                       title={
                         props.session.diffStaged()
-                          ? 'No staged changes'
+                          ? t('git.changes.noStaged')
                           : unstagedFileCount() > 0
-                            ? 'No tracked diffs'
-                            : 'Working tree clean'
+                            ? t('git.changes.noTracked')
+                            : t('git.changes.clean')
                       }
                       description={
                         !props.session.diffStaged() && unstagedFileCount() > 0
-                          ? `${unstagedFileCount()} untracked file${unstagedFileCount() === 1 ? '' : 's'} — use Stage all in the menu to stage them.`
+                          ? t(
+                              unstagedFileCount() === 1
+                                ? 'git.changes.untrackedOne'
+                                : 'git.changes.untrackedOther',
+                              { count: unstagedFileCount() },
+                            )
                           : t('git.changes.empty')
                       }
                     />
@@ -1551,7 +1565,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                               <button
                                 type="button"
                                 aria-expanded={expanded() ? 'true' : 'false'}
-                                aria-label={`Toggle diff for ${file.newPath}`}
+                                aria-label={t('git.file.toggleDiff', { file: file.newPath })}
                                 onClick={() => toggleFileExpanded(file)}
                                 class="ura-git-diff-toggle"
                               />
@@ -1590,8 +1604,8 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                                 <div class="ura-git-diff-head-actions">
                                   <Show when={!props.session.diffStaged()}>
                                     <IconButton
-                                      ariaLabel={`Revert ${parts.base}`}
-                                      title="Revert file"
+                                      ariaLabel={t('git.file.revertLabel', { file: parts.base })}
+                                      title={t('git.file.revert')}
                                       size="xs"
                                       variant="ghost"
                                       icon={
@@ -1609,8 +1623,8 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                                   <Show when={props.onAskDiffReference}>
                                     {(onAsk) => (
                                       <IconButton
-                                        ariaLabel={`Ask & Fix ${parts.base}`}
-                                        title="Ask & Fix file"
+                                        ariaLabel={t('git.file.askFixLabel', { file: parts.base })}
+                                        title={t('git.file.askFix')}
                                         size="xs"
                                         variant="ghost"
                                         icon={
@@ -1629,8 +1643,10 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                                   <Show when={props.onOpenFilePreview}>
                                     {(onPreview) => (
                                       <IconButton
-                                        ariaLabel={`Open ${parts.base} in file preview`}
-                                        title="Open in file preview"
+                                        ariaLabel={t('git.file.openPreviewLabel', {
+                                          file: parts.base,
+                                        })}
+                                        title={t('git.file.openPreview')}
                                         size="xs"
                                         variant="ghost"
                                         icon={
@@ -1686,7 +1702,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                                       when={isLoading() || !isFailed()}
                                       fallback={
                                         <div class="flex items-center justify-between gap-2 px-3 py-2 text-caption text-fg-muted">
-                                          <span>Could not load diff for this file.</span>
+                                          <span>{t('git.file.loadFailed')}</span>
                                           <Button
                                             size="xs"
                                             variant="ghost"
@@ -1722,7 +1738,12 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                                         </For>
                                         <Show when={hunks().length > hunkCap()}>
                                           <div class="ura-git-lazy-bar">
-                                            <span>{`Showing ${hunkCap()} of ${hunks().length} blocks`}</span>
+                                            <span>
+                                              {t('git.file.showingBlocks', {
+                                                shown: hunkCap(),
+                                                total: hunks().length,
+                                              })}
+                                            </span>
                                             <Button
                                               size="xs"
                                               variant="ghost"
@@ -1733,7 +1754,9 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                                                 }))
                                               }
                                             >
-                                              {`Show ${hunks().length - hunkCap()} more blocks`}
+                                              {t('git.file.showMoreBlocks', {
+                                                count: hunks().length - hunkCap(),
+                                              })}
                                             </Button>
                                           </div>
                                         </Show>
@@ -1785,14 +1808,14 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                 anchorEl={() => activeComment()?.anchorEl}
                 align="start"
                 role="dialog"
-                ariaLabel="Add line comment"
+                ariaLabel={t('git.comment.addLabel')}
                 class="ura-git-line-comment-popover"
               >
                 <textarea
                   class="ura-git-composer-textarea"
-                  aria-label="Line comment"
+                  aria-label={t('git.comment.inputLabel')}
                   value={commentDraft()}
-                  placeholder="Add a comment... (Enter to attach)"
+                  placeholder={t('git.comment.placeholder')}
                   onInput={(e) => setCommentDraft(e.currentTarget.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
@@ -1804,7 +1827,9 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                 <div class="ura-git-composer-foot">
                   <div class="flex items-center gap-2 min-w-0 font-code text-caption">
                     <span class="text-fg-secondary truncate">{activeComment()?.base}</span>
-                    <span class="ura-git-line-chip">{`Line ${activeComment()?.lineNum ?? ''}`}</span>
+                    <span class="ura-git-line-chip">
+                      {t('git.comment.lineChip', { line: activeComment()?.lineNum ?? '' })}
+                    </span>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
                     <Show
@@ -1814,8 +1839,8 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                       })()}
                     >
                       <IconButton
-                        ariaLabel="Remove comment"
-                        title="Remove comment"
+                        ariaLabel={t('git.comment.remove')}
+                        title={t('git.comment.remove')}
                         size="xs"
                         variant="ghost"
                         icon={<Trash2 class="stroke-icon w-3.5 h-3.5 shrink-0" />}
@@ -1825,8 +1850,8 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                     <button
                       type="button"
                       class="ura-git-attach-icon-btn"
-                      title="Attach to chat (Enter)"
-                      aria-label="Attach comment to chat"
+                      title={t('git.comment.attachTitle')}
+                      aria-label={t('git.comment.attachLabel')}
                       disabled={!commentDraft().trim()}
                       onClick={saveLineComment}
                     >
@@ -1847,8 +1872,10 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                 class="ura-git-comment-preview"
               >
                 <div class="flex items-center justify-between gap-2 pb-1">
-                  <span class="ura-git-line-chip">{`Line ${hoverPreview()?.lineNum ?? ''}`}</span>
-                  <span class="text-caption text-fg-muted">Click to edit</span>
+                  <span class="ura-git-line-chip">
+                    {t('git.comment.lineChip', { line: hoverPreview()?.lineNum ?? '' })}
+                  </span>
+                  <span class="text-caption text-fg-muted">{t('git.comment.clickToEdit')}</span>
                 </div>
                 <div class="text-caption text-fg-primary break-words">
                   {(() => {
@@ -1892,7 +1919,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
                   fallback={
                     <EmptyState
                       icon={<History class="stroke-icon w-5 h-5" />}
-                      title="No commits yet"
+                      title={t('git.history.noCommits')}
                       description={t('git.history.empty')}
                     />
                   }
