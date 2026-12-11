@@ -26,8 +26,9 @@ use std::time::Duration;
 pub const SCREENCAST_FRAME_EVENT: &str = "webview2-surface:screencast-frame";
 
 pub const MODAL_SCREENCAST_SCALE: f64 = 0.25;
-pub const POPOVER_SCREENCAST_SCALE: f64 = 0.25;
+pub const POPOVER_SCREENCAST_SCALE: f64 = 1.0;
 pub const SCREENCAST_JPEG_QUALITY: u8 = 60;
+pub const POPOVER_SCREENCAST_JPEG_QUALITY: u8 = 85;
 pub const SCREENCAST_EVERY_NTH_FRAME: u32 = 2;
 
 const MIN_SCREENCAST_DIM: u32 = 64;
@@ -129,6 +130,7 @@ pub struct WebView2BridgeState {
     target_bounds: Arc<Mutex<HashMap<String, TargetRect>>>,
     target_corner_radii: Arc<Mutex<HashMap<String, (f64, f64)>>>,
     target_cutouts: Arc<Mutex<HashMap<String, Vec<CutoutRectPx>>>>,
+    cleared_cutout_generation: Arc<Mutex<HashMap<String, u64>>>,
     #[cfg(windows)]
     registered_screencast_receivers: Mutex<HashSet<String>>,
 }
@@ -209,7 +211,17 @@ impl WebView2BridgeState {
             .swapped_surfaces
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let mut cleared_guard = self
+            .cleared_cutout_generation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if non_empty {
+            if cleared_guard
+                .get(surface_id)
+                .is_some_and(|&cleared| generation <= cleared)
+            {
+                return false;
+            }
             if has_conflicting_owner(&guard, surface_id, target_label) {
                 return false;
             }
@@ -246,7 +258,12 @@ impl WebView2BridgeState {
             if remove_entry {
                 guard.remove(surface_id);
             }
+            cleared_guard
+                .entry(surface_id.to_string())
+                .and_modify(|g| *g = (*g).max(generation))
+                .or_insert(generation);
         }
+        drop(cleared_guard);
         let mut cut_guard = self
             .target_cutouts
             .lock()
@@ -466,10 +483,18 @@ impl WebView2BridgeState {
                     }
                 })
                 .collect();
+            let mut cleared_guard = self
+                .cleared_cutout_generation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let mut screencast = false;
             for key in keys {
                 if let Some(entry) = guard.remove(&key) {
                     screencast |= entry.screencast_active;
+                    cleared_guard
+                        .entry(key)
+                        .and_modify(|g| *g = (*g).max(entry.generation))
+                        .or_insert(entry.generation);
                 }
             }
             screencast
@@ -527,6 +552,10 @@ impl WebView2BridgeState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.cleared_cutout_generation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         let mut targets = HashMap::new();
         for (_, entry) in guard.drain() {
             let flags = targets.entry(entry.target_label).or_insert((false, false));
@@ -565,11 +594,11 @@ impl WebView2BridgeState {
     }
 }
 
-/// Computes `(maxWidth, maxHeight)` for `Page.startScreencast` from overlay mode and logical pane size.
+/// Computes `(maxWidth, maxHeight)` for `Page.startScreencast` from overlay mode and pane size.
 ///
-/// Both `Modal` and `Popover` overlays use a `0.25x` downscale budget (`max(64, round(dim * 0.25))`,
-/// clamped to `64..=2048`) because cutout pixels render behind `backdrop-filter: blur(24px)` while
-/// uncovered pane areas remain native WebView2.
+/// `Modal` overlays use a `0.25x` downscale budget (`max(64, round(dim * 0.25))`, clamped to
+/// `64..=2048`) behind full-pane dimmed backdrops. `Popover` overlays use `1.0x` so pixels exposed
+/// inside the `SetWindowRgn` cutout during open/close blooms match native WebView2 crisply.
 pub fn compute_screencast_dimensions(
     mode: CaptureMode,
     logical_width: f64,
@@ -1862,10 +1891,23 @@ pub async fn webview2_bridge_start_screencast(
         }
 
         ensure_screencast_receiver_registered(&state, &app, &child, &target_label)?;
-        let (max_w, max_h) = compute_screencast_dimensions(mode, logical_width, logical_height);
+        let dpr = if mode == CaptureMode::Popover {
+            app.get_window("main")
+                .and_then(|w| w.scale_factor().ok())
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(1.0)
+        } else {
+            1.0
+        };
+        let (max_w, max_h) =
+            compute_screencast_dimensions(mode, logical_width * dpr, logical_height * dpr);
+        let quality = match mode {
+            CaptureMode::Popover => POPOVER_SCREENCAST_JPEG_QUALITY,
+            CaptureMode::Modal => SCREENCAST_JPEG_QUALITY,
+        };
         let params = serde_json::json!({
             "format": "jpeg",
-            "quality": SCREENCAST_JPEG_QUALITY,
+            "quality": quality,
             "maxWidth": max_w,
             "maxHeight": max_h,
             "everyNthFrame": SCREENCAST_EVERY_NTH_FRAME,
@@ -2037,14 +2079,14 @@ mod tests {
         );
         assert_eq!(
             compute_screencast_dimensions(CaptureMode::Popover, 1200.0, 800.0),
-            (300, 200)
+            (1200, 800)
         );
         assert_eq!(
             compute_screencast_dimensions(CaptureMode::Popover, 9999.0, 5000.0),
-            (2048, 1250)
+            (2048, 2048)
         );
         assert_eq!(
-            compute_screencast_dimensions(CaptureMode::Popover, 120.0, 80.0),
+            compute_screencast_dimensions(CaptureMode::Popover, 40.0, 30.0),
             (64, 64)
         );
         assert_eq!(
@@ -2254,10 +2296,18 @@ mod tests {
 
         // Stale generation 1 cannot overwrite or clear generation 2 cutouts.
         assert!(!state.update_cutouts_for_surface("s1", "preview-0", 1, vec![]));
-        assert_eq!(state.active_cutouts("preview-0"), vec![rect1]);
+        assert_eq!(state.active_cutouts("preview-0"), vec![rect1.clone()]);
 
         // Matching generation 2 clears cleanly.
         assert!(state.update_cutouts_for_surface("s1", "preview-0", 2, vec![]));
         assert!(state.active_cutouts("preview-0").is_empty());
+
+        // A late in-flight cutout from the already-cleared generation 2 cannot resurrect the hole.
+        assert!(!state.update_cutouts_for_surface("s1", "preview-0", 2, vec![rect1.clone()]));
+        assert!(state.active_cutouts("preview-0").is_empty());
+
+        // A newer generation 3 can install cutouts again.
+        assert!(state.update_cutouts_for_surface("s1", "preview-0", 3, vec![rect1.clone()]));
+        assert_eq!(state.active_cutouts("preview-0"), vec![rect1]);
     }
 }
