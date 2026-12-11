@@ -74,7 +74,9 @@ function isSplit(item: ActionCardItem): boolean {
  * - No interactive control is nested in the open target; a `trailing` control is the only place for a button, switch or menu.
  * - Disabled cards stay in the list (`disabled`, never `onOpen`).
  * - Optional `leadingAction` renders a dashed-outline "+" card as the first grid slot sharing the same card height and radius.
- * - `error` marks a card surface with `data-error="true"` (safety-error outline) while keeping the card openable so users can inspect and fix the issue.
+ * - `error` marks a card surface with `data-error="true"` (safety-error outline) while keeping the card openable so users can
+ *   inspect and fix the issue. `title` is the surface's tooltip. Both land on the split surface for a split card and on the
+ *   single button otherwise, so a plain card shows the same error and tooltip as a split one.
  * - Takes plain items only; zero `features/*`, `adapters/*` or domain-schema imports.
  * @consumers Settings Providers grid and Add provider catalog (`ProvidersPanel`); planned Extensions and Subagent preset grids. The
  *   Harnesses roster is not a consumer: its rows expand in place.
@@ -92,6 +94,8 @@ export function ActionCardGrid(props: ActionCardGridProps): JSX.Element {
       type="button"
       class={split ? 'ura-action-card ura-action-card-open' : 'ura-choice-card ura-action-card'}
       disabled={item.disabled}
+      data-error={!split && item.error ? 'true' : undefined}
+      title={split ? undefined : item.title}
       onClick={() => props.onOpen(item.id)}
     >
       <span class="ura-action-card-head">

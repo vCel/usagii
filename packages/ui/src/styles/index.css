@@ -9017,12 +9017,14 @@ span.ura-thinking-detail {
   color: var(--ura-fg-disabled);
 }
 
-.ura-action-card-split[data-error="true"] {
+.ura-action-card-split[data-error="true"],
+.ura-action-card.ura-choice-card[data-error="true"] {
   border-color: var(--ura-safety-error-border);
   box-shadow: inset 0 0 0 1px var(--ura-safety-error-bg);
 }
 
-.ura-action-card-split[data-error="true"]:hover:not([data-disabled="true"]) {
+.ura-action-card-split[data-error="true"]:hover:not([data-disabled="true"]),
+.ura-action-card.ura-choice-card[data-error="true"]:hover:not(:disabled) {
   border-color: var(--ura-safety-error-fg);
 }
 
@@ -10527,7 +10529,9 @@ span.ura-thinking-detail {
   background: var(--ura-bg-subtle);
 }
 
-@media (max-width: 720px) {
+/* The well needs about 600px for its four columns (two fixed, two minimums, gaps and padding). Settings keeps its
+   sidebar well past the 720px viewport, so this breaks on the detail panel's own width, not the viewport's. */
+@container harness-detail (max-width: 640px) {
   .ura-harness-meta-well {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -11220,6 +11224,7 @@ span.ura-thinking-detail {
 }
 
 .ura-harness-detail {
+  container: harness-detail / inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--ura-space-3);
