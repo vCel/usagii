@@ -772,7 +772,7 @@ describe('dualview tab recovery', () => {
     }
   });
 
-  test('recreating a background tab wakes the selected tab and suspends the replacement', async () => {
+  test('recreating a background tab leaves the selected tab unsuspended and suspends the replacement', async () => {
     const replacement = makeSnapshot('preview-2', SECOND_URL);
     const calls: string[] = [];
     const { session, fake } = await makeSession([first, second], first.tabId, {
@@ -794,12 +794,7 @@ describe('dualview tab recovery', () => {
       // Queue a no-op behind the recreation.
       expect(await session.switchTab('preview-missing')).toBe(false);
       expect(session.activeTabId()).toBe(first.tabId);
-      expect(calls).toEqual([
-        `suspend:${first.tabId}:true`,
-        `suspend:${first.tabId}:false`,
-        `switch:${first.tabId}`,
-        `suspend:${replacement.tabId}:true`,
-      ]);
+      expect(calls).toEqual([`switch:${first.tabId}`, `suspend:${replacement.tabId}:true`]);
     } finally {
       session.dispose();
     }
@@ -893,6 +888,53 @@ describe('dualview tab recovery', () => {
         backgroundReplacement.tabId,
       ]);
       expect(session.activeTabId()).toBe(looped.tabId);
+      expect(session.errorCode()).toBe('browser_crash_loop');
+    } finally {
+      session.dispose();
+    }
+  });
+
+  test('closing a background tab preserves the active tab crash-loop notice', async () => {
+    const looped = makeSnapshot('preview-2', FIRST_URL);
+    const browserExit = (tabId: string) =>
+      ({ tabId, navigationGeneration: 0, kind: 'process_failed', failureKind: 0 }) as const;
+    const { session, fake } = await makeSession([first, second], first.tabId, {
+      openTab: async () => looped,
+    });
+    try {
+      fake.emit(browserExit(first.tabId));
+      expect(await session.switchTab('preview-missing')).toBe(false);
+      fake.emit(browserExit(looped.tabId));
+      expect(session.activeTabId()).toBe(looped.tabId);
+      expect(session.errorCode()).toBe('browser_crash_loop');
+
+      expect(await session.closeTab(second.tabId)).toBe(true);
+      expect(session.activeTabId()).toBe(looped.tabId);
+      expect(session.errorCode()).toBe('browser_crash_loop');
+    } finally {
+      session.dispose();
+    }
+  });
+
+  test('a background replacement that crash-loops during adoption does not leak its error onto the healthy selected tab', async () => {
+    const replacement = makeSnapshot('preview-2', SECOND_URL);
+    const browserExit = (tabId: string) =>
+      ({ tabId, navigationGeneration: 0, kind: 'process_failed', failureKind: 0 }) as const;
+    let emit: (event: ReturnType<typeof browserExit>) => void = () => undefined;
+    const { session, fake } = await makeSession([first, second], first.tabId, {
+      openTab: async () => {
+        emit(browserExit(replacement.tabId));
+        return replacement;
+      },
+    });
+    emit = (event) => fake.emit(event);
+    try {
+      fake.emit(browserExit(second.tabId));
+      await until(() => session.tabs().some(({ tabId }) => tabId === replacement.tabId));
+      await until(() => session.activeTabId() === first.tabId);
+      expect(session.errorCode()).toBeNull();
+
+      expect(await session.switchTab(replacement.tabId)).toBe(true);
       expect(session.errorCode()).toBe('browser_crash_loop');
     } finally {
       session.dispose();
