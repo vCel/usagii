@@ -324,7 +324,87 @@ export function createPreviewTabSession({
     }
   }
 
+  // WebView2 COREWEBVIEW2_PROCESS_FAILED_KIND values:
+  // 0 = BrowserProcessExited (controller closed — must recreate WebView2)
+  // 1 = RenderProcessExited, 2 = RenderProcessUnresponsive, 3 = FrameRenderProcessExited (reloadable)
+  // 4 = Utility, 5 = SandboxHelper, 6 = Gpu (WebView2 auto-recovers — do not reload)
+  const PROCESS_FAILED_BROWSER_EXITED = 0;
+  const PROCESS_FAILED_RELOADABLE_KINDS = new Set([1, 2, 3]);
+
   const autoReloadedTabs = new Set<string>();
+  const pendingReloadTabs = new Set<string>();
+  const recreatingTabs = new Set<string>();
+  const browserRecoveredTabs = new Set<string>();
+
+  function triggerPendingReloadIfEligible(tabId: string): void {
+    if (!pendingReloadTabs.has(tabId) || autoReloadedTabs.has(tabId)) {
+      return;
+    }
+    pendingReloadTabs.delete(tabId);
+    autoReloadedTabs.add(tabId);
+    void ipc.reload?.(tabId)?.catch(() => {
+      if (!disposed && activeTabId() !== tabId) {
+        autoReloadedTabs.delete(tabId);
+        pendingReloadTabs.add(tabId);
+      }
+    });
+  }
+
+  function recreateCrashedTab(deadTabId: string, savedUrl: string, savedZoom: number): void {
+    if (recreatingTabs.has(deadTabId) || browserRecoveredTabs.has(deadTabId)) {
+      return;
+    }
+    recreatingTabs.add(deadTabId);
+    void runCommand(async () => {
+      try {
+        const prevActiveId = activeTabId();
+        const wasActive = prevActiveId === deadTabId;
+        await ipc.closeTab(deadTabId).catch(() => undefined);
+        if (disposed) {
+          return false;
+        }
+        release(deadTabId);
+        metricsByTab.delete(deadTabId);
+        desiredMetricsByTab.delete(deadTabId);
+        failedMetricsTabs.delete(deadTabId);
+        autoReloadedTabs.delete(deadTabId);
+        pendingReloadTabs.delete(deadTabId);
+        setTabs((current) => current.filter((entry) => entry.tabId !== deadTabId));
+        if (wasActive) {
+          setSnapshotUrl(null);
+          setActiveTabId(null);
+        }
+        const ok = await adoptNewTab(savedUrl || homepage());
+        if (!ok || disposed) {
+          return false;
+        }
+        const recreatedId = activeTabId();
+        if (recreatedId) {
+          browserRecoveredTabs.add(recreatedId);
+          if (savedZoom !== 1) {
+            await ipc.setZoom(recreatedId, savedZoom).catch(() => undefined);
+            if (!disposed) {
+              setTabs((current) =>
+                current.map((entry) =>
+                  entry.tabId === recreatedId ? { ...entry, zoom: savedZoom } : entry,
+                ),
+              );
+            }
+          }
+          if (!wasActive && prevActiveId && tabs().some((entry) => entry.tabId === prevActiveId)) {
+            await ipc.switchTab(prevActiveId).catch(() => undefined);
+            if (!disposed) {
+              setActiveTabId(prevActiveId);
+              await syncVisibility(false);
+            }
+          }
+        }
+        return true;
+      } finally {
+        recreatingTabs.delete(deadTabId);
+      }
+    });
+  }
 
   function applyEvent(event: PreviewTabEvent): void {
     if (isForeign(event.tabId)) {
@@ -339,6 +419,9 @@ export function createPreviewTabSession({
     if (isLifecycleEvent(event)) {
       if (event.kind === 'tab_closed') {
         autoReloadedTabs.delete(event.tabId);
+        pendingReloadTabs.delete(event.tabId);
+        browserRecoveredTabs.delete(event.tabId);
+        recreatingTabs.delete(event.tabId);
       }
       applyLifecycleEvent(event);
       return;
@@ -354,13 +437,32 @@ export function createPreviewTabSession({
       setErrorCode(event.errorCode);
     }
 
-    if (event.kind === 'process_failed' && !autoReloadedTabs.has(event.tabId)) {
-      autoReloadedTabs.add(event.tabId);
-      void ipc.reload?.(event.tabId)?.catch(() => undefined);
+    if (event.kind === 'process_failed') {
+      if (event.failureKind === PROCESS_FAILED_BROWSER_EXITED) {
+        recreateCrashedTab(event.tabId, tab.url, tab.zoom);
+      } else if (
+        PROCESS_FAILED_RELOADABLE_KINDS.has(event.failureKind) &&
+        !autoReloadedTabs.has(event.tabId)
+      ) {
+        if (event.tabId === activeTabId()) {
+          autoReloadedTabs.add(event.tabId);
+          pendingReloadTabs.delete(event.tabId);
+          void ipc.reload?.(event.tabId)?.catch(() => {
+            if (!disposed && activeTabId() !== event.tabId) {
+              autoReloadedTabs.delete(event.tabId);
+              pendingReloadTabs.add(event.tabId);
+            }
+          });
+        } else {
+          pendingReloadTabs.add(event.tabId);
+        }
+      }
     }
 
     if (event.kind === 'completed') {
       autoReloadedTabs.delete(event.tabId);
+      pendingReloadTabs.delete(event.tabId);
+      browserRecoveredTabs.delete(event.tabId);
       if (event.tabId === activeTabId() && !covered) {
         void captureSnapshot(event.tabId);
       }
@@ -550,6 +652,7 @@ export function createPreviewTabSession({
       if (previousActiveId && previousActiveId !== tabId) {
         void ipc.setTabSuspended?.(previousActiveId, true)?.catch(() => undefined);
       }
+      triggerPendingReloadIfEligible(tabId);
       onAfterSwitch?.(tabId);
       return true;
     });
@@ -574,6 +677,10 @@ export function createPreviewTabSession({
       metricsByTab.delete(tabId);
       desiredMetricsByTab.delete(tabId);
       failedMetricsTabs.delete(tabId);
+      autoReloadedTabs.delete(tabId);
+      pendingReloadTabs.delete(tabId);
+      browserRecoveredTabs.delete(tabId);
+      recreatingTabs.delete(tabId);
       const remaining = tabs().filter((tab) => tab.tabId !== tabId);
       setTabs(remaining);
       if (wasActive) {
@@ -592,6 +699,7 @@ export function createPreviewTabSession({
           return false;
         }
         setActiveTabId(neighbour.tabId);
+        triggerPendingReloadIfEligible(neighbour.tabId);
         onAfterSwitch?.(neighbour.tabId);
       }
       await syncVisibility();

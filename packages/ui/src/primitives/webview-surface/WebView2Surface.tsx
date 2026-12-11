@@ -518,6 +518,8 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     }
     if (next) {
       updateSurfaceMode('mirrored');
+    } else {
+      updateSurfaceMode('native');
     }
   };
 
@@ -624,6 +626,22 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       isTauriRuntime() &&
       layoutMotionCount() === 0
     ) {
+      if (slotRef) {
+        const rect = slotRef.getBoundingClientRect();
+        if (
+          Number.isFinite(rect.left) &&
+          Number.isFinite(rect.top) &&
+          Number.isFinite(rect.width) &&
+          Number.isFinite(rect.height)
+        ) {
+          const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+          const nextKey = `${Math.round(rect.left * dpr)}:${Math.round(rect.top * dpr)}:${Math.round(rect.width * dpr)}:${Math.round(rect.height * dpr)}`;
+          if (nextKey === lastRectKey) {
+            scheduleMeasureSlot();
+            return;
+          }
+        }
+      }
       const gen = ++resizeGeneration;
       if (!untrack(resizing)) {
         setResizing(true);
@@ -795,7 +813,28 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
           typeof ImageBitmap !== 'undefined' &&
           decoded.source instanceof ImageBitmap
         ) {
-          props.onBackdropBitmap(decoded.source, measured);
+          const backdropRect: DOMRectReadOnly = inset
+            ? (() => {
+                const left = measured.left + inset.left;
+                const top = measured.top + inset.top;
+                const width = inset.width;
+                const height = inset.height;
+                const right = left + width;
+                const bottom = top + height;
+                return {
+                  x: left,
+                  y: top,
+                  left,
+                  top,
+                  width,
+                  height,
+                  right,
+                  bottom,
+                  toJSON: () => ({ x: left, y: top, left, top, width, height, right, bottom }),
+                };
+              })()
+            : measured;
+          props.onBackdropBitmap(decoded.source, backdropRect);
         }
         if (sess.presenter) {
           const bgRgb = lastBgSync ? { r: lastBgSync.r, g: lastBgSync.g, b: lastBgSync.b } : null;

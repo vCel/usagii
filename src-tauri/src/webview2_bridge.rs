@@ -1581,7 +1581,8 @@ pub async fn webview2_bridge_set_visible(
                         {
                             let dpi = win32_park::GetDpiForWindow(child_hwnd);
                             let scale = if dpi >= 96 { dpi as f64 / 96.0 } else { scale };
-                            win32_park::apply_combined_region(
+                            win32_park::apply_combined_region_subtree(
+                                main_hwnd_raw as *mut c_void,
                                 child_hwnd,
                                 w,
                                 h,
@@ -1719,7 +1720,8 @@ pub async fn webview2_bridge_set_cutouts(
                     {
                         (phys_w, phys_h) = (fw, fh);
                     }
-                    win32_park::apply_combined_region(
+                    win32_park::apply_combined_region_subtree(
+                        main_hwnd_raw as *mut c_void,
                         child_hwnd,
                         phys_w,
                         phys_h,
