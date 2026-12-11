@@ -551,6 +551,8 @@ describe('Codex-inspired ergonomics & execution UI', () => {
           ],
         },
       ],
+      diffFileDetails: () => ({}),
+      loadFileDiff: async () => null,
       commits: () => [],
       applyHunk: async () => {},
       selectWorktree: async () => {},
