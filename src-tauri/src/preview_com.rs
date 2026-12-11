@@ -1525,7 +1525,8 @@ pub async fn set_tab_suspended_async(webview: tauri::Webview, suspended: bool) -
         webview
             .with_webview(move |platform| {
                 // SAFETY: UI STA thread inside `with_webview`.
-                let start_res: Result<(), String> = unsafe {
+                let run = || -> Result<(), String> {
+                    unsafe {
                     let core = platform
                         .controller()
                         .CoreWebView2()
@@ -1565,7 +1566,9 @@ pub async fn set_tab_suspended_async(webview: tauri::Webview, suspended: bool) -
                         }
                         Ok(())
                     }
+                    }
                 };
+                let start_res = run();
 
                 if let Err(err) = start_res {
                     if let Ok(mut guard) = tx_start.lock() {
