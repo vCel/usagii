@@ -258,8 +258,8 @@ describe('Harnesses settings section', () => {
     const settings = renderSections({ session, chat: initial });
     fireEvent.click(settings.view.getByRole('tab', { name: 'Harnesses' }));
     const harnesses = within(settings.view.getByRole('region', { name: 'Official CLI harnesses' }));
-    // Unified list holds official CLI harnesses only (no Direct APIs row, no Fake row, no duplicate section).
-    expect(harnesses.getAllByRole('listitem')).toHaveLength(BUILTIN_HARNESS_MANIFESTS.length);
+    // Unified list renders installed harnesses + first lazy batch (10) of Not Installed harnesses.
+    expect(harnesses.getAllByRole('listitem')).toHaveLength(12);
     const dragHandle = harnesses.getByRole<HTMLButtonElement>('button', {
       name: 'Drag to reorder OpenAI Codex',
     });
@@ -314,9 +314,8 @@ describe('Harnesses settings section', () => {
     const installedList = view.view.getByRole('list', { name: 'Installed' });
     const notInstalledList = view.view.getByRole('list', { name: 'Not Installed' });
     expect(within(installedList).getAllByRole('listitem')).toHaveLength(2);
-    expect(within(notInstalledList).getAllByRole('listitem')).toHaveLength(
-      BUILTIN_HARNESS_MANIFESTS.length - 2,
-    );
+    expect(within(notInstalledList).getAllByRole('listitem')).toHaveLength(10);
+    expect(view.view.container.querySelector('.ura-model-lazy-sentinel')).not.toBeNull();
     // Not Installed rows have their picker switches disabled and unchecked.
     const geminiSwitch = within(notInstalledList).getByRole<HTMLInputElement>('switch', {
       name: 'Show Gemini CLI in the model picker',
@@ -483,7 +482,7 @@ describe('Harnesses settings section', () => {
 
     const region = view.view.getByRole('region', { name: 'Official CLI harnesses' });
     const rows = within(region).getAllByRole('listitem');
-    expect(rows).toHaveLength(BUILTIN_HARNESS_MANIFESTS.length);
+    expect(rows).toHaveLength(12);
     for (const row of rows)
       expect(within(row).getByRole('button', { expanded: false })).toBeTruthy();
 

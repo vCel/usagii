@@ -51,6 +51,9 @@ interface UnifiedHarnessRow {
   readonly bindingId: string;
 }
 
+const HARNESS_INITIAL_VISIBLE = 10;
+const HARNESS_LOAD_BATCH = 5;
+
 function isEntryInstalled(entry: HarnessRosterEntry): boolean {
   if (entry.manifest.certification.blocker === 'binary_not_found') return false;
   return (
@@ -77,6 +80,10 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
   const t = usePrimitiveTranslate(() => props.locale);
   const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set());
   const [query, setQuery] = createSignal('');
+  const [notInstalledVisible, setNotInstalledVisible] = createSignal(HARNESS_INITIAL_VISIBLE);
+  const [notInstalledSentinelEl, setNotInstalledSentinelEl] = createSignal<HTMLDivElement | null>(
+    null,
+  );
   const setHeaderSearch = useIndexHeaderSearch();
   createEffect(
     () => ({ label: t('providers.cli.search') }),
@@ -433,7 +440,7 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
             </div>
           </div>
 
-          <Collapse id={panelId} open={open()} class="ura-divider-t">
+          <Collapse id={panelId} open={open()} lazy class="ura-divider-t">
             <div class="ura-harness-detail">
               <div class="ura-harness-meta-well">
                 <div class="ura-harness-kv">
@@ -530,6 +537,42 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
     );
   };
 
+  const visibleNotInstalledRowIds = createMemo(() => {
+    const all = notInstalledRowIds();
+    return query().trim().length > 0 ? all : all.slice(0, notInstalledVisible());
+  });
+
+  const notInstalledHasMore = () =>
+    query().trim().length === 0 && notInstalledVisible() < notInstalledRowIds().length;
+
+  createEffect(
+    () => query(),
+    () => {
+      setNotInstalledVisible(HARNESS_INITIAL_VISIBLE);
+    },
+  );
+
+  createEffect(
+    () => ({
+      el: notInstalledSentinelEl(),
+      hasMore: notInstalledHasMore(),
+      total: notInstalledRowIds().length,
+    }),
+    ({ el, hasMore, total }) => {
+      if (!el || !hasMore || typeof IntersectionObserver === 'undefined') return;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            setNotInstalledVisible((prev) => Math.min(prev + HARNESS_LOAD_BATCH, total));
+          }
+        },
+        { rootMargin: '120px' },
+      );
+      observer.observe(el);
+      return () => observer.disconnect();
+    },
+  );
+
   return (
     <section
       aria-label={t('providers.cli.heading')}
@@ -587,10 +630,34 @@ export function HarnessesPanel(props: HarnessesPanelProps): JSX.Element {
                   class="ura-harness-list"
                   data-setting-id={installedRowIds().length === 0 ? 'harnesses.picker' : undefined}
                 >
-                  <For each={notInstalledRowIds()}>
+                  <For each={visibleNotInstalledRowIds()}>
                     {(rowId) => renderHarnessItem(rowId, false)}
                   </For>
                 </ol>
+                <Show when={notInstalledHasMore()}>
+                  <div
+                    ref={(el) => {
+                      setNotInstalledSentinelEl(el);
+                    }}
+                    class="ura-model-lazy-sentinel"
+                    aria-hidden="true"
+                  >
+                    <For each={[0, 1]}>
+                      {() => (
+                        <div class="ura-model-skeleton">
+                          <div class="ura-model-skeleton-col">
+                            <div class="ura-model-skeleton-bar" style={{ width: '140px' }} />
+                            <div class="ura-model-skeleton-bar is-sub" style={{ width: '96px' }} />
+                          </div>
+                          <div class="ura-model-skeleton-right">
+                            <div class="ura-model-skeleton-bar is-pill" style={{ width: '64px' }} />
+                            <div class="ura-model-skeleton-bar is-pill" style={{ width: '36px' }} />
+                          </div>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
               </PropertyGroup>
             </div>
           </Show>

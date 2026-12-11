@@ -78,12 +78,14 @@ export interface IndexTabsHostProps<TId extends string = string> {
   readonly children: JSX.Element;
 }
 
-/** A page nested under the active section; the header then reads "Section / title". */
+/** A page nested under the active section; the header then reads "< Parent / title". */
 export interface IndexSubpage {
   readonly title: string;
+  /** Optional parent label for the hover-expanding back breadcrumb (defaults to the section label). */
+  readonly parentLabel?: string;
   /** Replaces the section description in the header while the sub-page is open. */
   readonly description?: string;
-  /** Returns to the section; called by the header's section link and by Escape inside the page. */
+  /** Returns to the parent page; called by the header's back control and by Escape inside the page. */
   readonly onBack: () => void;
 }
 
@@ -526,7 +528,9 @@ export function IndexTabsHost<TId extends string = string>(
                       >
                         <ChevronLeft class="ura-index-crumb-icon" aria-hidden="true" />
                         <span class="ura-index-crumb-label-wrap">
-                          <span class="ura-index-crumb-label">{active()?.label}</span>
+                          <span class="ura-index-crumb-label">
+                            {page().parentLabel ?? active()?.label}
+                          </span>
                         </span>
                       </button>
                       <span class="ura-index-crumb-sep-wrap" aria-hidden="true">

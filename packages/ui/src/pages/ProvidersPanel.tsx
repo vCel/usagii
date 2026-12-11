@@ -72,8 +72,8 @@ export interface ProvidersPanelProps {
 type View =
   | { readonly kind: 'grid' }
   | { readonly kind: 'add' }
-  | { readonly kind: 'custom'; readonly template?: ProviderRecord }
-  | { readonly kind: 'provider'; readonly id: string };
+  | { readonly kind: 'custom'; readonly template?: ProviderRecord; readonly from?: 'grid' | 'add' }
+  | { readonly kind: 'provider'; readonly id: string; readonly from?: 'grid' | 'add' };
 
 type Translate = ReturnType<typeof usePrimitiveTranslate>;
 
@@ -317,7 +317,7 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
 
   const openFromCatalog = (id: string): void => {
     markAdded(id);
-    setView({ kind: 'provider', id });
+    setView({ kind: 'provider', id, from: 'add' });
   };
 
   const providerById = (id: string): ProviderRecord | undefined =>
@@ -378,9 +378,13 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
   const setHeaderSearch = useIndexHeaderSearch();
   createEffect(view, (current) =>
     untrack(() => {
-      const back = () => setView({ kind: 'grid' });
+      const backToGrid = () => setView({ kind: 'grid' });
+      const backFrom = (from?: 'grid' | 'add') => () =>
+        setView(from === 'add' ? { kind: 'add' } : { kind: 'grid' });
+      const parentLabelFor = (from?: 'grid' | 'add'): string | undefined =>
+        from === 'add' ? t('providers.custom.add') : undefined;
       if (current.kind === 'add') {
-        announceSubpage({ title: t('providers.custom.add'), onBack: back });
+        announceSubpage({ title: t('providers.custom.add'), onBack: backToGrid });
         setHeaderSearch?.({
           label: t('providers.catalog.search'),
           placeholder: t('providers.catalog.search'),
@@ -390,7 +394,8 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
       } else if (current.kind === 'custom') {
         announceSubpage({
           title: current.template ? t('providers.detail.duplicate') : t('providers.catalog.custom'),
-          onBack: back,
+          parentLabel: parentLabelFor(current.from),
+          onBack: backFrom(current.from),
         });
         setHeaderSearch?.(null);
       } else if (current.kind === 'provider') {
@@ -402,10 +407,11 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
           canonical
             ? {
                 title: canonical.displayName,
+                parentLabel: parentLabelFor(current.from),
                 description: isUnifiedDual(canonical)
                   ? t('providers.auth.dualAuth')
                   : accessLabel(canonical),
-                onBack: back,
+                onBack: backFrom(current.from),
               }
             : null,
         );
@@ -809,7 +815,7 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
                       label: t('providers.catalog.custom'),
                       description: t('providers.catalog.customDescription'),
                       ariaLabel: t('providers.catalog.custom'),
-                      onClick: () => setView({ kind: 'custom' }),
+                      onClick: () => setView({ kind: 'custom', from: 'add' }),
                     }
               }
               onOpen={openFromCatalog}
@@ -910,7 +916,14 @@ export function ProvidersPanel(props: ProvidersPanelProps): JSX.Element {
             })()}
             accessLabel={accessLabel}
             enable={enable}
-            onSwitchPeer={(nextId) => setView({ kind: 'provider', id: nextId })}
+            onSwitchPeer={(nextId) => {
+              const current = view();
+              setView({
+                kind: 'provider',
+                id: nextId,
+                from: current.kind === 'provider' ? current.from : undefined,
+              });
+            }}
             onDuplicate={(source) => setView({ kind: 'custom', template: source })}
             onRemoveFromList={removeFromList}
           />

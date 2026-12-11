@@ -1122,13 +1122,14 @@ describe('S5.8 Add provider catalog', () => {
     fireEvent.click(view.getByRole('button', { name: 'Custom endpoint' }));
     fireEvent.input(view.getByLabelText('Name'), { target: { value: 'Draft endpoint' } });
 
-    backToGrid(view);
+    // Stepping back from Custom endpoint (opened via Add provider) asks before leaving and returns to Add provider.
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
     expect(confirmed).toHaveLength(1);
     expect(typeof savers[0]).toBe('function');
     expect(view.getByLabelText<HTMLInputElement>('Name').value).toBe('Draft endpoint');
 
     confirmed[0]?.();
-    await view.findByRole('list', { name: 'Providers' });
+    await view.findByRole('list', { name: 'Popular' });
     session.dispose();
   });
 
@@ -1182,10 +1183,12 @@ describe('S5.8 Add provider catalog', () => {
     expect(view.getByRole('list', { name: 'Providers' })).toBeTruthy();
     expect(view.queryByText('Anthropic')).toBeNull();
 
-    // Re-add from Add provider Popular section
+    // Re-add from Add provider Popular section; back steps to Add provider first, then Providers.
     openCatalog(view);
     fireEvent.click(within(view.getByRole('list', { name: 'Popular' })).getByText('Anthropic'));
     expect(view.getByRole('article', { name: 'Anthropic' })).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
+    expect(view.getByRole('list', { name: 'Popular' })).toBeTruthy();
     backToGrid(view);
     expect(view.getByText('Anthropic')).toBeTruthy();
     globalThis.localStorage?.removeItem('usagii.providers.removed.v1');
@@ -1354,6 +1357,7 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     fireEvent.click(
       within(view.getByRole('list', { name: 'Popular' })).getByText('GitHub Copilot'),
     );
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
     backToGrid(view);
 
     const active = view.getByText(/^Active$/);
@@ -1387,6 +1391,7 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     fireEvent.click(
       within(view.getByRole('list', { name: 'All Providers' })).getByText('Amazon Bedrock'),
     );
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
     backToGrid(view);
 
     const target = openTargetOf(gridCard(view, 'Amazon Bedrock'));
