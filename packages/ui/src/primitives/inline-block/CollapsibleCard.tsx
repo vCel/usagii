@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createUniqueId, Show } from 'solid-js';
+import { createEffect, createSignal, createUniqueId, Show, untrack } from 'solid-js';
 import { ChevronRight } from '../icon';
 
 /** Props for {@link CollapsibleCard}. */
@@ -12,6 +12,8 @@ export interface CollapsibleCardProps {
   readonly actions?: JSX.Element;
   readonly open?: boolean;
   readonly defaultOpen?: boolean;
+  /** When true, body children are not mounted until the first time the card opens. */
+  readonly lazy?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
   readonly children: JSX.Element;
 }
@@ -19,8 +21,8 @@ export interface CollapsibleCardProps {
 /**
  * @primitive CollapsibleCard
  * @invariants
- * - Uses the shared CSS grid accordion; the body stays mounted and is inert while closed.
- * - The header trigger exposes `aria-expanded` and `aria-controls`, with optional status and action slots.
+ * - Uses the shared CSS grid accordion; when `lazy` is true, body mounts on first open and stays mounted for smooth close transitions (inert while closed).
+ * - Full-bleed edge-to-edge header trigger exposes `aria-expanded` and `aria-controls`, with independent `z-index` status and action slots.
  * @consumers `<InlineBlockHost />`, Reasoning Pill, Subagent Card, Inline Diff Card, Approval Gate, JIT Tool Install
  */
 export function CollapsibleCard(props: CollapsibleCardProps): JSX.Element {
@@ -29,6 +31,13 @@ export function CollapsibleCard(props: CollapsibleCardProps): JSX.Element {
   const [uncontrolledOpen, setUncontrolledOpen] = createSignal(props.defaultOpen ?? true);
   const isControlled = (): boolean => props.open !== undefined;
   const isOpen = (): boolean => (isControlled() ? Boolean(props.open) : uncontrolledOpen());
+  const [hasOpened, setHasOpened] = createSignal(untrack(isOpen));
+
+  createEffect(isOpen, (open) => {
+    if (open && !untrack(hasOpened)) {
+      setHasOpened(true);
+    }
+  });
 
   const toggle = (): void => {
     const next = !isOpen();
@@ -46,7 +55,7 @@ export function CollapsibleCard(props: CollapsibleCardProps): JSX.Element {
       data-open={isOpen() ? 'true' : 'false'}
       class="rounded-field border border-solid border-border-subtle bg-bg-elevated overflow-hidden font-ui"
     >
-      <div class="flex items-center justify-between gap-2 px-3 py-2">
+      <div class="relative flex items-center justify-between gap-2 px-3 py-2">
         <button
           type="button"
           aria-expanded={isOpen() ? 'true' : 'false'}
@@ -87,7 +96,9 @@ export function CollapsibleCard(props: CollapsibleCardProps): JSX.Element {
         inert={!isOpen()}
       >
         <div>
-          <div class="px-3 pb-3 pt-1 ura-divider-t">{props.children}</div>
+          <div class="px-3 pb-3 pt-1 ura-divider-t">
+            <Show when={!props.lazy || isOpen() || hasOpened()}>{props.children}</Show>
+          </div>
         </div>
       </div>
     </section>

@@ -936,4 +936,29 @@ describe('UI Primitive & Registry Alignment', () => {
     expect(isModalOverlayActive()).toBe(false);
     expect(transitions).toEqual([true, false]);
   });
+
+  test('PaneTabBar implements Zero-Shift Corner-Pinned Concentric Tab Hybrid geometry', async () => {
+    const tokens = await Bun.file(new URL('../src/styles/tokens.css', import.meta.url)).text();
+    const css = await Bun.file(new URL('../src/styles/index.css', import.meta.url)).text();
+
+    expect(tokens).toContain('--ura-radius-app: 16px;');
+    expect(css).toContain('padding: 0 12px 0 0;');
+    expect(css).toContain('--ura-tab-top-radius: max(4px, calc(var(--ura-radius-app) - 6px));');
+    expect(css).toContain(
+      '--ura-tab-flush-radius: calc(var(--ura-radius-app) - var(--ura-hairline));',
+    );
+    expect(css).toContain('border: var(--ura-hairline) solid transparent;');
+    expect(css).toContain('.ura-pane-tab-bar .ura-strip-tab:first-child,');
+    const stripTabBlock =
+      css.match(
+        /\.ura-pane-tab-bar \.ura-strip-tab,\s*\.ura-browser-tab-strip \.ura-strip-tab\s*\{[^}]+\}/,
+      )?.[0] ?? '';
+    expect(stripTabBlock).toContain('height: 36px;');
+    expect(css).toContain('border-top: 0;');
+    expect(css).toContain('border-top-left-radius: var(--ura-tab-flush-radius);');
+    expect(css).toContain(
+      '.ura-pane-tab-bar .ura-strip-tab:not(:first-child)[data-active="true"]::before,',
+    );
+    expect(css).not.toContain('height: 37px;');
+  });
 });

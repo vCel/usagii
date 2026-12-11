@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createMemo, omit, onCleanup, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, omit, onCleanup, Show, untrack } from 'solid-js';
 import { isInstantMotion, trackLayoutMotion } from './animate';
 import { motionTimeScale, SPRING_PRESETS, type SpringPresetName } from './springs';
 
@@ -9,6 +9,8 @@ export interface CollapseProps extends Omit<JSX.HTMLAttributes<HTMLDivElement>, 
   readonly spring?: SpringPresetName;
   /** Fade the content with the height (default true). */
   readonly fade?: boolean;
+  /** When true, children are not mounted until the first time `open` becomes true. */
+  readonly lazy?: boolean;
   /** Called when an open/close transition settles (immediately when reduced-motion / no WAAPI). */
   readonly onSettled?: (open: boolean) => void;
   readonly children?: JSX.Element;
@@ -35,7 +37,7 @@ function msForClose(): number {
 /**
  * @primitive Collapse
  * @invariants
- * - Children stay mounted; closed state is the `hidden` attribute (so a11y/tests see the same contract as before).
+ * - Children stay mounted by default; when `lazy` is true, children mount on first open and stay mounted for smooth close transitions. Closed state is the `hidden` attribute (so a11y/tests see the same contract as before).
  * - Height animates via native WAAPI from the current visual height to `scrollHeight` / `0`; re-toggling
  *   mid-flight retargets from where it is (the in-flight animation is cancelled after reading geometry).
  * - Resting state has no inline height (content can grow freely while open).
@@ -43,7 +45,8 @@ function msForClose(): number {
  * @consumers `CollapsibleCard`, `ThinkingBlock`, Inspector accordion, `ThreadSidebar` groups
  */
 export function Collapse(props: CollapseProps): JSX.Element {
-  const rest = omit(props, 'open', 'spring', 'fade', 'onSettled', 'children', 'ref');
+  const rest = omit(props, 'open', 'spring', 'fade', 'lazy', 'onSettled', 'children', 'ref');
+  const [hasOpened, setHasOpened] = createSignal(untrack(() => Boolean(props.open)));
   let el: HTMLDivElement | undefined;
   let running: Animation | undefined;
   // Height changes shift layout, so native overlays (WebView2 panes) get paired layout-motion events.
@@ -70,6 +73,9 @@ export function Collapse(props: CollapseProps): JSX.Element {
   const isOpen = createMemo(() => Boolean(props.open));
   let initialized = false;
   createEffect(isOpen, (open) => {
+    if (open && !untrack(hasOpened)) {
+      setHasOpened(true);
+    }
     if (!initialized) {
       initialized = true;
       return;
@@ -184,7 +190,7 @@ export function Collapse(props: CollapseProps): JSX.Element {
       }}
       data-collapse-open={isOpen() ? 'true' : 'false'}
     >
-      {props.children}
+      <Show when={!props.lazy || isOpen() || hasOpened()}>{props.children}</Show>
     </div>
   );
 }

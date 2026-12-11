@@ -8,6 +8,7 @@ import { ActionRow } from '../../primitives/controls/ActionRow';
 import { IconButton } from '../../primitives/controls/IconButton';
 import { SmartScrollArea } from '../../primitives/controls/SmartScrollArea';
 import { SplitMenuButton, type SplitMenuItem } from '../../primitives/controls/SplitMenuButton';
+import { EmptyState } from '../../primitives/display';
 import {
   ArrowUp,
   Code,
@@ -488,11 +489,11 @@ export function FileExplorerPane(props: FileExplorerPaneProps): JSX.Element {
       <Show
         when={props.session.activeWorktreePath()}
         fallback={
-          <div class="p-3">
-            <div class="rounded-card border border-solid border-border-subtle bg-bg-elevated p-4 text-body text-fg-muted">
-              {t('git.project.empty')}
-            </div>
-          </div>
+          <EmptyState
+            icon={<Folder class="stroke-icon w-5 h-5" />}
+            title={t('explorer.emptyTitle')}
+            description={t('git.project.empty')}
+          />
         }
       >
         <Show

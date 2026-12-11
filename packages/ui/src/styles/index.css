@@ -705,6 +705,7 @@ body,
 [role="listbox"].rounded-floating[data-webview-pending="true"],
 [data-popover-surface="true"].rounded-floating[data-webview-pending="true"] {
   opacity: 0;
+  visibility: hidden;
   animation: none;
   pointer-events: none;
 }
@@ -5461,51 +5462,431 @@ span.ura-thinking-detail {
   line-height: 1.2;
 }
 
-.ura-git-diff-card {
-  border: var(--ura-hairline) solid var(--ura-border-subtle);
-  border-radius: var(--ura-radius-card);
-  background: var(--ura-bg-elevated);
-  overflow: hidden;
+/* ── Redesigned Apple-Style Changes Toolbar ── */
+.ura-git-changes-toolbar {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--ura-surface-frosted-bg);
+  border-bottom: var(--ura-hairline) solid transparent;
+  transition: border-color var(--ura-motion-fast) var(--ura-ease-expo-out);
   flex-shrink: 0;
 }
 
-.ura-git-diff-head {
-  min-height: 36px;
-  padding: 4px 8px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+.ura-git-changes-toolbar[data-scrolled="true"] {
+  border-bottom-color: var(--ura-border-subtle);
 }
 
-.ura-git-diff-toggle {
-  flex: 1;
-  min-width: 0;
-  padding: 2px 4px;
+.ura-git-scroll-edge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 16px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--ura-bg-canvas), transparent);
+  opacity: 0;
+  transition: opacity var(--ura-motion-base) var(--ura-ease-expo-out);
+}
+
+.ura-git-changes-toolbar[data-scrolled="true"] .ura-git-scroll-edge {
+  opacity: 1;
+}
+
+.ura-git-branch-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
   border: 0;
-  border-radius: var(--ura-radius-control);
+  border-radius: var(--ura-radius-pill);
   background: transparent;
-  color: var(--ura-fg-primary);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  text-align: left;
+  color: var(--ura-fg-secondary);
+  font-family: var(--ura-font-code);
+  font-size: var(--ura-type-caption);
+  font-weight: 500;
   cursor: pointer;
-  transition: background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
+  transition:
+    background-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    transform 100ms ease-out;
 }
 
-.ura-git-diff-toggle:hover {
+.ura-git-branch-trigger:hover,
+.ura-git-branch-trigger[aria-expanded="true"] {
   background: var(--ura-element-fill-hover);
+  color: var(--ura-fg-primary);
 }
 
-.ura-git-diff-toggle:focus-visible {
+.ura-git-branch-trigger:active {
+  transform: scale(0.97);
+}
+
+.ura-git-branch-trigger:focus-visible {
   outline: var(--ura-focus-ring-width) solid var(--ura-safety-focus-ring);
   outline-offset: var(--ura-focus-ring-offset);
 }
 
-.ura-git-diff-body {
-  border-top: var(--ura-hairline) solid var(--ura-border-subtle);
+.ura-git-commit-trigger {
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-accent-solid);
+  color: var(--ura-accent-on-solid);
+  font-family: var(--ura-font-ui);
+  font-size: var(--ura-type-caption);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition:
+    background-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    transform 100ms ease-out;
+}
+
+.ura-git-commit-trigger:hover {
+  background: var(--ura-accent-solid-hover);
+}
+
+.ura-git-commit-trigger:active {
+  transform: scale(0.96);
+}
+
+.ura-git-commit-trigger:focus-visible {
+  outline: var(--ura-focus-ring-width) solid var(--ura-safety-focus-ring);
+  outline-offset: var(--ura-focus-ring-offset);
+}
+
+.ura-git-commit-count {
+  font-family: var(--ura-font-code);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: var(--ura-radius-pill);
+  background: color-mix(in srgb, var(--ura-accent-on-solid) 16%, transparent);
+  display: inline-flex;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.ura-git-sync-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-status-info-fg);
+  pointer-events: none;
+}
+
+/* ── Popovers (Branch · Commit · Sync · Overflow · Line Comments) ── */
+.ura-git-menu-popover {
+  width: 236px;
+  padding: 6px;
+}
+
+.ura-git-branch-popover {
+  width: 276px;
+  padding: 6px;
+}
+
+.ura-git-pop-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 9px;
+  margin: 2px 2px 6px;
+  border-radius: 8px;
   background: var(--ura-bg-canvas);
+  border: var(--ura-hairline) solid var(--ura-border-subtle);
+}
+
+.ura-git-pop-search:focus-within {
+  border-color: var(--ura-accent-solid);
+}
+
+.ura-git-pop-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ura-fg-primary);
+  font-family: var(--ura-font-ui);
+  font-size: var(--ura-type-caption);
+  outline: none;
+}
+
+.ura-git-pop-section {
+  padding: 6px 8px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ura-fg-muted);
+}
+
+.ura-git-pop-divider {
+  height: var(--ura-hairline);
+  background: var(--ura-border-subtle);
+  margin: 5px 2px;
+}
+
+.ura-git-menu-row {
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ura-fg-primary);
+  font-family: var(--ura-font-ui);
+  font-size: var(--ura-type-caption);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
+}
+
+.ura-git-menu-row:hover {
+  background: var(--ura-element-fill-hover);
+}
+
+.ura-git-menu-row[data-current="true"] {
+  background: var(--ura-element-fill-rest);
+}
+
+.ura-git-menu-badge {
+  font-family: var(--ura-font-code);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-status-info-bg);
+  color: var(--ura-status-info-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Unified Commit Composer Popover */
+.ura-git-commit-popover {
+  width: min(360px, calc(100vw - 24px));
+  padding: 0;
+}
+
+.ura-git-commit-popover:focus-within {
+  border-color: var(--ura-accent-solid);
+}
+
+.ura-git-composer-textarea {
+  display: block;
+  width: 100%;
+  min-height: 88px;
+  max-height: 160px;
+  padding: 12px 14px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ura-fg-primary);
+  font-family: var(--ura-font-ui);
+  font-size: 13px;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+}
+
+.ura-git-composer-textarea::placeholder {
+  color: var(--ura-fg-muted);
+}
+
+.ura-git-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px 10px 14px;
+}
+
+.ura-git-staged-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-status-success-fg);
+  display: inline-block;
+}
+
+/* ── Collapsible File Diff Card (code-snippet themed) ── */
+.ura-git-diff-card {
+  border: var(--ura-hairline) solid var(--ura-border-subtle);
+  border-radius: var(--ura-radius-group);
+  background: var(--ura-bg-subtle);
+  overflow: hidden;
+  flex-shrink: 0;
+  transition: border-color var(--ura-motion-fast) var(--ura-ease-expo-out);
+}
+
+.ura-git-diff-card[data-open="true"] {
+  border-color: color-mix(in srgb, var(--ura-border-strong) 60%, transparent);
+}
+
+.ura-git-diff-head {
+  position: relative;
+  min-height: 40px;
+  padding: 0 8px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: color-mix(in srgb, var(--ura-bg-elevated) 55%, transparent);
+}
+
+.ura-git-diff-card[data-open="true"] .ura-git-diff-head {
+  border-bottom: var(--ura-hairline) solid var(--ura-border-subtle);
+}
+
+/* Full-bleed edge-to-edge native trigger button (fixes misaligned inset hit box) */
+.ura-git-diff-toggle {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  z-index: 1;
+  transition: background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
+}
+
+.ura-git-diff-head:hover .ura-git-diff-toggle {
+  background: var(--ura-element-fill-hover);
+}
+
+.ura-git-diff-toggle:active {
+  background: var(--ura-element-fill-selected);
+}
+
+.ura-git-diff-toggle:focus-visible {
+  outline: var(--ura-focus-ring-width) solid var(--ura-safety-focus-ring);
+  outline-offset: -2px;
+  border-radius: var(--ura-radius-group);
+}
+
+.ura-git-diff-head-left {
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ura-git-diff-head-right {
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.ura-git-diff-head-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-right: 4px;
+  transition:
+    opacity var(--ura-motion-fast) var(--ura-ease-expo-out),
+    transform var(--ura-motion-fast) var(--ura-ease-expo-out);
+}
+
+.ura-git-diff-head-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%) translateX(4px);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: transparent;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--ura-motion-fast) var(--ura-ease-expo-out),
+    transform var(--ura-motion-fast) var(--ura-ease-expo-out);
+}
+
+.ura-git-diff-head:hover .ura-git-diff-head-stats,
+.ura-git-diff-head:focus-within .ura-git-diff-head-stats {
+  opacity: 0;
+  transform: translateX(-4px);
+}
+
+.ura-git-diff-head:hover .ura-git-diff-head-actions,
+.ura-git-diff-head:focus-within .ura-git-diff-head-actions {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0);
+  pointer-events: auto;
+}
+
+/* File type badge next to filename */
+.ura-git-file-icon {
+  min-width: 20px;
+  height: 18px;
+  padding: 0 3px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-family: var(--ura-font-code);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  background: var(--ura-element-fill-rest);
+  color: var(--ura-fg-secondary);
+}
+
+.ura-git-file-icon[data-ext-group="ts"] {
+  background: var(--ura-role-sky-bg);
+  color: var(--ura-role-sky-fg);
+}
+
+.ura-git-file-icon[data-ext-group="style"] {
+  background: var(--ura-role-violet-bg);
+  color: var(--ura-role-violet-fg);
+}
+
+.ura-git-file-icon[data-ext-group="data"] {
+  background: var(--ura-role-amber-bg);
+  color: var(--ura-role-amber-fg);
+}
+
+.ura-git-file-icon[data-ext-group="rust"] {
+  background: var(--ura-role-coral-bg);
+  color: var(--ura-role-coral-fg);
+}
+
+.ura-git-file-icon[data-ext-group="doc"] {
+  background: var(--ura-role-emerald-bg);
+  color: var(--ura-role-emerald-fg);
+}
+
+.ura-git-diff-body {
+  background: var(--ura-bg-subtle);
   display: flex;
   flex-direction: column;
 }
@@ -5516,14 +5897,279 @@ span.ura-thinking-detail {
 
 .ura-git-hunk-bar {
   min-height: 30px;
-  padding: 4px 10px;
-  background: var(--ura-bg-surface);
+  padding: 3px 8px 3px 12px;
+  background: color-mix(in srgb, var(--ura-bg-canvas) 65%, transparent);
   border-bottom: var(--ura-hairline) solid var(--ura-border-subtle);
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.ura-git-block-range {
+  font-family: var(--ura-font-code);
+  font-size: 11px;
+  color: var(--ura-fg-muted);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--ura-element-fill-rest);
+}
+
+/* Code-Snippet Diff Well (matching .ura-code-block & GenUiCodeSnippet) */
+.ura-git-code-well {
+  padding: 6px 0;
+  overflow-x: hidden;
+  font-family: var(--ura-font-code);
+  font-size: var(--ura-type-code);
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-diff-wrap="false"] .ura-git-code-well {
+  overflow-x: auto;
+}
+
+.ura-git-code-row {
+  display: grid;
+  grid-template-columns: 24px 36px 36px 18px minmax(0, 1fr);
+  padding-right: 14px;
+  border-left: 2px solid transparent;
+  align-items: start;
+}
+
+[data-diff-wrap="false"] .ura-git-code-row {
+  min-width: max-content;
+}
+
+.ura-git-code-row:hover {
+  background: color-mix(in srgb, var(--ura-element-fill-hover) 55%, transparent);
+}
+
+.ura-git-code-row[data-kind="add"] {
+  background: color-mix(in srgb, var(--ura-status-success-fg) 9%, transparent);
+  border-left-color: color-mix(in srgb, var(--ura-status-success-fg) 65%, transparent);
+}
+
+.ura-git-code-row[data-kind="del"] {
+  background: color-mix(in srgb, var(--ura-safety-error-fg) 9%, transparent);
+  border-left-color: color-mix(in srgb, var(--ura-safety-error-fg) 65%, transparent);
+}
+
+.ura-git-code-row[data-has-comment="true"] {
+  box-shadow: inset 2px 0 0 var(--ura-accent-solid);
+}
+
+.ura-git-code-ln {
+  padding: 0 6px;
+  text-align: right;
+  color: var(--ura-fg-disabled);
+  user-select: none;
+  font-size: 11px;
+}
+
+.ura-git-code-row[data-kind="add"] .ura-git-code-ln-new,
+.ura-git-code-row[data-kind="add"] .ura-git-code-sign {
+  color: var(--ura-status-success-fg);
+}
+
+.ura-git-code-row[data-kind="del"] .ura-git-code-ln-old,
+.ura-git-code-row[data-kind="del"] .ura-git-code-sign {
+  color: var(--ura-safety-error-fg);
+}
+
+.ura-git-code-sign {
+  text-align: center;
+  user-select: none;
+  color: var(--ura-fg-disabled);
+}
+
+.ura-git-code-text {
+  min-width: 0;
+  color: var(--ura-fg-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+[data-diff-wrap="false"] .ura-git-code-text {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+[data-diff-wrap="false"] .ura-git-split-cell .ura-git-code-text {
+  overflow-x: auto;
+}
+
+/* Split view rows */
+.ura-git-split-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.ura-git-split-cell {
+  display: grid;
+  grid-template-columns: 22px 32px 16px minmax(0, 1fr);
+  padding-right: 10px;
+  border-left: 2px solid transparent;
+  min-height: 20px;
+  align-items: start;
+}
+
+.ura-git-split-cell + .ura-git-split-cell {
+  border-left: var(--ura-hairline) solid var(--ura-border-subtle);
+}
+
+.ura-git-split-cell[data-kind="empty"] {
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    var(--ura-element-fill-rest) 5px,
+    var(--ura-element-fill-rest) 10px
+  );
+}
+
+.ura-git-split-cell[data-kind="add"] {
+  background: color-mix(in srgb, var(--ura-status-success-fg) 9%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--ura-status-success-fg) 65%, transparent);
+}
+
+.ura-git-split-cell[data-kind="del"] {
+  background: color-mix(in srgb, var(--ura-safety-error-fg) 9%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--ura-safety-error-fg) 65%, transparent);
+}
+
+.ura-git-split-cell[data-kind="add"] .ura-git-code-ln,
+.ura-git-split-cell[data-kind="add"] .ura-git-code-sign {
+  color: var(--ura-status-success-fg);
+}
+
+.ura-git-split-cell[data-kind="del"] .ura-git-code-ln,
+.ura-git-split-cell[data-kind="del"] .ura-git-code-sign {
+  color: var(--ura-safety-error-fg);
+}
+
+/* Per-line comment trigger & persistent indicator */
+.ura-git-comment-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 19px;
+  padding-left: 4px;
+}
+
+.ura-git-comment-btn {
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: var(--ura-accent-solid);
+  color: var(--ura-accent-on-solid);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(0.84);
+  transition:
+    opacity var(--ura-motion-fast) ease,
+    transform var(--ura-motion-fast) var(--ura-ease-spring-soft),
+    background-color var(--ura-motion-fast) ease;
+}
+
+.ura-git-code-row:hover .ura-git-comment-btn,
+.ura-git-split-cell:hover .ura-git-comment-btn,
+.ura-git-comment-btn:focus-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.ura-git-comment-btn[data-has-comment="true"] {
+  opacity: 1;
+  transform: scale(1);
+  background: var(--ura-accent-subtle);
+  color: var(--ura-accent-fg);
+  border: var(--ura-hairline) solid color-mix(in srgb, var(--ura-accent-solid) 45%, transparent);
+}
+
+.ura-git-comment-btn:hover {
+  background: var(--ura-accent-solid-hover);
+  color: var(--ura-accent-on-solid);
+}
+
+/* Floating Line Comment Popover (unified composer shell) */
+.ura-git-line-comment-popover {
+  width: min(440px, calc(100vw - 24px));
+  padding: 0;
+}
+
+.ura-git-line-comment-popover:focus-within {
+  border-color: var(--ura-accent-solid);
+}
+
+.ura-git-line-chip {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--ura-element-fill-rest);
+  border: var(--ura-hairline) solid var(--ura-border-subtle);
+  color: var(--ura-fg-muted);
+  font-family: var(--ura-font-code);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ura-git-attach-icon-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-accent-solid);
+  color: var(--ura-accent-on-solid);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color var(--ura-motion-fast) ease,
+    opacity var(--ura-motion-fast) ease,
+    transform 100ms ease-out;
+}
+
+.ura-git-attach-icon-btn:hover:not(:disabled) {
+  background: var(--ura-accent-solid-hover);
+}
+
+.ura-git-attach-icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.ura-git-attach-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+/* Compact Hover Preview Popover for saved line comments */
+.ura-git-comment-preview {
+  width: min(272px, calc(100vw - 24px));
+  padding: 8px 10px;
+}
+
+/* Lazy shimmer skeleton */
+.ura-git-skeleton {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ura-git-skel-line {
+  height: 11px;
+  border-radius: 6px;
+  background: var(--ura-element-fill-rest);
 }
 
 .ura-git-lazy-bar {
@@ -5857,13 +6503,27 @@ span.ura-thinking-detail {
   border-radius: var(--ura-tab-radius);
 }
 
+/* Zero-Shift Corner-Pinned Full-Height Tab Strip */
+.ura-pane-tab-list,
+.ura-browser-tab-strip > [role="tablist"] {
+  display: flex;
+  align-items: flex-end;
+  height: 36px;
+  padding: 0 12px 0 0;
+  gap: 2px;
+}
+
 .ura-pane-tab-bar .ura-strip-tab,
 .ura-browser-tab-strip .ura-strip-tab {
-  --ura-tab-top-radius: calc(var(--ura-radius-app) - var(--ura-hairline) - var(--ura-space-1));
+  --ura-tab-top-radius: max(4px, calc(var(--ura-radius-app) - 6px));
+  --ura-tab-flush-radius: calc(var(--ura-radius-app) - var(--ura-hairline));
+  --ura-tab-foot-radius: 10px;
   --ura-tab-padding: var(--ura-space-3);
-  height: 100%;
+  height: 36px;
+  overflow: visible;
   border-radius: var(--ura-tab-top-radius) var(--ura-tab-top-radius) 0 0;
   border: var(--ura-hairline) solid transparent;
+  border-top: 0;
   border-bottom: 0;
   background: transparent;
   transition:
@@ -5871,10 +6531,118 @@ span.ura-thinking-detail {
     border-color var(--ura-motion-fast) var(--ura-ease-expo-out);
 }
 
+/* First tab docks flush into the outer 16px corner (15px top-left arc); all tabs are full-height & vertically centered */
+.ura-pane-tab-bar .ura-strip-tab:first-child,
+.ura-browser-tab-strip .ura-strip-tab:first-child {
+  border-left: 0;
+  border-top-left-radius: var(--ura-tab-flush-radius);
+  border-top-right-radius: var(--ura-tab-top-radius);
+}
+
 .ura-pane-tab-bar .ura-strip-tab[data-active="true"],
 .ura-browser-tab-strip .ura-strip-tab[data-active="true"] {
+  position: relative;
+  z-index: 1;
   background: var(--ura-tab-active-bg, var(--ura-bg-canvas));
   border-color: var(--ura-border-subtle);
+}
+
+.ura-pane-tab-bar .ura-strip-tab:first-child[data-active="true"],
+.ura-browser-tab-strip .ura-strip-tab:first-child[data-active="true"] {
+  border-right-color: var(--ura-border-subtle);
+}
+
+/* 10px × 10px inverted-fillet bottom scoops via radial-gradient (zero box-shadow bleed or border cut-off) */
+.ura-pane-tab-bar .ura-strip-tab:not(:first-child)[data-active="true"]::before,
+.ura-pane-tab-bar .ura-strip-tab[data-active="true"]::after,
+.ura-browser-tab-strip .ura-strip-tab:not(:first-child)[data-active="true"]::before,
+.ura-browser-tab-strip .ura-strip-tab[data-active="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: var(--ura-tab-foot-radius);
+  height: var(--ura-tab-foot-radius);
+  pointer-events: none;
+}
+
+.ura-pane-tab-bar .ura-strip-tab:not(:first-child)[data-active="true"]::before,
+.ura-browser-tab-strip .ura-strip-tab:not(:first-child)[data-active="true"]::before {
+  left: calc(-1 * var(--ura-tab-foot-radius));
+  background: radial-gradient(
+    circle at 0 0,
+    transparent calc(var(--ura-tab-foot-radius) - var(--ura-hairline) - 0.25px),
+    var(--ura-border-subtle) calc(var(--ura-tab-foot-radius) - var(--ura-hairline)),
+    var(--ura-border-subtle) calc(var(--ura-tab-foot-radius) - 0.25px),
+    var(--ura-tab-active-bg, var(--ura-bg-canvas)) var(--ura-tab-foot-radius)
+  );
+}
+
+.ura-pane-tab-bar .ura-strip-tab[data-active="true"]::after,
+.ura-browser-tab-strip .ura-strip-tab[data-active="true"]::after {
+  right: calc(-1 * var(--ura-tab-foot-radius));
+  background: radial-gradient(
+    circle at 100% 0,
+    transparent calc(var(--ura-tab-foot-radius) - var(--ura-hairline) - 0.25px),
+    var(--ura-border-subtle) calc(var(--ura-tab-foot-radius) - var(--ura-hairline)),
+    var(--ura-border-subtle) calc(var(--ura-tab-foot-radius) - 0.25px),
+    var(--ura-tab-active-bg, var(--ura-bg-canvas)) var(--ura-tab-foot-radius)
+  );
+}
+
+/* Shared Apple-style centered EmptyState primitive */
+.ura-empty-state {
+  flex: 1 1 auto;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 32px 24px;
+}
+
+.ura-empty-state[data-compact="true"] {
+  min-height: 140px;
+  padding: 20px 16px;
+}
+
+.ura-empty-state-icon {
+  width: 40px;
+  height: 40px;
+  margin-bottom: 4px;
+  border-radius: var(--ura-radius-field);
+  border: var(--ura-hairline) solid var(--ura-border-subtle);
+  background: var(--ura-element-fill-rest);
+  color: var(--ura-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ura-empty-state-title {
+  margin: 0;
+  font-family: var(--ura-font-ui);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ura-fg-primary);
+}
+
+.ura-empty-state-desc {
+  margin: 0;
+  max-width: 280px;
+  font-family: var(--ura-font-ui);
+  font-size: var(--ura-type-caption);
+  line-height: 1.5;
+  color: var(--ura-fg-muted);
+}
+
+.ura-empty-state-action {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .ura-pane-tab-bar .ura-strip-tab[data-active="false"]:hover,

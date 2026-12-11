@@ -2,6 +2,7 @@ import type { JSX } from '@solidjs/web';
 import { createSignal, For, Show } from 'solid-js';
 import { POPOVER_ITEM_BASE_CLASS } from '../../components/primitives/shared';
 import { cn } from '../../lib/cn';
+import { MiddleTruncate } from '../controls/MiddleTruncate';
 import { ChevronDown, Columns2, Plus, Rows2, X } from '../icon';
 import { createFlipList } from '../motion';
 import { GlassPopover } from '../overlay/GlassPopover';
@@ -59,11 +60,15 @@ const ACTION_ICON_BTN_CLASS =
  * @primitive PaneTabBar
  * @invariants
  * - Shared closable tab strip for both `<RightSplitHost />` and `<BottomDrawerHost />`, with optional `leadingContent` slot to unify host chrome inline.
- * - Compact `36px` bar (`pl-1 pr-1.5`, inset hairline bottom divider, host-owned `headerClass` fill) whose tabs are
- *   bottom-flush (`pt-1` inset, full remaining `32px` height, `4px` gap) with concentric top corners
- *   `calc(--ura-radius-app - --ura-hairline - --ura-space-1)` (`24 - 1 - 4 = 19px`) and square bottoms; the active tab
- *   fills `--ura-tab-active-bg` (default `--ura-bg-canvas`, `--ura-bg-surface` in the bottom drawer) with a
- *   `--ura-border-subtle` hairline on top and sides so it merges into the pane body below.
+ * - Zero-Shift Corner-Pinned Full-Height Tab Strip inside `16px` (`--ura-radius-app`) outer pane shells:
+ *   single outer stroke lives exclusively on `<PaneContainer />` / `[data-bottom-drawer-host="true"]`; the `36px`
+ *   `.ura-pane-tab-list` docks flush (`padding: 0 12px 0 0`, `gap: 2px`, `align-items: flex-end`); all tabs are
+ *   full-height (`36px`), vertically centered, with `1px solid transparent` side borders (`border-top/bottom: 0`,
+ *   `overflow: visible`, `Δx = 0px`, `Δy = 0px`) and `<MiddleTruncate />` labels. `:first-child` docks flush into
+ *   the top-left corner (`border-left: 0`, `15px` top-left / `10px` top-right, right-foot `10px × 10px` radial-gradient
+ *   scoop only when active); subsequent tabs use `10px` concentric top corners (`16px - 6px`) and both `10px × 10px`
+ *   outward bottom scoops when active, filling `--ura-tab-active-bg` (default `--ura-bg-canvas`, `--ura-bg-surface`
+ *   in bottom drawer).
  * - The positioned tablist uses FLIP motion for tab insertion, removal, and reorder.
  * - Closable tabs overlay a separately focusable close button on the fixed icon slot and support middle-click dismissal.
  * - Clicking `+` spawns immediately when `spawnEntries.length === 1`; otherwise opens an origin-blooming `<GlassPopover />` driven by `spawnEntries`.
@@ -103,7 +108,7 @@ export function PaneTabBar(props: PaneTabBarProps): JSX.Element {
       data-split-header={props.dataSplitHeader ? 'true' : undefined}
       data-tauri-drag-region={props.tauriDragRegion ? true : undefined}
       class={cn(
-        'ura-pane-tab-bar pl-1 pr-1.5 flex items-center justify-between gap-1 shrink-0 select-none',
+        'ura-pane-tab-bar pr-1.5 flex items-center justify-between gap-1 shrink-0 select-none',
         !props.hideDivider && 'ura-divider-b',
         props.headerClass,
       )}
@@ -124,7 +129,7 @@ export function PaneTabBar(props: PaneTabBarProps): JSX.Element {
               ref={flipRef}
               role="tablist"
               aria-label={props.ariaLabel}
-              class="relative flex-1 min-w-0 h-full pt-1 flex items-stretch gap-1 overflow-x-auto scrollbar-none"
+              class="ura-pane-tab-list relative flex-1 min-w-0 h-full flex items-end gap-1 overflow-x-auto scrollbar-none"
             >
               <For each={props.tabs}>
                 {(tab) => {
@@ -157,9 +162,7 @@ export function PaneTabBar(props: PaneTabBarProps): JSX.Element {
                             <Show when={tab.icon}>{(renderIcon) => renderIcon()()}</Show>
                           </span>
                         </Show>
-                        <span class="truncate" title={tab.label}>
-                          {tab.label}
-                        </span>
+                        <MiddleTruncate text={tab.label} title={tab.label} class="min-w-0 flex-1" />
                       </button>
                       <Show when={closable()}>
                         <button

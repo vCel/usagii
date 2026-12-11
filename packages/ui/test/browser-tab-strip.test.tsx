@@ -151,7 +151,7 @@ describe('BrowserTabStrip', () => {
     const untitled = list.getByRole('tab', { name: labels.untitled });
     const title = list.getByTitle(longTitle);
     expect(titled.contains(title)).toBe(true);
-    expect(within(titled).getByText(longTitle)).toBeTruthy();
+    expect(within(titled).getAllByText(longTitle).length).toBeGreaterThanOrEqual(1);
     const icon = titled.querySelector('img');
     expect(icon?.getAttribute('src')).toBe(faviconUrl);
     expect(icon?.getAttribute('alt')).toBe('');

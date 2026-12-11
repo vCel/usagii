@@ -228,7 +228,7 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
     () => [bloom.present(), listboxEl()] as const,
     ([isPresent, el]) => {
       if (!isPresent) {
-        setListboxEl(undefined);
+        if (el && !el.isConnected) setListboxEl(undefined);
         return undefined;
       }
       if (!el) return undefined;

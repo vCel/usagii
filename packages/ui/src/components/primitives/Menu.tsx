@@ -235,7 +235,7 @@ export function Menu(props: MenuProps): JSX.Element {
     () => [present(), menuEl()] as const,
     ([isPresent, el]) => {
       if (!isPresent) {
-        setMenuEl(undefined);
+        if (el && !el.isConnected) setMenuEl(undefined);
         itemEls.length = 0;
         return undefined;
       }

@@ -9,7 +9,9 @@ import {
   Activity01Icon,
   Add01Icon,
   AddCircleIcon,
+  ArchiveArrowUpIcon,
   ArchiveIcon,
+  ArrowDataTransferVerticalIcon,
   ArrowDown01Icon,
   ArrowDown02Icon,
   ArrowLeft01Icon,
@@ -19,6 +21,7 @@ import {
   ArrowRight02Icon,
   ArrowUp02Icon,
   ArrowUpDownIcon,
+  Attachment01Icon,
   BookmarkAdd01Icon,
   Brain01Icon,
   BubbleChatIcon,
@@ -99,6 +102,7 @@ import {
   Target01Icon,
   TestTube01Icon,
   TextFontIcon,
+  TextWrapIcon,
   ThumbsUpIcon,
   Tick02Icon,
   Undo02Icon,
@@ -125,6 +129,10 @@ function makeIcon(
 
 export const Activity = makeIcon(Activity01Icon);
 export const Archive = makeIcon(ArchiveIcon);
+/** @primitive ArchiveArrowUp @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `GitWorkspace` (pop stash). */
+export const ArchiveArrowUp = makeIcon(ArchiveArrowUpIcon);
+/** @primitive ArrowDataTransferVertical @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `GitWorkspace` (sync menu). */
+export const ArrowDataTransferVertical = makeIcon(ArrowDataTransferVerticalIcon);
 export const ArrowDown = makeIcon(ArrowDown02Icon);
 export const ArrowLeft = makeIcon(ArrowLeft02Icon);
 export const ArrowRight = makeIcon(ArrowRight02Icon);
@@ -188,7 +196,10 @@ export const Package = makeIcon(PackageIcon);
 export const Palette = makeIcon(PaintBoardIcon);
 export const PanelLeft = makeIcon(SidebarLeftIcon);
 export const PanelRight = makeIcon(SidebarRightIcon);
+/** @primitive Paperclip @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `GitWorkspace` (line-comment attach). */
+export const Paperclip = makeIcon(Attachment01Icon);
 export const Pencil = makeIcon(PencilEdit01Icon);
+/** @primitive PencilLine @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `QueuedFollowUpStrip`, `PendingSteersList` (edit queued message). */
 export const PencilLine = makeIcon(PencilLineIcon);
 export const PenLine = makeIcon(PencilEdit02Icon);
 export const Pin = makeIcon(PinIcon);
@@ -218,6 +229,8 @@ export const Terminal = makeIcon(CommandLineIcon);
 export const ThumbsUp = makeIcon(ThumbsUpIcon);
 export const Trash2 = makeIcon(Delete02Icon);
 export const Type = makeIcon(TextFontIcon);
+/** @primitive TextWrap @invariants Thin-stroke semantic Hugeicons glyph wrapper. @consumers `GitWorkspace` (wrap lines toggle). */
+export const TextWrap = makeIcon(TextWrapIcon);
 export const Video = makeIcon(Video01Icon);
 export const Volume2 = makeIcon(VolumeHighIcon);
 export const Workflow = makeIcon(WorkflowSquare01Icon);

@@ -182,6 +182,11 @@ export interface WorkspaceSessionIpc {
   commitGit(input: PayloadOf<'git.commit'>): Promise<PayloadOf<'git.mutation.result'>>;
   getGitLog(input: PayloadOf<'git.log'>): Promise<PayloadOf<'git.log.result'>>;
   getGitBlame(input: PayloadOf<'git.blame'>): Promise<PayloadOf<'git.blame.result'>>;
+  getGitBranches?(input: PayloadOf<'git.branches'>): Promise<PayloadOf<'git.branches.result'>>;
+  gitBranchAction?(
+    input: PayloadOf<'git.branch.action'>,
+  ): Promise<PayloadOf<'git.mutation.result'>>;
+  gitSync?(input: PayloadOf<'git.sync'>): Promise<PayloadOf<'git.mutation.result'>>;
   openTerminal(input: PayloadOf<'terminal.open'>): Promise<PayloadOf<'terminal.opened'>>;
   writeTerminal(terminalId: string, data: string): Promise<PayloadOf<'terminal.ack'>>;
   resizeTerminal(
@@ -853,6 +858,20 @@ export function createEngineIpc(invoke: InvokeFn, listen?: ListenFn): EngineIpc 
 
     getGitBlame(input: PayloadOf<'git.blame'>): Promise<PayloadOf<'git.blame.result'>> {
       return request('git.blame', input, 'git.blame.result');
+    },
+
+    getGitBranches(input: PayloadOf<'git.branches'>): Promise<PayloadOf<'git.branches.result'>> {
+      return request('git.branches', input, 'git.branches.result');
+    },
+
+    gitBranchAction(
+      input: PayloadOf<'git.branch.action'>,
+    ): Promise<PayloadOf<'git.mutation.result'>> {
+      return request('git.branch.action', input, 'git.mutation.result');
+    },
+
+    gitSync(input: PayloadOf<'git.sync'>): Promise<PayloadOf<'git.mutation.result'>> {
+      return request('git.sync', input, 'git.mutation.result');
     },
 
     openTerminal(input: PayloadOf<'terminal.open'>): Promise<PayloadOf<'terminal.opened'>> {

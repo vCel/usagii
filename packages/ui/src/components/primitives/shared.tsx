@@ -747,9 +747,29 @@ export function GlobalGlassTooltip(): JSX.Element {
             if (flippedTop >= margin && flippedTop + tRect.height <= sRect.top - pad) {
               top = flippedTop;
             } else {
-              const leftOfSlot = sRect.left - gap - tRect.width;
-              if (leftOfSlot >= margin) {
-                left = leftOfSlot;
+              // Prefer placing beside the anchor (e.g. top-bar buttons sit above the native slot)
+              // before falling back to clearing the entire native slot on the left.
+              const besideTop = Math.min(
+                maxTop,
+                Math.max(margin, aRect.top + (aRect.height - tRect.height) / 2),
+              );
+              const besideClearOfNative = besideTop + tRect.height <= sRect.top - pad;
+              const besideLeft = aRect.left - gap - tRect.width;
+              const besideRight = aRect.right + gap;
+              if (besideClearOfNative && besideLeft >= margin) {
+                left = besideLeft;
+                top = besideTop;
+              } else if (
+                besideClearOfNative &&
+                besideRight + tRect.width <= window.innerWidth - margin
+              ) {
+                left = besideRight;
+                top = besideTop;
+              } else {
+                const leftOfSlot = sRect.left - gap - tRect.width;
+                if (leftOfSlot >= margin) {
+                  left = leftOfSlot;
+                }
               }
             }
           }

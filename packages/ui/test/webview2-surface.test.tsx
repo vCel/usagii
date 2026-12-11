@@ -789,46 +789,30 @@ describe('OverlayBoundsRegistry, PopoverPortal & WebView2Surface', () => {
       const cutoutEl = container.querySelector(
         '[data-webview2-surface-cutout="true"]',
       ) as HTMLElement;
-      expect(cutoutEl.getAttribute('data-cutout-clipped')).toBe('true');
+      // Bloomed popovers keep the crisp 1x canvas unclipped at opacity: 1 so the popover blooms and
+      // fades cleanly over it without a dark gap, while SetWindowRgn punches the overshoot envelope.
+      expect(cutoutEl.getAttribute('data-cutout-clipped')).toBeNull();
       expect(cutoutEl.getAttribute('data-cutout-motion')).toBe('bloom');
-      expect(cutoutEl.style.left).toBe('21px');
-      expect(cutoutEl.style.top).toBe('41px');
-      expect(cutoutEl.style.width).toBe('198px');
-      expect(cutoutEl.style.height).toBe('158px');
-      expect(cutoutEl.style.borderRadius).toBe('13px');
-      expect(cutoutEl.style.animation).toContain('none');
-      expect(cutoutEl.style.transition).toContain('none');
-      expect(cutoutEl.style.transform).toBe('scale(0.94)');
-      expect(cutoutEl.style.opacity).toBe('0');
-      expect(cutoutEl.style.transformOrigin).toBe('149px -1px');
-      // Native region keeps the resting rect regardless of the bloom's scale.
-      expect(cutoutCalls.at(-1)).toEqual([{ x: 20, y: 40, width: 200, height: 160, radius: 14 }]);
+      expect(cutoutEl.style.transform).toBe('');
+      expect(cutoutEl.style.opacity).toBe('');
+      // Frame 0 punches the resting rect padded by the 4% overshoot envelope (pad = 8px for 200px).
+      expect(cutoutCalls.at(-1)).toEqual([{ x: 12, y: 32, width: 216, height: 176, radius: 14 }]);
 
-      // Bloom advances on its own timeline; the mirror follows it frame by frame without a registry bump.
-      // A real bloom is a running WAAPI animation, which is what wakes the idle mirror.
+      // Running open bloom and exit bloom never fade or transform the canvas underlay.
       pop.getAnimations = () => [{ playState: 'running' } as Animation];
       pop.style.transform = 'none';
       pop.style.opacity = '1';
-      pop.style.transformOrigin = '40px 160px';
       await new Promise((r) => setTimeout(r, 40));
-      expect(cutoutEl.style.transform).toBe('none');
-      expect(cutoutEl.style.opacity).toBe('1');
-      expect(cutoutEl.style.transformOrigin).toBe('39px 159px');
+      expect(cutoutEl.style.transform).toBe('');
+      expect(cutoutEl.style.opacity).toBe('');
 
-      // Exit bloom (`data-exiting="true"`) also mirrors opacity and scale frame-by-frame until unmounted.
       pop.getAnimations = () => [];
       pop.setAttribute('data-exiting', 'true');
       pop.style.transform = 'scale(0.84)';
       pop.style.opacity = '0.25';
       await new Promise((r) => setTimeout(r, 40));
-      expect(cutoutEl.style.transform).toBe('scale(0.84)');
-      expect(cutoutEl.style.opacity).toBe('0.25');
-
-      pop.style.transform = 'scale(0.78)';
-      pop.style.opacity = '0';
-      await new Promise((r) => setTimeout(r, 40));
-      expect(cutoutEl.style.transform).toBe('scale(0.78)');
-      expect(cutoutEl.style.opacity).toBe('0');
+      expect(cutoutEl.style.transform).toBe('');
+      expect(cutoutEl.style.opacity).toBe('');
 
       unregPop();
       await new Promise((r) => setTimeout(r, 20));
@@ -922,19 +906,19 @@ describe('OverlayBoundsRegistry, PopoverPortal & WebView2Surface', () => {
       expect(cutoutEl.getAttribute('data-cutout-clipped')).toBeNull();
       expect(cutoutEl.getAttribute('data-fractional-dpi')).toBe('true');
       expect(cutoutEl.getAttribute('data-cutout-motion')).toBe('bloom');
-      expect(cutoutEl.style.opacity).toBe('0');
+      expect(cutoutEl.style.opacity).toBe('');
       expect(cutoutEl.style.transform).toBe('');
 
       pop.getAnimations = () => [{ playState: 'running' } as Animation];
       pop.style.opacity = '1';
       await new Promise((r) => setTimeout(r, 40));
-      expect(cutoutEl.style.opacity).toBe('1');
+      expect(cutoutEl.style.opacity).toBe('');
 
       pop.getAnimations = () => [];
       pop.setAttribute('data-exiting', 'true');
       pop.style.opacity = '0';
       await new Promise((r) => setTimeout(r, 40));
-      expect(cutoutEl.style.opacity).toBe('0');
+      expect(cutoutEl.style.opacity).toBe('');
 
       unregPop();
       pop.remove();
@@ -1180,7 +1164,8 @@ describe('OverlayBoundsRegistry, PopoverPortal & WebView2Surface', () => {
       pop.style.transform = 'scale(0.8)';
       await new Promise((r) => setTimeout(r, 45));
 
-      // Native WebView2 stays visible (never parked off-screen).
+      // Native WebView2 stays visible (never parked off-screen), and Frame 0 punches the overshoot
+      // envelope instead of chasing the bloom per-frame (which lags async IPC and crops the popover).
       expect(
         calls.some((c) => c.cmd === 'webview2_bridge_set_visible' && c.args.visible === false),
       ).toBe(false);
@@ -1193,11 +1178,11 @@ describe('OverlayBoundsRegistry, PopoverPortal & WebView2Surface', () => {
         )
         .map((c) => (c.args.cutouts as Array<Record<string, number>>)[0]);
       expect(cutoutUpdates.at(-1)).toEqual({
-        x: 40,
-        y: 40,
-        width: 160,
-        height: 128,
-        radius: 12,
+        x: 12,
+        y: 32,
+        width: 216,
+        height: 176,
+        radius: 15,
       });
 
       // Settle back to resting rect when animation finishes.
@@ -1337,17 +1322,17 @@ describe('OverlayBoundsRegistry, PopoverPortal & WebView2Surface', () => {
       await new Promise((r) => setTimeout(r, 80));
       expect(polls).toBe(settledPolls);
 
-      // Exit bloom wakes the parked mirror via the data-exiting MutationObserver.
+      // Exit bloom keeps the canvas at full opacity without mutating inline opacity.
       pop.style.opacity = '0.4';
       pop.setAttribute('data-exiting', 'true');
       await new Promise((r) => setTimeout(r, 40));
-      expect(cutoutEl.style.opacity).toBe('0.4');
+      expect(cutoutEl.style.opacity).toBe('');
 
       // Reopen mid-exit, then settle and park again.
       pop.removeAttribute('data-exiting');
       pop.style.opacity = '1';
       await new Promise((r) => setTimeout(r, 80));
-      expect(cutoutEl.style.opacity).toBe('1');
+      expect(cutoutEl.style.opacity).toBe('');
       const reparkedPolls = polls;
       await new Promise((r) => setTimeout(r, 80));
       expect(polls).toBe(reparkedPolls);

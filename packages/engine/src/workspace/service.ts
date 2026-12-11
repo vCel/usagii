@@ -37,6 +37,9 @@ export type WorkspaceInboundMessage = Extract<
       | 'git.commit'
       | 'git.log'
       | 'git.blame'
+      | 'git.branches'
+      | 'git.branch.action'
+      | 'git.sync'
       | 'terminal.open'
       | 'terminal.write'
       | 'terminal.resize'
@@ -61,6 +64,9 @@ export const WORKSPACE_INBOUND_TYPES = new Set<string>([
   'git.commit',
   'git.log',
   'git.blame',
+  'git.branches',
+  'git.branch.action',
+  'git.sync',
   'terminal.open',
   'terminal.write',
   'terminal.resize',
@@ -453,7 +459,7 @@ export class WorkspaceService {
           try {
             await this.onHunkReverted({
               threadId,
-              filePath: gitInput.filePath,
+              filePath: gitInput.filePath ?? '',
               ...(header ? { header } : {}),
             });
           } catch {
@@ -495,6 +501,40 @@ export class WorkspaceService {
           id: msg.id,
           type: 'git.blame.result',
           payload: { repoPath: msg.payload.repoPath, filePath: msg.payload.filePath, lines },
+        };
+      }
+
+      case 'git.branches': {
+        const res = await this.git.listBranches(msg.payload.repoPath, msg.payload.distro);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'git.branches.result',
+          payload: {
+            repoPath: msg.payload.repoPath,
+            current: res.current,
+            branches: res.branches,
+          },
+        };
+      }
+
+      case 'git.branch.action': {
+        const res = await this.git.branchAction(msg.payload);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'git.mutation.result',
+          payload: res,
+        };
+      }
+
+      case 'git.sync': {
+        const res = await this.git.sync(msg.payload);
+        return {
+          v: PROTOCOL_VERSION,
+          id: msg.id,
+          type: 'git.mutation.result',
+          payload: res,
         };
       }
 

@@ -12,7 +12,7 @@ use std::fmt;
 pub const PROTOCOL_VERSION: i64 = 1;
 
 /// Every v1 message type; must equal `MESSAGE_TYPES` in `packages/shared/src/protocol.ts`.
-pub const MESSAGE_TYPES: [&str; 245] = [
+pub const MESSAGE_TYPES: [&str; 249] = [
     "hello",
     "hello.ack",
     "engine.status.get",
@@ -100,6 +100,10 @@ pub const MESSAGE_TYPES: [&str; 245] = [
     "git.log.result",
     "git.blame",
     "git.blame.result",
+    "git.branches",
+    "git.branches.result",
+    "git.branch.action",
+    "git.sync",
     "terminal.open",
     "terminal.opened",
     "terminal.write",
@@ -1133,13 +1137,30 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
             Ok(())
         }
         "git.diff" => {
-            require_only(obj, &["repoPath", "staged", "filePath", "distro"])?;
+            require_only(
+                obj,
+                &[
+                    "repoPath",
+                    "staged",
+                    "filePath",
+                    "oldFilePath",
+                    "summaryOnly",
+                    "distro",
+                ],
+            )?;
             if !bounded_text(obj.get("repoPath"), 1, 1024)
                 || obj.get("staged").and_then(Value::as_bool).is_none()
             {
                 return Err(durable_rejected());
             }
-            if !optional_relative_worktree_path(obj.get("filePath")) {
+            if !optional_relative_worktree_path(obj.get("filePath"))
+                || !optional_relative_worktree_path(obj.get("oldFilePath"))
+            {
+                return Err(durable_rejected());
+            }
+            if obj.contains_key("summaryOnly")
+                && obj.get("summaryOnly").and_then(Value::as_bool).is_none()
+            {
                 return Err(durable_rejected());
             }
             if obj.contains_key("distro") && !bounded_text(obj.get("distro"), 1, 64) {
@@ -1161,16 +1182,27 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
                 ],
             )?;
             if !bounded_text(obj.get("repoPath"), 1, 1024)
-                || !obj
-                    .get("filePath")
-                    .and_then(Value::as_str)
-                    .is_some_and(is_relative_worktree_path)
                 || !is_sha256_hex(require_str(obj, "expectedIndexVersion")?)
             {
                 return Err(durable_rejected());
             }
-            match require_str(obj, "mode")? {
-                "stage_hunk" | "unstage_hunk" | "stage_file" | "unstage_file" | "revert_hunk" => {}
+            let mode = require_str(obj, "mode")?;
+            match mode {
+                "stage_hunk" | "unstage_hunk" | "stage_file" | "unstage_file" | "revert_hunk"
+                | "revert_file" => {
+                    if !obj
+                        .get("filePath")
+                        .and_then(Value::as_str)
+                        .is_some_and(is_relative_worktree_path)
+                    {
+                        return Err(durable_rejected());
+                    }
+                }
+                "stage_all" | "unstage_all" => {
+                    if !optional_relative_worktree_path(obj.get("filePath")) {
+                        return Err(durable_rejected());
+                    }
+                }
                 _ => return Err(durable_rejected()),
             }
             if obj.contains_key("hunkPatch") && !bounded_text(obj.get("hunkPatch"), 0, 262_144) {
@@ -1180,6 +1212,69 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
                 return Err(durable_rejected());
             }
             if obj.contains_key("threadId") && !is_uuid(require_str(obj, "threadId")?) {
+                return Err(durable_rejected());
+            }
+            Ok(())
+        }
+        "git.branches" => {
+            require_only(obj, &["repoPath", "distro"])?;
+            if !bounded_text(obj.get("repoPath"), 1, 1024) {
+                return Err(durable_rejected());
+            }
+            if obj.contains_key("distro") && !bounded_text(obj.get("distro"), 1, 64) {
+                return Err(durable_rejected());
+            }
+            Ok(())
+        }
+        "git.branch.action" => {
+            require_only(obj, &["repoPath", "action", "branch", "distro"])?;
+            if !bounded_text(obj.get("repoPath"), 1, 1024) {
+                return Err(durable_rejected());
+            }
+            match require_str(obj, "action")? {
+                "checkout" | "create" => {}
+                _ => return Err(durable_rejected()),
+            }
+            let branch = require_str(obj, "branch")?;
+            if !bounded_text(Some(&Value::String(branch.to_string())), 1, 128)
+                || branch.starts_with('-')
+                || branch.contains("..")
+                || branch
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '\0' | '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
+            {
+                return Err(durable_rejected());
+            }
+            if obj.contains_key("distro") && !bounded_text(obj.get("distro"), 1, 64) {
+                return Err(durable_rejected());
+            }
+            Ok(())
+        }
+        "git.sync" => {
+            require_only(obj, &["repoPath", "action", "branch", "distro"])?;
+            if !bounded_text(obj.get("repoPath"), 1, 1024) {
+                return Err(durable_rejected());
+            }
+            match require_str(obj, "action")? {
+                "pull" | "pull_origin" | "push" | "fetch" | "fetch_origin" | "stash_push"
+                | "stash_pop" => {}
+                _ => return Err(durable_rejected()),
+            }
+            if let Some(branch_val) = obj.get("branch") {
+                let Some(branch) = branch_val.as_str() else {
+                    return Err(durable_rejected());
+                };
+                if !bounded_text(Some(branch_val), 1, 128)
+                    || branch.starts_with('-')
+                    || branch.contains("..")
+                    || branch
+                        .chars()
+                        .any(|c| c.is_whitespace() || matches!(c, '\0' | '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
+                {
+                    return Err(durable_rejected());
+                }
+            }
+            if obj.contains_key("distro") && !bounded_text(obj.get("distro"), 1, 64) {
                 return Err(durable_rejected());
             }
             Ok(())
@@ -1822,6 +1917,7 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
         | "git.mutation.result"
         | "git.log.result"
         | "git.blame.result"
+        | "git.branches.result"
         | "terminal.opened"
         | "terminal.output"
         | "terminal.ack"
@@ -2846,6 +2942,109 @@ mod tests {
     const TURN_ID: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
     #[test]
+    fn git_diff_accepts_summary_only_and_rename_paths() {
+        accepts(
+            "git.diff",
+            r#"{"repoPath":"C:\\repo","staged":false,"summaryOnly":true}"#,
+        );
+        accepts(
+            "git.diff",
+            r#"{"repoPath":"C:\\repo","staged":true,"filePath":"src/new.ts","oldFilePath":"src/old.ts"}"#,
+        );
+        rejects(
+            "git.diff",
+            r#"{"repoPath":"C:\\repo","staged":false,"summaryOnly":"yes"}"#,
+        );
+        rejects(
+            "git.diff",
+            r#"{"repoPath":"C:\\repo","staged":false,"filePath":"src/new.ts","oldFilePath":"../outside.ts"}"#,
+        );
+    }
+
+    #[test]
+    fn git_hunk_apply_bulk_modes_need_no_file_path() {
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        for mode in ["stage_all", "unstage_all"] {
+            accepts(
+                "git.hunk.apply",
+                &format!(
+                    r#"{{"repoPath":"C:\\repo","mode":"{mode}","expectedIndexVersion":"{sha}"}}"#
+                ),
+            );
+        }
+        accepts(
+            "git.hunk.apply",
+            &format!(
+                r#"{{"repoPath":"C:\\repo","mode":"revert_file","filePath":"src/a.ts","expectedIndexVersion":"{sha}"}}"#
+            ),
+        );
+        rejects(
+            "git.hunk.apply",
+            &format!(r#"{{"repoPath":"C:\\repo","mode":"revert_file","expectedIndexVersion":"{sha}"}}"#),
+        );
+        rejects(
+            "git.hunk.apply",
+            &format!(
+                r#"{{"repoPath":"C:\\repo","mode":"stage_all","filePath":"../x","expectedIndexVersion":"{sha}"}}"#
+            ),
+        );
+    }
+
+    #[test]
+    fn git_branches_branch_action_and_sync_validate_names_and_actions() {
+        accepts("git.branches", r#"{"repoPath":"C:\\repo"}"#);
+        rejects("git.branches", r#"{"repoPath":"C:\\repo","extra":1}"#);
+
+        accepts(
+            "git.branch.action",
+            r#"{"repoPath":"C:\\repo","action":"checkout","branch":"feat/x"}"#,
+        );
+        accepts(
+            "git.branch.action",
+            r#"{"repoPath":"C:\\repo","action":"create","branch":"fix/y-1"}"#,
+        );
+        for bad in ["-f", "a..b", "has space", "a~1", "a^", "a:b", "a?", "a*", "a[b", "a\\b", ""] {
+            let bad = serde_json::to_string(bad).expect("json string");
+            rejects(
+                "git.branch.action",
+                &format!(r#"{{"repoPath":"C:\\repo","action":"checkout","branch":{bad}}}"#),
+            );
+            rejects(
+                "git.sync",
+                &format!(r#"{{"repoPath":"C:\\repo","action":"push","branch":{bad}}}"#),
+            );
+        }
+        rejects(
+            "git.branch.action",
+            r#"{"repoPath":"C:\\repo","action":"delete","branch":"feat/x"}"#,
+        );
+
+        for action in [
+            "pull",
+            "pull_origin",
+            "push",
+            "fetch",
+            "fetch_origin",
+            "stash_push",
+            "stash_pop",
+        ] {
+            accepts(
+                "git.sync",
+                &format!(r#"{{"repoPath":"C:\\repo","action":"{action}"}}"#),
+            );
+        }
+        accepts(
+            "git.sync",
+            r#"{"repoPath":"C:\\repo","action":"push","branch":"feat/x"}"#,
+        );
+        rejects("git.sync", r#"{"repoPath":"C:\\repo","action":"reset"}"#);
+        rejects(
+            "git.sync",
+            r#"{"repoPath":"C:\\repo","action":"push","branch":7}"#,
+        );
+    }
+
+    #[test]
     fn git_hunk_apply_allows_revert_and_thread_id() {
         let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         accepts(
@@ -3636,7 +3835,7 @@ mod tests {
         // Wire parity is unchanged: the type remains known at the envelope level, and the
         // engine's reply stays accepted.
         assert!(MESSAGE_TYPES.contains(&"subagent.spawn"));
-        assert_eq!(MESSAGE_TYPES.len(), 245);
+        assert_eq!(MESSAGE_TYPES.len(), 249);
         accepts("subagent.spawn.result", r#"{}"#);
         assert!(!is_webview_forbidden_request("subagent.spawn.result"));
         for kind in WEBVIEW_FORBIDDEN_REQUEST_TYPES {

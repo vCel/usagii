@@ -8,7 +8,6 @@ import {
   type OverlayCutoutRect,
   type OverlayKind,
   registerSurfaceBounds,
-  sampleOverlayBloomFrame,
   setSurfacePending,
 } from '../overlay/OverlayBoundsRegistry';
 import { type CanvasFramePresenter, createCanvasFramePresenter } from './canvas-presenter';
@@ -97,6 +96,25 @@ function isOverlayBloomRunning(el: HTMLElement | null): boolean {
 
 /** Upper bound for the live bloom scale applied to a cutout radius (overshoot springs peak well below this). */
 export const MAX_LIVE_CUTOUT_SCALE = 1.5;
+
+/**
+ * Expands a bloomed overlay's resting rect by a small spring-overshoot margin so the native
+ * `SetWindowRgn` cutout covers the entire `0.78 -> 1.03 -> 1.0` open bloom on Frame 0 without
+ * async IPC lag cropping the popover mid-animation.
+ */
+function envelopeBloomCutout(cutout: OverlayCutoutRect): OverlayCutoutRect {
+  if (!cutout.bloomSource) return cutout;
+  const w = Math.max(0, cutout.right - cutout.left);
+  const h = Math.max(0, cutout.bottom - cutout.top);
+  const pad = Math.min(16, Math.max(6, Math.ceil(Math.max(w, h) * 0.04)));
+  return {
+    ...cutout,
+    left: cutout.left - pad,
+    top: cutout.top - pad,
+    right: cutout.right + pad,
+    bottom: cutout.bottom + pad,
+  };
+}
 
 /**
  * Swaps a JS-bloomed cutout's resting rect for the overlay's live rendered rect while its bloom runs,
@@ -379,8 +397,8 @@ async function decodeImageSource(
   return null;
 }
 
-const CAPTURE_FALLBACK_TIMEOUT_MS = 50;
-const PENDING_OVERLAY_SAFETY_MS = 80;
+const CAPTURE_FALLBACK_TIMEOUT_MS = 80;
+const PENDING_OVERLAY_SAFETY_MS = 160;
 
 function delayValue<T>(ms: number, value: T): Promise<T> {
   return new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
@@ -893,6 +911,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
         generation: session.generation,
       };
       if (session.appliedCutouts) {
+        session.appliedCutouts = false;
         await invoke('webview2_bridge_set_cutouts', { ...args, cutouts: [] }).catch(
           () => undefined,
         );
@@ -1104,6 +1123,24 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
               disposeSessionResources(session);
               return;
             }
+          } else if (!resizeOnly) {
+            // If CapturePreview missed the initial budget, still paint it when it arrives so a
+            // static page does not stay black behind the cutout waiting for a screencast frame.
+            void capturePromise.then(async (lateRaw) => {
+              if (cancelled || sessionSeq !== myToken || untrack(hasFrame)) return;
+              const lateBytes = toBlobPart(lateRaw);
+              if (!lateBytes || lateBytes.byteLength === 0) return;
+              const latePainted = await paintBytesOntoCanvas(
+                session,
+                lateBytes,
+                'image/png',
+                myToken,
+                false,
+              );
+              if (latePainted && !cancelled && sessionSeq === myToken) {
+                setHasFrame(true);
+              }
+            });
           }
           if (resizeOnly && !paintedFrame) {
             await restoreSession(session);
@@ -1134,7 +1171,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
           if (mode === 'popover') {
             const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
             const liveRect = untrack(slotRect) ?? measureSlot();
-            const initialCutouts = untrack(intersection).cutouts.map(liveBloomCutout);
+            const initialCutouts = untrack(intersection).cutouts.map(envelopeBloomCutout);
             const physCutouts = computePhysicalCutouts(
               initialCutouts,
               liveRect,
@@ -1305,37 +1342,39 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
 
     let wasAnimating = false;
     const pushCutouts = (cutouts: readonly OverlayCutoutRect[]): void => {
-      if (!sess.appliedCutouts) return;
+      if (!sess.appliedCutouts || activeSession !== sess || sess.restoring) return;
       const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
       const physCutouts = computePhysicalCutouts(cutouts, rect, inset, dpr);
       const key = serializeCutouts(physCutouts);
       if (key === sess.lastCutoutKey) return;
       sess.lastCutoutKey = key;
       void import('@tauri-apps/api/core')
-        .then(({ invoke }) =>
-          invoke('webview2_bridge_set_cutouts', {
+        .then(({ invoke }) => {
+          if (!sess.appliedCutouts || activeSession !== sess || sess.restoring) return;
+          return invoke('webview2_bridge_set_cutouts', {
             surfaceId: props.surfaceId,
             targetLabel: sess.targetLabel,
             cutouts: physCutouts,
             generation: sess.generation,
-          }),
-        )
+          });
+        })
         .catch(() => undefined);
     };
 
     // Re-created on every registry bump (this effect tracks `intersection()`); parks once the bloom settles.
-    const pump = startBloomFramePump(
-      bloomCutouts.map((c) => c.bloomSource as HTMLElement),
-      (anyAnimating) => {
-        if (anyAnimating) {
-          wasAnimating = true;
-          pushCutouts(state.cutouts.map(liveBloomCutout));
-        } else if (wasAnimating) {
-          wasAnimating = false;
-          pushCutouts(state.cutouts);
-        }
-      },
-    );
+    // Never chase open/close blooms per-frame with async SetWindowRgn IPC (it lags 1-3 frames and
+    // crops the popover). Frame 0 punches the overshoot envelope; once the open bloom settles, snap
+    // once onto the exact resting rect. Keep it steady during close (`data-exiting="true"`) until unmount.
+    const sources = bloomCutouts.map((c) => c.bloomSource as HTMLElement);
+    const pump = startBloomFramePump(sources, (anyAnimating) => {
+      if (anyAnimating) {
+        wasAnimating = true;
+      } else if (wasAnimating) {
+        wasAnimating = false;
+        if (sources.some((el) => el.dataset.exiting === 'true')) return;
+        pushCutouts(state.cutouts);
+      }
+    });
     return pump.dispose;
   });
 
@@ -1345,6 +1384,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     if (
       !isSwapped ||
       !sess?.appliedCutouts ||
+      sess.restoring ||
       sess.mode !== 'popover' ||
       state.mode !== 'popover' ||
       !rect ||
@@ -1353,19 +1393,27 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       return;
     }
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    const physCutouts = computePhysicalCutouts(state.cutouts, rect, inset, dpr);
+    const effectiveCutouts = state.cutouts.map((c) =>
+      c.bloomSource &&
+      isOverlayBloomRunning(c.bloomSource) &&
+      c.bloomSource.dataset.exiting !== 'true'
+        ? envelopeBloomCutout(c)
+        : c,
+    );
+    const physCutouts = computePhysicalCutouts(effectiveCutouts, rect, inset, dpr);
     const key = serializeCutouts(physCutouts);
     if (key === sess.lastCutoutKey) return;
     sess.lastCutoutKey = key;
     void import('@tauri-apps/api/core')
-      .then(({ invoke }) =>
-        invoke('webview2_bridge_set_cutouts', {
+      .then(({ invoke }) => {
+        if (!sess.appliedCutouts || activeSession !== sess || sess.restoring) return;
+        return invoke('webview2_bridge_set_cutouts', {
           surfaceId: props.surfaceId,
           targetLabel: sess.targetLabel,
           cutouts: physCutouts,
           generation: sess.generation,
-        }),
-      )
+        });
+      })
       .catch(() => undefined);
   });
 
@@ -1496,7 +1544,11 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     if (!swapped() || activeMode() !== 'popover' || fractionalDpr()) {
       return null;
     }
-    return computeCutoutWrapperBox(intersection().cutouts, slotRect(), props.viewportInset);
+    const box = computeCutoutWrapperBox(intersection().cutouts, slotRect(), props.viewportInset);
+    // Keep bloomed popovers unclipped at full slot size and opacity: 1 so the crisp 1x canvas
+    // seamlessly fills the SetWindowRgn cutout during open/close animations without a dark gap.
+    if (box?.bloomSource) return null;
+    return box;
   });
 
   const canvasStyle = createMemo<JSX.CSSProperties | undefined>(() => {
@@ -1549,34 +1601,14 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
   createEffect(bloomSource, (source) => {
     const wrapper = cutoutRef;
     if (!source || !wrapper) return;
-    const mirror = (): void => {
-      if (!source.isConnected) return;
-      const sample = sampleOverlayBloomFrame(source);
-      wrapper.style.opacity = sample.opacity;
-      const clip = untrack(cutoutWrapperBox);
-      if (clip) {
-        wrapper.style.transform = sample.transform;
-        const origin = sample.transformOrigin
-          ? insetTransformOrigin(sample.transformOrigin)
-          : clip.transformOrigin;
-        if (origin) wrapper.style.transformOrigin = origin;
-      } else {
-        wrapper.style.removeProperty('transform');
-        wrapper.style.removeProperty('transform-origin');
-      }
-    };
-    // Mirrors every frame while the bloom runs (including `data-exiting`) plus the settling frames, then parks;
-    // exit/reopen attribute flips and registry bumps (effect below) wake it, so a static open popover costs nothing.
-    const pump = startBloomFramePump([source], () => mirror());
-    mirrorPump = pump;
+    // With a crisp 1x unclipped canvas underlay inside the SetWindowRgn cutout, the canvas must
+    // stay at opacity: 1 with no transform so the popover blooms and fades cleanly over it.
+    wrapper.style.removeProperty('transform');
+    wrapper.style.removeProperty('opacity');
+    wrapper.style.removeProperty('transform-origin');
+    mirrorPump = undefined;
     return () => {
-      pump.dispose();
-      if (mirrorPump === pump) mirrorPump = undefined;
-      wrapper.style.removeProperty('transform');
-      wrapper.style.removeProperty('opacity');
-      // A following non-bloom box already had its origin written by the style binding.
-      const next = untrack(cutoutWrapperBox);
-      if (!next || next.bloomSource) wrapper.style.removeProperty('transform-origin');
+      if (mirrorPump) mirrorPump = undefined;
     };
   });
 

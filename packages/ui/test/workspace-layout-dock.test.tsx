@@ -68,9 +68,32 @@ function workspaceIpc() {
   };
 }
 
+function openMoreOptionsIfNeeded(view: ReturnType<typeof render>): HTMLElement {
+  const existing = view.queryByRole('combobox', { name: 'Project' });
+  if (existing) return existing;
+  fireEvent.click(view.getByRole('button', { name: 'More options' }));
+  return view.getByRole('combobox', { name: 'Project' });
+}
+
 function selectProject(view: ReturnType<typeof render>, projectId: string) {
-  fireEvent.click(view.getByRole('combobox', { name: 'Project' }));
-  fireEvent.click(view.getByRole('option', { name: `${projectId} (windows)` }));
+  const combobox = openMoreOptionsIfNeeded(view);
+  fireEvent.click(combobox);
+  const option = view.getByRole('option', { name: `${projectId} (windows)` });
+  // Exercise pointerdown before click to verify parent GlassPopover does not dismiss on child portal.
+  fireEvent.pointerDown(option);
+  fireEvent.click(option);
+  const trigger = view.queryByRole('button', { name: 'More options' });
+  expect(trigger?.getAttribute('aria-pressed')).toBe('false');
+}
+
+function readSelectedProject(view: ReturnType<typeof render>): string {
+  const existing = view.queryByRole('combobox', { name: 'Project' });
+  if (existing) return existing.textContent ?? '';
+  const trigger = view.getByRole('button', { name: 'More options' });
+  fireEvent.click(trigger);
+  const text = view.getByRole('combobox', { name: 'Project' }).textContent ?? '';
+  fireEvent.click(trigger);
+  return text;
 }
 
 test('switching projects restores their own split tab, openness, ratio and left panel', async () => {
@@ -87,7 +110,7 @@ test('switching projects restores their own split tab, openness, ratio and left 
   const view = mountShell({ layoutStorage: storage, workspaceIpc: workspaceIpc() });
   const button = (name: string) => view.getByRole('button', { name });
   await waitFor(() => {
-    expect(view.getByRole('combobox', { name: 'Project' }).textContent).toContain('a (windows)');
+    expect(readSelectedProject(view)).toContain('a (windows)');
   });
   const ratio = () =>
     Number(
@@ -99,7 +122,7 @@ test('switching projects restores their own split tab, openness, ratio and left 
 
   selectProject(view, 'b');
   await waitFor(() => {
-    expect(view.getByRole('combobox', { name: 'Project' }).textContent).toContain('b (windows)');
+    expect(readSelectedProject(view)).toContain('b (windows)');
   });
   expect(button('Git').getAttribute('aria-pressed')).toBe('true');
   expect(view.queryByRole('complementary', { name: 'Split workspace' })).toBeNull();
@@ -113,7 +136,7 @@ test('switching projects restores their own split tab, openness, ratio and left 
 
   selectProject(view, 'a');
   await waitFor(() => {
-    expect(view.getByRole('combobox', { name: 'Project' }).textContent).toContain('a (windows)');
+    expect(readSelectedProject(view)).toContain('a (windows)');
   });
   expect(button('Chat').getAttribute('aria-pressed')).toBe('true');
   expect(view.getByRole('heading', { name: 'Workspace & Git' })).toBeTruthy();
@@ -164,18 +187,18 @@ test('Git round-trips between docks with the same panel session', async () => {
   const dock = () => click('Dock to left sidebar');
 
   click('Git');
-  await view.findByRole('combobox', { name: 'Project' });
+  await view.findByRole('button', { name: 'More options' });
   selectProject(view, 'b');
   await waitFor(() => {
-    expect(view.getByRole('combobox', { name: 'Project' }).textContent).toContain('b (windows)');
+    expect(readSelectedProject(view)).toContain('b (windows)');
   });
   promote();
   expect(view.getByRole('complementary', { name: 'Split workspace' })).toBeTruthy();
   dock();
   expect(view.queryByRole('complementary', { name: 'Split workspace' })).toBeNull();
-  expect(view.getByRole('combobox', { name: 'Project' }).textContent).toContain('b (windows)');
+  expect(readSelectedProject(view)).toContain('b (windows)');
   promote();
-  expect(view.getByRole('combobox', { name: 'Project' }).textContent).toContain('b (windows)');
+  expect(readSelectedProject(view)).toContain('b (windows)');
 });
 
 test('the narrow sheet covers all preview tabs without changing the stored ratio or closing tabs', async () => {
