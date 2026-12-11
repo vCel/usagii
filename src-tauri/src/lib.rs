@@ -1466,6 +1466,7 @@ async fn tab_set_suspended(
     app: tauri::AppHandle,
     webview: tauri::Webview,
     state: tauri::State<'_, TabRuntimeState>,
+    preview_state: tauri::State<'_, PreviewRuntimeState>,
     tab_id: String,
     suspended: bool,
 ) -> Result<(), String> {
@@ -1479,6 +1480,18 @@ async fn tab_set_suspended(
             return Err("unknown_target".to_string());
         }
     }
+    #[cfg(windows)]
+    if suspended {
+        let server_guard = preview_state.broker_server.lock().await;
+        if server_guard
+            .as_ref()
+            .is_some_and(|server| server.is_target_attached(&tab_id))
+        {
+            return Ok(());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = &preview_state;
     let suspend_lock = state.suspend_lock_for(&tab_id);
     let _guard = suspend_lock.lock().await;
     if let Some(preview_wv) = app.get_webview(&tab_id) {

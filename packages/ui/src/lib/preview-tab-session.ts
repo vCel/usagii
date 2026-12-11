@@ -583,6 +583,10 @@ export function createPreviewTabSession({
 
       const neighbour = remaining[index] ?? remaining[index - 1];
       if (wasActive && neighbour && !disposed) {
+        await ipc.setTabSuspended?.(neighbour.tabId, false)?.catch(() => undefined);
+        if (disposed) {
+          return false;
+        }
         await ipc.switchTab(neighbour.tabId);
         if (disposed) {
           return false;
