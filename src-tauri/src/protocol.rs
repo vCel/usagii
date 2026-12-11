@@ -12,7 +12,7 @@ use std::fmt;
 pub const PROTOCOL_VERSION: i64 = 1;
 
 /// Every v1 message type; must equal `MESSAGE_TYPES` in `packages/shared/src/protocol.ts`.
-pub const MESSAGE_TYPES: [&str; 245] = [
+pub const MESSAGE_TYPES: [&str; 249] = [
     "hello",
     "hello.ack",
     "engine.status.get",
@@ -100,6 +100,10 @@ pub const MESSAGE_TYPES: [&str; 245] = [
     "git.log.result",
     "git.blame",
     "git.blame.result",
+    "git.branches",
+    "git.branches.result",
+    "git.branch.action",
+    "git.sync",
     "terminal.open",
     "terminal.opened",
     "terminal.write",
@@ -1133,13 +1137,21 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
             Ok(())
         }
         "git.diff" => {
-            require_only(obj, &["repoPath", "staged", "filePath", "distro"])?;
+            require_only(
+                obj,
+                &["repoPath", "staged", "filePath", "summaryOnly", "distro"],
+            )?;
             if !bounded_text(obj.get("repoPath"), 1, 1024)
                 || obj.get("staged").and_then(Value::as_bool).is_none()
             {
                 return Err(durable_rejected());
             }
             if !optional_relative_worktree_path(obj.get("filePath")) {
+                return Err(durable_rejected());
+            }
+            if obj.contains_key("summaryOnly")
+                && obj.get("summaryOnly").and_then(Value::as_bool).is_none()
+            {
                 return Err(durable_rejected());
             }
             if obj.contains_key("distro") && !bounded_text(obj.get("distro"), 1, 64) {
@@ -1161,16 +1173,27 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
                 ],
             )?;
             if !bounded_text(obj.get("repoPath"), 1, 1024)
-                || !obj
-                    .get("filePath")
-                    .and_then(Value::as_str)
-                    .is_some_and(is_relative_worktree_path)
                 || !is_sha256_hex(require_str(obj, "expectedIndexVersion")?)
             {
                 return Err(durable_rejected());
             }
-            match require_str(obj, "mode")? {
-                "stage_hunk" | "unstage_hunk" | "stage_file" | "unstage_file" | "revert_hunk" => {}
+            let mode = require_str(obj, "mode")?;
+            match mode {
+                "stage_hunk" | "unstage_hunk" | "stage_file" | "unstage_file" | "revert_hunk"
+                | "revert_file" => {
+                    if !obj
+                        .get("filePath")
+                        .and_then(Value::as_str)
+                        .is_some_and(is_relative_worktree_path)
+                    {
+                        return Err(durable_rejected());
+                    }
+                }
+                "stage_all" | "unstage_all" => {
+                    if !optional_relative_worktree_path(obj.get("filePath")) {
+                        return Err(durable_rejected());
+                    }
+                }
                 _ => return Err(durable_rejected()),
             }
             if obj.contains_key("hunkPatch") && !bounded_text(obj.get("hunkPatch"), 0, 262_144) {
@@ -1180,6 +1203,69 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
                 return Err(durable_rejected());
             }
             if obj.contains_key("threadId") && !is_uuid(require_str(obj, "threadId")?) {
+                return Err(durable_rejected());
+            }
+            Ok(())
+        }
+        "git.branches" => {
+            require_only(obj, &["repoPath", "distro"])?;
+            if !bounded_text(obj.get("repoPath"), 1, 1024) {
+                return Err(durable_rejected());
+            }
+            if obj.contains_key("distro") && !bounded_text(obj.get("distro"), 1, 64) {
+                return Err(durable_rejected());
+            }
+            Ok(())
+        }
+        "git.branch.action" => {
+            require_only(obj, &["repoPath", "action", "branch", "distro"])?;
+            if !bounded_text(obj.get("repoPath"), 1, 1024) {
+                return Err(durable_rejected());
+            }
+            match require_str(obj, "action")? {
+                "checkout" | "create" => {}
+                _ => return Err(durable_rejected()),
+            }
+            let branch = require_str(obj, "branch")?;
+            if !bounded_text(Some(&Value::String(branch.to_string())), 1, 128)
+                || branch.starts_with('-')
+                || branch.contains("..")
+                || branch
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '\0' | '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
+            {
+                return Err(durable_rejected());
+            }
+            if obj.contains_key("distro") && !bounded_text(obj.get("distro"), 1, 64) {
+                return Err(durable_rejected());
+            }
+            Ok(())
+        }
+        "git.sync" => {
+            require_only(obj, &["repoPath", "action", "branch", "distro"])?;
+            if !bounded_text(obj.get("repoPath"), 1, 1024) {
+                return Err(durable_rejected());
+            }
+            match require_str(obj, "action")? {
+                "pull" | "pull_origin" | "push" | "fetch" | "fetch_origin" | "stash_push"
+                | "stash_pop" => {}
+                _ => return Err(durable_rejected()),
+            }
+            if let Some(branch_val) = obj.get("branch") {
+                let Some(branch) = branch_val.as_str() else {
+                    return Err(durable_rejected());
+                };
+                if !bounded_text(Some(branch_val), 1, 128)
+                    || branch.starts_with('-')
+                    || branch.contains("..")
+                    || branch
+                        .chars()
+                        .any(|c| c.is_whitespace() || matches!(c, '\0' | '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
+                {
+                    return Err(durable_rejected());
+                }
+            }
+            if obj.contains_key("distro") && !bounded_text(obj.get("distro"), 1, 64) {
                 return Err(durable_rejected());
             }
             Ok(())
@@ -1822,6 +1908,7 @@ pub fn validate_durable_request(kind: &str, payload: &Value) -> Result<(), Proto
         | "git.mutation.result"
         | "git.log.result"
         | "git.blame.result"
+        | "git.branches.result"
         | "terminal.opened"
         | "terminal.output"
         | "terminal.ack"
@@ -3636,7 +3723,7 @@ mod tests {
         // Wire parity is unchanged: the type remains known at the envelope level, and the
         // engine's reply stays accepted.
         assert!(MESSAGE_TYPES.contains(&"subagent.spawn"));
-        assert_eq!(MESSAGE_TYPES.len(), 245);
+        assert_eq!(MESSAGE_TYPES.len(), 249);
         accepts("subagent.spawn.result", r#"{}"#);
         assert!(!is_webview_forbidden_request("subagent.spawn.result"));
         for kind in WEBVIEW_FORBIDDEN_REQUEST_TYPES {

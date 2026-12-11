@@ -38,7 +38,7 @@ Fonts are bundled locally via `@fontsource/inter` and `@fontsource/jetbrains-mon
 | **Dropdown / Field / Squircle** | `12px` | `rounded-control`, `rounded-field` (`--ura-radius-field`) | `<Select />` trigger, `<Input />` field, textareas, stacked action rows, left-rail navigation squircles |
 | **Checkbox Box** | `5px` | CSS `5px` (`.ura-check-input`) | `<Checkbox />` (`16×16px`) |
 | **Popover / Menu Shell** | `14px` | `.rounded-floating` CSS override (`14px`) | Floating `<Select />` listboxes, `<GlassPopover />`, context menus (`6px` padding + `8px` inner rows = concentric corners) |
-| **Workspace Panels** | `16px–24px` | `rounded-card`, `rounded-panel`, `rounded-app` | Chat canvas, `<RightSplitHost />`, `<BottomDrawerHost />`, `<SecondaryDrawerHost />`, cards |
+| **Workspace Panels** | `16px–22px` (`--ura-radius-app: 16px`) | `rounded-card`, `rounded-panel`, `rounded-app` | Chat canvas, `<RightSplitHost />`, `<BottomDrawerHost />`, `<SecondaryDrawerHost />`, cards. **Zero-Shift Corner-Pinned Concentric Tab Hybrid:** outer pane shells carry the single `16px` (`--ura-radius-app`) outer stroke; `<PaneTabBar />` tablist docks flush (`height: 36px`, `padding: 0 10px 0 0`, `gap: 2px`, `align-items: flex-end`); all tabs reserve `1px solid transparent` resting borders (`Δx = 0px`, `Δy = 0px`); `:first-child` docks flush into the top-left corner (`height: 36px`, `padding-top: 6px`, `border-left/top: 0`, `15px` flush top-left / `10px` concentric top-right, right-foot `10px × 10px` scoop only when active) locking its vertical label baseline (`y = 21px`) with subsequent `30px` tabs (`16px - 6px = 10px` concentric top corners, both `10px × 10px` outward bottom scoops when active, `margin-bottom: -1px`). |
 
 ---
 

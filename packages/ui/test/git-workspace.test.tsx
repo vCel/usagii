@@ -489,40 +489,56 @@ describe('M4 GitWorkspace UI, IPC round-trips & noop fallbacks', () => {
       expect(within(historyPane).queryByRole('button', { name: /Initial commit/ })).toBeNull();
     }
 
-    // Switch left rail to separate Git Changes section: test Split view, stale hunk recovery, staging, and commit.
+    // Switch left rail to separate Git Changes section: files start collapsed (lazy), expand to inspect Split view, stale recovery, staging, and commit.
     fireEvent.click(view.getByRole('button', { name: 'Git' }));
     await flush();
-    expect(view.getByRole('complementary', { name: 'Git' }).textContent).toContain('main');
-    fireEvent.click(view.getByRole('button', { name: 'Split' }));
+    const gitDrawer = view.getByRole('complementary', { name: 'Git' });
+    expect(gitDrawer.textContent).toContain('main');
+
+    // File starts collapsed — zero diff hunks mounted before expanding.
+    expect(document.querySelector('[data-diff-hunk]')).toBeNull();
+    fireEvent.click(
+      within(gitDrawer).getByRole('button', { name: /Toggle diff for src\/index\.ts/ }),
+    );
+    await waitFor(() => expect(document.querySelector('[data-diff-hunk]')).not.toBeNull());
+    await flush();
+
+    // Switch to Split view via More options popover menu.
+    fireEvent.click(within(gitDrawer).getByRole('button', { name: 'More options' }));
+    await flush();
+    fireEvent.click(view.getByRole('menuitemradio', { name: 'Split' }));
     await flush();
     expect(document.querySelector('[data-diff-split="true"]')).not.toBeNull();
 
     ws.triggerStaleOnce();
-    fireEvent.click(view.getByRole('button', { name: 'Stage hunk' }));
+    fireEvent.click(within(gitDrawer).getByRole('button', { name: 'Stage file' }));
     await waitFor(() => expect(ws.calls.applyHunk).toBe(1));
     await flush();
     expect(
       view.getByText('Index changed elsewhere. Refresh before applying hunks or committing.'),
     ).toBeTruthy();
 
-    fireEvent.click(view.getByRole('button', { name: 'Stage hunk' }));
+    fireEvent.click(within(gitDrawer).getByRole('button', { name: 'Stage file' }));
     await waitFor(() => expect(ws.calls.applyHunk).toBe(2));
     await flush();
 
-    fireEvent.click(view.getByRole('button', { name: 'Staged' }));
+    fireEvent.click(within(gitDrawer).getByRole('button', { name: /Staged/ }));
     await flush();
-    const commitBox = view.getByLabelText('Commit message') as HTMLInputElement;
+
+    // Open top-bar Commit popover, type message, and submit via SplitMenuButton.
+    fireEvent.click(within(gitDrawer).getByRole('button', { name: /Commit/ }));
+    await flush();
+    const commitBox = view.getByLabelText('Commit message') as HTMLTextAreaElement;
     fireEvent.input(commitBox, { target: { value: 'Ship M4 changes' } });
-    fireEvent.click(view.getByRole('button', { name: 'Commit' }));
+    await flush();
+    fireEvent.click(view.getByRole('button', { name: 'Commit (Ctrl+Enter)' }));
     await waitFor(() => expect(ws.calls.commit).toBe(1));
     await flush();
 
-    // Terminal panel: toggle open, open shell, send command, inspect output, close shell.
-    fireEvent.click(
-      within(view.getByRole('complementary', { name: 'Git' })).getByRole('button', {
-        name: 'Terminal',
-      }),
-    );
+    // Terminal panel: open from More options menu, start shell, send command, inspect output, close shell.
+    fireEvent.click(within(gitDrawer).getByRole('button', { name: 'More options' }));
+    await flush();
+    fireEvent.click(view.getByRole('menuitem', { name: 'Terminal' }));
     await flush();
     // The terminal view is a lazy import: wait for it instead of reading it one tick after the toggle click.
     fireEvent.click(await view.findByRole('button', { name: 'Open shell' }, { timeout: 5000 }));

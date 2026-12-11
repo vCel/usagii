@@ -40,7 +40,7 @@ export function truncateMiddleText(text: string, maxChars: number): string {
 export function MiddleTruncate(props: MiddleTruncateProps): JSX.Element {
   let hostEl: HTMLSpanElement | undefined;
   let measureEl: HTMLSpanElement | undefined;
-  const [display, setDisplay] = createSignal(props.text);
+  const [display, setDisplay] = createSignal(untrack(() => props.text));
 
   const recompute = (full: string = untrack(() => props.text)): void => {
     const host = hostEl;

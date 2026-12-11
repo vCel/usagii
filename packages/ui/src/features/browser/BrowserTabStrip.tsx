@@ -4,6 +4,7 @@ import { SpinnerIcon } from '../../components/primitives/shared';
 import { browserTabTitle } from '../../lib/browser-tab-title';
 import { cn } from '../../lib/cn';
 import type { createPreviewTabSession } from '../../lib/preview-tab-session';
+import { MiddleTruncate } from '../../primitives/controls/MiddleTruncate';
 import { UnstyledButton } from '../../primitives/controls/UnstyledButton';
 import { Globe, Plus, X } from '../../primitives/icon';
 import { createFlipList } from '../../primitives/motion';
@@ -81,7 +82,7 @@ export function BrowserTabStrip(props: {
         ref={flipRef}
         role="tablist"
         aria-label={props.labels.tabList}
-        class="relative flex min-w-0 h-full pt-1 shrink items-stretch gap-1 overflow-x-auto scrollbar-none"
+        class="relative flex min-w-0 h-full shrink items-end overflow-x-auto scrollbar-none"
       >
         <For each={tabIds()}>
           {(tabId, index) => {
@@ -130,9 +131,7 @@ export function BrowserTabStrip(props: {
                       {(url) => <img src={url()} alt="" class="size-4 shrink-0 object-contain" />}
                     </Show>
                   </span>
-                  <span class="truncate" title={title()}>
-                    {title()}
-                  </span>
+                  <MiddleTruncate text={title()} title={title()} class="min-w-0 flex-1" />
                   <Show when={tab()?.loading}>
                     <output aria-label={props.labels.loading} class="inline-flex shrink-0">
                       <SpinnerIcon />

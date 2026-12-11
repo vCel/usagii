@@ -19,6 +19,7 @@ import { ActionRow } from '../../primitives/controls/ActionRow';
 import { IconButton } from '../../primitives/controls/IconButton';
 import { PillButton } from '../../primitives/controls/PillButton';
 import { SmartScrollArea } from '../../primitives/controls/SmartScrollArea';
+import { EmptyState } from '../../primitives/display';
 import { FileText, RotateCcw } from '../../primitives/icon';
 import { GlassPopover } from '../../primitives/overlay/GlassPopover';
 import { DiffCommentBar } from './DiffCommentBar';
@@ -470,9 +471,11 @@ export function DiffWalkthroughPane(props: DiffWalkthroughPaneProps): JSX.Elemen
           <Show
             when={props.files.length > 0}
             fallback={
-              <div class="ura-diff-walkthrough-empty">
-                <span>{t('diff.walkthrough.empty')}</span>
-              </div>
+              <EmptyState
+                icon={<FileText class="stroke-icon w-5 h-5" />}
+                title="No changes to review"
+                description={t('diff.walkthrough.empty')}
+              />
             }
           >
             <div class="ura-diff-walkthrough-list">

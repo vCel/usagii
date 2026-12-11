@@ -252,6 +252,8 @@ const gitDiff = m4Envelope(
     repoPath: pathText,
     staged: z.boolean(),
     filePath: relPathOpt,
+    /** When true, runs lightweight `--numstat` only (empty `hunks[]`) so files load lazily on open. */
+    summaryOnly: z.boolean().optional(),
     distro: distroOpt,
   }),
 );
@@ -268,14 +270,83 @@ const gitDiffResult = m4Envelope(
 
 const gitHunkApply = m4Envelope(
   'git.hunk.apply',
+  z
+    .strictObject({
+      repoPath: pathText,
+      mode: z.enum([
+        'stage_hunk',
+        'unstage_hunk',
+        'stage_file',
+        'unstage_file',
+        'revert_hunk',
+        'revert_file',
+        'stage_all',
+        'unstage_all',
+      ]),
+      filePath: relPath.optional(),
+      hunkPatch: z.string().max(262_144).optional(),
+      expectedIndexVersion: hexDigest,
+      distro: distroOpt,
+      threadId: threadIdOpt,
+    })
+    .superRefine((val, ctx) => {
+      if (val.mode !== 'stage_all' && val.mode !== 'unstage_all' && !val.filePath) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['filePath'],
+          message: 'filePath is required unless mode is stage_all or unstage_all',
+        });
+      }
+    }),
+);
+
+const branchName = utf8Bytes(1, 128).refine(
+  (s) => !s.startsWith('-') && !s.includes('\0') && !/[\s~^:?*[\\]/.test(s) && !s.includes('..'),
+  'invalid branch name',
+);
+
+const gitBranches = m4Envelope(
+  'git.branches',
   z.strictObject({
     repoPath: pathText,
-    mode: z.enum(['stage_hunk', 'unstage_hunk', 'stage_file', 'unstage_file', 'revert_hunk']),
-    filePath: relPath,
-    hunkPatch: z.string().max(262_144).optional(),
-    expectedIndexVersion: hexDigest,
     distro: distroOpt,
-    threadId: threadIdOpt,
+  }),
+);
+
+const gitBranchesResult = m4Envelope(
+  'git.branches.result',
+  z.strictObject({
+    repoPath: utf8Bytes(1, 1024),
+    current: z.string().max(128).nullable(),
+    branches: z.array(z.string().max(128)).max(512),
+  }),
+);
+
+const gitBranchAction = m4Envelope(
+  'git.branch.action',
+  z.strictObject({
+    repoPath: pathText,
+    action: z.enum(['checkout', 'create']),
+    branch: branchName,
+    distro: distroOpt,
+  }),
+);
+
+const gitSync = m4Envelope(
+  'git.sync',
+  z.strictObject({
+    repoPath: pathText,
+    action: z.enum([
+      'pull',
+      'pull_origin',
+      'push',
+      'fetch',
+      'fetch_origin',
+      'stash_push',
+      'stash_pop',
+    ]),
+    branch: branchName.optional(),
+    distro: distroOpt,
   }),
 );
 
@@ -537,6 +608,10 @@ export const m4MessageSchema = z.discriminatedUnion('type', [
   gitLogResult,
   gitBlame,
   gitBlameResult,
+  gitBranches,
+  gitBranchesResult,
+  gitBranchAction,
+  gitSync,
   terminalOpen,
   terminalOpened,
   terminalWrite,
@@ -577,6 +652,10 @@ export const M4_MESSAGE_TYPES: readonly M4Message['type'][] = [
   'git.log.result',
   'git.blame',
   'git.blame.result',
+  'git.branches',
+  'git.branches.result',
+  'git.branch.action',
+  'git.sync',
   'terminal.open',
   'terminal.opened',
   'terminal.write',

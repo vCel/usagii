@@ -128,7 +128,7 @@ export const STRUCTURAL_TOKENS = {
   '--ura-radius-control': '12px',
   '--ura-radius-pill': '9999px',
   '--ura-radius-field': '12px',
-  '--ura-radius-app': '24px',
+  '--ura-radius-app': '16px',
   '--ura-radius-panel': '22px',
   '--ura-radius-card': '20px',
   '--ura-radius-composer': '22px',

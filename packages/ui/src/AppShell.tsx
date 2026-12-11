@@ -1094,6 +1094,11 @@ export function AppShell(props: AppShellProps): JSX.Element {
             onAskDiffReference={(ref) => {
               chatSession.updateCurrentDraft((prev) => insertTextAt(prev, `${ref} `));
             }}
+            onOpenFilePreview={(relPath) => {
+              void workspaceSession.openExplorerFile(relPath);
+              setRightPanesCollapsed(false);
+              layout.openSplit('file-explorer');
+            }}
             onOpenHistory={() => {
               setRightPanesCollapsed(false);
               layout.openSplit('git-history');
@@ -1327,6 +1332,11 @@ export function AppShell(props: AppShellProps): JSX.Element {
             session={workspaceSession}
             onAskDiffReference={(ref) => {
               chatSession.updateCurrentDraft((prev) => insertTextAt(prev, `${ref} `));
+            }}
+            onOpenFilePreview={(relPath) => {
+              void workspaceSession.openExplorerFile(relPath);
+              setRightPanesCollapsed(false);
+              layout.openSplit('file-explorer');
             }}
             onOpenHistory={() => {
               setRightPanesCollapsed(false);

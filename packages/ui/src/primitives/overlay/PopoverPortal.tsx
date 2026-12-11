@@ -42,7 +42,7 @@ const bloomDrivers = new WeakMap<PopoverBloom, PopoverBloomDriver>();
  * @consumers `<GlassPopover />`; next: `<Menu />`, `<ComposerPopover />`, `<BrowserOverflowMenu />`
  */
 export function createPopoverBloom(open: Accessor<boolean>): PopoverBloom {
-  const [present, setPresent] = createSignal(untrack(open));
+  const [retained, setRetained] = createSignal(untrack(open));
   let token = 0;
   let initialized = false;
   createRenderEffect(open, (isOpen) => {
@@ -51,13 +51,14 @@ export function createPopoverBloom(open: Accessor<boolean>): PopoverBloom {
       return;
     }
     token += 1;
-    if (isOpen) setPresent(true);
+    if (isOpen) setRetained(true);
   });
-  const bloom: PopoverBloom = { present, exiting: () => present() && !open() };
+  const present = (): boolean => open() || retained();
+  const bloom: PopoverBloom = { present, exiting: () => retained() && !open() };
   bloomDrivers.set(bloom, {
     beginExit: () => token,
     finishExit: (exitToken) => {
-      if (exitToken === token && !untrack(open)) setPresent(false);
+      if (exitToken === token && !untrack(open)) setRetained(false);
     },
   });
   return bloom;

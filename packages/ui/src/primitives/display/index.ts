@@ -8,6 +8,7 @@ export {
   type DataTableProps,
   type DataTableSort,
 } from './DataTable';
+export { EmptyState, type EmptyStateProps } from './EmptyState';
 export {
   InfoCardGrid,
   type InfoCardGridProps,

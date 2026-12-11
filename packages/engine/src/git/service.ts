@@ -536,6 +536,45 @@ function parsePorcelainBlame(raw: string): GitBlameLine[] {
  * still possible and are not covered by this in-instance lock.
  * @consumers `WorkspaceService` (including `git.log` IPC).
  */
+/** Parses `git diff --numstat -z` into lightweight `GitDiffFile` records with empty `hunks[]`. */
+export function parseNumstatDiff(stdout: string): GitDiffFile[] {
+  const files: GitDiffFile[] = [];
+  const tokens = stdout.split('\u0000');
+  let i = 0;
+  while (i < tokens.length) {
+    const token = tokens[i];
+    i += 1;
+    if (!token) continue;
+    const parts = token.split('\t');
+    if (parts.length < 3) continue;
+    const addedRaw = parts[0] ?? '0';
+    const removedRaw = parts[1] ?? '0';
+    const pathPart = parts.slice(2).join('\t');
+    const isBinary = addedRaw === '-' || removedRaw === '-';
+    const addedCount = isBinary ? 0 : Number.parseInt(addedRaw, 10) || 0;
+    const removedCount = isBinary ? 0 : Number.parseInt(removedRaw, 10) || 0;
+    let oldPath = pathPart;
+    let newPath = pathPart;
+    if (pathPart === '') {
+      oldPath = tokens[i] ?? '';
+      newPath = tokens[i + 1] ?? oldPath;
+      i += 2;
+    }
+    if (!newPath) continue;
+    files.push({
+      oldPath: oldPath || newPath,
+      newPath,
+      status: oldPath && oldPath !== newPath ? 'renamed' : 'modified',
+      isBinary,
+      addedCount,
+      removedCount,
+      hunks: [],
+    });
+    if (files.length >= 512) break;
+  }
+  return files;
+}
+
 export class GitService {
   private readonly execGit: GitExecFn;
   /** Tail promise per repo/distro key; deleted once the chain goes idle. */
@@ -658,6 +697,7 @@ export class GitService {
     readonly repoPath: string;
     readonly staged: boolean;
     readonly filePath?: string;
+    readonly summaryOnly?: boolean;
     readonly distro?: string;
   }): Promise<{
     readonly repoPath: string;
@@ -665,7 +705,7 @@ export class GitService {
     readonly indexVersion: string;
     readonly files: GitDiffFile[];
   }> {
-    const args = ['diff', '--no-color'];
+    const args = input.summaryOnly ? ['diff', '--numstat', '-z'] : ['diff', '--no-color'];
     if (input.staged) {
       args.push('--cached');
     }
@@ -680,14 +720,24 @@ export class GitService {
       repoPath: input.repoPath,
       staged: input.staged,
       indexVersion,
-      files: parseUnifiedDiff(diffRes.stdout),
+      files: input.summaryOnly
+        ? parseNumstatDiff(diffRes.stdout)
+        : parseUnifiedDiff(diffRes.stdout),
     };
   }
 
   async applyHunk(input: {
     readonly repoPath: string;
-    readonly mode: 'stage_hunk' | 'unstage_hunk' | 'stage_file' | 'unstage_file' | 'revert_hunk';
-    readonly filePath: string;
+    readonly mode:
+      | 'stage_hunk'
+      | 'unstage_hunk'
+      | 'stage_file'
+      | 'unstage_file'
+      | 'revert_hunk'
+      | 'revert_file'
+      | 'stage_all'
+      | 'unstage_all';
+    readonly filePath?: string;
     readonly hunkPatch?: string;
     readonly expectedIndexVersion: string;
     readonly distro?: string;
@@ -712,13 +762,35 @@ export class GitService {
       const applyArgs = hunkArgs[input.mode];
       if (applyArgs) {
         // The patch must not reach beyond the file the caller named (and was approved for).
-        if (!input.hunkPatch || !patchTouchesOnly(input.hunkPatch, input.filePath)) {
+        if (
+          !input.filePath ||
+          !input.hunkPatch ||
+          !patchTouchesOnly(input.hunkPatch, input.filePath)
+        ) {
           throw new GitServiceError('git_failed');
         }
         await this.runGit(input.repoPath, applyArgs, { ...mut, stdin: input.hunkPatch });
+      } else if (input.mode === 'stage_all') {
+        await this.runGit(input.repoPath, ['add', '-A'], mut);
+      } else if (input.mode === 'unstage_all') {
+        const resetRes = await this.runGit(input.repoPath, ['reset', 'HEAD'], {
+          ...mut,
+          allowNonZero: true,
+        });
+        if (resetRes.exitCode !== 0) {
+          await this.runGit(input.repoPath, ['rm', '-r', '--cached', '.'], {
+            ...mut,
+            allowNonZero: true,
+          });
+        }
+      } else if (input.mode === 'revert_file') {
+        if (!input.filePath) throw new GitServiceError('git_failed');
+        await this.runGit(input.repoPath, ['checkout', '--', input.filePath], mut);
       } else if (input.mode === 'stage_file') {
+        if (!input.filePath) throw new GitServiceError('git_failed');
         await this.runGit(input.repoPath, ['add', '--', input.filePath], mut);
       } else {
+        if (!input.filePath) throw new GitServiceError('git_failed');
         const resetRes = await this.runGit(
           input.repoPath,
           ['reset', 'HEAD', '--', input.filePath],
@@ -734,6 +806,127 @@ export class GitService {
 
       const nextVersion = await this.computeIndexVersion(input.repoPath, input.distro);
       return { applied: true, stale: false, indexVersion: nextVersion, oid: null };
+    });
+  }
+
+  async listBranches(
+    repoPath: string,
+    distro?: string,
+  ): Promise<{ readonly current: string | null; readonly branches: string[] }> {
+    const res = await this.runGit(
+      repoPath,
+      ['branch', '--sort=-committerdate', '--format=%(HEAD)\t%(refname:short)'],
+      { distro, allowNonZero: true },
+    );
+    if (res.exitCode !== 0) return { current: null, branches: [] };
+    let current: string | null = null;
+    const branches: string[] = [];
+    for (const line of res.stdout.split(/\r?\n/)) {
+      if (!line) continue;
+      const [head, name] = line.split('\t');
+      const trimmed = name?.trim();
+      if (!trimmed) continue;
+      if (head === '*') current = trimmed;
+      branches.push(trimmed);
+      if (branches.length >= 512) break;
+    }
+    return { current, branches };
+  }
+
+  async branchAction(input: {
+    readonly repoPath: string;
+    readonly action: 'checkout' | 'create';
+    readonly branch: string;
+    readonly distro?: string;
+  }): Promise<{
+    readonly applied: boolean;
+    readonly stale: boolean;
+    readonly indexVersion: string;
+    readonly oid: string | null;
+  }> {
+    return this.withIndexLock(input.repoPath, input.distro, async () => {
+      const args =
+        input.action === 'create' ? ['checkout', '-b', input.branch] : ['checkout', input.branch];
+      await this.runGit(input.repoPath, args, {
+        distro: input.distro,
+        timeoutMs: MUTATING_GIT_TIMEOUT_MS,
+      });
+      const [headRes, nextVersion] = await Promise.all([
+        this.runGit(input.repoPath, ['rev-parse', 'HEAD'], {
+          distro: input.distro,
+          allowNonZero: true,
+        }),
+        this.computeIndexVersion(input.repoPath, input.distro),
+      ]);
+      return {
+        applied: true,
+        stale: false,
+        indexVersion: nextVersion,
+        oid: headRes.exitCode === 0 ? headRes.stdout.trim() : null,
+      };
+    });
+  }
+
+  async sync(input: {
+    readonly repoPath: string;
+    readonly action:
+      | 'pull'
+      | 'pull_origin'
+      | 'push'
+      | 'fetch'
+      | 'fetch_origin'
+      | 'stash_push'
+      | 'stash_pop';
+    readonly branch?: string;
+    readonly distro?: string;
+  }): Promise<{
+    readonly applied: boolean;
+    readonly stale: boolean;
+    readonly indexVersion: string;
+    readonly oid: string | null;
+  }> {
+    return this.withIndexLock(input.repoPath, input.distro, async () => {
+      let args: string[];
+      switch (input.action) {
+        case 'pull':
+          args = input.branch ? ['pull', 'origin', input.branch] : ['pull'];
+          break;
+        case 'pull_origin':
+          args = ['pull', 'origin'];
+          break;
+        case 'push':
+          args = input.branch ? ['push', 'origin', input.branch] : ['push'];
+          break;
+        case 'fetch':
+          args = input.branch ? ['fetch', 'origin', input.branch] : ['fetch', 'origin'];
+          break;
+        case 'fetch_origin':
+          args = ['fetch', 'origin'];
+          break;
+        case 'stash_push':
+          args = ['stash', 'push', '-u'];
+          break;
+        case 'stash_pop':
+          args = ['stash', 'pop'];
+          break;
+      }
+      await this.runGit(input.repoPath, args, {
+        distro: input.distro,
+        timeoutMs: MUTATING_GIT_TIMEOUT_MS,
+      });
+      const [headRes, nextVersion] = await Promise.all([
+        this.runGit(input.repoPath, ['rev-parse', 'HEAD'], {
+          distro: input.distro,
+          allowNonZero: true,
+        }),
+        this.computeIndexVersion(input.repoPath, input.distro),
+      ]);
+      return {
+        applied: true,
+        stale: false,
+        indexVersion: nextVersion,
+        oid: headRes.exitCode === 0 ? headRes.stdout.trim() : null,
+      };
     });
   }
 
