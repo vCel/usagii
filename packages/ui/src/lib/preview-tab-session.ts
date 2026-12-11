@@ -28,6 +28,7 @@ interface PreviewTabSessionPort
     | 'captureTabPreview'
     | 'setTabBounds'
     | 'setTabVisibility'
+    | 'setTabSuspended'
     | 'setDeviceMetrics'
   > {
   listTabs(): Promise<{ tabs: readonly PreviewTabSnapshot[]; activeTabId: string | null }>;
@@ -48,6 +49,7 @@ function reduceTabEvent(tab: PreviewTab, event: PreviewTabEvent): PreviewTab {
       return { ...next, loading: true };
     case 'completed':
     case 'failed':
+    case 'process_failed':
       return { ...next, loading: false };
     case 'committed':
     case 'url_changed':
@@ -322,6 +324,8 @@ export function createPreviewTabSession({
     }
   }
 
+  const autoReloadedTabs = new Set<string>();
+
   function applyEvent(event: PreviewTabEvent): void {
     if (isForeign(event.tabId)) {
       return;
@@ -333,6 +337,9 @@ export function createPreviewTabSession({
       return;
     }
     if (isLifecycleEvent(event)) {
+      if (event.kind === 'tab_closed') {
+        autoReloadedTabs.delete(event.tabId);
+      }
       applyLifecycleEvent(event);
       return;
     }
@@ -347,8 +354,16 @@ export function createPreviewTabSession({
       setErrorCode(event.errorCode);
     }
 
-    if (event.kind === 'completed' && event.tabId === activeTabId() && !covered) {
-      void captureSnapshot(event.tabId);
+    if (event.kind === 'process_failed' && !autoReloadedTabs.has(event.tabId)) {
+      autoReloadedTabs.add(event.tabId);
+      void ipc.reload?.(event.tabId)?.catch(() => undefined);
+    }
+
+    if (event.kind === 'completed') {
+      autoReloadedTabs.delete(event.tabId);
+      if (event.tabId === activeTabId() && !covered) {
+        void captureSnapshot(event.tabId);
+      }
     }
   }
 
@@ -517,6 +532,11 @@ export function createPreviewTabSession({
       if (!tabs().some((tab) => tab.tabId === tabId)) {
         return false;
       }
+      const previousActiveId = activeTabId();
+      await ipc.setTabSuspended?.(tabId, false)?.catch(() => undefined);
+      if (disposed) {
+        return false;
+      }
       await ipc.switchTab(tabId);
       if (disposed) {
         return false;
@@ -527,6 +547,9 @@ export function createPreviewTabSession({
       setSnapshotUrl(null);
       setActiveTabId(tabId);
       await syncVisibility(false);
+      if (previousActiveId && previousActiveId !== tabId) {
+        void ipc.setTabSuspended?.(previousActiveId, true)?.catch(() => undefined);
+      }
       onAfterSwitch?.(tabId);
       return true;
     });

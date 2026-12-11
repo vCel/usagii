@@ -394,6 +394,9 @@ export interface WebView2ViewportInset {
   readonly height: number;
 }
 
+/** Lifecycle state of the native-to-canvas mirror handoff. */
+export type WebView2SurfaceMode = 'native' | 'priming' | 'mirrored' | 'restoring';
+
 /** Props for {@link WebView2Surface}. */
 export interface WebView2SurfaceProps {
   readonly surfaceId: string;
@@ -401,13 +404,17 @@ export interface WebView2SurfaceProps {
   readonly active: boolean;
   readonly hiddenNative?: boolean;
   readonly viewportInset?: WebView2ViewportInset | null;
+  readonly mirrorOnResize?: boolean;
+  readonly resizeSettleMs?: number;
   readonly dataNativePreviewSlot?: boolean;
   readonly refSlot?: (el: HTMLDivElement) => void;
   readonly class?: string;
   readonly classList?: Record<string, boolean | undefined>;
   readonly onRectChange?: (rect: DOMRect) => void;
   readonly onSwapActiveChange?: (swapped: boolean) => void;
+  readonly onSurfaceModeChange?: (mode: WebView2SurfaceMode) => void;
   readonly onIntersectionChange?: (state: { active: boolean; mode: OverlayKind | null }) => void;
+  readonly onBackdropBitmap?: (bitmap: ImageBitmap, paneRect: DOMRectReadOnly) => void;
   readonly children?: JSX.Element;
 }
 
@@ -463,9 +470,23 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
   const [slotRect, setSlotRect] = createSignal<DOMRect | null>(null);
   const [swapped, setSwapped] = createSignal(false);
   const [hasFrame, setHasFrame] = createSignal(false);
+  const [resizing, setResizing] = createSignal(false);
+  const [surfaceMode, setSurfaceMode] = createSignal<WebView2SurfaceMode>('native');
+  let resizeGeneration = 0;
+  let resizeTimer: ReturnType<typeof setTimeout> | undefined;
 
   const intersection = createMemo(() => getSurfaceIntersection(slotRect()));
   const activeMode = createMemo(() => intersection().mode);
+  const effectiveSwapMode = createMemo<OverlayKind | null>(
+    () => activeMode() ?? (resizing() ? 'modal' : null),
+  );
+
+  const updateSurfaceMode = (next: WebView2SurfaceMode): void => {
+    const prev = untrack(surfaceMode);
+    if (prev === next) return;
+    setSurfaceMode(next);
+    props.onSurfaceModeChange?.(next);
+  };
 
   const clearPendingFlag = (): void => {
     if (pendingTimer !== undefined) {
@@ -494,6 +515,9 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     }
     if (prev !== next) {
       props.onSwapActiveChange?.(next);
+    }
+    if (next) {
+      updateSurfaceMode('mirrored');
     }
   };
 
@@ -537,6 +561,16 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
   const measureSlot = (): DOMRect | null => {
     if (!slotRef) return null;
     const rect = slotRef.getBoundingClientRect();
+    if (
+      !Number.isFinite(rect.left) ||
+      !Number.isFinite(rect.top) ||
+      !Number.isFinite(rect.right) ||
+      !Number.isFinite(rect.bottom) ||
+      !Number.isFinite(rect.width) ||
+      !Number.isFinite(rect.height)
+    ) {
+      return null;
+    }
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     const physLeft = Math.round(rect.left * dpr);
     const physTop = Math.round(rect.top * dpr);
@@ -580,6 +614,48 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     });
   };
 
+  const handleHostResized = (): void => {
+    if (
+      props.mirrorOnResize &&
+      lastRectKey !== '' &&
+      props.active &&
+      props.targetLabel &&
+      !props.hiddenNative &&
+      isTauriRuntime() &&
+      layoutMotionCount() === 0
+    ) {
+      const gen = ++resizeGeneration;
+      if (!untrack(resizing)) {
+        setResizing(true);
+      }
+      if (resizeTimer !== undefined) {
+        clearTimeout(resizeTimer);
+      }
+      const settleMs =
+        typeof props.resizeSettleMs === 'number' &&
+        Number.isFinite(props.resizeSettleMs) &&
+        props.resizeSettleMs >= 0
+          ? props.resizeSettleMs
+          : 120;
+      resizeTimer = setTimeout(() => {
+        resizeTimer = undefined;
+        if (resizeGeneration !== gen) return;
+        measureSlot();
+        const finish = (): void => {
+          if (resizeGeneration !== gen) return;
+          setResizing(false);
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(finish);
+        } else {
+          finish();
+        }
+      }, settleMs);
+      return;
+    }
+    scheduleMeasureSlot();
+  };
+
   createEffect(
     () => undefined,
     () => {
@@ -589,7 +665,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       );
       const observer =
         typeof ResizeObserver !== 'undefined' && slotRef
-          ? new ResizeObserver(() => scheduleMeasureSlot())
+          ? new ResizeObserver(() => handleHostResized())
           : null;
       if (observer && slotRef) {
         observer.observe(slotRef);
@@ -620,6 +696,11 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       }
       return () => {
         sessionSeq += 1;
+        resizeGeneration += 1;
+        if (resizeTimer !== undefined) {
+          clearTimeout(resizeTimer);
+          resizeTimer = undefined;
+        }
         pendingAfterLayout = false;
         if (measureRaf !== undefined && typeof cancelAnimationFrame === 'function') {
           cancelAnimationFrame(measureRaf);
@@ -708,6 +789,14 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
     }
     if (decoded) {
       try {
+        if (
+          props.onBackdropBitmap &&
+          measured &&
+          typeof ImageBitmap !== 'undefined' &&
+          decoded.source instanceof ImageBitmap
+        ) {
+          props.onBackdropBitmap(decoded.source, measured);
+        }
         if (sess.presenter) {
           const bgRgb = lastBgSync ? { r: lastBgSync.r, g: lastBgSync.g, b: lastBgSync.b } : null;
           return sess.presenter.drawSource(decoded.source, pixelW, pixelH, bgRgb);
@@ -722,7 +811,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
 
   // Start/stop Chromium-native handoff only on intersection lifecycle/mode transitions.
   createEffect(
-    () => [(() => props.active)(), (() => props.targetLabel)(), activeMode()] as const,
+    () => [(() => props.active)(), (() => props.targetLabel)(), effectiveSwapMode()] as const,
     ([isActive, targetLabel, mode]) => {
       const myToken = ++sessionSeq;
       const measured = untrack(slotRect) ?? measureSlot();
@@ -735,6 +824,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
 
         if (!prevSess) {
           updateSwapped(false);
+          updateSurfaceMode('native');
           return;
         }
 
@@ -745,6 +835,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
           (prevSess.hidNative || prevSess.appliedCutouts || prevSess.startedScreencast) &&
           isTauriRuntime()
         ) {
+          updateSurfaceMode('restoring');
           void import('@tauri-apps/api/core')
             .then(async ({ invoke }) => {
               if (prevSess.appliedCutouts) {
@@ -777,11 +868,13 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
               disposeSessionResources(prevSess);
               if (sessionSeq === myToken) {
                 updateSwapped(false);
+                updateSurfaceMode('native');
               }
             });
         } else {
           disposeSessionResources(prevSess);
           updateSwapped(false);
+          updateSurfaceMode('native');
         }
         return;
       }
@@ -789,6 +882,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       if (!measured || measured.width <= 1 || measured.height <= 1) {
         clearPendingFlag();
         updateSwapped(false);
+        updateSurfaceMode('native');
         return;
       }
 
@@ -846,6 +940,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       activeSession = session;
       lastScreencastConfig = null;
       armPendingFlag();
+      updateSurfaceMode('priming');
 
       const inset = props.viewportInset;
       const logicalWidth = Math.max(1, Math.round(inset?.width ?? measured.width));
@@ -1425,6 +1520,7 @@ export function WebView2Surface(props: WebView2SurfaceProps): JSX.Element {
       }}
       data-webview2-surface={props.surfaceId}
       data-webview2-swapped={swapped() ? 'true' : 'false'}
+      data-webview2-mode={surfaceMode()}
       data-native-preview-slot={props.dataNativePreviewSlot ? 'true' : undefined}
       data-native-preview-hidden={
         props.dataNativePreviewSlot ? (props.hiddenNative ? 'true' : 'false') : undefined

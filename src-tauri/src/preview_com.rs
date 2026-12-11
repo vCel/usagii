@@ -1470,6 +1470,139 @@ fn register_com_handlers(
         }));
     // SAFETY: UI thread registration.
     let _ = unsafe { core.add_WebMessageReceived(&handler, &mut token) };
+
+    let pf_label = label.to_string();
+    let pf_app = app.clone();
+    let pf_handler =
+        webview2_com::ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
+            use tauri::Manager;
+            let failure_kind = args
+                .and_then(|a| {
+                    let mut kind = Default::default();
+                    // SAFETY: args are valid for the duration of this callback.
+                    unsafe { a.ProcessFailedKind(&mut kind) }.ok().map(|_| kind.0)
+                })
+                .unwrap_or(-1);
+            if let Some(state) = pf_app.try_state::<TabEventState>() {
+                let _ = crate::preview_events::emit_tab_event(
+                    state.inner(),
+                    &pf_label,
+                    PreviewEventKind::ProcessFailed,
+                    TabEventFields {
+                        failure_kind: Some(failure_kind),
+                        ..Default::default()
+                    },
+                );
+            }
+            Ok(())
+        }));
+    // SAFETY: UI thread registration.
+    let _ = unsafe { core.add_ProcessFailed(&pf_handler, &mut token) };
+}
+
+/// Suspends or resumes a preview tab WebView2 instance using `ICoreWebView2_3::TrySuspend` /
+/// `Resume` and mutes/unmutes audio via `ICoreWebView2_8::SetIsMuted`.
+///
+/// WebView2 requires the WebView to be hidden *before* calling `TrySuspend`, and `is_successful`
+/// must be checked before muting. Callers should serialize calls per tab with an async mutex.
+pub async fn set_tab_suspended_async(webview: tauri::Webview, suspended: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::oneshot;
+        use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_3, ICoreWebView2_8};
+        use webview2_com::TrySuspendCompletedHandler;
+        use windows_core::Interface;
+
+        if suspended {
+            let _ = webview.hide();
+        }
+
+        let (tx, rx) = oneshot::channel::<Result<(), String>>();
+        let tx_cell = Arc::new(Mutex::new(Some(tx)));
+        let tx_start = Arc::clone(&tx_cell);
+
+        webview
+            .with_webview(move |platform| {
+                // SAFETY: UI STA thread inside `with_webview`.
+                let start_res: Result<(), String> = unsafe {
+                    let core = platform
+                        .controller()
+                        .CoreWebView2()
+                        .map_err(|_| "operation_failed".to_string())?;
+                    let core3 = core
+                        .cast::<ICoreWebView2_3>()
+                        .map_err(|_| "unsupported".to_string())?;
+                    if suspended {
+                        let tx_cb = Arc::clone(&tx_start);
+                        let handler =
+                            TrySuspendCompletedHandler::create(Box::new(move |hr, is_successful| {
+                                let res = hr.map_err(|_| "operation_failed".to_string()).and_then(
+                                    |_| {
+                                        if is_successful {
+                                            Ok(())
+                                        } else {
+                                            Err("operation_failed".to_string())
+                                        }
+                                    },
+                                );
+                                if let Ok(mut guard) = tx_cb.lock() {
+                                    if let Some(sender) = guard.take() {
+                                        let _ = sender.send(res);
+                                    }
+                                }
+                                Ok(())
+                            }));
+                        core3
+                            .TrySuspend(&handler)
+                            .map_err(|_| "operation_failed".to_string())
+                    } else {
+                        core3.Resume().map_err(|_| "operation_failed".to_string())?;
+                        if let Ok(mut guard) = tx_start.lock() {
+                            if let Some(sender) = guard.take() {
+                                let _ = sender.send(Ok(()));
+                            }
+                        }
+                        Ok(())
+                    }
+                };
+
+                if let Err(err) = start_res {
+                    if let Ok(mut guard) = tx_start.lock() {
+                        if let Some(sender) = guard.take() {
+                            let _ = sender.send(Err(err));
+                        }
+                    }
+                }
+            })
+            .map_err(|_| "operation_failed".to_string())?;
+
+        let result = tokio::time::timeout(std::time::Duration::from_millis(500), rx)
+            .await
+            .map_err(|_| "operation_failed".to_string())?
+            .map_err(|_| "operation_failed".to_string())?;
+
+        if result.is_ok() {
+            let _ = webview.with_webview(move |platform| {
+                // SAFETY: UI STA thread inside `with_webview`.
+                unsafe {
+                    if let Ok(core) = platform.controller().CoreWebView2() {
+                        if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
+                            let _ = core8.SetIsMuted(suspended);
+                        }
+                    }
+                }
+            });
+        }
+
+        result
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (webview, suspended);
+        Ok(())
+    }
 }
 
 // ---- S11.15 overflow-tool core -------------------------------------------

@@ -687,6 +687,20 @@ mod win32_park {
             points: *mut WinRect,
             count: u32,
         ) -> i32;
+        pub fn EnumChildWindows(
+            hwnd_parent: *mut c_void,
+            lp_enum_func: unsafe extern "system" fn(*mut c_void, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
+    }
+
+    struct SubtreeRegionCtx {
+        root_hwnd: *mut c_void,
+        main_hwnd: *mut c_void,
+        eff_scale: f64,
+        corner_radii: (f64, f64),
+        cutouts: *const super::CutoutRectPx,
+        cutouts_len: usize,
     }
 
     /// Reads `child_hwnd`'s current parent-client physical bounds `(x, y, w, h)`.
@@ -811,9 +825,95 @@ mod win32_park {
             DeleteObject(base_rgn);
         }
     }
+
+    unsafe extern "system" fn enum_subtree_region_proc(target: *mut c_void, lparam: isize) -> i32 {
+        let ctx = &*(lparam as *const SubtreeRegionCtx);
+        if target.is_null() || target == ctx.main_hwnd || target == ctx.root_hwnd {
+            return 1;
+        }
+        let mut rc = WinRect::default();
+        if GetClientRect(target, &mut rc) == 0 {
+            return 1;
+        }
+        let desc_w = rc.right - rc.left;
+        let desc_h = rc.bottom - rc.top;
+        if desc_w <= 1 || desc_h <= 1 {
+            return 1;
+        }
+        let raw_cutouts = std::slice::from_raw_parts(ctx.cutouts, ctx.cutouts_len);
+        let mapped: Vec<super::CutoutRectPx> = raw_cutouts
+            .iter()
+            .filter_map(|c| {
+                if c.width <= 0 || c.height <= 0 {
+                    return None;
+                }
+                let mut pts = WinRect {
+                    left: c.x,
+                    top: c.y,
+                    right: c.x + c.width,
+                    bottom: c.y + c.height,
+                };
+                MapWindowPoints(ctx.root_hwnd, target, &mut pts, 2);
+                let w = pts.right - pts.left;
+                let h = pts.bottom - pts.top;
+                if w <= 0 || h <= 0 {
+                    return None;
+                }
+                Some(super::CutoutRectPx {
+                    x: pts.left,
+                    y: pts.top,
+                    width: w,
+                    height: h,
+                    radius: c.radius,
+                })
+            })
+            .collect();
+
+        apply_combined_region(
+            target,
+            desc_w,
+            desc_h,
+            ctx.eff_scale,
+            ctx.corner_radii,
+            &mapped,
+        );
+        1
+    }
+
+    /// Applies the combined region to `child_hwnd` and every descendant WebView2 child HWND
+    /// (`Chrome_WidgetWin_*`, `Intermediate D3D Window`) via `EnumChildWindows` + `MapWindowPoints`.
+    /// Never clips `main_hwnd`.
+    pub unsafe fn apply_combined_region_subtree(
+        main_hwnd: *mut c_void,
+        child_hwnd: *mut c_void,
+        phys_w: i32,
+        phys_h: i32,
+        eff_scale: f64,
+        corner_radii: (f64, f64),
+        cutouts: &[super::CutoutRectPx],
+    ) {
+        if child_hwnd.is_null() || child_hwnd == main_hwnd {
+            return;
+        }
+        apply_combined_region(child_hwnd, phys_w, phys_h, eff_scale, corner_radii, cutouts);
+        let mut ctx = SubtreeRegionCtx {
+            root_hwnd: child_hwnd,
+            main_hwnd,
+            eff_scale,
+            corner_radii,
+            cutouts: cutouts.as_ptr(),
+            cutouts_len: cutouts.len(),
+        };
+        let _ = EnumChildWindows(
+            child_hwnd,
+            enum_subtree_region_proc,
+            &mut ctx as *mut SubtreeRegionCtx as isize,
+        );
+    }
 }
 
-/// Applies the combined bottom-corner + per-popover cutout `HRGN` onto `webview`'s `WRY_WEBVIEW` HWND.
+/// Applies the combined bottom-corner + per-popover cutout `HRGN` onto `webview`'s `WRY_WEBVIEW`
+/// HWND and all descendant WebView2 child HWNDs (`EnumChildWindows` + `MapWindowPoints`).
 #[cfg(windows)]
 pub fn apply_window_region_for_webview(
     app: &tauri::AppHandle,
@@ -873,7 +973,8 @@ pub fn apply_window_region_for_webview(
                         phys_h = fh;
                     }
                 }
-                win32_park::apply_combined_region(
+                win32_park::apply_combined_region_subtree(
+                    main_hwnd_raw as *mut c_void,
                     child_hwnd,
                     phys_w,
                     phys_h,
@@ -884,6 +985,31 @@ pub fn apply_window_region_for_webview(
             }
         })
         .map_err(|_| "operation_failed".to_string())
+}
+
+/// Notifies all mounted preview child WebView2 controllers that the parent window moved,
+/// keeping native `<select>` popups and dropdown anchors aligned with the window.
+pub fn notify_parent_window_moved(app: &tauri::AppHandle) {
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        for (label, webview) in app.webviews() {
+            if label == crate::preview::PREVIEW_WINDOW_LABEL
+                || crate::preview_tabs::is_preview_tab_label(&label)
+            {
+                let _ = webview.with_webview(|platform| {
+                    // SAFETY: UI STA thread inside `with_webview`.
+                    unsafe {
+                        let _ = platform.controller().NotifyParentWindowPositionChanged();
+                    }
+                });
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+    }
 }
 
 /// Resizes an already-parked offscreen `WRY_WEBVIEW` child HWND without bringing it back onscreen.
