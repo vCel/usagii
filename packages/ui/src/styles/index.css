@@ -70,6 +70,7 @@
   flex-shrink: 0;
   user-select: none;
   background-clip: padding-box;
+  will-change: transform;
   transform: translate3d(0, 0, 0) scale(1);
   backface-visibility: hidden;
   transition:
@@ -135,6 +136,7 @@
 .ura-chrome-icon-btn {
   user-select: none;
   background-clip: padding-box;
+  will-change: transform;
   transform: translate3d(0, 0, 0) scale(1);
   backface-visibility: hidden;
   transition:
@@ -889,6 +891,7 @@ body,
   position: relative;
   overflow: hidden;
   user-select: none;
+  will-change: transform;
   transform: translate3d(0, 0, 0) scale(1);
   backface-visibility: hidden;
   transition:
