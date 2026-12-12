@@ -134,7 +134,7 @@ export function Tabs<T extends string = string>(props: TabsProps<T>): JSX.Elemen
       return;
     }
 
-    const lineWidth = resolvedSize() === 'compact' ? 16 : 20;
+    const lineWidth = resolvedSize() === 'compact' ? 22 : 28;
     const left = btnRect.left - listRect.left + listEl.scrollLeft + (btnRect.width - lineWidth) / 2;
     const top = btnRect.bottom - listRect.top - 2;
     const fromLeft = prevLeft;

@@ -11732,6 +11732,7 @@ span.ura-thinking-detail {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-width: 56px;
   height: 32px;
   padding: 0 var(--ura-space-3);
   border: 0;
@@ -11751,6 +11752,7 @@ span.ura-thinking-detail {
 
 .ura-tabs-tab.ura-tabs-compact-tab,
 .ura-tabs-list[data-size="compact"] .ura-tabs-tab {
+  min-width: 44px;
   height: 28px;
   padding: 0 var(--ura-space-2);
   font-size: var(--ura-type-caption);
