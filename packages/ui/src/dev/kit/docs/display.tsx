@@ -12,6 +12,7 @@ import {
   DataTable,
   EmptyState,
   InfoCardGrid,
+  MediaCard,
   MiddleTruncate,
   ProgressBar,
   type ProgressBarTone,
@@ -19,6 +20,7 @@ import {
   SectionCard,
   SegmentedControl,
   Switch,
+  ThemeSwatchPreview,
   toast,
   UsageMeter,
   UsageMeterBar,
@@ -597,5 +599,81 @@ export const displayDocs: readonly ComponentDocEntry[] = [
         </div>
       );
     },
+  },
+  {
+    id: 'media-card',
+    name: 'MediaCard',
+    section: 'display',
+    status: 'canonical',
+    summary:
+      'Visual media card supporting overlay, split, and compact layouts with sanitized image URLs, badges, chips, and actions.',
+    importStatement: "import { MediaCard } from '../primitives';",
+    sourcePath: 'packages/ui/src/primitives/display/MediaCard.tsx',
+    props: [
+      { name: 'variant', type: '"overlay" | "split" | "compact"', defaultValue: '"split"', description: 'Card layout preset.' },
+      { name: 'title / subtitle', type: 'string', description: 'Primary heading and supporting description.' },
+      { name: 'badge / chips', type: 'string / readonly string[]', description: 'Optional status badge and metadata tags.' },
+      { name: 'actionLabel / onAction', type: 'string / () => void', description: 'Optional call-to-action button.' },
+    ],
+    playground: () => (
+      <MediaCard
+        variant="split"
+        title="Warm Usagi Theme System"
+        subtitle="Concentric 4-step radii, WCAG-AA safety clamping, and expressively sprung primitives."
+        badge="v1.1"
+        chips={['Solid 2.0', 'Hugeicons']}
+        actionLabel="Inspect"
+        onAction={() => toast.info('Opened MediaCard action')}
+      />
+    ),
+  },
+  {
+    id: 'theme-swatch-preview',
+    name: 'ThemeSwatchPreview',
+    section: 'display',
+    status: 'canonical',
+    summary:
+      'Miniature app shell preview painted strictly from a structural SwatchPalette across icon, compact, card, and hero sizes.',
+    importStatement: "import { ThemeSwatchPreview } from '../primitives';",
+    sourcePath: 'packages/ui/src/primitives/display/ThemeSwatchPreview.tsx',
+    props: [
+      { name: 'palette', type: 'SwatchPalette | null', description: 'Structural palette ({ shell, canvas, surface, border, fg, fgMuted, accent, accentFg }).' },
+      { name: 'size', type: '"icon" | "compact" | "card" | "hero"', defaultValue: '"card"', description: 'Preview size tier.' },
+      { name: 'label / tag', type: 'string', description: 'Accessible label and optional mono corner tag.' },
+    ],
+    playground: () => (
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <ThemeSwatchPreview
+          size="card"
+          label="Warm Usagi Light"
+          tag="built-in"
+          palette={{
+            shell: '#f1eee8',
+            canvas: '#fbfaf8',
+            surface: '#f4f2ee',
+            border: 'rgba(31, 30, 28, 0.1)',
+            fg: '#1f1e1c',
+            fgMuted: '#8b857d',
+            accent: '#e5a31a',
+            accentFg: '#1f1e1c',
+          }}
+        />
+        <ThemeSwatchPreview
+          size="card"
+          label="Warm Usagi Dark"
+          tag="built-in"
+          palette={{
+            shell: '#111113',
+            canvas: '#17171a',
+            surface: '#1f1f24',
+            border: 'rgba(242, 239, 233, 0.1)',
+            fg: '#f2efe9',
+            fgMuted: '#827d75',
+            accent: '#e5a31a',
+            accentFg: '#17171a',
+          }}
+        />
+      </div>
+    ),
   },
 ];

@@ -10,6 +10,7 @@ export type DocSectionId =
   | 'display'
   | 'animations'
   | 'motion-blocks'
+  | 'genui'
   | 'audit';
 
 export type DocStatus = 'canonical' | 'drift' | 'legacy';
@@ -61,5 +62,6 @@ export const DOC_SECTIONS: readonly DocSectionMeta[] = [
   { id: 'display', label: 'Cards & Display' },
   { id: 'animations', label: 'Animations' },
   { id: 'motion-blocks', label: 'Chat Blocks' },
+  { id: 'genui', label: 'GenUI' },
   { id: 'audit', label: 'Guidelines & Audit' },
 ];

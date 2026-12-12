@@ -6,7 +6,6 @@ import {
   ChecklistBlock,
   GitGraphBlock,
   InlineDiffBlock,
-  InlineQuestionCard,
   ReasoningPillBlock,
   SubagentCard,
 } from '../../../features/chat/ChatInlineBlocks';
@@ -88,7 +87,6 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
               toolKind: 'read',
               title: 'Read packages/ui/src/primitives/display/SectionCard.tsx',
               status: 'completed',
-              locations: ['packages/ui/src/primitives/display/SectionCard.tsx'],
               paths: ['packages/ui/src/primitives/display/SectionCard.tsx'],
             },
             {
@@ -98,7 +96,6 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
               toolKind: 'edit',
               title: 'Edit packages/ui/src/styles/index.css',
               status: 'completed',
-              locations: ['packages/ui/src/styles/index.css'],
               paths: ['packages/ui/src/styles/index.css'],
             },
             {
@@ -109,7 +106,7 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
               title: 'Run bun run check:ui-tokens',
               status: 'completed',
               command: 'bun run check:ui-tokens',
-              output: 'Checked 148 UI files — 0 token or boundary violations.',
+              summary: 'Checked 148 UI files — 0 token or boundary violations.',
               exitCode: 0,
             },
           ],
@@ -263,58 +260,6 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
         }}
       />
     ),
-  },
-  {
-    id: 'inline-question-card',
-    name: 'InlineQuestionCard',
-    section: 'motion-blocks',
-    status: 'canonical',
-    summary:
-      'Clarification pause card rendered inline in the chat stream with pill option choices and optional free-text answer input.',
-    importStatement:
-      "import { InlineQuestionCard } from '../features/chat/ChatInlineBlocks';",
-    sourcePath: 'packages/ui/src/features/chat/blocks/InlineQuestionCard.tsx',
-    keywords: ['question', 'clarification', 'prompt', 'choice', 'input'],
-    props: [
-      { name: 'questionId', type: 'string', description: 'Unique clarification id.' },
-      { name: 'prompt', type: 'string', description: 'Question text shown to the user.' },
-      { name: 'options', type: 'readonly InlineQuestionOption[]', description: 'Selectable quick-answer options.' },
-      { name: 'allowFreeText', type: 'boolean', defaultValue: 'false', description: 'Shows an inline text input for custom replies.' },
-      { name: 'onAnswer', type: '(questionId, answer) => void | Promise<void>', description: 'Submits the chosen option or custom text.' },
-    ],
-    playground: () => {
-      const [answered, setAnswered] = createSignal<string | undefined>(undefined);
-      return (
-        <div class="flex flex-col gap-3">
-          <InlineQuestionCard
-            id="kit-question-demo"
-            kind="inline_question"
-            payload={{
-              questionId: 'q-1',
-              prompt: 'Which radius scale should floating popovers use?',
-              allowFreeText: true,
-              answeredValue: answered(),
-              options: [
-                { id: '14px', label: '14px (--ura-radius-floating)' },
-                { id: '12px', label: '12px (--ura-radius-control)' },
-                { id: '16px', label: '16px (--ura-radius-panel)' },
-              ],
-              onAnswer: (_qid, ans) => {
-                setAnswered(ans.text);
-                toast.success(`Answered: ${ans.text}`);
-              },
-            }}
-          />
-          {answered() && (
-            <div>
-              <Button size="xs" variant="secondary" onClick={() => setAnswered(undefined)}>
-                Reset question
-              </Button>
-            </div>
-          )}
-        </div>
-      );
-    },
   },
   {
     id: 'subagent-card',

@@ -19,6 +19,7 @@ import { buttonDocs } from './kit/docs/buttons';
 import { displayDocs } from './kit/docs/display';
 import { formDocs } from './kit/docs/forms';
 import { foundationDocs } from './kit/docs/foundations';
+import { genuiDocs } from './kit/docs/genui';
 import { layoutDocs } from './kit/docs/layout';
 import { motionAndBlockDocs } from './kit/docs/motionAndBlocks';
 import { overlayDocs } from './kit/docs/overlays';
@@ -36,6 +37,7 @@ const ALL_DOCS: readonly ComponentDocEntry[] = [
   ...displayDocs,
   ...animationDocs,
   ...motionAndBlockDocs,
+  ...genuiDocs,
   ...auditDocs,
 ];
 

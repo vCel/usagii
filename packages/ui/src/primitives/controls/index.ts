@@ -61,6 +61,10 @@ export {
 } from './DetentSlider';
 export { ErrorBoundaryCard, type ErrorBoundaryCardProps } from './ErrorBoundaryCard';
 export {
+  InlineAttachmentBar,
+  type InlineAttachmentBarProps,
+} from './InlineAttachmentBar';
+export {
   HoldToConfirmButton,
   type HoldToConfirmButtonProps,
   type HoldToConfirmVariant,
