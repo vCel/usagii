@@ -15345,13 +15345,13 @@ span.ura-thinking-detail {
   background: var(--ura-fg-muted);
 }
 
-/* Pagination primitive */
+/* Pagination primitive — recessed pill track with soft-spring sliding active pill */
 .ura-pagination {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--ura-space-2_5);
-  padding-top: var(--ura-space-2);
+  gap: var(--ura-space-3);
+  padding-top: var(--ura-space-2_5);
   border-top: var(--ura-hairline) solid var(--ura-border-subtle);
   font-family: var(--ura-font-ui);
   font-size: var(--ura-type-caption);
@@ -15363,55 +15363,125 @@ span.ura-thinking-detail {
   white-space: nowrap;
 }
 
-.ura-pagination-pages {
+.ura-pagination-controls {
   display: inline-flex;
   align-items: center;
-  gap: var(--ura-space-1);
+  gap: var(--ura-space-1_5);
 }
 
-.ura-page-btn {
-  min-width: 26px;
-  height: 26px;
-  padding: 0 var(--ura-space-1_5);
+.ura-pagination-pages {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
   border-radius: var(--ura-radius-pill);
-  border: var(--ura-hairline) solid transparent;
-  background: transparent;
+  background: var(--ura-element-fill-rest);
+  border: var(--ura-hairline) solid var(--ura-border-subtle);
+}
+
+/* Sliding active pill: moved via transform only (motionAnimate soft spring), never CSS-transitioned */
+.ura-pagination-indicator {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  z-index: 0;
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-bg-elevated);
+  border: var(--ura-hairline) solid var(--ura-border-subtle);
+  box-shadow: var(--ura-elevation-floating);
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.ura-page-nav-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--ura-radius-pill);
+  border: var(--ura-hairline) solid var(--ura-border-subtle);
+  background: var(--ura-element-fill-rest);
   color: var(--ura-fg-secondary);
-  font-family: var(--ura-font-ui);
-  font-size: var(--ura-type-caption);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   transition:
-    background-color var(--ura-motion-fast) var(--ura-ease-expo-out),
-    color var(--ura-motion-fast) var(--ura-ease-expo-out);
+    background-color var(--ura-motion-fast) var(--ura-motion-ease),
+    border-color var(--ura-motion-fast) var(--ura-motion-ease),
+    color var(--ura-motion-fast) var(--ura-motion-ease);
 }
 
-.ura-page-btn:hover:not(:disabled) {
+.ura-page-nav-btn:hover:not(:disabled) {
   background: var(--ura-element-fill-hover);
+  border-color: var(--ura-border-strong);
   color: var(--ura-fg-primary);
 }
 
-.ura-page-btn[aria-current="page"] {
-  background: var(--ura-element-fill-selected);
-  color: var(--ura-fg-primary);
-  border-color: var(--ura-border-subtle);
+.ura-page-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
-.ura-page-btn:disabled {
-  opacity: 0.38;
-  cursor: default;
-}
-
-.ura-page-btn:focus-visible {
+.ura-page-nav-btn:focus-visible {
   outline: var(--ura-focus-ring-width) solid var(--ura-safety-focus-ring);
   outline-offset: var(--ura-focus-ring-offset);
 }
 
+.ura-page-btn {
+  position: relative;
+  z-index: 1;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 var(--ura-space-1_5);
+  border-radius: var(--ura-radius-pill);
+  border: 0;
+  background: transparent;
+  color: var(--ura-fg-secondary);
+  font-family: var(--ura-font-ui);
+  font-size: var(--ura-type-caption);
+  font-weight: var(--ura-label-weight);
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color var(--ura-motion-fast) var(--ura-motion-ease);
+}
+
+.ura-page-btn:hover:not([aria-current="page"]) {
+  color: var(--ura-fg-primary);
+}
+
+.ura-page-btn[aria-current="page"] {
+  color: var(--ura-fg-primary);
+}
+
+.ura-page-btn:focus-visible {
+  outline: var(--ura-focus-ring-width) solid var(--ura-safety-focus-ring);
+  outline-offset: calc(-1 * var(--ura-focus-ring-width));
+}
+
 .ura-pagination-ellipsis {
-  padding: 0 var(--ura-space-1);
+  position: relative;
+  z-index: 1;
+  min-width: 20px;
+  text-align: center;
   color: var(--ura-fg-muted);
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ura-page-nav-btn,
+  .ura-page-btn {
+    transition: none;
+  }
+}
+
+[data-reduced-motion="true"] .ura-page-nav-btn,
+[data-reduced-motion="true"] .ura-page-btn {
+  transition: none;
 }
 
 /* DatePicker & ColorPicker primitives */

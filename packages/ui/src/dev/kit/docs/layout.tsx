@@ -302,12 +302,7 @@ export const layoutDocs: readonly ComponentDocEntry[] = [
     playground: () => {
       const [page, setPage] = createSignal(2);
       return (
-        <div class="flex items-center justify-between gap-3">
-          <span class="text-caption text-fg-muted">
-            Page <span class="font-code text-fg-primary">{page()}</span> of 8
-          </span>
-          <Pagination page={page()} totalPages={8} onPageChange={setPage} />
-        </div>
+        <Pagination page={page()} totalPages={12} totalItems={144} pageSize={12} onPageChange={setPage} />
       );
     },
   },
