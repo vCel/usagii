@@ -2,11 +2,11 @@ import { type MotionHandle, motionAnimate } from './animate';
 import type { SpringPresetName } from './springs';
 
 /** Uniform scale an origin bloom grows from (and shrinks back to). */
-export const BLOOM_FROM_SCALE = 0.78;
-export const BLOOM_OPEN_DURATION_MS = 385;
-export const BLOOM_CLOSE_DURATION_MS = 225;
-export const BLOOM_OPEN_EASE = [0.34, 1.32, 0.64, 1] as const;
-export const BLOOM_CLOSE_EASE = [0.7, 0, 0.84, 0] as const;
+export const BLOOM_FROM_SCALE = 0.94;
+export const BLOOM_OPEN_DURATION_MS = 220;
+export const BLOOM_CLOSE_DURATION_MS = 140;
+export const BLOOM_OPEN_EASE = [0.16, 1, 0.3, 1] as const;
+export const BLOOM_CLOSE_EASE = [0.4, 0, 1, 1] as const;
 
 /** Minimal rect shape, so DOMRects and registry snapshots both qualify. */
 export interface BloomRect {

@@ -960,15 +960,15 @@ body,
 }
 
 .ura-cascade-row {
-  animation: uraRowCascade 240ms var(--ura-ease-expo-out) both;
-  animation-delay: calc(40ms + var(--ura-row-i, 0) * 25ms);
+  animation: uraRowCascade 220ms var(--ura-ease-expo-out) both;
+  animation-delay: calc(25ms + var(--ura-row-i, 0) * 25ms);
 }
 
 /* Unified upward staggered text/row cascade across all dropdown popovers. */
-[data-popover-surface="true"]
+:is([data-popover-surface="true"], [role="listbox"], [role="menu"])
   :is([role="menuitem"], [role="menuitemradio"], [role="option"]):not(.ura-cmp-row-in) {
-  animation: uraRowCascade 240ms var(--ura-ease-expo-out) both;
-  animation-delay: calc(40ms + var(--ura-row-i, 0) * 25ms);
+  animation: uraRowCascade 220ms var(--ura-ease-expo-out) both;
+  animation-delay: calc(25ms + var(--ura-row-i, 0) * 25ms);
 }
 
 [data-popover-surface="true"]

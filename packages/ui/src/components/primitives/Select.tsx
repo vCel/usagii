@@ -404,7 +404,9 @@ export function Select<T extends string = string>(props: SelectProps<T>): JSX.El
                       tabindex={-1}
                       aria-selected={isSelected() ? 'true' : 'false'}
                       aria-disabled={option.disabled ? 'true' : undefined}
+                      style={{ '--ura-row-i': String(index()) }}
                       class={cn(
+                        'ura-cascade-row',
                         POPOVER_ITEM_BASE_CLASS,
                         isSelected() && 'bg-element-fill-selected text-fg-primary',
                         !isSelected() && isActive() && 'bg-element-fill-hover text-fg-primary',
