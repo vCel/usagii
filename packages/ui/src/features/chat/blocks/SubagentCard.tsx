@@ -1,10 +1,10 @@
 import type { JSX } from '@solidjs/web';
 import type { SubagentRunState, SubagentStepStatus } from '@usagii/shared';
 import { createMemo, For, Show } from 'solid-js';
-import { Badge } from '../../../components/primitives';
 import { usePrimitiveTranslate } from '../../../components/primitives/shared';
-import { Bot, Check, Clock, Cpu, X } from '../../../primitives/icon';
+import { Bot, Check, Clock, X } from '../../../primitives/icon';
 import { CollapsibleCard } from '../../../primitives/inline-block/CollapsibleCard';
+import { OrbitalIconSpinner } from '../../../primitives/motion/OrbitalIconSpinner';
 import type {
   InlineBlockComponentProps,
   InlineBlockRegistry,
@@ -37,23 +37,6 @@ export function formatSubagentNowNextPill(run: SubagentRunState): string {
   const nowSegment = activity ? `${currentLabel} (${activity})` : currentLabel;
   const nextSegment = nextLabel ? ` → Next: ${nextLabel}` : '';
   return `${clampedStep}/${total} · ${nowSegment}${nextSegment}`;
-}
-
-function statusBadgeTone(
-  status: SubagentRunState['status'],
-): 'neutral' | 'info' | 'success' | 'warning' | 'error' {
-  switch (status) {
-    case 'running':
-      return 'info';
-    case 'completed':
-      return 'success';
-    case 'failed':
-      return 'error';
-    case 'cancelled':
-      return 'warning';
-    default:
-      return 'neutral';
-  }
 }
 
 function stepDotClass(status: SubagentStepStatus): string {
@@ -99,33 +82,42 @@ export function SubagentCard(props: InlineBlockComponentProps<SubagentCardPayloa
     }
   });
 
+  const isRunning = () => run().status === 'running' || run().status === 'pending';
+  const totalSteps = () => Math.max(1, run().totalSteps || run().steps.length);
+  const clampedStep = () => Math.max(1, Math.min(totalSteps(), run().currentStep));
+  const previewText = createMemo(() => run().activeToolActivity?.trim() || pillSummary());
+
   return (
     <CollapsibleCard
       id={`subagent-${run().runId}`}
+      variant="inline"
       defaultOpen={props.payload.defaultOpen ?? false}
-      icon={<Bot class="stroke-icon w-4 h-4 shrink-0 text-accent-fg" aria-hidden="true" />}
+      icon={
+        <OrbitalIconSpinner active={isRunning()}>
+          <Bot class="stroke-icon w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        </OrbitalIconSpinner>
+      }
       title={
         <span
-          class="ura-subagent-pill"
+          class="ura-subagent-title-inline"
           data-subagent-pill="true"
           data-subagent-status={run().status}
         >
-          <span class="ura-subagent-pill-text">{pillSummary()}</span>
+          <span class="font-semibold text-fg-primary shrink-0">{roleLabel()}</span>
+          <span class="ura-subagent-pill-text">{previewText()}</span>
         </span>
       }
-      subtitle={
-        <Show when={run().executionMode === 'in_process'}>
-          <span class="ura-subagent-fast-tag">
-            <Cpu class="stroke-icon w-3 h-3 shrink-0" aria-hidden="true" />
-            <span>{t('subagents.mode.inProcess')}</span>
-          </span>
-        </Show>
-      }
       statusBadge={
-        <div class="flex items-center gap-2">
-          <Badge tone="neutral">{roleLabel()}</Badge>
-          <Badge tone={statusBadgeTone(run().status)}>{statusLabel()}</Badge>
-        </div>
+        <span class="ura-subagent-progress-meta" title={statusLabel()}>
+          <span class="ura-subagent-segs" aria-hidden="true">
+            <For each={run().steps}>
+              {(step) => <span class="ura-subagent-seg" data-step-status={step.status} />}
+            </For>
+          </span>
+          <span class="ura-subagent-step-counter">
+            {clampedStep()}/{totalSteps()}
+          </span>
+        </span>
       }
     >
       <section
