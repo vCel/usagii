@@ -83,13 +83,6 @@ export function animateOriginBloom(el: HTMLElement, options: OriginBloomOptions)
         el,
         { opacity: [1, 0], transform: ['none', BLOOM_TRANSFORM] },
         options.spring
-          ? { spring: options.spring, interruptFromCurrent: true }
-          : {
-              duration: BLOOM_CLOSE_DURATION_MS / 1000,
-              ease: BLOOM_CLOSE_EASE,
-              interruptFromCurrent: true,
-            },
-      );
           ? { spring: options.spring, settle: 'keep', interruptFromCurrent: true }
           : {
               duration: BLOOM_CLOSE_DURATION_MS / 1000,
