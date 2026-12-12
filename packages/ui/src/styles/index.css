@@ -3919,7 +3919,7 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 
 .ura-thinking[data-expanded="true"],
 .ura-thinking:hover {
-  background: var(--ura-bg-subtle);
+  background: var(--ura-element-fill-rest);
 }
 
 .ura-thinking-header {
