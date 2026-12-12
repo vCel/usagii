@@ -8505,6 +8505,14 @@ span.ura-thinking-detail {
   border: 1px solid var(--ura-border-subtle);
   border-radius: var(--ura-radius-pill);
   background: var(--ura-bg-canvas);
+  transition:
+    border-color var(--ura-motion-fast) var(--ura-motion-ease),
+    box-shadow var(--ura-motion-fast) var(--ura-motion-ease);
+}
+
+.ura-stepper-track:focus-within {
+  border-color: color-mix(in srgb, var(--ura-accent-solid) 42%, var(--ura-border-subtle));
+  box-shadow: 0 0 0 2px var(--ura-accent-subtle);
 }
 
 .ura-stepper-track[data-error="true"] {
@@ -8523,7 +8531,9 @@ span.ura-thinking-detail {
   background: transparent;
   color: var(--ura-fg-secondary);
   cursor: pointer;
+  user-select: none;
   transition:
+    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-fast) var(--ura-motion-ease),
     color var(--ura-motion-fast) var(--ura-motion-ease);
 }
@@ -8531,6 +8541,11 @@ span.ura-thinking-detail {
 .ura-stepper-btn:hover:not(:disabled) {
   background: var(--ura-element-fill-hover);
   color: var(--ura-fg-primary);
+}
+
+.ura-stepper-btn:active:not(:disabled) {
+  transform: scale(0.9);
+  transition: transform 80ms var(--ura-ease-snap-in);
 }
 
 .ura-stepper-btn:disabled {
@@ -8548,14 +8563,31 @@ span.ura-thinking-detail {
   height: 13px;
 }
 
+.ura-stepper-value-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  overflow: hidden;
+}
+
 .ura-stepper-value {
-  min-width: 44px;
-  padding-inline: var(--ura-space-2);
+  width: 48px;
+  height: 100%;
+  padding-inline: var(--ura-space-1_5);
+  border: 0;
+  background: transparent;
+  outline: none;
   text-align: center;
   font-size: var(--ura-type-body);
   font-weight: var(--ura-label-weight);
   font-variant-numeric: tabular-nums;
   color: var(--ura-fg-primary);
+}
+
+.ura-stepper-value:disabled {
+  color: var(--ura-fg-disabled);
+  cursor: not-allowed;
 }
 
 .ura-stepper-unit {
