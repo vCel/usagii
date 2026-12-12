@@ -137,21 +137,22 @@ export function Tabs<T extends string = string>(props: TabsProps<T>): JSX.Elemen
     const lineWidth = resolvedSize() === 'compact' ? 22 : 28;
     const left = btnRect.left - listRect.left + listEl.scrollLeft + (btnRect.width - lineWidth) / 2;
     const top = btnRect.bottom - listRect.top - 2;
-    const fromLeft = prevLeft;
+    const currentX = prevLeft === null ? left : currentTranslateX(lineEl);
     prevLeft = left;
 
-    lineEl.style.left = `${left}px`;
     lineEl.style.top = `${top}px`;
     lineEl.style.width = `${lineWidth}px`;
     lineEl.style.visibility = 'visible';
 
-    if (!animate || fromLeft === null || isInstantMotion()) {
-      lineEl.style.transform = '';
+    if (!animate || Math.abs(currentX - left) < 0.5 || isInstantMotion()) {
+      lineEl.style.transform = `translateX(${left}px)`;
       return;
     }
-    const dx = fromLeft - left + currentTranslateX(lineEl);
-    if (Math.abs(dx) < 0.5) return;
-    void motionAnimate(lineEl, { transform: [`translateX(${dx}px)`, 'none'] }, { spring: 'soft' });
+    void motionAnimate(
+      lineEl,
+      { transform: [`translateX(${currentX}px)`, `translateX(${left}px)`] },
+      { spring: 'soft', settle: 'keep' },
+    );
   };
 
   let hasInitialized = false;

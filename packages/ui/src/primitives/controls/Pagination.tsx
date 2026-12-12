@@ -98,23 +98,20 @@ export function Pagination(props: PaginationProps): JSX.Element {
     }
 
     const left = activeBtn.offsetLeft;
-    const fromLeft = prevLeft;
+    const currentX = prevLeft === null ? left : currentTranslateX(indicatorEl);
     prevLeft = left;
 
-    indicatorEl.style.left = `${left}px`;
     indicatorEl.style.width = `${width}px`;
     indicatorEl.style.visibility = 'visible';
 
-    if (!animate || fromLeft === null || isInstantMotion()) {
-      indicatorEl.style.transform = '';
+    if (!animate || Math.abs(currentX - left) < 0.5 || isInstantMotion()) {
+      indicatorEl.style.transform = `translateX(${left}px)`;
       return;
     }
-    const dx = fromLeft - left + currentTranslateX(indicatorEl);
-    if (Math.abs(dx) < 0.5) return;
     void motionAnimate(
       indicatorEl,
-      { transform: [`translateX(${dx}px)`, 'none'] },
-      { spring: 'soft' },
+      { transform: [`translateX(${currentX}px)`, `translateX(${left}px)`] },
+      { spring: 'soft', settle: 'keep' },
     );
   };
 
