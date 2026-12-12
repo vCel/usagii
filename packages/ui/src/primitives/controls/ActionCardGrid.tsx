@@ -1,6 +1,7 @@
 import type { JSX } from '@solidjs/web';
 import { For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
+import { Plus } from '../icon';
 import type { ChoiceCardBadge } from './ChoiceCardGrid';
 
 /** One openable card in an {@link ActionCardGrid}. */
@@ -23,6 +24,18 @@ export interface ActionCardItem {
    */
   readonly footer?: () => JSX.Element;
   readonly disabled?: boolean;
+  /** Highlights the card border in safety-error tones when the item needs user attention. */
+  readonly error?: boolean;
+  /** Optional native tooltip describing the card's status or error. */
+  readonly title?: string;
+}
+
+/** Optional dashed-outline action card rendered as the first slot in an {@link ActionCardGrid}. */
+export interface ActionCardLeadingAction {
+  readonly label: string;
+  readonly description?: string;
+  readonly ariaLabel?: string;
+  readonly onClick: () => void;
 }
 
 /** Props for {@link ActionCardGrid}. */
@@ -30,7 +43,9 @@ export interface ActionCardGridProps {
   readonly ariaLabel: string;
   readonly items: readonly ActionCardItem[];
   readonly onOpen: (id: string) => void;
-  /** Shown in place of the grid when `items` is empty. */
+  /** Optional dashed-outline "+" card rendered as the first slot in the grid. */
+  readonly leadingAction?: ActionCardLeadingAction;
+  /** Shown in place of the grid when `items` is empty and no `leadingAction` is supplied. */
   readonly empty?: JSX.Element;
   /** `tall` gives each card the taller height that fits a footer; `default` keeps the one-row height. */
   readonly density?: 'default' | 'tall';
@@ -58,8 +73,10 @@ function isSplit(item: ActionCardItem): boolean {
  *   surface, never descendants of it.
  * - No interactive control is nested in the open target; a `trailing` control is the only place for a button, switch or menu.
  * - Disabled cards stay in the list (`disabled`, never `onOpen`).
+ * - Optional `leadingAction` renders a dashed-outline "+" card as the first grid slot sharing the same card height and radius.
+ * - `error` marks a card surface with `data-error="true"` (safety-error outline) while keeping the card openable so users can inspect and fix the issue.
  * - Takes plain items only; zero `features/*`, `adapters/*` or domain-schema imports.
- * @consumers Settings Providers grid and Add provider catalog (`ProvidersPanel`); planned Extensions grid. The
+ * @consumers Settings Providers grid and Add provider catalog (`ProvidersPanel`); planned Extensions and Subagent preset grids. The
  *   Harnesses roster is not a consumer: its rows expand in place.
  */
 export function ActionCardGrid(props: ActionCardGridProps): JSX.Element {
@@ -109,8 +126,30 @@ export function ActionCardGrid(props: ActionCardGridProps): JSX.Element {
   );
 
   return (
-    <Show when={props.items.length > 0} fallback={props.empty}>
+    <Show when={props.items.length > 0 || props.leadingAction !== undefined} fallback={props.empty}>
       <ul aria-label={props.ariaLabel} class={classes()} data-narrow-columns="1">
+        <Show when={props.leadingAction}>
+          {(action) => (
+            <li class="ura-action-grid-item">
+              <button
+                type="button"
+                class="ura-action-card-add"
+                aria-label={action().ariaLabel ?? action().label}
+                onClick={() => action().onClick()}
+              >
+                <span class="ura-action-card-add-icon" aria-hidden="true">
+                  <Plus class="stroke-icon w-4 h-4" aria-hidden="true" />
+                </span>
+                <span class="ura-action-card-add-body">
+                  <span class="ura-action-card-add-label">{action().label}</span>
+                  <Show when={action().description}>
+                    {(desc) => <span class="ura-action-card-add-desc">{desc()}</span>}
+                  </Show>
+                </span>
+              </button>
+            </li>
+          )}
+        </Show>
         <For each={props.items}>
           {(item) => (
             <li class="ura-action-grid-item">
@@ -118,6 +157,8 @@ export function ActionCardGrid(props: ActionCardGridProps): JSX.Element {
                 <div
                   class="ura-action-card-split"
                   data-disabled={item.disabled ? 'true' : undefined}
+                  data-error={item.error ? 'true' : undefined}
+                  title={item.title}
                 >
                   {openTarget(item, true)}
                   <Show when={item.trailing}>

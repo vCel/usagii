@@ -9431,8 +9431,15 @@ span.ura-thinking-detail {
   justify-content: center;
   width: 100%;
   height: var(--ura-action-card-height);
+  padding: var(--ura-space-3) var(--ura-space-3_5);
+  border: 0;
+  background: var(--ura-bg-subtle);
   font: inherit;
   text-align: start;
+}
+
+.ura-action-card.ura-choice-card:hover:not(:disabled) {
+  background: var(--ura-bg-elevated);
 }
 
 .ura-action-card:disabled {
@@ -9449,8 +9456,34 @@ span.ura-thinking-detail {
 }
 
 .ura-action-card-leading {
-  display: flex;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--ura-radius-row);
+  background: var(--ura-element-fill-rest);
+  color: var(--ura-fg-secondary);
+  transition:
+    background-color var(--ura-motion-fast) var(--ura-motion-ease),
+    color var(--ura-motion-fast) var(--ura-motion-ease);
+}
+
+.ura-action-card:hover:not(:disabled) .ura-action-card-leading {
+  background: var(--ura-element-fill-hover);
+  color: var(--ura-fg-primary);
+}
+
+.ura-action-grid-tall .ura-action-card-leading {
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: transparent;
+}
+
+.ura-action-grid-tall .ura-action-card:hover:not(:disabled) .ura-action-card-leading {
+  background: transparent;
 }
 
 .ura-action-card-title-row {
@@ -9467,6 +9500,11 @@ span.ura-thinking-detail {
   flex-wrap: nowrap;
   align-items: center;
   gap: var(--ura-space-1);
+}
+
+.ura-action-card .ura-action-card-chips .ura-choice-card-chip {
+  padding: 2px 7px;
+  border-radius: var(--ura-radius-pill);
 }
 
 /* Footer sits beside the open target inside the split surface; the open target covers only the card body. */
@@ -9529,28 +9567,34 @@ span.ura-thinking-detail {
 
 .ura-action-card-add {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  justify-content: center;
-  gap: var(--ura-space-1_5);
+  justify-content: flex-start;
+  gap: var(--ura-space-3);
   width: 100%;
   height: var(--ura-action-card-height);
-  padding: var(--ura-space-3);
+  padding: var(--ura-space-3) var(--ura-space-3_5);
   border: 1.5px dashed var(--ura-border-strong);
   border-radius: var(--ura-radius-control);
   background: transparent;
   color: var(--ura-fg-secondary);
   font-family: var(--ura-font-ui);
+  text-align: start;
   cursor: pointer;
+  user-select: none;
+  will-change: transform;
+  transform: translate3d(0, 0, 0) scale(1);
+  backface-visibility: hidden;
   transition:
     border-color var(--ura-motion-fast) var(--ura-ease-expo-out),
-    background var(--ura-motion-fast) var(--ura-ease-expo-out),
+    background-color var(--ura-motion-fast) var(--ura-ease-expo-out),
     color var(--ura-motion-fast) var(--ura-ease-expo-out),
-    transform var(--ura-motion-fast) var(--ura-ease-expo-out);
+    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy);
 }
 
 .ura-action-grid-tall .ura-action-card-add {
   height: var(--ura-action-card-tall-height);
+  padding: var(--ura-space-4);
 }
 
 .ura-action-card-add:hover {
@@ -9560,7 +9604,8 @@ span.ura-thinking-detail {
 }
 
 .ura-action-card-add:active {
-  transform: scale(0.975);
+  transform: translate3d(0, 0, 0) scale(0.985);
+  transition: transform 90ms var(--ura-ease-snap-in);
 }
 
 .ura-action-card-add:focus-visible {
@@ -9572,32 +9617,52 @@ span.ura-thinking-detail {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  flex: none;
+  width: 36px;
+  height: 36px;
   border-radius: var(--ura-radius-pill);
   background: var(--ura-element-fill-rest);
+  color: var(--ura-fg-secondary);
   transition:
-    background var(--ura-motion-fast) var(--ura-ease-expo-out),
-    color var(--ura-motion-fast) var(--ura-ease-expo-out),
-    transform var(--ura-motion-base) var(--ura-ease-spring-soft);
+    background-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    color var(--ura-motion-fast) var(--ura-ease-expo-out);
 }
 
 .ura-action-card-add:hover .ura-action-card-add-icon {
   background: var(--ura-accent-solid);
   color: var(--ura-accent-on-solid);
-  transform: scale(1.06);
+}
+
+.ura-action-card-add-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
 }
 
 .ura-action-card-add-label {
   font-size: var(--ura-type-body);
   font-weight: var(--ura-label-weight);
-  line-height: 1.2;
+  color: var(--ura-fg-primary);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--ura-motion-fast) var(--ura-ease-expo-out);
+}
+
+.ura-action-card-add:hover .ura-action-card-add-label {
+  color: var(--ura-accent-fg);
 }
 
 .ura-action-card-add-desc {
   font-size: var(--ura-type-caption);
   color: var(--ura-fg-muted);
-  line-height: 1.2;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ura-action-card-split:has(.ura-action-card-open:focus-visible) {
@@ -10017,6 +10082,8 @@ span.ura-thinking-detail {
 @media (prefers-reduced-motion: reduce) {
   .ura-choice-card,
   .ura-choice-card:active:not([aria-disabled="true"]),
+  .ura-action-card-add,
+  .ura-action-card-add:active,
   .ura-action-card-split,
   .ura-choice-card-spinner {
     transform: none;
@@ -10027,6 +10094,8 @@ span.ura-thinking-detail {
 
 [data-reduced-motion="true"] .ura-choice-card,
 [data-reduced-motion="true"] .ura-choice-card:active:not([aria-disabled="true"]),
+[data-reduced-motion="true"] .ura-action-card-add,
+[data-reduced-motion="true"] .ura-action-card-add:active,
 [data-reduced-motion="true"] .ura-action-card-split {
   transform: none;
   transition: none;
