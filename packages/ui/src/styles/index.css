@@ -3933,7 +3933,7 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   width: calc(100% - 8px);
   margin: 4px;
   block-size: 36px;
-  padding: 0 10px;
+  padding: 0 12px;
   border: 0;
   border-radius: var(--ura-radius-control);
   background: transparent;
@@ -4526,7 +4526,7 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   border: 0;
   border-radius: var(--ura-radius-control);
   background: transparent;
-  padding: 0 10px;
+  padding: 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4806,7 +4806,7 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   align-items: center;
   justify-content: space-between;
   gap: var(--ura-space-3);
-  padding: 0 10px;
+  padding: 0 12px;
   border: 0;
   border-radius: var(--ura-radius-control);
   background: transparent;
@@ -5068,7 +5068,7 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 }
 
 .ura-tool-row-detail {
-  padding: 4px 14px 12px 42px;
+  padding: 4px 16px 12px 44px;
 }
 
 .ura-tool-row-action {
