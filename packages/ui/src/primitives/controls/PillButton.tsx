@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { Button, type ButtonProps, type ButtonVariant } from '../../components/primitives/Button';
+import { Button, type ButtonProps, type ButtonVariant } from './Button';
 
 export type PillButtonVariant = ButtonVariant;
 export type PillButtonSize = 'xs' | 'sm' | 'md' | 'lg';
