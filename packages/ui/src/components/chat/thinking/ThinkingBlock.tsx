@@ -7,7 +7,6 @@ import {
   createUniqueId,
   For,
   Match,
-  onCleanup,
   Show,
   Switch,
 } from 'solid-js';
@@ -24,16 +23,10 @@ import {
   Wrench,
 } from '../../../primitives/icon';
 import {
-  ACCORDION_CLOSE_DURATION_MS,
-  ACCORDION_EASE,
-  ACCORDION_OPEN_DURATION_MS,
   Collapse,
   OrbitalIconSpinner,
   StreamingText,
-  trackLayoutMotion,
 } from '../../../primitives/motion';
-import { isInstantMotion } from '../../../primitives/motion/animate';
-import { motionTimeScale } from '../../../primitives/motion/springs';
 import { Button } from '../../primitives';
 import { usePrimitiveTranslate } from '../../primitives/shared';
 import {
@@ -155,92 +148,6 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
   const canCapTrail = createMemo(() => !thoughtActive() && thoughtSteps().length > 4);
   const expanded = () => override() ?? thoughtActive();
   const toolsExpanded = () => toolsOverride() ?? anyToolActive();
-  const [cardCompact, setCardCompact] = createSignal(!toolsExpanded());
-  let cardRef: HTMLDivElement | undefined;
-  let hdrRef: HTMLButtonElement | undefined;
-  let hdrLeftRef: HTMLSpanElement | undefined;
-  let hdrRightRef: HTMLSpanElement | undefined;
-  let cardWidthAnim: Animation | undefined;
-  // Width changes shift layout: hold a layout-motion span so native overlays follow bounds.
-  let endLayoutMotion: (() => void) | undefined;
-  const finishLayoutMotion = (): void => {
-    endLayoutMotion?.();
-    endLayoutMotion = undefined;
-  };
-
-  onCleanup(() => {
-    cardWidthAnim?.cancel();
-    cardWidthAnim = undefined;
-    cardRef?.style.removeProperty('width');
-    finishLayoutMotion();
-  });
-
-  // Deferred: skip the initial value; only later `toolsExpanded` changes morph the card width.
-  createEffect(
-    toolsExpanded,
-    (open) => {
-      const card = cardRef;
-      if (!card) {
-        setCardCompact(!open);
-        return;
-      }
-      const fromW = card.getBoundingClientRect().width;
-      if (cardWidthAnim) {
-        cardWidthAnim.cancel();
-        cardWidthAnim = undefined;
-      }
-      finishLayoutMotion();
-      if (typeof card.animate !== 'function' || isInstantMotion()) {
-        card.style.removeProperty('width');
-        setCardCompact(!open);
-        return;
-      }
-      // Keep card in flex-start mode during morph so explicit width controls the transition cleanly.
-      setCardCompact(true);
-      const parentW = card.parentElement?.clientWidth ?? 0;
-      let toW = open ? (parentW > 0 ? parentW : fromW) : fromW;
-      if (!open && hdrRef && hdrLeftRef && hdrRightRef) {
-        const leftW = hdrLeftRef.getBoundingClientRect().width;
-        const rightW = hdrRightRef.getBoundingClientRect().width;
-        const cs = typeof getComputedStyle === 'function' ? getComputedStyle(hdrRef) : undefined;
-        const pad =
-          (Number.parseFloat(cs?.paddingLeft ?? '8') || 8) +
-          (Number.parseFloat(cs?.paddingRight ?? '8') || 8);
-        const gap = Number.parseFloat(cs?.columnGap ?? cs?.gap ?? '12') || 12;
-        const natural = Math.ceil(leftW + rightW + pad + gap + 2);
-        toW = parentW > 0 ? Math.min(parentW, natural) : natural;
-      }
-      if (Math.abs(fromW - toW) <= 1) {
-        card.style.removeProperty('width');
-        setCardCompact(!open);
-        return;
-      }
-      const anim = card.animate([{ width: `${fromW}px` }, { width: `${toW}px` }], {
-        duration:
-          (open ? ACCORDION_OPEN_DURATION_MS : ACCORDION_CLOSE_DURATION_MS) * motionTimeScale(),
-        easing: ACCORDION_EASE,
-        fill: 'forwards',
-      });
-      cardWidthAnim = anim;
-      endLayoutMotion = trackLayoutMotion();
-      void anim.finished
-        .then(() => {
-          if (cardWidthAnim !== anim) return;
-          card.style.removeProperty('width');
-          anim.cancel();
-          cardWidthAnim = undefined;
-          finishLayoutMotion();
-          setCardCompact(!open);
-        })
-        .catch(() => {
-          if (cardWidthAnim === anim) {
-            cardWidthAnim = undefined;
-            finishLayoutMotion();
-          }
-        });
-    },
-    { defer: true },
-  );
 
   // A brand-new pending approval must reveal the approval controls even when the
   // user had manually collapsed the tool card. Remember which approvals we have
@@ -390,20 +297,18 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
       {/* 2. Harmonized Separate Tool Calls Card */}
       <Show when={hasTools()}>
         <div
-          ref={cardRef}
           class="ura-tools-card"
-          data-expanded={cardCompact() ? 'false' : 'true'}
+          data-expanded={toolsExpanded() ? 'true' : 'false'}
           data-live={anyToolActive() ? 'true' : 'false'}
         >
           <button
-            ref={hdrRef}
             type="button"
             class="ura-tools-hdr"
             aria-expanded={toolsExpanded() ? 'true' : 'false'}
             aria-controls={toolsId}
             onClick={() => setToolsOverride(!toolsExpanded())}
           >
-            <span ref={hdrLeftRef} class="ura-tools-hdr-left">
+            <span class="ura-tools-hdr-left">
               <span class="ura-tool-icon-stack" aria-hidden="true">
                 <For each={visibleToolKinds()}>
                   {(kind) => (
@@ -419,7 +324,7 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
               <span class="ura-tool-group-label">{toolsSummaryLabel()}</span>
             </span>
 
-            <span ref={hdrRightRef} class="ura-tools-hdr-right">
+            <span class="ura-tools-hdr-right">
               <Show when={seconds() !== undefined}>
                 <span class="ura-thinking-time">
                   {t('chat.thinking.seconds', { seconds: seconds() ?? 0 })}
