@@ -66,10 +66,33 @@
   padding: 0;
   gap: 0;
   line-height: 0;
+  aspect-ratio: 1 / 1;
+  flex-shrink: 0;
+  background-clip: padding-box;
+  transition:
+    transform 200ms var(--ura-ease-spring-tactile),
+    background-color var(--ura-motion-fast) var(--ura-motion-ease),
+    color var(--ura-motion-fast) var(--ura-motion-ease);
+}
+
+.ura-btn-icon-only:active:not(:disabled) {
+  transform: scale(0.93);
+  transition: transform 80ms var(--ura-ease-snap-in);
+}
+
+.ura-btn-icon-only > span {
+  display: inline-grid;
+  place-items: center;
+  line-height: 0;
 }
 
 .ura-btn-xs.ura-btn-icon-only {
   width: 24px;
+}
+
+.ura-btn-xs.ura-btn-icon-only svg {
+  width: 13px;
+  height: 13px;
 }
 
 .ura-btn-sm.ura-btn-icon-only,
@@ -77,12 +100,28 @@
   width: 28px;
 }
 
+.ura-btn-sm.ura-btn-icon-only svg,
+.ura-btn-compact.ura-btn-icon-only svg {
+  width: 14px;
+  height: 14px;
+}
+
 .ura-btn-md.ura-btn-icon-only {
   width: 32px;
 }
 
+.ura-btn-md.ura-btn-icon-only svg {
+  width: 16px;
+  height: 16px;
+}
+
 .ura-btn-lg.ura-btn-icon-only {
   width: 38px;
+}
+
+.ura-btn-lg.ura-btn-icon-only svg {
+  width: 18px;
+  height: 18px;
 }
 
 .ura-chrome-btn-lg {

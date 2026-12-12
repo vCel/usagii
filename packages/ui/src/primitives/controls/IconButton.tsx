@@ -46,7 +46,7 @@ export function IconButton(props: IconButtonProps): JSX.Element {
       ref={props.ref}
       iconOnly
       variant={props.variant ?? 'ghost'}
-      size={props.size ?? 'sm'}
+      size={props.size ?? 'md'}
       radius={props.radius ?? 'pill'}
       ariaLabel={props.ariaLabel}
       title={props.dataTooltip ? undefined : (props.title ?? props.ariaLabel)}
