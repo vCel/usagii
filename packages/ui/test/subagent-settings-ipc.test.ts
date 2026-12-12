@@ -20,88 +20,62 @@ function createMemoryStorage(initial: Record<string, string> = {}) {
   };
 }
 
-describe('UI subagent settings over IPC + one-time localStorage import (R11, AC6)', () => {
-  test('imports legacy localStorage once when SQLite returns isDefault=true', async () => {
-    const legacy = {
-      enabled: true,
-      maxConcurrency: 4,
-      profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((p) =>
-        p.id === 'explore' ? { ...p, harnessId: 'opencode' } : p,
-      ),
-    };
-    const storage = createMemoryStorage({
-      'usagii.subagents.settings.v1': JSON.stringify(legacy),
-    });
+describe('UI subagent settings over IPC; localStorage only without IPC (R11, AC6)', () => {
+  test.each([
+    ['an explicit master Off', { enabled: false, maxConcurrency: 2 }],
+    [
+      'an explicit enableSubagents Off',
+      { enableSubagents: false, enabled: true, maxConcurrency: 2 },
+    ],
+    ['a pre-`enabled` payload (allowSwarm)', { allowSwarm: true, maxConcurrency: 9 }],
+  ] as const)(
+    'with IPC, never imports %s from localStorage into SQLite, even while SQLite holds defaults',
+    async (_label, stored) => {
+      const storage = createMemoryStorage({
+        'usagii.subagents.settings.v1': JSON.stringify({
+          ...stored,
+          profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((p) =>
+            p.id === 'explore' ? { ...p, harnessId: 'direct-api' } : p,
+          ),
+        }),
+      });
+      let remoteState: SubagentOrchestrationSettings = DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS;
+      const setCalls: SubagentOrchestrationSettings[] = [];
+      const ipc: SubagentSettingsIpcPort = {
+        getSubagentSettings: async () => ({
+          settings: remoteState,
+          isDefault: setCalls.length === 0,
+        }),
+        setSubagentSettings: async (next) => {
+          setCalls.push(next);
+          remoteState = next;
+          return { settings: next, isDefault: false };
+        },
+      };
 
-    let remoteState: SubagentOrchestrationSettings = DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS;
-    let isDefault = true;
-    const setCalls: SubagentOrchestrationSettings[] = [];
-    const ipc: SubagentSettingsIpcPort = {
-      getSubagentSettings: async () => ({ settings: remoteState, isDefault }),
-      setSubagentSettings: async (next) => {
-        setCalls.push(next);
-        remoteState = next;
-        isDefault = false;
-        return { settings: remoteState, isDefault: false };
-      },
-    };
+      await createRoot(async (dispose) => {
+        try {
+          const store = createSubagentSettings(storage, ipc);
+          const synced = await store.syncFromEngine();
+          expect(setCalls).toHaveLength(0);
+          expect(synced).toEqual(DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS);
+          expect(store.settings().enableSubagents).toBe(true);
+          expect(store.hydrated()).toBe(true);
+          // The stored value is left as it was; it is simply not used in IPC mode.
+          expect(storage.map.has('usagii.subagents.settings.v1')).toBe(true);
+          expect(storage.map.has('usagii.subagents.settings.v1.migrated')).toBe(false);
 
-    await createRoot(async (dispose) => {
-      try {
-        const store = createSubagentSettings(storage, ipc);
-        const synced = await store.syncFromEngine();
-        expect(synced.enableSubagents).toBe(true);
-        expect(synced.maxConcurrency).toBe(4);
-        expect(setCalls).toHaveLength(1);
-        expect(storage.map.get('usagii.subagents.settings.v1.migrated')).toBe('1');
-        expect(storage.map.has('usagii.subagents.settings.v1')).toBe(false);
-
-        // Subsequent mutations persist over IPC.
-        expect(store.setMaxConcurrency(3)).toBe('saved');
-        await Bun.sleep(10);
-        expect(remoteState.maxConcurrency).toBe(3);
-      } finally {
-        dispose();
-      }
-    });
-  });
-
-  test("legacy localStorage import maps a 'direct-api' explore harness to 'inherit'", async () => {
-    const legacyPayload = {
-      enabled: true,
-      maxConcurrency: 2,
-      profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((p) =>
-        p.id === 'explore' ? { ...p, harnessId: 'direct-api' } : p,
-      ),
-    };
-    const storage = createMemoryStorage({
-      'usagii.subagents.settings.v1': JSON.stringify(legacyPayload),
-    });
-    const setCalls: SubagentOrchestrationSettings[] = [];
-    const ipc: SubagentSettingsIpcPort = {
-      getSubagentSettings: async () => ({
-        settings: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
-        isDefault: true,
-      }),
-      setSubagentSettings: async (next) => {
-        setCalls.push(next);
-        return { settings: next, isDefault: false };
-      },
-    };
-
-    await createRoot(async (dispose) => {
-      try {
-        const store = createSubagentSettings(storage, ipc);
-        const synced = await store.syncFromEngine();
-        expect(setCalls).toHaveLength(1);
-        expect(setCalls[0]?.profiles.find((p) => p.id === 'explore')?.harnessId).toBe('inherit');
-        expect(JSON.stringify(setCalls[0])).not.toContain('direct-api');
-        expect(synced.profiles.find((p) => p.id === 'explore')?.harnessId).toBe('inherit');
-      } finally {
-        dispose();
-      }
-    });
-  });
+          // Mutations persist over IPC from the engine's settings, not from localStorage.
+          expect(store.setMaxConcurrency(3)).toBe('saved');
+          await Bun.sleep(10);
+          expect(setCalls).toHaveLength(1);
+          expect(remoteState).toMatchObject({ enableSubagents: true, maxConcurrency: 3 });
+        } finally {
+          dispose();
+        }
+      });
+    },
+  );
 
   test('does not overwrite SQLite with localStorage when SQLite already has saved settings', async () => {
     const legacy = {
@@ -140,83 +114,6 @@ describe('UI subagent settings over IPC + one-time localStorage import (R11, AC6
     });
   });
 
-  test('maps a pre-`enabled` legacy payload (allowSwarm) instead of dropping it', async () => {
-    const oldPayload = {
-      allowSwarm: true,
-      maxConcurrency: 9,
-      profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((p) =>
-        p.id === 'verify' ? { ...p, modelId: 'legacy-verify-model' } : p,
-      ),
-    };
-    const storage = createMemoryStorage({
-      'usagii.subagents.settings.v1': JSON.stringify(oldPayload),
-    });
-    const setCalls: SubagentOrchestrationSettings[] = [];
-    const ipc: SubagentSettingsIpcPort = {
-      getSubagentSettings: async () => ({
-        settings: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
-        isDefault: true,
-      }),
-      setSubagentSettings: async (next) => {
-        setCalls.push(next);
-        return { settings: next, isDefault: false };
-      },
-    };
-
-    await createRoot(async (dispose) => {
-      try {
-        const store = createSubagentSettings(storage, ipc);
-        const synced = await store.syncFromEngine();
-        expect(setCalls).toHaveLength(1);
-        expect(setCalls[0]).not.toHaveProperty('allowSwarm');
-        // allowSwarm is dropped; a payload without an explicit switch takes the default (on).
-        expect(synced.enableSubagents).toBe(true);
-        expect(synced.maxConcurrency).toBe(4);
-        expect(synced.profiles.find((p) => p.id === 'verify')?.modelId).toBe('legacy-verify-model');
-      } finally {
-        dispose();
-      }
-    });
-  });
-
-  test.each([{ enabled: false }, { enableSubagents: false, enabled: true }])(
-    'imports an explicit master switch-off from %j',
-    async (switches) => {
-      const storage = createMemoryStorage({
-        'usagii.subagents.settings.v1': JSON.stringify({
-          ...switches,
-          maxConcurrency: 2,
-          profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles,
-        }),
-      });
-      const setCalls: SubagentOrchestrationSettings[] = [];
-      const ipc: SubagentSettingsIpcPort = {
-        getSubagentSettings: async () => ({
-          settings: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
-          isDefault: true,
-        }),
-        setSubagentSettings: async (next) => {
-          setCalls.push(next);
-          return { settings: next, isDefault: false };
-        },
-      };
-
-      await createRoot(async (dispose) => {
-        try {
-          const store = createSubagentSettings(storage, ipc);
-          const synced = await store.syncFromEngine();
-
-          expect(setCalls).toHaveLength(1);
-          expect(setCalls[0]).toMatchObject({ enableSubagents: false, maxConcurrency: 2 });
-          expect(setCalls[0]).not.toHaveProperty('enabled');
-          expect(synced.enableSubagents).toBe(false);
-        } finally {
-          dispose();
-        }
-      });
-    },
-  );
-
   test('without IPC, loads a legacy payload with a clamped cap and the default enabled=true', () => {
     const storage = createMemoryStorage({
       'usagii.subagents.settings.v1': JSON.stringify({
@@ -230,6 +127,23 @@ describe('UI subagent settings over IPC + one-time localStorage import (R11, AC6
       expect(store.settings().enableSubagents).toBe(true);
       expect(store.settings().maxConcurrency).toBe(1);
       expect(store.settings()).not.toHaveProperty('allowSwarm');
+      dispose();
+    });
+  });
+
+  test("without IPC, reads a stored 'direct-api' explore harness as 'inherit'", () => {
+    const storage = createMemoryStorage({
+      'usagii.subagents.settings.v1': JSON.stringify({
+        enabled: true,
+        maxConcurrency: 2,
+        profiles: DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((p) =>
+          p.id === 'explore' ? { ...p, harnessId: 'direct-api' } : p,
+        ),
+      }),
+    });
+    createRoot((dispose) => {
+      const store = createSubagentSettings(storage);
+      expect(store.settings().profiles.find((p) => p.id === 'explore')?.harnessId).toBe('inherit');
       dispose();
     });
   });

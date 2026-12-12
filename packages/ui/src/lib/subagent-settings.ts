@@ -9,7 +9,6 @@ import {
 import { createSyncedSignal } from './sync-signal';
 
 const STORAGE_KEY = 'usagii.subagents.settings.v1';
-const MIGRATED_KEY = 'usagii.subagents.settings.v1.migrated';
 
 const BUILT_IN_PROFILE_IDS = new Set(
   DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS.profiles.map((profile) => profile.id),
@@ -79,7 +78,7 @@ function normalizeStoredSettings(value: unknown): unknown {
   };
 }
 
-function readLegacyLocalStorage(
+function readStoredSettings(
   storage: SubagentSettingsStorage,
 ): SubagentOrchestrationSettings | null {
   try {
@@ -95,7 +94,7 @@ function readLegacyLocalStorage(
 }
 
 function loadSubagentSettings(storage: SubagentSettingsStorage): SubagentOrchestrationSettings {
-  return readLegacyLocalStorage(storage) ?? defaultSettings();
+  return readStoredSettings(storage) ?? defaultSettings();
 }
 
 /**
@@ -158,7 +157,7 @@ export interface SubagentSettingsStore {
   /** Restores a single built-in profile back to its default configuration. */
   readonly resetProfile?: (profileId: string) => SubagentSettingsSaveResult;
   readonly resetDefaults: () => 'saved' | 'save_failed' | 'not_ready';
-  /** Hydrates settings from SQLite over IPC, migrating legacy localStorage once if SQLite holds defaults. */
+  /** Hydrates settings from SQLite over IPC (localStorage is never read or imported in IPC mode). */
   readonly syncFromEngine: () => Promise<SubagentOrchestrationSettings>;
 }
 
@@ -167,14 +166,15 @@ export interface SubagentSettingsStore {
  * @invariants
  * - App-wide Orchestration & Subagents settings store (R11): `{ enableSubagents (default true),
  *   maxConcurrency (1..4, default 4), profiles }`. `setMaxConcurrency` clamps into `1..4`.
- *   With an IPC port, SQLite is the source of truth (one-time import of legacy
- *   `usagii.subagents.settings.v1` localStorage values when SQLite still has defaults). Without one
- *   (unit tests / browser-only preview), persists synchronously to `storage`.
- * - Legacy payloads (`allowSwarm`, cap 2..4, no `enabled`) are mapped, not rejected: `allowSwarm`
- *   is dropped, `enableSubagents` takes the shared default (`true`), and `maxConcurrency` is clamped to `1..4`. The pre-rename
- *   `enabled` key is still read as `enableSubagents`. A legacy profile
- *   `harnessId: 'direct-api'` is read as `'inherit'` (`subagentProfileSchema` normalises it via
- *   `normalizeSubagentHarnessId`), so the import never writes `'direct-api'` to SQLite.
+ *   With an IPC port, SQLite is the only source: `usagii.subagents.settings.v1` in localStorage
+ *   is never read or imported into SQLite (only the engine's saved settings decide whether
+ *   subagents run, so a value the engine cannot see never takes effect late). Without one (unit
+ *   tests / browser-only preview), loads from and persists synchronously to `storage`.
+ * - No-IPC mode maps older stored payloads (`allowSwarm`, cap 2..4, no `enabled`) instead of
+ *   rejecting them: `allowSwarm` is dropped, `enableSubagents` takes the shared default (`true`),
+ *   and `maxConcurrency` is clamped to `1..4`. The pre-rename `enabled` key is still read as
+ *   `enableSubagents`. A stored profile `harnessId: 'direct-api'` is read as `'inherit'`
+ *   (`subagentProfileSchema` normalises it via `normalizeSubagentHarnessId`).
  * - Hydration gate: with IPC, mutations return `not_ready` and never write to the engine until a
  *   sync has succeeded, so defaults can never overwrite real SQLite profiles. Hydration retries with
  *   bounded backoff (`retryDelaysMs`, default 3 attempts); a `not_ready` mutation starts a new
@@ -226,28 +226,6 @@ export function createSubagentSettings(
         const remote = await ipc.getSubagentSettings();
         // A newer local write was queued meanwhile (only possible once hydrated); it wins.
         if (writeSeq !== seqAtStart || (!fromWriteError && inFlightWrites > 0)) return settings();
-        let alreadyMigrated = false;
-        try {
-          alreadyMigrated = storage.getItem(MIGRATED_KEY) === '1';
-        } catch {
-          alreadyMigrated = false;
-        }
-        if (remote.isDefault && !alreadyMigrated) {
-          const legacy = readLegacyLocalStorage(storage);
-          if (legacy) {
-            const imported = await ipc.setSubagentSettings(legacy);
-            try {
-              storage.setItem(MIGRATED_KEY, '1');
-              storage.removeItem?.(STORAGE_KEY);
-            } catch {
-              // Best-effort cleanup after SQLite import succeeded.
-            }
-            if (writeSeq === seqAtStart && inFlightWrites === 0) {
-              markSynced(imported.settings);
-            }
-            return imported.settings;
-          }
-        }
         markSynced(remote.settings);
         return remote.settings;
       } catch {
