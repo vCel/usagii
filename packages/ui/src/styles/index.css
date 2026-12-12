@@ -8968,14 +8968,45 @@ span.ura-thinking-detail {
   font-size: var(--ura-type-body);
 }
 
-/* RadioRowList: exclusive-choice rows. The whole row is the hit target; the native radio sits trailing; rows are 8px apart. */
+/* RadioRowList: exclusive-choice rows with a soft-spring sliding highlight and custom animated radio dot. */
 .ura-radio-row-list {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--ura-space-2);
 }
 
+/* Sliding selection highlight: moved via transform only (motionAnimate soft spring), never CSS-transitioned */
+.ura-radio-row-highlight {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 0;
+  border-radius: var(--ura-radius-row);
+  background: var(--ura-accent-subtle);
+  border: var(--ura-glass-hairline-width) solid
+    color-mix(in srgb, var(--ura-accent-solid) 42%, var(--ura-border-subtle));
+  pointer-events: none;
+  visibility: hidden;
+  backface-visibility: hidden;
+}
+
+.ura-radio-row-highlight::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 2px;
+  height: 18px;
+  transform: translateY(-50%);
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-accent-solid);
+}
+
 .ura-radio-row {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -8984,13 +9015,14 @@ span.ura-thinking-detail {
   width: 100%;
   padding: var(--ura-space-2) var(--ura-space-3);
   border: var(--ura-glass-hairline-width) solid var(--ura-border-subtle);
-  border-radius: 8px;
+  border-radius: var(--ura-radius-row);
   background: var(--ura-element-fill-rest);
   color: var(--ura-fg-primary);
   cursor: pointer;
+  user-select: none;
   transition:
-    background-color var(--ura-motion-base) var(--ura-ease-expo-out),
-    box-shadow var(--ura-motion-base) var(--ura-ease-expo-out);
+    background-color var(--ura-motion-fast) var(--ura-ease-expo-out),
+    border-color var(--ura-motion-fast) var(--ura-ease-expo-out);
 }
 
 .ura-radio-row:hover {
@@ -8998,7 +9030,8 @@ span.ura-thinking-detail {
 }
 
 .ura-radio-row[data-checked="true"] {
-  box-shadow: inset 0 0 0 var(--ura-glass-hairline-width) var(--ura-accent-solid);
+  background: transparent;
+  border-color: transparent;
 }
 
 .ura-radio-row:has(.ura-radio-row-input:focus-visible) {
@@ -9046,12 +9079,43 @@ span.ura-thinking-detail {
 }
 
 .ura-radio-row-input {
+  position: relative;
+  appearance: none;
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   margin: 0;
-  accent-color: var(--ura-accent-solid);
+  border-radius: var(--ura-radius-pill);
+  border: 1.5px solid color-mix(in srgb, var(--ura-border-strong) 58%, var(--ura-border-subtle));
+  background: var(--ura-bg-canvas);
   cursor: inherit;
+  display: inline-grid;
+  place-items: center;
+  transition:
+    border-color 180ms var(--ura-ease-expo-out),
+    background-color 180ms var(--ura-ease-expo-out);
+}
+
+.ura-radio-row-input::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: var(--ura-radius-pill);
+  background: var(--ura-accent-solid);
+  transform: scale(0);
+  transition: transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy);
+}
+
+.ura-radio-row-input:checked {
+  border-color: var(--ura-accent-solid);
+}
+
+.ura-radio-row-input:checked::after {
+  transform: scale(1);
+}
+
+.ura-radio-row-input:disabled {
+  opacity: 0.45;
 }
 
 @media (prefers-reduced-motion: reduce) {

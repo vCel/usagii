@@ -1,6 +1,7 @@
 import type { JSX } from '@solidjs/web';
-import { createUniqueId, For, Show } from 'solid-js';
+import { createEffect, createUniqueId, For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
+import { isInstantMotion, motionAnimate } from '../motion';
 
 /** One row in a {@link RadioRowList}. */
 export interface RadioRowOption {
@@ -76,14 +77,79 @@ function nextEnabledIndex(options: readonly RadioRowOption[], from: number, step
  * - Zero `features/*`, `adapters/*` or domain-schema imports.
  * @consumers CustomEndpoints detail (busy-disabled) and editor (Assigned Harnesses); future single-choice settings lists
  */
+function currentTranslateY(el: HTMLElement): number {
+  if (typeof getComputedStyle === 'undefined' || typeof DOMMatrixReadOnly === 'undefined') return 0;
+  const transform = getComputedStyle(el).transform;
+  if (!transform || transform === 'none') return 0;
+  return new DOMMatrixReadOnly(transform).m42;
+}
+
 export function RadioRowList(props: RadioRowListProps): JSX.Element {
   const groupName = createUniqueId();
   const inputs = new Map<string, HTMLInputElement>();
+  const rows = new Map<string, HTMLLabelElement>();
+  let listEl: HTMLDivElement | undefined;
+  let highlightEl: HTMLSpanElement | undefined;
+  let prevTop: number | null = null;
 
   const isGroupDisabled = (): boolean => props.disabled === true;
   const isInactive = (option: RadioRowOption): boolean =>
     isGroupDisabled() || isRowDisabled(option);
   const indexOfId = (id: string): number => props.options.findIndex((option) => option.id === id);
+
+  const placeHighlight = (animate: boolean): void => {
+    if (!listEl || !highlightEl) return;
+    const activeRow = props.value !== null ? rows.get(props.value) : undefined;
+    if (!activeRow || activeRow.offsetHeight <= 0) {
+      highlightEl.style.visibility = 'hidden';
+      prevTop = null;
+      return;
+    }
+
+    const top = activeRow.offsetTop;
+    const height = activeRow.offsetHeight;
+    const fromTop = prevTop;
+    prevTop = top;
+
+    highlightEl.style.top = `${top}px`;
+    highlightEl.style.height = `${height}px`;
+    highlightEl.style.visibility = 'visible';
+
+    if (!animate || fromTop === null || isInstantMotion()) {
+      highlightEl.style.transform = '';
+      return;
+    }
+    const dy = fromTop - top + currentTranslateY(highlightEl);
+    if (Math.abs(dy) < 0.5) return;
+    void motionAnimate(
+      highlightEl,
+      { transform: [`translateY(${dy}px)`, 'none'] },
+      { spring: 'soft', interruptFromCurrent: true },
+    );
+  };
+
+  let hasInitialized = false;
+  createEffect(
+    () => [props.value, props.options.map((o) => o.id).join('\0')] as const,
+    () => {
+      if (!hasInitialized) {
+        hasInitialized = true;
+        return;
+      }
+      placeHighlight(true);
+    },
+  );
+
+  createEffect(
+    () => undefined,
+    () => {
+      placeHighlight(false);
+      if (typeof ResizeObserver === 'undefined' || !listEl) return;
+      const resize = new ResizeObserver(() => placeHighlight(false));
+      resize.observe(listEl);
+      return () => resize.disconnect();
+    },
+  );
 
   // Why: the browser checks a radio on click or arrow key before the consumer has stored the change.
   // Re-applying the stored value keeps the DOM on it when the change is deferred, rejected or ignored.
@@ -126,11 +192,18 @@ export function RadioRowList(props: RadioRowListProps): JSX.Element {
 
   return (
     <div
+      ref={listEl}
       role="radiogroup"
       aria-label={props.label}
       aria-disabled={isGroupDisabled() ? 'true' : undefined}
       class={cn('ura-radio-row-list', props.class)}
     >
+      <span
+        ref={highlightEl}
+        aria-hidden="true"
+        data-radio-highlight="true"
+        class="ura-radio-row-highlight"
+      />
       <For each={props.options}>
         {(option) => {
           const labelId = `${groupName}-${option.id}-label`;
@@ -139,6 +212,9 @@ export function RadioRowList(props: RadioRowListProps): JSX.Element {
 
           return (
             <label
+              ref={(el) => {
+                rows.set(option.id, el);
+              }}
               class="ura-radio-row"
               data-checked={props.value === option.id ? 'true' : undefined}
               data-disabled={isInactive(option) ? 'true' : undefined}
