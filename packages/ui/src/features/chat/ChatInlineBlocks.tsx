@@ -8,9 +8,8 @@ import type { HydratedActivity, HydratedPlanEntry } from '../../lib/chat-session
 import { cn } from '../../lib/cn';
 import { ActionRow } from '../../primitives/controls/ActionRow';
 import { CommitGraph, type CommitGraphItem } from '../../primitives/display';
-import { Check, GitCommitHorizontal, ListChecks, ShieldAlert } from '../../primitives/icon';
+import { Check, FileTypeIcon, GitCommitHorizontal, ListChecks, ShieldAlert } from '../../primitives/icon';
 import { CollapsibleCard } from '../../primitives/inline-block/CollapsibleCard';
-import { EmbeddedSection } from '../../primitives/inline-block/EmbeddedSection';
 import { createFlipList } from '../../primitives/motion';
 import type {
   InlineBlockComponentProps,
@@ -176,6 +175,45 @@ export function ReasoningPillBlock(
   );
 }
 
+function splitDiffPath(filePath: string | undefined): { name: string; dir: string } {
+  if (!filePath) return { name: '', dir: '' };
+  const normalized = filePath.replace(/\\/g, '/');
+  const slash = normalized.lastIndexOf('/');
+  if (slash < 0) return { name: normalized, dir: '' };
+  return { name: normalized.slice(slash + 1), dir: normalized.slice(0, slash) };
+}
+
+function parseDiffPatchLines(patch: string): Array<{ kind: 'add' | 'del' | 'ctx'; text: string }> {
+  return patch
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((line, idx, arr) => !(idx === arr.length - 1 && line === ''))
+    .map((line) => {
+      if (line.startsWith('+') && !line.startsWith('+++')) {
+        return { kind: 'add' as const, text: line.slice(1) };
+      }
+      if (line.startsWith('-') && !line.startsWith('---')) {
+        return { kind: 'del' as const, text: line.slice(1) };
+      }
+      return { kind: 'ctx' as const, text: line.startsWith(' ') ? line.slice(1) : line };
+    });
+}
+
+function countDiffStats(hunks: readonly InlineDiffHunkItem[] | undefined): {
+  additions: number;
+  deletions: number;
+} {
+  let additions = 0;
+  let deletions = 0;
+  for (const hunk of hunks ?? []) {
+    for (const line of parseDiffPatchLines(hunk.patch)) {
+      if (line.kind === 'add') additions += 1;
+      else if (line.kind === 'del') deletions += 1;
+    }
+  }
+  return { additions, deletions };
+}
+
 export function ApprovalGateBlock(
   props: InlineBlockComponentProps<ApprovalGatePayload>,
 ): JSX.Element {
@@ -188,56 +226,54 @@ export function ApprovalGateBlock(
       fallback={
         <Show when={props.payload.mode === 'recorded' ? props.payload : undefined} keyed>
           {(ap) => (
-            <EmbeddedSection>
-              <div
-                data-recorded-approval={ap.requestId}
-                class="flex flex-wrap items-center justify-between gap-2 text-caption"
-              >
-                <div class="inline-flex items-center gap-2 min-w-0">
-                  <ShieldAlert
-                    class="stroke-icon w-4 h-4 shrink-0 text-fg-muted"
-                    aria-hidden="true"
-                  />
-                  <span class="font-medium text-fg-primary truncate">{ap.title}</span>
-                  <Show when={ap.toolKey.length > 0}>
-                    <span class="font-code text-fg-muted">{ap.toolKey}</span>
-                  </Show>
-                </div>
-                <Show when={ap.decision}>
-                  {(dec) => (
-                    <Badge tone={dec() === 'reject_once' ? 'warning' : 'success'}>
-                      {t('chat.timeline.approvalResolved', { decision: dec() })}
-                    </Badge>
-                  )}
+            <div data-recorded-approval={ap.requestId} class="ura-approval-recorded">
+              <div class="inline-flex items-center gap-2 min-w-0">
+                <ShieldAlert
+                  class="stroke-icon w-4 h-4 shrink-0 text-fg-muted"
+                  aria-hidden="true"
+                />
+                <span class="text-caption font-label text-fg-primary truncate">{ap.title}</span>
+                <Show when={ap.toolKey.length > 0}>
+                  <span class="text-caption font-code text-fg-muted">{ap.toolKey}</span>
                 </Show>
               </div>
-            </EmbeddedSection>
+              <Show when={ap.decision}>
+                {(dec) => (
+                  <Badge size="xs" tone={dec() === 'reject_once' ? 'warning' : 'success'}>
+                    {t('chat.timeline.approvalResolved', { decision: dec() })}
+                  </Badge>
+                )}
+              </Show>
+            </div>
           )}
         </Show>
       }
     >
       {(pending) => (
-        <EmbeddedSection
-          title={t('chat.timeline.approvalHeading')}
-          badge={<Badge tone="warning">{String(pending.items.length)}</Badge>}
-        >
-          <div class="flex flex-col gap-3 max-w-message-max w-full">
-            <For each={pending.items}>
-              {(item) => (
-                <div data-pending-approval={item.requestId} class="flex flex-col gap-2.5">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div class="inline-flex items-center gap-2 min-w-0">
-                      <ShieldAlert
-                        class="stroke-icon w-4 h-4 shrink-0 text-safety-warning-fg"
-                        aria-hidden="true"
-                      />
-                      <span class="text-body font-medium text-fg-primary">{item.title}</span>
-                    </div>
-                    <Show when={item.toolKey.length > 0}>
-                      <span class="text-caption font-code text-fg-muted">{item.toolKey}</span>
+        <div class="flex flex-col gap-3 max-w-message-max w-full">
+          <For each={pending.items}>
+            {(item) => {
+              const isShell = () => item.toolKind === 'execute';
+              const codeText = () => item.title.replace(/^Run\s+/i, '');
+              const metaTag = () =>
+                [isShell() ? 'bash' : item.toolKind, item.toolKey].filter(Boolean).join(' · ');
+              return (
+                <div data-pending-approval={item.requestId} class="ura-approval-sheet">
+                  <div class="ura-approval-sheet-head">
+                    <span class="ura-approval-sheet-title">{item.title}</span>
+                    <Show when={metaTag().length > 0}>
+                      <span class="ura-approval-sheet-tag">{metaTag()}</span>
                     </Show>
                   </div>
-                  <div class="flex flex-wrap items-center justify-end gap-2">
+                  <pre class="ura-approval-code">
+                    <Show when={isShell()}>
+                      <span class="ura-approval-code-prompt" aria-hidden="true">
+                        ${' '}
+                      </span>
+                    </Show>
+                    {codeText()}
+                  </pre>
+                  <div class="ura-approval-sheet-footer">
                     <Button
                       variant="destructive"
                       size="sm"
@@ -247,30 +283,32 @@ export function ApprovalGateBlock(
                     >
                       <span>{t('chat.timeline.approvalReject')}</span>
                     </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        pending.onRespond(item.requestId, 'allow_tool_in_thread');
-                      }}
-                    >
-                      <span>{t('chat.timeline.approvalAllowThread')}</span>
-                    </Button>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => {
-                        pending.onRespond(item.requestId, 'allow_once');
-                      }}
-                    >
-                      <span>{t('chat.timeline.approvalAllowOnce')}</span>
-                    </Button>
+                    <div class="inline-flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          pending.onRespond(item.requestId, 'allow_tool_in_thread');
+                        }}
+                      >
+                        <span>{t('chat.timeline.approvalAllowThread')}</span>
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => {
+                          pending.onRespond(item.requestId, 'allow_once');
+                        }}
+                      >
+                        <span>{t('chat.timeline.approvalAllowOnce')}</span>
+                      </Button>
+                    </div>
                   </div>
                 </div>
-              )}
-            </For>
-          </div>
-        </EmbeddedSection>
+              );
+            }}
+          </For>
+        </div>
       )}
     </Show>
   );
@@ -278,11 +316,14 @@ export function ApprovalGateBlock(
 
 export function InlineDiffBlock(props: InlineBlockComponentProps<InlineDiffPayload>): JSX.Element {
   const t = usePrimitiveTranslate();
+  const hasHunks = (): boolean => (props.payload.hunks?.length ?? 0) > 0;
   const hasSummary = (): boolean => Boolean(props.payload.summary?.trim());
+  const pathParts = createMemo(() => splitDiffPath(props.payload.filePath));
+  const stats = createMemo(() => countDiffStats(props.payload.hunks));
 
   return (
     <Show
-      when={hasSummary()}
+      when={hasSummary() || hasHunks()}
       fallback={
         <div data-tool-call={props.payload.toolCallId} class="ura-tool-output-compact">
           <div class="ura-tool-output-compact-left">
@@ -309,45 +350,60 @@ export function InlineDiffBlock(props: InlineBlockComponentProps<InlineDiffPaylo
         </div>
       }
     >
-      <CollapsibleCard
-        title={props.payload.title || t('chat.thinking.toolOutput')}
-        icon={
-          <GitCommitHorizontal
-            class="stroke-icon w-3 h-3 shrink-0 text-fg-muted"
-            aria-hidden="true"
-          />
-        }
-        statusBadge={
-          <Show when={props.payload.exitCode !== undefined && props.payload.exitCode !== 0}>
-            <span class="ura-tool-exit-chip font-code" data-ok="false">
-              {t('chat.thinking.exitChip', { code: props.payload.exitCode ?? 0 })}
+      <div data-tool-call={props.payload.toolCallId} class="ura-inline-diff">
+        <div class="ura-inline-diff-bar">
+          <div class="ura-inline-diff-bar-left">
+            <Show
+              when={props.payload.filePath}
+              fallback={
+                <GitCommitHorizontal
+                  class="stroke-icon w-3.5 h-3.5 shrink-0 text-fg-muted"
+                  aria-hidden="true"
+                />
+              }
+            >
+              {(fp) => <FileTypeIcon path={fp()} />}
+            </Show>
+            <span class="ura-inline-diff-name">
+              {pathParts().name || props.payload.title || t('chat.thinking.toolOutput')}
             </span>
-          </Show>
-        }
-        actions={
-          <Show when={props.payload.onOpenParallel}>
-            {(onOpenParallel) => (
-              <Button variant="ghost" size="xs" onClick={() => onOpenParallel()()}>
-                {t('chat.timeline.walkthroughAction')}
-              </Button>
-            )}
-          </Show>
-        }
-        defaultOpen={false}
-      >
-        <div
-          data-tool-call={props.payload.toolCallId}
-          class="flex flex-col items-start gap-2 pt-1 text-caption text-fg-secondary"
-        >
-          <pre class="m-0 max-w-full whitespace-pre-wrap break-words font-code">
-            {props.payload.summary}
-          </pre>
-          <Show when={props.payload.filePath && (props.payload.hunks?.length ?? 0) > 0}>
-            <div class="w-full flex flex-col gap-1">
-              <For each={props.payload.hunks}>
-                {(hunk) => (
-                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-control border border-solid border-border-subtle bg-bg-surface px-2 py-1">
-                    <span class="font-code text-caption text-fg-muted truncate">{hunk.header}</span>
+            <Show when={pathParts().dir.length > 0}>
+              <span class="ura-inline-diff-dir">{pathParts().dir}</span>
+            </Show>
+          </div>
+          <div class="ura-inline-diff-bar-right">
+            <Show when={hasHunks()}>
+              <span class="ura-inline-diff-stats">
+                <span class="ura-inline-diff-stat-add">+{stats().additions}</span>
+                <span class="ura-inline-diff-stat-del">-{stats().deletions}</span>
+              </span>
+            </Show>
+            <Show when={props.payload.exitCode !== undefined && props.payload.exitCode !== 0}>
+              <span class="ura-tool-exit-chip font-code" data-ok="false">
+                {t('chat.thinking.exitChip', { code: props.payload.exitCode ?? 0 })}
+              </span>
+            </Show>
+            <Show when={props.payload.onOpenParallel}>
+              {(onOpenParallel) => (
+                <Button variant="ghost" size="xs" onClick={() => onOpenParallel()()}>
+                  {t('chat.timeline.walkthroughAction')}
+                </Button>
+              )}
+            </Show>
+          </div>
+        </div>
+
+        <Show when={hasSummary() && !hasHunks()}>
+          <pre class="ura-inline-diff-summary">{props.payload.summary}</pre>
+        </Show>
+
+        <Show when={hasHunks()}>
+          <For each={props.payload.hunks}>
+            {(hunk) => (
+              <div class="ura-inline-diff-hunk">
+                <div class="ura-inline-diff-hunk-bar">
+                  <span class="truncate">{hunk.header}</span>
+                  <Show when={props.payload.filePath}>
                     <DiffHunkActions
                       filePath={props.payload.filePath ?? ''}
                       startLine={hunk.startLine}
@@ -364,13 +420,25 @@ export function InlineDiffBlock(props: InlineBlockComponentProps<InlineDiffPaylo
                       }
                       onAskFix={props.payload.onAskHunk}
                     />
-                  </div>
-                )}
-              </For>
-            </div>
-          </Show>
-        </div>
-      </CollapsibleCard>
+                  </Show>
+                </div>
+                <div class="ura-inline-diff-code">
+                  <For each={parseDiffPatchLines(hunk.patch)}>
+                    {(line) => (
+                      <div class="ura-inline-diff-line" data-kind={line.kind}>
+                        <span class="ura-inline-diff-gutter" aria-hidden="true">
+                          {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
+                        </span>
+                        <span class="ura-inline-diff-text">{line.text}</span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </div>
+            )}
+          </For>
+        </Show>
+      </div>
     </Show>
   );
 }
