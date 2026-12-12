@@ -169,14 +169,20 @@
 }
 
 .ura-input-field,
-.ura-textarea-field {
+.ura-textarea-field,
+.ura-tag-chip-field {
   transition:
     border-color var(--ura-motion-fast) var(--ura-motion-ease),
     box-shadow var(--ura-motion-fast) var(--ura-motion-ease);
 }
 
+.ura-tag-chip-field:hover {
+  border-color: var(--ura-border-strong);
+}
+
 .ura-input-field:focus-visible,
-.ura-textarea-field:focus-visible {
+.ura-textarea-field:focus-visible,
+.ura-tag-chip-field:focus-within {
   border-color: color-mix(in srgb, var(--ura-accent-solid) 42%, var(--ura-border-subtle));
   box-shadow: 0 0 0 2px var(--ura-accent-subtle);
 }
