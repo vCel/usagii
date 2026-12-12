@@ -23,7 +23,7 @@ const UNSAFE_PATTERNS: readonly { readonly name: string; readonly pattern: RegEx
 ];
 
 /** Built-in providers with no MIT-licensed vendor mark (none in LobeHub or Orca); they use the default Plug glyph. */
-const UNCOVERED_PROVIDER_IDS = new Set(['tokenharbor', 'openkodo']);
+const UNCOVERED_PROVIDER_IDS = new Set(['tokenharbor', 'openkodo', 'experiential-labs']);
 
 describe('provider icon catalog', () => {
   test('covers every built-in provider from the shared catalog', () => {

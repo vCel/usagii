@@ -14,7 +14,7 @@ import {
 } from '../src';
 
 describe('M6 provider registry & harness roster protocol v1', () => {
-  test('ships all 20 built-in providers, with Bedrock and Vertex unavailable', () => {
+  test('ships all 21 built-in providers, with Bedrock and Vertex unavailable', () => {
     expect(BUILTIN_PROVIDERS.map((p) => p.providerId)).toEqual([
       'anthropic',
       'openai',
@@ -34,6 +34,7 @@ describe('M6 provider registry & harness roster protocol v1', () => {
       'opencode-go',
       'tokenharbor',
       'openkodo',
+      'experiential-labs',
       'bedrock',
       'vertex',
     ]);
