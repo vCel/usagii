@@ -8,6 +8,7 @@ import {
   DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS,
   DEFAULT_SUBAGENT_PROFILES,
   parseSpawnSlashCommand,
+  type SubagentOrchestrationSettings,
   type SubagentProfile,
   type SubagentRunState,
   strictToolPolicies,
@@ -715,6 +716,71 @@ describe('Subagent refinements: enableSubagents gate, hooks, repo agents, /spawn
       expect(existing.name).toBe(profile.name);
     },
   );
+
+  test('settings writes run in call order, so an import never restores a role switched off meanwhile', async () => {
+    const db = makeDb();
+    try {
+      const base = createSubagentStore(db);
+      let writeHold: Promise<void> | null = null;
+      const store = new Proxy(base, {
+        get(target, key, receiver) {
+          if (key === 'saveSettings') {
+            return async (next: SubagentOrchestrationSettings) => {
+              const hold = writeHold;
+              writeHold = null;
+              if (hold) await hold;
+              return target.saveSettings(next);
+            };
+          }
+          const value = Reflect.get(target, key, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const orchestrator = new SubagentOrchestrator({ store, releaseOrphanedClaims: false });
+      const review = getDefaultProfile('review');
+      const on = { ...DEFAULT_SUBAGENT_ORCHESTRATION_SETTINGS, profiles: [review] };
+      const off = { ...on, profiles: [{ ...review, enabled: false }] };
+      const importReview = (current: SubagentOrchestrationSettings) =>
+        importRepoAgents([{ ...review, name: 'Imported reviewer' }], current);
+      const reviewNow = async () =>
+        (await orchestrator.getSettings()).settings.profiles.find((p) => p.id === review.id);
+      await orchestrator.saveSettings(on);
+
+      // Import first, Off saved while the import's write is still in flight: the Off lands last.
+      let releaseImport = (): void => {};
+      writeHold = new Promise<void>((r) => {
+        releaseImport = r;
+      });
+      const importing = orchestrator.updateSettings(importReview);
+      const savingOff = orchestrator.saveSettings(off);
+      releaseImport();
+      await Promise.all([importing, savingOff]);
+      expect((await reviewNow())?.enabled).toBe(false);
+
+      // Off saved first, import while the Off write is in flight: the import reads the Off.
+      await orchestrator.saveSettings(on);
+      let releaseOff = (): void => {};
+      writeHold = new Promise<void>((r) => {
+        releaseOff = r;
+      });
+      const savingOff2 = orchestrator.saveSettings(off);
+      const importing2 = orchestrator.updateSettings(importReview);
+      releaseOff();
+      await Promise.all([savingOff2, importing2]);
+      expect(await reviewNow()).toMatchObject({ name: 'Imported reviewer', enabled: false });
+
+      // A failed update writes nothing and never blocks the next write.
+      await expect(
+        orchestrator.updateSettings(() => {
+          throw new Error('bad import');
+        }),
+      ).rejects.toThrow('bad import');
+      await orchestrator.saveSettings(on);
+      expect((await reviewNow())?.enabled).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
 
   test('(d) AgentHookRule enforcement: built-in read-only block, rules, timeouts, completion gate', async () => {
     const explore = getDefaultProfile('explore');

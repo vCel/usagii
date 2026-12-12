@@ -483,6 +483,8 @@ export class SubagentOrchestrator {
   private maxConcurrency: number;
   /** Settings saved without a store (in-memory only); `undefined` until the first save. */
   private memorySettings: SubagentOrchestrationSettings | undefined;
+  /** Serializes settings writes (`saveSettings` / `updateSettings`) in call order. */
+  private settingsWriteChain: Promise<unknown> = Promise.resolve();
 
   constructor(options: SubagentOrchestratorOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -1029,10 +1031,45 @@ export class SubagentOrchestrator {
    * @invariants Applies `maxConcurrency` only from the value the store returned (clamped to
    * `1..4`); a store error propagates and leaves live state unchanged. Without a store it keeps the
    * input in memory only (returned by later `getSettings` calls). `enableSubagents` is read per turn by
-   * `DurableChatService`, so a toggle takes effect on the next turn.
+   * `DurableChatService`, so a toggle takes effect on the next turn. Queued behind any pending
+   * `saveSettings` / `updateSettings` call, so writes land in call order.
    * @consumers `DurableChatService` (`subagents.settings.set`)
    */
   async saveSettings(
+    settings: SubagentOrchestrationSettings,
+  ): Promise<SubagentOrchestrationSettings> {
+    return await this.enqueueSettingsWrite(() => this.writeSettings(settings));
+  }
+
+  /**
+   * Read-modify-write of the saved settings as one step: `mutate` receives the settings as they
+   * are when this write's turn comes, and its result is saved before any later
+   * `saveSettings` / `updateSettings` call reads or writes.
+   * @primitive SubagentOrchestrator.updateSettings
+   * @invariants Writes run one at a time in call order, so a `saveSettings` issued while an update
+   * is pending lands after it, and an update queued after a save reads that save's value. A throw
+   * from `mutate` (or the store) rejects this call only, writes nothing and never blocks later
+   * writes. `getSettings` itself is not queued.
+   * @consumers `DurableChatService` (`subagents.repoAgents.import`, so an import never restores a
+   * role switch that was turned off while the import was in flight),
+   * `packages/engine/test/subagents.test.ts`
+   */
+  async updateSettings(
+    mutate: (current: SubagentOrchestrationSettings) => SubagentOrchestrationSettings,
+  ): Promise<SubagentOrchestrationSettings> {
+    return await this.enqueueSettingsWrite(async () => {
+      const { settings: current } = await this.getSettings();
+      return await this.writeSettings(mutate(current));
+    });
+  }
+
+  private enqueueSettingsWrite<T>(write: () => Promise<T>): Promise<T> {
+    const result = this.settingsWriteChain.then(write, write);
+    this.settingsWriteChain = result.catch(() => undefined);
+    return result;
+  }
+
+  private async writeSettings(
     settings: SubagentOrchestrationSettings,
   ): Promise<SubagentOrchestrationSettings> {
     const saved = this.store ? await this.store.saveSettings(settings) : settings;
