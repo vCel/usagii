@@ -1,6 +1,6 @@
 import type { JSX } from '@solidjs/web';
-import type { StandardButtonSize } from '../../components/primitives/Button';
 import { cn } from '../../lib/cn';
+import type { StandardButtonSize } from './Button';
 
 /** Closed visual recipes for shell chrome icon buttons. */
 export type ChromeIconButtonVariant = 'rail' | 'nav' | 'toolbar';
@@ -30,7 +30,7 @@ export interface ChromeIconButtonProps {
 }
 
 const BASE_CLASS =
-  'inline-flex items-center justify-center rounded-control border border-solid border-transparent bg-transparent hover:bg-element-fill-hover text-fg-secondary cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
+  'ura-chrome-icon-btn inline-flex items-center justify-center border border-solid border-transparent bg-transparent hover:bg-element-fill-hover text-fg-secondary cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
 
 const PRESSED_FILL_CLASS = 'aria-pressed:bg-element-fill-selected aria-pressed:text-fg-primary';
 
@@ -41,9 +41,9 @@ const DEFAULT_SIZE_BY_VARIANT: Readonly<Record<ChromeIconButtonVariant, Standard
 };
 
 const SIZE_CLASS: Readonly<Record<StandardButtonSize, string>> = {
-  sm: 'w-7 h-7',
-  md: 'w-control-height h-control-height',
-  lg: 'ura-chrome-btn-lg',
+  sm: 'w-7 h-7 rounded-row',
+  md: 'w-control-height h-control-height rounded-control',
+  lg: 'ura-chrome-btn-lg rounded-control',
 };
 
 const VARIANT_CLASS: Readonly<Record<ChromeIconButtonVariant, string>> = {
@@ -72,6 +72,7 @@ export function ChromeIconButton(props: ChromeIconButtonProps): JSX.Element {
       ref={props.ref}
       type="button"
       data-size={resolvedSize()}
+      data-ripple={!props.disabled ? 'true' : undefined}
       data-rail-item={props.railItemId}
       data-shortcut={props.shortcut}
       aria-label={props.ariaLabel}

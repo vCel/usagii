@@ -132,6 +132,20 @@
   height: 38px;
 }
 
+.ura-chrome-icon-btn {
+  user-select: none;
+  background-clip: padding-box;
+  transition:
+    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
+    background-color var(--ura-motion-fast) var(--ura-motion-ease),
+    color var(--ura-motion-fast) var(--ura-motion-ease);
+}
+
+.ura-chrome-icon-btn:active:not(:disabled) {
+  transform: scale(0.92);
+  transition: transform 80ms var(--ura-ease-snap-in);
+}
+
 .ura-btn-tone-info {
   border-color: color-mix(in srgb, var(--ura-status-info-fg) 38%, transparent);
   background: color-mix(in srgb, var(--ura-status-info-fg) 10%, transparent);
