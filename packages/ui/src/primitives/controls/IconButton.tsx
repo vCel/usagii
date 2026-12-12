@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { Button } from '../../components/primitives/Button';
+import { Button } from './Button';
 import { cn } from '../../lib/cn';
 
 export type IconButtonVariant = 'primary' | 'secondary' | 'ghost' | 'destructive';
