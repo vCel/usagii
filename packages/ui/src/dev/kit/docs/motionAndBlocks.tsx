@@ -81,22 +81,30 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
           plan: [],
           activity: [
             {
+              id: 'act-1',
+              kind: 'tool',
               toolCallId: 'tool-1',
-              kind: 'read',
+              toolKind: 'read',
               title: 'Read packages/ui/src/primitives/display/SectionCard.tsx',
               status: 'completed',
               locations: ['packages/ui/src/primitives/display/SectionCard.tsx'],
+              paths: ['packages/ui/src/primitives/display/SectionCard.tsx'],
             },
             {
+              id: 'act-2',
+              kind: 'tool',
               toolCallId: 'tool-2',
-              kind: 'edit',
+              toolKind: 'edit',
               title: 'Edit packages/ui/src/styles/index.css',
               status: 'completed',
               locations: ['packages/ui/src/styles/index.css'],
+              paths: ['packages/ui/src/styles/index.css'],
             },
             {
+              id: 'act-3',
+              kind: 'tool',
               toolCallId: 'tool-3',
-              kind: 'execute',
+              toolKind: 'execute',
               title: 'Run bun run check:ui-tokens',
               status: 'completed',
               command: 'bun run check:ui-tokens',
@@ -137,7 +145,7 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
           kind="checklist"
           payload={{
             title: 'Component Library Rollout',
-            plan: [{ content: 'Polish inline chat blocks', status: 'in_progress' }],
+            plan: [{ content: 'Polish inline chat blocks', status: 'in_progress', priority: 'medium' }],
             items: items(),
             onToggle: (itemId, _rev, nextChecked) => {
               setItems((prev) =>
@@ -189,10 +197,11 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
                     items: [
                       {
                         requestId: 'req-kit',
+                        turnId: 'turn-kit',
+                        toolCallId: 'call-kit',
                         title: 'Run bun run verify',
                         toolKey: 'shell.exec',
-                        kind: 'execute',
-                        command: 'bun run verify',
+                        toolKind: 'execute',
                       },
                     ],
                     onRespond: (_id, d) => setDecision(d),
@@ -429,9 +438,31 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
           statusTone: 'info',
           onOpenGit: () => toast.info('Opened Git workspace'),
           items: [
-            { hash: '166b230d', subject: 'feat(ui): minimalist DataTable redesign & Animations section', author: 'usagii', relativeTime: '2m ago', refs: ['HEAD'] },
-            { hash: 'b72efca3', subject: 'style(ui): widen OrbitalIconSpinner orbit and use BrainIcon', author: 'usagii', relativeTime: '6m ago' },
-            { hash: '5c971606', subject: 'style(ui): redesign ActionCardGrid with horizontal add card', author: 'usagii', relativeTime: '11m ago' },
+            {
+              id: '166b230d',
+              shortId: '166b230',
+              title: 'feat(ui): minimalist DataTable redesign & Animations section',
+              author: 'usagii',
+              timeLabel: '2m ago',
+              parents: ['b72efca3'],
+              refs: ['HEAD'],
+              tone: 'accent',
+            },
+            {
+              id: 'b72efca3',
+              shortId: 'b72efca',
+              title: 'style(ui): widen OrbitalIconSpinner orbit and use BrainIcon',
+              author: 'usagii',
+              timeLabel: '6m ago',
+              parents: ['5c971606'],
+            },
+            {
+              id: '5c971606',
+              shortId: '5c97160',
+              title: 'style(ui): redesign ActionCardGrid with horizontal add card',
+              author: 'usagii',
+              timeLabel: '11m ago',
+            },
           ],
         }}
       />

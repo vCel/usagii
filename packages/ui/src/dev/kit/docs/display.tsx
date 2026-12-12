@@ -586,6 +586,7 @@ export const displayDocs: readonly ComponentDocEntry[] = [
             </div>
           </div>
           <RangeSlider
+            ariaLabel="MiddleTruncate container width"
             label={`Container width (${width()}px)`}
             min={140}
             max={440}

@@ -10,14 +10,14 @@ function currentTranslateXY(el: HTMLElement): { x: number; y: number } {
   const transform = getComputedStyle(el).transform;
   if (!transform || transform === 'none') return { x: 0, y: 0 };
   const m3d = transform.match(/^matrix3d\(([^)]+)\)$/);
-  if (m3d) {
+  if (m3d?.[1]) {
     const parts = m3d[1].split(',');
     const tx = Number.parseFloat(parts[12] ?? '0');
     const ty = Number.parseFloat(parts[13] ?? '0');
     return { x: Number.isFinite(tx) ? tx : 0, y: Number.isFinite(ty) ? ty : 0 };
   }
   const m2d = transform.match(/^matrix\(([^)]+)\)$/);
-  if (m2d) {
+  if (m2d?.[1]) {
     const parts = m2d[1].split(',');
     const tx = Number.parseFloat(parts[4] ?? '0');
     const ty = Number.parseFloat(parts[5] ?? '0');
