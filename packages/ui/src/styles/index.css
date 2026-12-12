@@ -174,8 +174,8 @@
 
 .ura-input-field:focus-visible,
 .ura-textarea-field:focus-visible {
-  border-color: color-mix(in srgb, var(--ura-border-strong) 65%, var(--ura-border-subtle));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ura-fg-primary) 8%, transparent);
+  border-color: color-mix(in srgb, var(--ura-accent-solid) 42%, var(--ura-border-subtle));
+  box-shadow: 0 0 0 2px var(--ura-accent-subtle);
 }
 
 .ura-input-field {
