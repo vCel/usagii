@@ -328,9 +328,13 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
       data-live={props.live}
       aria-busy={props.live ? 'true' : undefined}
     >
-      {/* 1. Expressive Borderless Thinking Disclosure */}
+      {/* 1. Expressive Full-Width Thinking Disclosure */}
       <Show when={hasThought() || !hasTools()}>
-        <div class="ura-thinking" data-live={thoughtActive() ? 'true' : 'false'}>
+        <div
+          class="ura-thinking"
+          data-live={thoughtActive() ? 'true' : 'false'}
+          data-expanded={expanded() ? 'true' : 'false'}
+        >
           <button
             type="button"
             class="ura-thinking-header"
@@ -358,7 +362,7 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
             <Show when={thoughtSteps().length > 0}>
               <div class="flow-root">
                 <div
-                  class="ura-thinking-trail-wrap"
+                  class="ura-thinking-trail-wrap smart-scroll"
                   data-capped={canCapTrail() && !showFullTrail() ? 'true' : 'false'}
                 >
                   <ol class="ura-thinking-steps">

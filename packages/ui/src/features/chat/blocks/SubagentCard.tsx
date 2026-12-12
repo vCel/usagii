@@ -72,7 +72,7 @@ function stepDotClass(status: SubagentStepStatus): string {
 }
 
 /**
- * @primitive SubagentCard
+ * @feature SubagentCard
  * @invariants
  * - Non-interactive, read-only inline stream block registered under `'subagent-card'` in `InlineBlockRegistry` and mounted inside `<InlineBlockHost />`.
  * - Composes strictly from `<CollapsibleCard />`, `<Badge />`, and `<Icon />` (`--ura-ease-expo-out` / shared `.ura-accordion`), displaying the collapsed `"Now + Next"` pill (`2/5 · Step (Activity…) → Next: Step`) and an expandable vertical roadmap drawer with `8px` step rows.

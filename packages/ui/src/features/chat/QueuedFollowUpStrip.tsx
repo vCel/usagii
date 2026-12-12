@@ -14,7 +14,7 @@ export interface QueuedFollowUpStripProps {
 }
 
 /**
- * @primitive QueuedFollowUpStrip
+ * @feature QueuedFollowUpStrip
  * @invariants
  * - Renders ONLY queued follow-up items (`mode === 'queue' && status === 'queued'`); pending steer items render inline in `<Timeline />` and consumed/cancelled items are hidden.
  * - Uses only `usagii` primitives (`<PillButton />`, Hugeicons `<Icon />`) and semantic `--ura-*` tokens (`12px` flat `--ura-bg-elevated` container with no `backdrop-filter` — glass is primitive-only — flat `8px` hover rows, `9999px` icon pills, `--ura-ease-expo-out` entrance).

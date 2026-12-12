@@ -45,7 +45,7 @@ export {
 };
 
 /**
- * @primitive ChatInlineBlocks (`ReasoningPillBlock`, `ApprovalGateBlock`, `InlineDiffBlock`, `ChecklistBlock`)
+ * @feature ChatInlineBlocks (`ReasoningPillBlock`, `ApprovalGateBlock`, `InlineDiffBlock`, `ChecklistBlock`)
  * @invariants
  * - Modular inline stream renderers mounted strictly through `<InlineBlockHost />` via `InlineBlockRegistry`.
  * - Approval gates, checklists, and tool/diff cards wrap bodies in `<CollapsibleCard />` (`<Collapse />` `expand` spring) on Warm Usagi semantic tokens (`9999px` pill actions + `12px` card frame) with zero raw hex/px literals or outer layout chrome.
@@ -412,7 +412,11 @@ export function ChecklistBlock(
       <div class="ura-ctx-task-list" ref={flipRef}>
         <For each={planEntries()}>
           {(entry) => (
-            <div class="ura-ctx-task-row is-readonly" data-flip-item="">
+            <div
+              class="ura-ctx-task-row is-readonly"
+              data-active={entry.status === 'in_progress' ? 'true' : undefined}
+              data-flip-item=""
+            >
               <Show
                 when={entry.status === 'completed'}
                 fallback={
@@ -424,7 +428,9 @@ export function ChecklistBlock(
                   </Show>
                 }
               >
-                <Check class="ura-ctx-task-check stroke-icon shrink-0" aria-hidden="true" />
+                <span class="ura-ctx-task-check-wrap" aria-hidden="true">
+                  <Check class="ura-ctx-task-check stroke-icon shrink-0" aria-hidden="true" />
+                </span>
               </Show>
               <span
                 class={cn('ura-ctx-task-text', {
@@ -457,7 +463,9 @@ export function ChecklistBlock(
                   when={item()?.checked}
                   fallback={<span class="ura-ctx-circle" aria-hidden="true" />}
                 >
-                  <Check class="ura-ctx-task-check stroke-icon shrink-0" aria-hidden="true" />
+                  <span class="ura-ctx-task-check-wrap" aria-hidden="true">
+                    <Check class="ura-ctx-task-check stroke-icon shrink-0" aria-hidden="true" />
+                  </span>
                 </Show>
                 <span
                   class={cn('ura-ctx-task-text', {
@@ -474,6 +482,9 @@ export function ChecklistBlock(
     </div>
   );
 
+  const progressPct = (): number =>
+    totalCount() > 0 ? Math.round((doneCount() / totalCount()) * 100) : 0;
+
   return (
     <Show
       when={props.payload.embedded}
@@ -485,16 +496,28 @@ export function ChecklistBlock(
             <ListChecks class="stroke-icon w-4 h-4 shrink-0 text-fg-secondary" aria-hidden="true" />
           }
           statusBadge={
-            <Badge tone={doneCount() === totalCount() && totalCount() > 0 ? 'success' : 'neutral'}>
-              {t('chat.inspector.taskProgress', {
-                done: String(doneCount()),
-                total: String(totalCount()),
-              })}
-            </Badge>
+            <span class="inline-flex items-center gap-2">
+              <span class="ura-checklist-progress-track" aria-hidden="true">
+                <span
+                  class="ura-checklist-progress-fill"
+                  style={{ width: `${progressPct()}%` }}
+                />
+              </span>
+              <Badge
+                size="xs"
+                showIcon={false}
+                tone={doneCount() === totalCount() && totalCount() > 0 ? 'success' : 'neutral'}
+              >
+                {t('chat.inspector.taskProgress', {
+                  done: String(doneCount()),
+                  total: String(totalCount()),
+                })}
+              </Badge>
+            </span>
           }
           defaultOpen
         >
-          <div class="pt-1">{renderBody()}</div>
+          {renderBody()}
         </CollapsibleCard>
       }
     >

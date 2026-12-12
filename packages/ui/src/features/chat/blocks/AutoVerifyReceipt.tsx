@@ -20,7 +20,7 @@ export interface AutoVerifyReceiptPayload {
 }
 
 /**
- * @primitive AutoVerifyReceiptBlock (`'auto-verify-receipt'` inline block)
+ * @feature AutoVerifyReceiptBlock (`'auto-verify-receipt'` inline block)
  * @invariants
  * - Compact `9999px` status pill (`.ura-auto-verify-pill`) mounted only through `<InlineBlockHost />`.
  * - Vector status glyphs only: `<OrbitalIconSpinner />` around `ShieldCheck` while running, `Check` when

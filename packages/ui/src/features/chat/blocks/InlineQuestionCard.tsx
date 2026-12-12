@@ -23,7 +23,7 @@ export interface InlineQuestionPayload {
 }
 
 /**
- * @primitive InlineQuestionCard
+ * @feature InlineQuestionCard
  * @invariants
  * - Registered under `'inline_question'` in `InlineBlockRegistry` and mounted via `<InlineBlockHost />`.
  * - Composes strictly from `<CollapsibleCard />`, `<PillButton />`, `<Input />`, `<Badge />`, and `<Icon />` with zero raw `<button>`, `<input>`, or hex/px literals.

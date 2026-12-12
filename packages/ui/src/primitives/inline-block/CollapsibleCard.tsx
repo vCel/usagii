@@ -53,15 +53,15 @@ export function CollapsibleCard(props: CollapsibleCardProps): JSX.Element {
       aria-labelledby={headingId}
       data-collapsible-card="true"
       data-open={isOpen() ? 'true' : 'false'}
-      class="rounded-control border border-solid border-border-subtle bg-bg-elevated overflow-hidden font-ui"
+      class="rounded-panel bg-bg-subtle overflow-hidden font-ui"
     >
-      <div class="relative flex items-center justify-between gap-2 px-3 py-2">
+      <div class="relative flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors duration-fast ease-motion hover:bg-element-fill-hover">
         <button
           type="button"
           aria-expanded={isOpen() ? 'true' : 'false'}
           aria-controls={bodyId}
           onClick={toggle}
-          class="flex-1 min-w-0 flex items-center gap-2 border-0 bg-transparent text-left text-fg-primary cursor-pointer rounded-control focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring"
+          class="flex-1 min-w-0 flex items-center gap-2 border-0 bg-transparent text-left text-fg-primary cursor-pointer rounded-row focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring"
         >
           <ChevronRight
             class="w-4 h-4 stroke-icon shrink-0 text-fg-muted ura-chevron"
@@ -96,7 +96,7 @@ export function CollapsibleCard(props: CollapsibleCardProps): JSX.Element {
         inert={!isOpen()}
       >
         <div>
-          <div class="px-3 pb-3 pt-1 ura-divider-t">
+          <div class="px-2.5 pb-2.5 pt-0.5">
             <Show when={!props.lazy || isOpen() || hasOpened()}>{props.children}</Show>
           </div>
         </div>
