@@ -70,19 +70,17 @@
   flex-shrink: 0;
   user-select: none;
   background-clip: padding-box;
+  transform: translate3d(0, 0, 0) scale(1);
+  backface-visibility: hidden;
   transition:
+    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-fast) var(--ura-motion-ease),
     color var(--ura-motion-fast) var(--ura-motion-ease);
 }
 
-.ura-btn-icon-only svg {
-  transform: translate3d(0, 0, 0) scale(1);
-  transition: transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy);
-}
-
-.ura-btn-icon-only:active:not(:disabled) svg {
-  transform: translate3d(0, 0, 0) scale(0.875);
-  transition: transform 80ms var(--ura-ease-snap-in);
+.ura-btn-icon-only:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.92);
+  transition: transform 90ms var(--ura-ease-snap-in);
 }
 
 .ura-btn-icon-only > span {
@@ -137,19 +135,17 @@
 .ura-chrome-icon-btn {
   user-select: none;
   background-clip: padding-box;
+  transform: translate3d(0, 0, 0) scale(1);
+  backface-visibility: hidden;
   transition:
+    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-fast) var(--ura-motion-ease),
     color var(--ura-motion-fast) var(--ura-motion-ease);
 }
 
-.ura-chrome-icon-btn svg {
-  transform: translate3d(0, 0, 0) scale(1);
-  transition: transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy);
-}
-
-.ura-chrome-icon-btn:active:not(:disabled) svg {
-  transform: translate3d(0, 0, 0) scale(0.875);
-  transition: transform 80ms var(--ura-ease-snap-in);
+.ura-chrome-icon-btn:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.92);
+  transition: transform 90ms var(--ura-ease-snap-in);
 }
 
 .ura-btn-tone-info {
@@ -935,10 +931,10 @@ body,
 @media (prefers-reduced-motion: reduce) {
   .ura-btn-kinetic,
   .ura-btn-kinetic:active:not(:disabled),
-  .ura-btn-icon-only svg,
-  .ura-btn-icon-only:active:not(:disabled) svg,
-  .ura-chrome-icon-btn svg,
-  .ura-chrome-icon-btn:active:not(:disabled) svg,
+  .ura-btn-icon-only,
+  .ura-btn-icon-only:active:not(:disabled),
+  .ura-chrome-icon-btn,
+  .ura-chrome-icon-btn:active:not(:disabled),
   .ura-stepper-btn svg,
   .ura-stepper-btn:active:not(:disabled) svg,
   .ura-hold-btn,
@@ -953,10 +949,10 @@ body,
 [data-reduced-motion="true"] :is(
   .ura-btn-kinetic,
   .ura-btn-kinetic:active:not(:disabled),
-  .ura-btn-icon-only svg,
-  .ura-btn-icon-only:active:not(:disabled) svg,
-  .ura-chrome-icon-btn svg,
-  .ura-chrome-icon-btn:active:not(:disabled) svg,
+  .ura-btn-icon-only,
+  .ura-btn-icon-only:active:not(:disabled),
+  .ura-chrome-icon-btn,
+  .ura-chrome-icon-btn:active:not(:disabled),
   .ura-stepper-btn svg,
   .ura-stepper-btn:active:not(:disabled) svg,
   .ura-hold-btn,
