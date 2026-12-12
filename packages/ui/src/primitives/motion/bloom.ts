@@ -2,9 +2,9 @@ import { type MotionHandle, motionAnimate } from './animate';
 import type { SpringPresetName } from './springs';
 
 /** Uniform scale an origin bloom grows from (and shrinks back to). */
-export const BLOOM_FROM_SCALE = 0.94;
-export const BLOOM_OPEN_DURATION_MS = 385;
-export const BLOOM_CLOSE_DURATION_MS = 225;
+export const BLOOM_FROM_SCALE = 0.9;
+export const BLOOM_OPEN_DURATION_MS = 300;
+export const BLOOM_CLOSE_DURATION_MS = 150;
 export const BLOOM_OPEN_EASE = [0.34, 1.32, 0.64, 1] as const;
 export const BLOOM_CLOSE_EASE = [0.7, 0, 0.84, 0] as const;
 
@@ -76,12 +76,12 @@ export function animateOriginBloom(el: HTMLElement, options: OriginBloomOptions)
   const handle = options.open
     ? motionAnimate(
         el,
-        { opacity: [0, 1], transform: [BLOOM_TRANSFORM, 'none'] },
-        { spring: options.spring ?? 'soft', interruptFromCurrent: true },
+        { opacity: [0, 1], transform: [BLOOM_TRANSFORM, 'scale(1)'] },
+        { spring: options.spring ?? 'popover', interruptFromCurrent: true },
       )
     : motionAnimate(
         el,
-        { opacity: [1, 0], transform: ['none', BLOOM_TRANSFORM] },
+        { opacity: [1, 0], transform: ['scale(1)', BLOOM_TRANSFORM] },
         options.spring
           ? { spring: options.spring, settle: 'keep', interruptFromCurrent: true }
           : {

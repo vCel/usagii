@@ -785,6 +785,13 @@ body,
   border: var(--ura-glass-hairline-width) solid var(--ura-border-subtle);
   padding: 6px;
   max-height: 360px;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+/* Content/dialog popovers (non-menu/listbox) need roomy inset padding rather than tight 6px row gutters */
+[data-popover-surface="true"].rounded-floating:not([role="menu"]):not([role="listbox"]) {
+  padding: var(--ura-space-3) var(--ura-space-3_5);
 }
 
 /* Surfaces that opted into the JS origin bloom (data-motion-bloom) are animated by motionAnimate only. */
