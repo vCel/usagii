@@ -4947,9 +4947,42 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 }
 
 .ura-tool-row-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ura-tool-row-verb {
+  font-weight: 600;
+  color: var(--ura-fg-primary);
+  flex-shrink: 0;
+}
+
+.ura-tool-row-target {
+  font-weight: 400;
+  color: var(--ura-fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ura-tool-row-file-link {
+  font-weight: 400;
+  color: var(--ura-fg-secondary);
+  cursor: pointer;
+  text-underline-offset: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color var(--ura-motion-fast) var(--ura-ease-expo-out);
+}
+
+.ura-tool-row-file-link:hover,
+.ura-tool-row-file-link:focus-visible {
+  color: var(--ura-accent-fg);
+  text-decoration: underline;
+  outline: none;
 }
 
 .ura-tool-row-right {

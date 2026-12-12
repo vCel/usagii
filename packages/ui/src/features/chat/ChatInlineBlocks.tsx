@@ -63,6 +63,7 @@ export interface ReasoningPillPayload {
   readonly pendingApprovals?: readonly PendingApprovalItem[];
   readonly onRespondApproval?: (requestId: string, decision: ApprovalGateDecision) => void;
   readonly onOpenParallel?: () => void;
+  readonly onOpenFile?: (path: string) => void;
   readonly onFetchToolOutput?: (ref: ToolOutputRef) => Promise<string | undefined>;
 }
 
@@ -169,6 +170,7 @@ export function ReasoningPillBlock(
       pendingApprovals={props.payload.pendingApprovals}
       onRespondApproval={props.payload.onRespondApproval}
       onOpenParallel={props.payload.onOpenParallel}
+      onOpenFile={props.payload.onOpenFile}
       onFetchToolOutput={props.payload.onFetchToolOutput}
     />
   );

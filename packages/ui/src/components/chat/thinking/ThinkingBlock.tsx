@@ -49,6 +49,7 @@ interface ThinkingBlockProps {
   readonly pendingApprovals?: readonly PendingApprovalItem[];
   readonly onRespondApproval?: (requestId: string, decision: ThinkingApprovalDecision) => void;
   readonly onOpenParallel?: () => void;
+  readonly onOpenFile?: (path: string) => void;
   readonly onFetchToolOutput?: (ref: ToolOutputRef) => Promise<string | undefined>;
 }
 
@@ -339,6 +340,7 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
                             step={step()}
                             live={props.live}
                             onOpenParallel={props.onOpenParallel}
+                            onOpenFile={props.onOpenFile}
                             onFetchToolOutput={props.onFetchToolOutput}
                           />
                         )}
@@ -641,33 +643,69 @@ function BorderlessToolRow(props: {
   readonly step: ThinkingStep;
   readonly live: boolean;
   readonly onOpenParallel?: () => void;
+  readonly onOpenFile?: (path: string) => void;
   readonly onFetchToolOutput?: (ref: ToolOutputRef) => Promise<string | undefined>;
 }): JSX.Element {
   const t = usePrimitiveTranslate();
   const [open, setOpen] = createSignal(false);
   const [allChips, setAllChips] = createSignal(false);
   const chips = createMemo(() => visibleThinkingChips(props.step.chips, allChips()));
-  const heading = () => {
+  const isSingleFileRead = () =>
+    props.step.kind === 'read' &&
+    props.step.count === 1 &&
+    Boolean(props.step.chips[0]?.label);
+  const showChips = () => chips().chips.length > 0 && !isSingleFileRead();
+
+  const titleParts = createMemo((): {
+    verb: string;
+    target?: string;
+    filePath?: string;
+  } => {
     const item = props.step;
-    if (item.kind === 'search') {
-      return item.value ? `${t('chat.thinking.searched')} ${item.value}` : t('chat.thinking.searched');
-    }
+    const active = item.state === 'current';
     if (item.kind === 'read') {
-      if (item.count === 1 && item.chips?.[0]?.label) {
-        return `Read ${item.chips[0].label}`;
+      if (item.count === 1 && item.chips[0]?.label) {
+        return {
+          verb: active ? 'Reading' : 'Read',
+          target: item.chips[0].label,
+          filePath: item.filePath ?? item.chips[0].detail,
+        };
       }
       if (item.count !== undefined) {
-        return t(item.count === 1 ? 'chat.thinking.readOne' : 'chat.thinking.readMany', {
-          count: item.count,
-        });
+        return {
+          verb: active ? 'Reading' : 'Read',
+          target: `${item.count} files`,
+        };
       }
+      return { verb: active ? 'Reading' : 'Read', target: item.text };
+    }
+    if (item.kind === 'edit') {
+      return {
+        verb: active ? 'Editing' : 'Edited',
+        target: item.value ?? item.text,
+        filePath: item.filePath,
+      };
+    }
+    if (item.kind === 'search') {
+      return {
+        verb: active ? 'Searching' : 'Searched',
+        target: item.value ?? item.text,
+      };
     }
     if (item.kind === 'execute') {
-      if (item.description) return item.description;
-      if (item.value) return item.value;
+      const raw = item.description || item.value || item.text || '';
+      const cleaned = raw.replace(/^Run\s+/i, '');
+      return {
+        verb: active ? 'Running' : 'Ran',
+        target: cleaned || undefined,
+      };
     }
-    if (item.kind === 'edit' && item.value) return t('chat.thinking.edited', { file: item.value });
-    return item.text ?? item.kind;
+    return { verb: item.text ?? item.kind };
+  });
+
+  const heading = () => {
+    const p = titleParts();
+    return p.target ? `${p.verb} ${p.target}` : p.verb;
   };
   const showInlineCommand = () =>
     props.step.kind === 'execute' &&
@@ -684,10 +722,15 @@ function BorderlessToolRow(props: {
       (Boolean(props.step.value) ||
         Boolean(props.step.description) ||
         props.step.exitCode !== undefined)) ||
-    chips().chips.length > 0 ||
-    ((props.step.kind === 'search' || props.step.kind === 'read') &&
+    showChips() ||
+    (props.step.kind === 'search' &&
       props.step.text !== heading() &&
       Boolean(props.step.text));
+
+  const openFileTarget = (path: string, event: MouseEvent | KeyboardEvent) => {
+    event.stopPropagation();
+    props.onOpenFile?.(path);
+  };
 
   return (
     <li class="ura-tool-row" data-state={props.step.state}>
@@ -705,13 +748,46 @@ function BorderlessToolRow(props: {
           <Show
             when={showInlineCommand()}
             fallback={
-              <span
-                class={
-                  props.step.kind === 'execute' ? 'ura-thinking-command' : 'ura-tool-row-title'
-                }
-                title={heading()}
-              >
-                {heading()}
+              <span class="ura-tool-row-title" title={heading()}>
+                <span class="ura-tool-row-verb">{titleParts().verb}</span>
+                <Show when={titleParts().target}>
+                  {(target) => (
+                    <Show
+                      when={titleParts().filePath && props.onOpenFile}
+                      fallback={
+                        <span
+                          class={
+                            props.step.kind === 'execute'
+                              ? 'ura-tool-row-target font-code'
+                              : 'ura-tool-row-target'
+                          }
+                        >
+                          {target()}
+                        </span>
+                      }
+                    >
+                      <span
+                        role="link"
+                        tabindex={0}
+                        class="ura-tool-row-file-link"
+                        title={titleParts().filePath}
+                        onClick={(e) => {
+                          const p = titleParts().filePath;
+                          if (p) openFileTarget(p, e);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            const p = titleParts().filePath;
+                            if (p) openFileTarget(p, e);
+                          }
+                        }}
+                      >
+                        {target()}
+                      </span>
+                    </Show>
+                  )}
+                </Show>
               </span>
             }
           >
@@ -825,11 +901,36 @@ function BorderlessToolRow(props: {
             >
               {(text) => <div class="ura-thinking-detail">{text()}</div>}
             </Show>
-            <Show when={chips().chips.length > 0}>
+            <Show when={showChips()}>
               <div class="ura-thinking-chips">
                 <For each={chips().chips}>
                   {(chip) => (
-                    <span class="ura-thinking-chip" title={chip.detail}>
+                    <span
+                      class={
+                        props.step.kind !== 'search' && props.onOpenFile
+                          ? 'ura-thinking-chip ura-tool-row-file-link'
+                          : 'ura-thinking-chip'
+                      }
+                      role={props.step.kind !== 'search' && props.onOpenFile ? 'link' : undefined}
+                      tabindex={props.step.kind !== 'search' && props.onOpenFile ? 0 : undefined}
+                      title={chip.detail}
+                      onClick={(e) => {
+                        if (props.step.kind !== 'search' && props.onOpenFile && chip.detail) {
+                          openFileTarget(chip.detail, e);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          props.step.kind !== 'search' &&
+                          props.onOpenFile &&
+                          chip.detail &&
+                          (e.key === 'Enter' || e.key === ' ')
+                        ) {
+                          e.preventDefault();
+                          openFileTarget(chip.detail, e);
+                        }
+                      }}
+                    >
                       <Show
                         when={props.step.kind === 'search'}
                         fallback={<File class="size-3 shrink-0" aria-hidden="true" />}
@@ -857,12 +958,37 @@ function BorderlessToolRow(props: {
           </div>
         </Collapse>
       </Show>
-      <Show when={!open() && chips().chips.length > 0}>
+      <Show when={!open() && showChips()}>
         <div class="ura-tool-row-detail">
           <div class="ura-thinking-chips">
             <For each={chips().chips}>
               {(chip) => (
-                <span class="ura-thinking-chip" title={chip.detail}>
+                <span
+                  class={
+                    props.step.kind !== 'search' && props.onOpenFile
+                      ? 'ura-thinking-chip ura-tool-row-file-link'
+                      : 'ura-thinking-chip'
+                  }
+                  role={props.step.kind !== 'search' && props.onOpenFile ? 'link' : undefined}
+                  tabindex={props.step.kind !== 'search' && props.onOpenFile ? 0 : undefined}
+                  title={chip.detail}
+                  onClick={(e) => {
+                    if (props.step.kind !== 'search' && props.onOpenFile && chip.detail) {
+                      openFileTarget(chip.detail, e);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (
+                      props.step.kind !== 'search' &&
+                      props.onOpenFile &&
+                      chip.detail &&
+                      (e.key === 'Enter' || e.key === ' ')
+                    ) {
+                      e.preventDefault();
+                      openFileTarget(chip.detail, e);
+                    }
+                  }}
+                >
                   <Show
                     when={props.step.kind === 'search'}
                     fallback={<File class="size-3 shrink-0" aria-hidden="true" />}

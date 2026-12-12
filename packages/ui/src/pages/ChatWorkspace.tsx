@@ -33,6 +33,7 @@ export interface ChatWorkspaceProps {
   readonly inspectorOpen: boolean;
   readonly onOpenGit?: () => void;
   readonly onOpenParallel?: () => void;
+  readonly onOpenFile?: (path: string) => void;
   readonly subagents?: readonly InspectorSubagentItem[];
   readonly onFocusSubagent?: (id: string) => void;
   readonly subagentRuns?: readonly SubagentRunState[];
@@ -293,6 +294,7 @@ export function ChatWorkspace(props: ChatWorkspaceProps): JSX.Element {
           workspaceSession={props.workspaceSession}
           onOpenGit={props.onOpenGit}
           onOpenParallel={props.onOpenParallel}
+          onOpenFile={props.onOpenFile}
           onOpenSettings={props.composerModels?.onAddProvider}
           followStreaming={props.followStreaming}
           collapseLongUserMessages={props.collapseLongUserMessages}

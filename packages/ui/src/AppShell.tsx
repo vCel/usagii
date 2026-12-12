@@ -2700,6 +2700,17 @@ export function AppShell(props: AppShellProps): JSX.Element {
                   setRightPanesCollapsed(false);
                   layout.openSplit('git');
                 }}
+                onOpenFile={(relPath) => {
+                  void workspaceSession.openExplorerFile(relPath).then((ok) => {
+                    if (!ok) {
+                      spawnToast('error', i18n.t('git.explorer.previewFailed'));
+                      return;
+                    }
+                    setRightPanesCollapsed(false);
+                    layout.openSplit('file-explorer');
+                    setPrimaryActiveTabId('primary-root');
+                  });
+                }}
                 onOpenParallel={() => openDrawer('threads')}
                 subagents={sessionSubagents()}
                 onFocusSubagent={() => openDrawer('threads')}

@@ -68,6 +68,7 @@ export interface TimelineProps {
   readonly workspaceSession?: WorkspaceSession;
   readonly onOpenGit?: () => void;
   readonly onOpenParallel?: () => void;
+  readonly onOpenFile?: (path: string) => void;
   readonly onOpenSettings?: () => void;
   readonly inlineBlocks?: InlineBlockRegistry;
   readonly followStreaming?: boolean;
@@ -667,6 +668,7 @@ export function Timeline(props: TimelineProps): JSX.Element {
                                             );
                                           },
                                           onOpenParallel: props.onOpenParallel,
+                                          onOpenFile: props.onOpenFile,
                                           onFetchToolOutput: props.session.fetchToolOutput,
                                         }}
                                       />

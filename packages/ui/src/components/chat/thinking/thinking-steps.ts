@@ -16,6 +16,8 @@ export interface ThinkingStep {
   readonly text?: string;
   readonly detail?: string;
   readonly value?: string;
+  /** Full workspace-relative file path when the step targets a single file (read/edit). */
+  readonly filePath?: string;
   readonly description?: string;
   readonly count?: number;
   readonly toolCallCount?: number;
@@ -296,6 +298,9 @@ export function mapThinkingSteps(
       failed,
       text: fallbackTitles.join(' · ') || undefined,
       value: kind === 'edit' && value ? fileName(value) : value,
+      ...(paths[0] && (kind === 'edit' || (kind === 'read' && paths.length === 1))
+        ? { filePath: paths[0] }
+        : {}),
       description: description || undefined,
       count: kind === 'read' ? paths.length || undefined : undefined,
       toolCallCount: tools.length,

@@ -79,6 +79,7 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
           live: false,
           thoughtText: '',
           plan: [],
+          onOpenFile: (path) => toast.info(`Opened ${path} in sidepane`),
           activity: [
             {
               id: 'act-1',
