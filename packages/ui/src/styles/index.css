@@ -68,6 +68,7 @@
   line-height: 0;
   aspect-ratio: 1 / 1;
   flex-shrink: 0;
+  user-select: none;
   background-clip: padding-box;
   transform: translateZ(0);
   backface-visibility: hidden;
@@ -865,6 +866,7 @@ body,
 .ura-btn-kinetic {
   position: relative;
   overflow: hidden;
+  user-select: none;
   transition:
     transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color 150ms var(--ura-ease-expo-out),
@@ -1081,13 +1083,6 @@ body,
   height: 18px;
   border-radius: 6px;
   contain: layout style;
-  transform: translateZ(0);
-  backface-visibility: hidden;
-}
-
-.ura-check-label:active:not(:has(:disabled)) .ura-check-box {
-  transform: translateZ(0) scale(0.88);
-  transition: transform 80ms var(--ura-ease-snap-in);
 }
 
 .ura-check-input {
