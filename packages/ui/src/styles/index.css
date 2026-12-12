@@ -165,6 +165,19 @@
   height: 14px;
 }
 
+.ura-input-field,
+.ura-textarea-field {
+  transition:
+    border-color var(--ura-motion-fast) var(--ura-motion-ease),
+    box-shadow var(--ura-motion-fast) var(--ura-motion-ease);
+}
+
+.ura-input-field:focus-visible,
+.ura-textarea-field:focus-visible {
+  border-color: color-mix(in srgb, var(--ura-border-strong) 65%, var(--ura-border-subtle));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ura-fg-primary) 8%, transparent);
+}
+
 .ura-input-field {
   height: 36px;
   min-height: 36px;

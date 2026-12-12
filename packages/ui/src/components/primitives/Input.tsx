@@ -2,8 +2,8 @@ import type { JSX } from '@solidjs/web';
 import { Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
+import { X } from '../../primitives/icon';
 import {
-  CloseIcon,
   createPrimitiveId,
   PrimitiveErrorNote,
   PrimitiveStatusNote,
@@ -110,7 +110,7 @@ export function Input(props: InputProps): JSX.Element {
           aria-invalid={hasError() ? 'true' : undefined}
           aria-describedby={describedBy()}
           class={cn(
-            'ura-input-field w-full min-h-control-height px-control-padding-inline py-control-padding-block rounded-control bg-bg-canvas border border-solid text-body text-fg-primary placeholder:text-fg-muted hover:border-border-strong focus-visible:border-accent-solid focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring disabled:bg-element-fill-rest disabled:text-fg-disabled disabled:cursor-not-allowed transition-colors duration-fast ease-motion',
+            'ura-input-field w-full min-h-control-height px-control-padding-inline py-control-padding-block rounded-control bg-bg-canvas border border-solid text-body text-fg-primary placeholder:text-fg-muted hover:border-border-strong focus-visible:outline-none focus-visible:border-border-strong disabled:bg-element-fill-rest disabled:text-fg-disabled disabled:cursor-not-allowed transition-colors duration-fast ease-motion',
             hasError() ? 'border-safety-error-border' : 'border-border-subtle',
             showClear() && 'pr-8',
           )}
@@ -120,10 +120,10 @@ export function Input(props: InputProps): JSX.Element {
           <button
             type="button"
             aria-label={t('primitive.clear')}
-            class="absolute right-2 inline-flex items-center justify-center rounded-pill bg-element-fill-rest hover:bg-element-fill-hover text-fg-secondary hover:text-fg-primary p-1 focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring active:scale-press active:duration-press active:ease-press transition-colors duration-fast ease-motion"
+            class="absolute right-2 w-5 h-5 inline-flex items-center justify-center rounded-pill border-0 bg-transparent hover:bg-element-fill-hover text-fg-muted hover:text-fg-primary p-0 cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring active:scale-press active:duration-press active:ease-press transition-colors duration-fast ease-motion"
             onClick={handleClear}
           >
-            <CloseIcon />
+            <X class="w-3 h-3 stroke-icon shrink-0" aria-hidden="true" />
           </button>
         </Show>
       </div>
