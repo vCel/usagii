@@ -183,8 +183,8 @@ export const auditDocs: readonly ComponentDocEntry[] = [
           [
             '7',
             ':badge[Med|warning]',
-            'Barrel omissions: terminalProfileRegistry, SettingsGroup, VerticalTabList',
-            'Export all three from their index barrels',
+            'Barrel omissions: terminalProfileRegistry, SettingsGroup (VerticalTabList fixed)',
+            'Export terminalProfileRegistry & SettingsGroup from registries/index.ts',
           ],
           [
             '8',

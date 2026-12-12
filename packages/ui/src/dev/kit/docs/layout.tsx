@@ -1,8 +1,13 @@
 import { createSignal } from 'solid-js';
 import { Tabs } from '../../../components/primitives/Tabs';
-import { Pagination, type PaneSpawnEntry, PaneTabBar, type PaneTabItem } from '../../../primitives';
+import {
+  Pagination,
+  type PaneSpawnEntry,
+  PaneTabBar,
+  type PaneTabItem,
+  VerticalTabList,
+} from '../../../primitives';
 import { Bot, FolderOpen, GitBranch, Globe, Terminal } from '../../../primitives/icon';
-import { VerticalTabList } from '../../../primitives/tabs/VerticalTabList';
 import type { ComponentDocEntry } from '../types';
 
 export const layoutDocs: readonly ComponentDocEntry[] = [
@@ -210,13 +215,11 @@ export const layoutDocs: readonly ComponentDocEntry[] = [
     id: 'vertical-tab-list',
     name: 'VerticalTabList',
     section: 'layout',
-    status: 'drift',
+    status: 'canonical',
     summary:
       'Grouped vertical navigation rail with optional spring-animated accent line, used inside IndexTabsHost and ListDetailHost.',
-    importStatement: "import { VerticalTabList } from '../primitives/tabs/VerticalTabList';",
+    importStatement: "import { VerticalTabList } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/tabs/VerticalTabList.tsx',
-    driftNote:
-      'Drift #7: Omitted from packages/ui/src/primitives/tabs/index.ts barrel — consumers must import the file path directly.',
     props: [
       {
         name: 'items',

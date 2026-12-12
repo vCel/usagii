@@ -1,4 +1,5 @@
 export {
+  type IndexHeaderSearch,
   type IndexLeaveGuardApi,
   type IndexSearchConfig,
   type IndexSearchHit,
@@ -7,6 +8,7 @@ export {
   IndexTabsHost,
   type IndexTabsHostProps,
   type IndexTint,
+  useIndexHeaderSearch,
   useIndexSubpage,
   useLeaveGuard,
 } from './IndexTabsHost';
@@ -16,3 +18,9 @@ export {
   type PaneTabBarProps,
   type PaneTabItem,
 } from './PaneTabBar';
+export {
+  type VerticalTabGroup,
+  type VerticalTabItem,
+  VerticalTabList,
+  type VerticalTabListProps,
+} from './VerticalTabList';

@@ -7,9 +7,10 @@ import {
   SegmentedControl,
   SmartScrollArea,
   Switch,
+  type VerticalTabItem,
+  VerticalTabList,
 } from '../primitives';
 import { Search, Sparkles } from '../primitives/icon';
-import { type VerticalTabItem, VerticalTabList } from '../primitives/tabs/VerticalTabList';
 import { ComponentDocPage } from './kit/ComponentDocPage';
 import { auditDocs } from './kit/docs/audit';
 import { buttonDocs } from './kit/docs/buttons';
