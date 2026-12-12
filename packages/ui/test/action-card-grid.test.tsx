@@ -26,6 +26,45 @@ describe('ActionCardGrid', () => {
     expect(container.querySelector('.ura-action-card-footer')).toBeNull();
   });
 
+  test('a plain card carries its error mark and tooltip on its single button', () => {
+    const onOpen: string[] = [];
+    const items: readonly ActionCardItem[] = [
+      { id: 'alpha', label: 'Alpha', error: true, title: 'Unavailable' },
+    ];
+    const { getByRole, container } = render(() => (
+      <ActionCardGrid ariaLabel="Providers" items={items} onOpen={(id) => onOpen.push(id)} />
+    ));
+
+    expect(container.querySelector('.ura-action-card-split')).toBeNull();
+    const button = getByRole('button', { name: /Alpha/ });
+    expect(button.getAttribute('data-error')).toBe('true');
+    expect(button.getAttribute('title')).toBe('Unavailable');
+    fireEvent.click(button);
+    expect(onOpen).toEqual(['alpha']);
+  });
+
+  test('a split card keeps the error mark and tooltip on the surface, not the open target', () => {
+    const items: readonly FooterItem[] = [
+      {
+        id: 'alpha',
+        label: 'Alpha',
+        error: true,
+        title: 'Unavailable',
+        footer: () => <span>Meta</span>,
+      },
+    ];
+    const { getByRole, container } = render(() => (
+      <ActionCardGrid ariaLabel="Providers" items={items} onOpen={() => {}} />
+    ));
+
+    const surface = container.querySelector('.ura-action-card-split');
+    expect(surface?.getAttribute('data-error')).toBe('true');
+    expect(surface?.getAttribute('title')).toBe('Unavailable');
+    const button = getByRole('button', { name: /Alpha/ });
+    expect(button.getAttribute('data-error')).toBeNull();
+    expect(button.getAttribute('title')).toBeNull();
+  });
+
   test('a card with a footer renders the footer after the body and keeps the click target unchanged', () => {
     const onOpen: string[] = [];
     const items: readonly FooterItem[] = [

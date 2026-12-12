@@ -926,6 +926,7 @@ export class AcpAdapter implements AdapterContract {
 
     try {
       await this.spawnAndOpenSession(counters, queue, systemPrompt);
+      if (this.activeSessionId) await this.applySessionConfig(this.activeSessionId);
     } catch (err) {
       await this.teardownProcess();
       throw err;
@@ -933,6 +934,33 @@ export class AcpAdapter implements AdapterContract {
     if (!this.activeSessionId) {
       // Stopped or sign-in blocked during initialize: no session, so the child must not linger.
       await this.teardownProcess();
+    }
+  }
+
+  /**
+   * Sends the turn's composer controls as ACP session config options (`launch.sessionConfig`) on a
+   * new, loaded or resumed session. A refused option fails the turn: running on the agent's default
+   * model while the turn records the chosen one would misreport what ran.
+   */
+  private async applySessionConfig(sessionId: string): Promise<void> {
+    const peer = this.peer;
+    if (!peer) return;
+    for (const entry of this.options.launch.sessionConfig ?? []) {
+      if (this.stopRequested) return;
+      try {
+        await peer.request('session/set_config_option', {
+          sessionId,
+          configId: entry.configId,
+          value: entry.value,
+        });
+      } catch (err) {
+        const code = err instanceof AcpRpcError ? err.code : -32603;
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new AcpRpcError(
+          code,
+          `ACP agent refused session config ${entry.configId}=${entry.value}: ${reason}`,
+        );
+      }
     }
   }
 

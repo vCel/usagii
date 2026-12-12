@@ -1,5 +1,6 @@
 /**
- * Minimal mock ACP stdio peer that appends every `session/new` / `session/load` request's params
+ * Minimal mock ACP stdio peer that appends every `session/new` / `session/load` /
+ * `session/set_config_option` request's params
  * as one JSON line to `MOCK_ACP_RECORD_FILE`, then echoes prompts (`MockReply:<text>`).
  */
 import { appendFileSync } from 'node:fs';
@@ -49,6 +50,14 @@ function onLine(line: string): void {
       record(msg.method, params);
       sessionId = typeof params.sessionId === 'string' ? params.sessionId : sessionId;
       send({ jsonrpc: '2.0', id, result: {} });
+      return;
+    case 'session/set_config_option':
+      record(msg.method, params);
+      if (process.env.MOCK_ACP_REFUSE_CONFIG === '1') {
+        send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'unknown config option' } });
+      } else {
+        send({ jsonrpc: '2.0', id, result: { configOptions: [] } });
+      }
       return;
     case 'session/prompt': {
       const text = Array.isArray(params.prompt)

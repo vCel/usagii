@@ -1,5 +1,6 @@
 import {
   ACP_CERTIFIABLE_HARNESS_IDS,
+  allowedHarnessesForSubscription,
   type CustomProviderUpsert,
   type EndpointModel,
   endpointModelSchema,
@@ -88,20 +89,20 @@ export class ProviderServiceError extends Error {
 const ADAPTER_MODE_BY_HARNESS: Readonly<Record<string, HarnessRosterEntry['adapterMode']>> = {
   'gemini-cli': 'acp',
   opencode: 'acp',
-  'claude-code': 'structured_cli',
-  codex: 'structured_cli',
-  pi: 'rpc',
-  'oh-my-pi': 'rpc',
-  hermes: 'structured_cli',
+  'claude-code': 'acp',
+  codex: 'acp',
+  pi: 'acp',
+  'oh-my-pi': 'acp',
+  hermes: 'acp',
   antigravity: 'acp',
-  'command-code': 'structured_cli',
-  'cursor-agent': 'structured_cli',
+  'command-code': 'acp',
+  'cursor-agent': 'acp',
   'copilot-cli': 'acp',
-  'grok-build': 'pty',
+  'grok-build': 'acp',
   'kimi-code': 'acp',
   'qwen-code': 'acp',
-  goose: 'structured_cli',
-  aider: 'pty',
+  goose: 'acp',
+  aider: 'acp',
   'codebuddy-code': 'acp',
   'factory-droid': 'acp',
   'mistral-vibe': 'acp',
@@ -589,7 +590,8 @@ export class ProviderRegistryService {
         const deduped = [...new Set(msg.payload.useWiths)];
         for (const binding of deduped) {
           if (target.accessMode === 'subscription') {
-            if (!manifestIds.has(binding)) {
+            const allowed = allowedHarnessesForSubscription(target.providerId);
+            if (!manifestIds.has(binding) || (allowed.length > 0 && !allowed.includes(binding))) {
               throw new ProviderServiceError('unsupported_binding');
             }
             continue;

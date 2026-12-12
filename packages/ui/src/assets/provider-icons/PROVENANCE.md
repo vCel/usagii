@@ -31,9 +31,9 @@ Files were downloaded or adapted verbatim as monochrome `currentColor` SVGs. Eac
 | gemini.svg        | icons/gemini.svg        | google, gemini-subscription         |
 | gemini-color.svg  | icons/gemini-color.svg  | google, gemini-subscription (color) |
 | geminicli.svg     | icons/geminicli.svg     | gemini-cli                          |
-| githubcopilot.svg | icons/githubcopilot.svg | copilot-cli                         |
+| githubcopilot.svg | icons/githubcopilot.svg | github-copilot, copilot-cli         |
 | goose.svg         | icons/goose.svg         | goose                               |
-| grok.svg          | icons/grok.svg          | grok-build                          |
+| grok.svg          | icons/grok.svg          | grok-subscription, grok-build       |
 | groq.svg          | icons/groq.svg          | groq                                |
 | hermesagent.svg   | icons/hermesagent.svg   | hermes                              |
 | junie.svg         | icons/junie.svg         | junie                               |
@@ -45,7 +45,7 @@ Files were downloaded or adapted verbatim as monochrome `currentColor` SVGs. Eac
 | oh-my-pi.svg      | orca agent-icon-glyphs  | oh-my-pi                            |
 | ollama.svg        | icons/ollama.svg        | ollama                              |
 | openai.svg        | icons/openai.svg        | openai, chatgpt-subscription        |
-| opencode.svg      | icons/opencode.svg      | opencode                            |
+| opencode.svg      | icons/opencode.svg      | opencode-go, opencode               |
 | openrouter.svg    | icons/openrouter.svg    | openrouter                          |
 | pi.svg            | icons/pi.svg            | pi                                  |
 | qoder.svg         | icons/qoder.svg         | qoder                               |
@@ -57,8 +57,8 @@ Files were downloaded or adapted verbatim as monochrome `currentColor` SVGs. Eac
 
 The marks are trademarks or registered trademarks of their respective owners
 (Anthropic, OpenAI, Google, xAI, DeepSeek, Mistral AI, Groq, OpenRouter, Ollama,
-LM Studio, Amazon Web Services, Google Cloud, SST/OpenCode, Pi, Nous Research,
-CommandCode, Cursor, GitHub, Moonshot AI, Alibaba Qwen, Block, Aider, Tencent,
+LM Studio, GitHub, SST/OpenCode, Amazon Web Services, Google Cloud, Pi, Nous
+Research, CommandCode, Cursor, Moonshot AI, Alibaba Qwen, Block, Aider, Tencent,
 Kilo Code, Cline, Amp, Qoder, Cognition, and JetBrains). The MIT license covers
 the LobeHub / Orca icon files and does not grant any rights in these marks. They
 are shown only to identify the provider or coding CLI a user configures; no

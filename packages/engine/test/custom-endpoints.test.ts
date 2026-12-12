@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   BUILTIN_HARNESS_MANIFESTS,
+  type HarnessSessionConfigEntry,
   type Message,
   PROTOCOL_VERSION,
   type ProviderRecord,
@@ -81,15 +82,19 @@ describe('endpoint helpers', () => {
     });
   });
 
-  test('buildEndpointLaunch maps Codex via OPENAI_API_KEY plus the openai_base_url config arg', () => {
+  test('buildEndpointLaunch maps Codex via OPENAI_API_KEY plus openai_base_url in CODEX_CONFIG', () => {
     const launch = buildEndpointLaunch(
       manifest('codex'),
       launchProvider('https://llm.acme.example/v1', 'openai'),
       KEY,
       'gpt-x',
     );
-    expect(launch?.env).toEqual({ OPENAI_API_KEY: KEY });
-    expect(launch?.args).toEqual(['-c', 'openai_base_url="https://llm.acme.example/v1"']);
+    // codex-acp ignores `-c` at ACP startup; it reads the session config from CODEX_CONFIG.
+    expect(launch?.env).toEqual({
+      OPENAI_API_KEY: KEY,
+      CODEX_CONFIG: JSON.stringify({ openai_base_url: 'https://llm.acme.example/v1' }),
+    });
+    expect(launch?.args).toEqual([]);
   });
 
   test('OpenCode config selects a qualified model and keeps the key in a separate process env variable', () => {
@@ -155,7 +160,7 @@ describe('endpoint helpers', () => {
         undefined,
         'm',
       )?.env,
-    ).toEqual({});
+    ).toEqual({ CODEX_CONFIG: JSON.stringify({ openai_base_url: 'http://127.0.0.1:8000/v1' }) });
   });
 
   test('binding rules: direct is rejected and harnesses need a declared mapping', () => {
@@ -309,6 +314,7 @@ describe('custom endpoint registry, turns, retry and launch env', () => {
     readonly threadId: string;
     readonly harnessId: string;
     readonly args: readonly string[];
+    readonly sessionConfig: readonly HarnessSessionConfigEntry[];
     readonly endpointEnv: Readonly<Record<string, string>> | undefined;
   }
 
@@ -386,6 +392,7 @@ describe('custom endpoint registry, turns, retry and launch env', () => {
           threadId: input.threadId,
           harnessId: input.launch.manifest.harnessId,
           args: input.launch.args,
+          sessionConfig: input.launch.sessionConfig ?? [],
           endpointEnv: input.endpointEnv,
         });
         return new DoneAdapter();
@@ -715,7 +722,11 @@ describe('custom endpoint registry, turns, retry and launch env', () => {
       ANTHROPIC_AUTH_TOKEN: KEY,
       ANTHROPIC_MODEL: 'claude-sonnet-4-5',
     });
-    expect(launches[0]?.args).toContain('--model');
+    // claude-agent-acp takes the model as an ACP session config option, not `--model`.
+    expect(launches[0]?.sessionConfig).toContainEqual({
+      configId: 'model',
+      value: 'claude-sonnet-4-5',
+    });
     expect(launches[0]?.args.join(' ')).not.toContain(KEY);
     const agent = await startedAgent(chat, threadId, first.payload.turnId ?? '');
     expect(agent?.providerId).toBe(ep.providerId);

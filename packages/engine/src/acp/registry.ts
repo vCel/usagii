@@ -5,6 +5,7 @@ import {
   type HarnessBlockerCode,
   type HarnessCertification,
   type HarnessManifest,
+  type HarnessSessionConfigEntry,
   harnessCertificationSchema,
 } from '@usagii/shared';
 import { type OfficialBinaryRouteConfig, parseRouteConfig } from '../adapters/config';
@@ -16,6 +17,8 @@ export interface LaunchResolution {
   readonly binaryPath: string;
   readonly args: readonly string[];
   readonly envAllowlist: readonly string[];
+  /** ACP `session/set_config_option` calls the adapter makes once the session opens (per turn). */
+  readonly sessionConfig?: readonly HarnessSessionConfigEntry[];
 }
 
 export function compareSemver(a: string, b: string): number {

@@ -361,6 +361,7 @@ describe('M6 discovery, telemetry, fallback, and 29-target roster service', () =
                 ? 'C:\\bin\\claude.exe'
                 : null,
           runVersion: async (p) => (p.includes('opencode') ? 'opencode 2.3.2' : 'claude 2.1.0'),
+          checkAuth: async () => 'authenticated',
         },
       });
 
@@ -373,10 +374,12 @@ describe('M6 discovery, telemetry, fallback, and 29-target roster service', () =
               ? 'C:\\bin\\claude.exe'
               : null,
         runVersion: async (p) => (p.includes('opencode') ? 'opencode 2.3.2' : 'claude 2.1.0'),
+        checkAuth: async () => 'authenticated',
       });
       expect(probed).toHaveLength(29);
       expect(probed.find((o) => o.harnessId === 'opencode')?.state).toBe('available');
-      expect(probed.find((o) => o.harnessId === 'claude-code')?.blocker).toBe('route_undocumented');
+      expect(probed.find((o) => o.harnessId === 'claude-code')?.state).toBe('available');
+      expect(probed.find((o) => o.harnessId === 'claude-code')?.blocker).toBeNull();
       expect(probed.find((o) => o.harnessId === 'claude-code')?.verifiedVersion).toBe('2.1.0');
 
       const probeMsg = await service.handleCommand({
@@ -448,7 +451,7 @@ describe('M6 discovery, telemetry, fallback, and 29-target roster service', () =
       });
       expect(rosterMsg.type).toBe('provider.roster');
       if (rosterMsg.type === 'provider.roster') {
-        expect(rosterMsg.payload.providers).toHaveLength(15);
+        expect(rosterMsg.payload.providers).toHaveLength(20);
         expect(rosterMsg.payload.harnesses).toHaveLength(29);
         const orRoute = rosterMsg.payload.models.find(
           (m) => m.routeId === makeModelRouteId('direct-api', 'openrouter', 'gpt-4.1-mini'),

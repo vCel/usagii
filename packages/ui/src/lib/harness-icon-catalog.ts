@@ -70,7 +70,12 @@ export function harnessIconTint(spec: HarnessIconSpec): string {
   return spec.tint.startsWith('var(') ? spec.tint : resolveBrandIconTint(spec.tint);
 }
 
-/** Official install & sign-in CLI commands launched in Usagii's terminal when the user clicks Install / Connect. */
+/**
+ * Official install & sign-in CLI commands launched in Usagii's terminal when the user clicks Install / Connect.
+ * An ACP adapter's install also installs the vendor CLI its Connect command runs: a global npm
+ * install links only a package's own bins, so the adapter alone leaves `claude` / `codex` / `pi`
+ * off PATH.
+ */
 export interface HarnessCliCommands {
   readonly install?: string;
   readonly connect?: string;
@@ -78,11 +83,11 @@ export interface HarnessCliCommands {
 
 const HARNESS_CLI_COMMANDS: Readonly<Record<string, HarnessCliCommands>> = {
   'claude-code': {
-    install: 'npm install -g @anthropic-ai/claude-code',
+    install: 'npm install -g @agentclientprotocol/claude-agent-acp @anthropic-ai/claude-code',
     connect: 'claude auth login',
   },
   codex: {
-    install: 'npm install -g @openai/codex',
+    install: 'npm install -g @agentclientprotocol/codex-acp @openai/codex',
     connect: 'codex login',
   },
   'gemini-cli': {
@@ -98,7 +103,7 @@ const HARNESS_CLI_COMMANDS: Readonly<Record<string, HarnessCliCommands>> = {
     connect: 'copilot login',
   },
   pi: {
-    install: 'npm install -g @mariozechner/pi-coding-agent',
+    install: 'npm install -g pi-acp @earendil-works/pi-coding-agent',
     connect: 'pi',
   },
   'oh-my-pi': {

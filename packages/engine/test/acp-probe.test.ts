@@ -1,6 +1,33 @@
-import { describe, expect, test } from 'bun:test';
-import { extractSemver, probeInstalledHarnesses } from '../src/acp/probe';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { extractSemver, probeInstalledHarnesses, vendorAuthStatusCommand } from '../src/acp/probe';
 import { HarnessRegistry } from '../src/acp/registry';
+
+const ACP_VERSION_PEER = resolve(import.meta.dir, 'fixtures/mock-acp-version.ts');
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A launcher for the mock ACP peer: a `.cmd` shim on Windows, a shell script elsewhere. */
+function mockAcpLauncher(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'usagii-acp-version-'));
+  tempDirs.push(dir);
+  if (process.platform === 'win32') {
+    const path = join(dir, 'pi-acp.cmd');
+    writeFileSync(path, `@"${process.execPath}" run "${ACP_VERSION_PEER}"\r\n`);
+    return path;
+  }
+  const path = join(dir, 'pi-acp');
+  writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" run "${ACP_VERSION_PEER}"\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
 
 describe('ACP CLI startup probe', () => {
   test('extractSemver parses clean and suffixed semantic versions', () => {
@@ -109,6 +136,74 @@ describe('ACP CLI startup probe', () => {
       state: 'available',
       blocker: null,
       verifiedVersion: '2.3.2',
+    });
+  });
+
+  test('adapters for a vendor-owned login need a confirmed vendor CLI login, not just a version', async () => {
+    const probe = (auth: 'authenticated' | 'auth_required' | 'unknown') =>
+      probeInstalledHarnesses(new HarnessRegistry(), {
+        todayIso: () => '2026-12-11',
+        resolveBinary: (_candidate, id) =>
+          id === 'claude-code'
+            ? 'C:\\bin\\claude-agent-acp.cmd'
+            : id === 'codex'
+              ? 'C:\\bin\\codex-acp.cmd'
+              : id === 'opencode'
+                ? 'C:\\bin\\opencode.exe'
+                : null,
+        runVersion: async (p) =>
+          p.includes('opencode') ? 'opencode 2.3.2' : p.includes('codex') ? '2.14.0' : '0.117.1',
+        checkAuth: async () => auth,
+      });
+    for (const auth of ['unknown', 'auth_required'] as const) {
+      const outcomes = await probe(auth);
+      for (const id of ['claude-code', 'codex']) {
+        expect(outcomes.find((o) => o.harnessId === id)).toMatchObject({
+          state: 'unavailable',
+          blocker: 'auth_required',
+        });
+      }
+    }
+    // A harness whose own binary owns login still certifies on an inconclusive status check.
+    expect((await probe('unknown')).find((o) => o.harnessId === 'opencode')?.state).toBe(
+      'available',
+    );
+    const signedIn = await probe('authenticated');
+    expect(signedIn.find((o) => o.harnessId === 'claude-code')?.state).toBe('available');
+    expect(signedIn.find((o) => o.harnessId === 'codex')?.state).toBe('available');
+  });
+
+  test('pi-acp is version-checked through the ACP initialize handshake, not --version', async () => {
+    const launcher = mockAcpLauncher();
+    // No runVersion is injected: the default `--version` read would start this peer and get no
+    // version, so a parsed version proves the default initialize handshake was used.
+    const outcomes = await probeInstalledHarnesses(new HarnessRegistry(), {
+      todayIso: () => '2026-12-11',
+      baseEnv: process.env,
+      resolveBinary: (_candidate, id) => (id === 'pi' ? launcher : null),
+      checkAuth: async () => 'unknown',
+    });
+    const pi = outcomes.find((o) => o.harnessId === 'pi');
+    expect(pi?.verifiedVersion).toBe('0.0.36');
+    expect(pi?.blocker).not.toBe('uncertified_build');
+    expect(pi?.blocker).not.toBe('version_unsupported');
+  });
+
+  test('login status falls back to the adapter passthrough when no vendor CLI is on PATH', () => {
+    expect(vendorAuthStatusCommand('claude-code', 'C:\\a\\claude-agent-acp.cmd', null)).toEqual({
+      binaryPath: 'C:\\a\\claude-agent-acp.cmd',
+      args: ['--cli', 'auth', 'status', '--json'],
+    });
+    expect(
+      vendorAuthStatusCommand('claude-code', 'C:\\a\\claude-agent-acp.cmd', 'C:\\a\\claude.cmd'),
+    ).toEqual({ binaryPath: 'C:\\a\\claude.cmd', args: ['auth', 'status', '--json'] });
+    expect(vendorAuthStatusCommand('codex', 'C:\\a\\codex-acp.cmd', null)).toEqual({
+      binaryPath: 'C:\\a\\codex-acp.cmd',
+      args: ['cli', 'login', 'status'],
+    });
+    expect(vendorAuthStatusCommand('codex', 'C:\\a\\codex-acp.cmd', 'C:\\a\\codex.cmd')).toEqual({
+      binaryPath: 'C:\\a\\codex.cmd',
+      args: ['login', 'status'],
     });
   });
 });

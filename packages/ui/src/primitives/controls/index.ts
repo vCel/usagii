@@ -12,6 +12,7 @@ export {
   ActionCardGrid,
   type ActionCardGridProps,
   type ActionCardItem,
+  type ActionCardLeadingAction,
 } from './ActionCardGrid';
 export {
   ActionRow,
@@ -95,6 +96,7 @@ export {
   type SplitMenuButtonProps,
   type SplitMenuItem,
 } from './SplitMenuButton';
+export { SubpageBackButton, type SubpageBackButtonProps } from './SubpageBackButton';
 export { TagChipInput, type TagChipInputProps } from './TagChipInput';
 export { UnstyledButton, type UnstyledButtonProps } from './UnstyledButton';
 export { UnstyledInput, type UnstyledInputProps } from './UnstyledInput';

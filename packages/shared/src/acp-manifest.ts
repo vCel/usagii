@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { harnessCliArgsSchema, harnessModelSchema } from './model-controls';
+import {
+  harnessCliArgsSchema,
+  harnessModelSchema,
+  harnessSessionConfigSchema,
+} from './model-controls';
 
 const HARNESS_ID_RE = /^[a-z0-9][a-z0-9._-]{0,47}$/;
 const CUSTOM_HARNESS_ID_RE = /^custom:[a-z0-9][a-z0-9._-]{0,47}$/;
@@ -127,6 +131,17 @@ export const customEndpointSchema = z.union([
         baseUrl: z.array(z.string().min(1).max(128)).min(1).max(8).optional(),
       })
       .optional(),
+    /**
+     * For adapters that read their config as one JSON object from an environment variable and
+     * ignore CLI config flags (codex-acp's `CODEX_CONFIG`): the launch sets `env` to
+     * `{ [baseUrlKey]: <endpoint URL> }` for that process only.
+     */
+    configJson: z
+      .strictObject({
+        env: z.string().regex(ENV_NAME_RE),
+        baseUrlKey: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+      })
+      .optional(),
   }),
   z.strictObject({
     styles: endpointStyles,
@@ -142,6 +157,12 @@ export const harnessManifestSchema = z.strictObject({
   vendorDocsUrl: z.string().url(),
   productIdentity: z.string().min(1).max(128),
   minimumVersion: z.string().min(1).max(32).nullable(),
+  /**
+   * How the probe reads the installed version. `cli` (default) runs `<binary> --version`.
+   * `acpInitialize` sends one ACP `initialize` request and reads `agentInfo.version`, for adapters
+   * with no version flag whose entrypoint always starts the ACP server (`pi-acp`).
+   */
+  versionProbe: z.enum(['cli', 'acpInitialize']).optional(),
   executableCandidates: z.strictObject({
     win32: z.array(z.string().min(1).max(256)).min(1).max(8),
     wsl: z.array(z.string().min(1).max(256)).min(1).max(8),
@@ -153,10 +174,22 @@ export const harnessManifestSchema = z.strictObject({
   acpArgs: z.array(z.string().min(1).max(128)).max(16),
   envAllowlist: z.array(envAllowlistEntrySchema).max(16),
   authOwner: z.literal('officialBinary'),
+  /**
+   * Set for ACP adapters that drive a vendor CLI which owns the subscription login
+   * (`claude-agent-acp`, `codex-acp`). The probe certifies such a harness only when the vendor
+   * CLI's own non-interactive login status reports signed in; an unknown or failed check keeps
+   * it unavailable (`auth_required`) instead of granting the official-binary route on version alone.
+   */
+  requiresVendorLogin: z.boolean().optional(),
   capabilities: harnessCapabilitiesSchema,
   certification: harnessCertificationSchema,
   /** Declarative per-turn model/effort/read-only CLI args (Q2). Absent = ignored. */
   cliArgs: harnessCliArgsSchema.optional(),
+  /**
+   * Composer controls sent as ACP session config options (`session/set_config_option`) after the
+   * session opens, for adapters that ignore vendor CLI flags (`claude-agent-acp`, `codex-acp`).
+   */
+  sessionConfig: harnessSessionConfigSchema.optional(),
   /** Built-in model catalog shown on this harness's picker tab (Q1). */
   models: z.array(harnessModelSchema).max(64).optional(),
   /** How to route this harness through a user endpoint (D3). Absent = not offered. */
@@ -205,6 +238,12 @@ export type UsageProvenance = z.infer<typeof usageProvenanceSchema>;
 export const ACP_CERTIFIABLE_HARNESS_IDS: ReadonlySet<string> = new Set([
   'gemini-cli',
   'opencode',
+  'claude-code',
+  'codex',
+  'cursor-agent',
+  'goose',
+  'hermes',
+  'pi',
   // Google Antigravity (`agy --acp`): first-class OfficialBinaryRoute; the probe certifies it from
   // the installed binary's version. Its login stays with the vendor CLI (no OAuth file reads).
   'antigravity',
@@ -303,16 +342,17 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     manifestVersion: 1,
     harnessId: 'claude-code',
     displayName: 'Claude Code',
-    vendorDocsUrl: 'https://docs.anthropic.com/en/docs/claude-code',
-    productIdentity: 'Anthropic Claude Code Official CLI',
-    minimumVersion: '1.0.0',
+    vendorDocsUrl: 'https://github.com/agentclientprotocol/claude-agent-acp',
+    productIdentity: 'Anthropic Claude Code Official ACP Agent (claude-agent-acp)',
+    minimumVersion: '0.1.0',
     executableCandidates: {
-      win32: ['claude.cmd', 'claude.exe', 'claude'],
-      wsl: ['claude'],
+      win32: ['claude-agent-acp.cmd', 'claude-agent-acp.exe', 'claude-agent-acp'],
+      wsl: ['claude-agent-acp'],
     },
-    acpArgs: ['-p', '--output-format', 'stream-json'],
+    acpArgs: [],
     envAllowlist: [],
     authOwner: 'officialBinary',
+    requiresVendorLogin: true,
     capabilities: {
       observableTurnEnd: true,
       toolIntents: true,
@@ -326,13 +366,19 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     },
     certification: {
       state: 'unavailable',
-      blocker: 'route_undocumented',
+      blocker: 'uncertified_build',
       verifiedVersion: null,
       capabilityTestDate: null,
     },
-    cliArgs: {
-      model: ['--model', '{model}'],
-      readOnly: ['--permission-mode', 'plan'],
+    // `claude-agent-acp` starts the ACP server and ignores CLI flags such as `--model`, so the
+    // composer controls go through its ACP session config options (verified: 0.117.1 source).
+    sessionConfig: {
+      model: 'model',
+      effort: {
+        configId: 'effort',
+        values: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+      },
+      readOnly: { configId: 'mode', value: 'plan' },
     },
     // Verified: Claude Code 2.1.323 + https://code.claude.com/docs/en/env-vars (2026-11-24).
     customEndpoint: {
@@ -371,16 +417,17 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     manifestVersion: 1,
     harnessId: 'codex',
     displayName: 'OpenAI Codex',
-    vendorDocsUrl: 'https://developers.openai.com/codex/cli',
-    productIdentity: 'OpenAI Codex Official CLI',
+    vendorDocsUrl: 'https://github.com/agentclientprotocol/codex-acp',
+    productIdentity: 'OpenAI Codex Official ACP Agent (codex-acp)',
     minimumVersion: '0.1.0',
     executableCandidates: {
-      win32: ['codex.cmd', 'codex.exe', 'codex'],
-      wsl: ['codex'],
+      win32: ['codex-acp.cmd', 'codex-acp.exe', 'codex-acp'],
+      wsl: ['codex-acp'],
     },
-    acpArgs: ['exec', '--json'],
+    acpArgs: [],
     envAllowlist: [],
     authOwner: 'officialBinary',
+    requiresVendorLogin: true,
     capabilities: {
       observableTurnEnd: true,
       toolIntents: true,
@@ -396,26 +443,28 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     },
     certification: {
       state: 'unavailable',
-      blocker: 'route_undocumented',
+      blocker: 'uncertified_build',
       verifiedVersion: null,
       capabilityTestDate: null,
     },
-    cliArgs: {
-      model: ['--model', '{model}'],
+    // `codex-acp` ignores vendor CLI flags (`--model`, `-c`) at ACP startup, so the composer
+    // controls go through its ACP session config options (verified: 2.14.0 source).
+    sessionConfig: {
+      model: 'model',
       effort: {
-        low: ['-c', 'model_reasoning_effort=low'],
-        medium: ['-c', 'model_reasoning_effort=medium'],
-        high: ['-c', 'model_reasoning_effort=high'],
+        configId: 'reasoning_effort',
+        values: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' },
       },
-      readOnly: ['--sandbox', 'read-only'],
+      readOnly: { configId: 'mode', value: 'read-only' },
     },
-    // Documented (not CLI-verified; codex is not installed here): the built-in `openai` provider
-    // reads OPENAI_API_KEY and its base URL is overridden by the `openai_base_url` config key,
-    // settable per run with `-c`. The model goes through the existing `--model` cliArg.
+    // The built-in `openai` provider reads OPENAI_API_KEY and its base URL is overridden by the
+    // `openai_base_url` config key. codex-acp ignores `-c` at ACP startup and instead merges the
+    // `CODEX_CONFIG` JSON into the session config (verified: 2.14.0 source), so the URL goes there.
+    // The model goes through the `model` session config option above.
     customEndpoint: {
       styles: ['openai'],
       env: { apiKey: 'OPENAI_API_KEY' },
-      args: { baseUrl: ['-c', 'openai_base_url="{baseUrl}"'] },
+      configJson: { env: 'CODEX_CONFIG', baseUrlKey: 'openai_base_url' },
     },
     models: [
       {
@@ -437,14 +486,17 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     manifestVersion: 1,
     harnessId: 'pi',
     displayName: 'Pi Coding Agent',
-    vendorDocsUrl: 'https://github.com/mariozechner/pi-coding-agent',
-    productIdentity: 'Pi Coding Agent Official CLI (RPC)',
-    minimumVersion: '0.1.0',
+    vendorDocsUrl: 'https://github.com/svkozak/pi-acp',
+    productIdentity: 'Pi Coding Agent ACP Adapter (pi-acp)',
+    // pi-acp has no `--version` handler (its bin always starts ACP); it reports its own package
+    // version as `agentInfo.version` on `initialize` (verified: 0.0.36 source).
+    minimumVersion: '0.0.36',
+    versionProbe: 'acpInitialize',
     executableCandidates: {
-      win32: ['pi.cmd', 'pi.exe', 'pi'],
-      wsl: ['pi'],
+      win32: ['pi-acp.cmd', 'pi-acp.exe', 'pi-acp'],
+      wsl: ['pi-acp'],
     },
-    acpArgs: ['--mode', 'rpc'],
+    acpArgs: [],
     envAllowlist: [],
     authOwner: 'officialBinary',
     capabilities: {
@@ -462,7 +514,7 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     },
     certification: {
       state: 'unavailable',
-      blocker: 'route_undocumented',
+      blocker: 'uncertified_build',
       verifiedVersion: null,
       capabilityTestDate: null,
     },
@@ -472,13 +524,13 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     harnessId: 'oh-my-pi',
     displayName: 'oh-my-pi',
     vendorDocsUrl: 'https://github.com/can1357/oh-my-pi',
-    productIdentity: 'oh-my-pi Official Build',
+    productIdentity: 'oh-my-pi Official CLI (ACP stdio)',
     minimumVersion: '0.1.0',
     executableCandidates: {
       win32: ['omp.cmd', 'omp.exe', 'omp'],
       wsl: ['omp'],
     },
-    acpArgs: ['--mode', 'rpc'],
+    acpArgs: ['--acp'],
     envAllowlist: [],
     authOwner: 'officialBinary',
     capabilities: {
@@ -504,13 +556,13 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     harnessId: 'hermes',
     displayName: 'Nous Hermes Agent',
     vendorDocsUrl: 'https://hermes-agent.nousresearch.com',
-    productIdentity: 'Nous Hermes Agent Official CLI',
+    productIdentity: 'Nous Hermes Agent Official CLI (ACP stdio)',
     minimumVersion: '0.1.0',
     executableCandidates: {
       win32: ['hermes.exe', 'hermes'],
       wsl: ['hermes'],
     },
-    acpArgs: ['chat'],
+    acpArgs: ['acp'],
     envAllowlist: [],
     authOwner: 'officialBinary',
     capabilities: {
@@ -528,7 +580,7 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     },
     certification: {
       state: 'unavailable',
-      blocker: 'route_undocumented',
+      blocker: 'uncertified_build',
       verifiedVersion: null,
       capabilityTestDate: null,
     },
@@ -577,7 +629,7 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
       win32: ['command-code.cmd', 'command-code.exe', 'command-code'],
       wsl: ['command-code'],
     },
-    acpArgs: ['--json'],
+    acpArgs: ['--acp'],
     envAllowlist: [],
     authOwner: 'officialBinary',
     capabilities: {
@@ -609,7 +661,7 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
       win32: ['cursor-agent.cmd', 'cursor-agent.exe', 'agent.exe'],
       wsl: ['cursor-agent', 'agent'],
     },
-    acpArgs: ['--print', '--output-format', 'stream-json'],
+    acpArgs: ['acp'],
     envAllowlist: [],
     authOwner: 'officialBinary',
     capabilities: {
@@ -625,7 +677,7 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     },
     certification: {
       state: 'unavailable',
-      blocker: 'route_undocumented',
+      blocker: 'uncertified_build',
       verifiedVersion: null,
       capabilityTestDate: null,
     },
@@ -673,7 +725,7 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
       win32: ['grok.exe', 'grok'],
       wsl: ['grok'],
     },
-    acpArgs: ['build'],
+    acpArgs: ['--acp'],
     envAllowlist: [],
     authOwner: 'officialBinary',
     capabilities: {
@@ -773,7 +825,7 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
       win32: ['goose.exe', 'goose'],
       wsl: ['goose'],
     },
-    acpArgs: ['session', '--with-builtin', 'developer'],
+    acpArgs: ['acp'],
     envAllowlist: [],
     authOwner: 'officialBinary',
     capabilities: {
@@ -791,7 +843,7 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     },
     certification: {
       state: 'unavailable',
-      blocker: 'route_undocumented',
+      blocker: 'uncertified_build',
       verifiedVersion: null,
       capabilityTestDate: null,
     },
@@ -801,13 +853,13 @@ export const BUILTIN_HARNESS_MANIFESTS: readonly HarnessManifest[] = [
     harnessId: 'aider',
     displayName: 'Aider',
     vendorDocsUrl: 'https://aider.chat/docs',
-    productIdentity: 'Aider Official CLI',
+    productIdentity: 'Aider Official CLI (ACP stdio)',
     minimumVersion: '0.80.0',
     executableCandidates: {
       win32: ['aider.exe', 'aider'],
       wsl: ['aider'],
     },
-    acpArgs: ['--yes-always', '--no-auto-commits'],
+    acpArgs: ['--acp'],
     envAllowlist: [],
     authOwner: 'officialBinary',
     capabilities: {

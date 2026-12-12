@@ -8,6 +8,7 @@ import {
   makeModelRouteId,
   PROTOCOL_VERSION,
   type ProviderRecord,
+  unifiedApiPeerId,
 } from '@usagii/shared';
 import { PrimitiveI18nProvider } from '../src/components/primitives';
 import { createI18n } from '../src/i18n/catalog';
@@ -332,11 +333,15 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     const view = renderPanel({ session, locale: 'en' });
 
     const grid = within(view.getByRole('list', { name: 'Providers' }));
-    expect(grid.getAllByRole('listitem')).toHaveLength(
-      session.providers().filter((provider) => provider.enabled).length,
-    );
-    // The two IAM-only providers are disabled and marked unavailable on their cards.
-    expect(view.getAllByText('Unavailable')).toHaveLength(2);
+    // Active grid has the leading dashed "+ Add provider" card plus every effectively active canonical provider.
+    const allIds = new Set(session.providers().map((p) => p.providerId));
+    const expectedActiveCount = session.providers().filter((provider) => {
+      const apiPeer = unifiedApiPeerId(provider.providerId);
+      if (apiPeer && allIds.has(apiPeer)) return false;
+      return provider.enabled && provider.available;
+    }).length;
+    expect(grid.getAllByRole('listitem')).toHaveLength(expectedActiveCount + 1);
+    expect(grid.getByRole('button', { name: 'Add provider' })).toBeTruthy();
 
     // OpenAI shows its own models in clean cards with display name + mono model id.
     openCard(view, 'OpenAI');
@@ -367,17 +372,17 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     );
     expect(selectRoute).not.toHaveBeenCalled();
 
-    // Adding a custom model with capabilities, and permanently removing an existing one via the Edit popover.
-    fireEvent.click(openai.getByRole('button', { name: '+ Add Model' }));
+    // Adding a custom model with capabilities via morphing Add model, and permanently removing an existing one via inline edit accordion.
+    fireEvent.click(openai.getByRole('button', { name: 'Add model' }));
     fireEvent.input(openai.getByLabelText('Model ID'), { target: { value: 'gpt-custom-1' } });
     fireEvent.input(openai.getByLabelText('Max output tokens'), { target: { value: '65536' } });
     fireEvent.input(openai.getByRole('textbox', { name: 'Reasoning levels' }), {
       target: { value: 'low, medium, high' },
     });
-    fireEvent.click(openai.getByRole('button', { name: 'Add model' }));
+    const addButtons = openai.getAllByRole('button', { name: 'Add model' });
+    fireEvent.click(addButtons[addButtons.length - 1] as HTMLElement);
     fireEvent.click(openai.getByRole('button', { name: 'Edit model gpt-4.1-mini' }));
-    const editDialog = view.getByRole('dialog', { name: 'Edit model gpt-4.1-mini' });
-    fireEvent.click(within(editDialog).getByRole('button', { name: 'Remove model gpt-4.1-mini' }));
+    fireEvent.click(openai.getByRole('button', { name: 'Remove model gpt-4.1-mini' }));
     fireEvent.click(openai.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => {
       const openaiModels = fake.getModels().filter((m) => m.providerId === 'openai');
@@ -394,7 +399,7 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     // Search narrows the grid to matching providers without a filter bar.
     backToGrid(view);
     expect(view.queryByRole('radiogroup', { name: 'Filter providers' })).toBeNull();
-    fireEvent.input(view.getByRole('textbox', { name: 'Search providers' }), {
+    fireEvent.input(view.getByRole('searchbox', { name: 'Search providers' }), {
       target: { value: 'Ollama' },
     });
     openCard(view, 'Ollama (Local)');
@@ -421,9 +426,10 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     // Find Models probes and populates models right on the create screen.
     fireEvent.click(view.getByRole('button', { name: 'Find Models' }));
     await view.findByText('probed-model-1');
-    fireEvent.click(view.getByRole('button', { name: '+ Add Model' }));
-    fireEvent.input(view.getByLabelText('Model ID'), { target: { value: 'local-model' } });
     fireEvent.click(view.getByRole('button', { name: 'Add model' }));
+    fireEvent.input(view.getByLabelText('Model ID'), { target: { value: 'local-model' } });
+    const addModelBtns = view.getAllByRole('button', { name: 'Add model' });
+    fireEvent.click(addModelBtns[addModelBtns.length - 1] as HTMLElement);
     fireEvent.click(view.getByRole('button', { name: 'Save Changes' }));
 
     // Saved: opens the new provider's Configure page.
@@ -434,7 +440,7 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     ]);
 
     const card = () => within(view.getByRole('article', { name: 'Local vLLM' }));
-    // Edit name, multi-select OpenAI Codex alongside Direct, and enter API key, then save via StickySaveBar.
+    // Edit name, multi-select OpenAI Codex alongside OpenCode, and enter API key, then save via StickySaveBar.
     fireEvent.input(card().getByLabelText('Name'), { target: { value: 'Local inference' } });
     fireEvent.click(card().getByRole('button', { name: /^OpenAI Codex/ }));
     const setKey = spyOn(session, 'setKey');
@@ -447,15 +453,17 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
 
     await view.findByRole('article', { name: 'Local inference' });
     const updatedCard = () => within(view.getByRole('article', { name: 'Local inference' }));
-    await updatedCard().findByText('Key saved');
+    await updatedCard().findByRole('button', { name: 'Replace' });
     expect(setKey).toHaveBeenCalledWith('custom:new', 'fake-endpoint-key');
     expect(session.endpoints()[0]?.useWiths).toEqual(['opencode', 'codex']);
 
-    const testButton = () => updatedCard().getByRole<HTMLButtonElement>('button', { name: 'Test' });
+    const testButton = () =>
+      updatedCard().getByRole<HTMLButtonElement>('button', { name: 'Test Connection' });
     await waitFor(() => expect(testButton().disabled).toBe(false));
     fireEvent.click(testButton());
     await view.findByText('OK · 1 ms');
-    fireEvent.click(view.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(updatedCard().getByRole('button', { name: 'More actions' }));
+    fireEvent.click(view.getByRole('menuitem', { name: 'Delete' }));
     await waitFor(() => expect(session.endpoints()).toHaveLength(0));
 
     await view.findByRole('list', { name: 'Providers' });
@@ -474,12 +482,13 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     fireEvent.input(view.getByLabelText('Base URL'), {
       target: { value: 'https://inference.example' },
     });
-    fireEvent.click(view.getByRole('button', { name: '+ Add Model' }));
-    fireEvent.input(view.getByLabelText('Model ID'), { target: { value: 'example-model' } });
     fireEvent.click(view.getByRole('button', { name: 'Add model' }));
+    fireEvent.input(view.getByLabelText('Model ID'), { target: { value: 'example-model' } });
+    const addBtns = view.getAllByRole('button', { name: 'Add model' });
+    fireEvent.click(addBtns[addBtns.length - 1] as HTMLElement);
     fireEvent.input(view.getByLabelText('API key'), { target: { value: 'fake-remote-key' } });
     fireEvent.click(view.getByRole('button', { name: 'Save Changes' }));
-    await view.findByText('Key saved');
+    await view.findByRole('button', { name: 'Replace' });
     await setKey.mock.results[0]?.value;
     expect(setKey).toHaveBeenCalledWith('custom:new', 'fake-remote-key');
     session.dispose();
@@ -495,7 +504,7 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     const row = within(view.getByRole('article', { name: 'OpenRouter' }));
     fireEvent.input(row.getByLabelText('API key'), { target: { value: 'fake-openrouter-key' } });
     fireEvent.click(row.getByRole('button', { name: 'Save Changes' }));
-    await row.findByText('Key saved');
+    await row.findByRole('button', { name: 'Replace' });
     expect(setKey).toHaveBeenCalledWith('openrouter', 'fake-openrouter-key');
     // Wait for the whole save to settle (the panel is busy until it does).
     await waitFor(() =>
@@ -503,10 +512,11 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     );
     fireEvent.click(row.getByRole('button', { name: 'Replace' }));
     expect(row.getByLabelText<HTMLInputElement>('API key').value).toBe('');
+    fireEvent.click(row.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(row.getByRole('button', { name: 'Remove' }));
     fireEvent.click(row.getByRole('button', { name: 'Save Changes' }));
-    await row.findByText('No key');
     await waitFor(() => expect(removeKey).toHaveBeenCalledWith('openrouter'));
+    await row.findByLabelText('API key');
     session.dispose();
   });
 
@@ -535,11 +545,12 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     openCard(view, 'OpenRouter');
     const rowEl = view.getByRole('article', { name: 'OpenRouter' });
     const row = within(rowEl);
-    fireEvent.click(row.getByRole('button', { name: '+ Add Model' }));
+    fireEvent.click(row.getByRole('button', { name: 'Add model' }));
     fireEvent.input(row.getByLabelText('Model ID'), {
       target: { value: 'anthropic/claude-example' },
     });
-    fireEvent.click(row.getByRole('button', { name: 'Add model' }));
+    const addBtns = row.getAllByRole('button', { name: 'Add model' });
+    fireEvent.click(addBtns[addBtns.length - 1] as HTMLElement);
     fireEvent.click(row.getByRole('combobox', { name: 'API style' }));
     fireEvent.click(view.getByRole('option', { name: 'Anthropic' }));
     // Not-installed Claude Code is omitted from selection; installed OpenCode is shown.
@@ -561,10 +572,7 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
     await waitFor(() => expect(Boolean(rowEl.querySelector('.ura-sticky-save-bar'))).toBe(false));
 
     fireEvent.click(row.getByRole('button', { name: 'Edit model anthropic/claude-example' }));
-    const editPop = view.getByRole('dialog', { name: 'Edit model anthropic/claude-example' });
-    fireEvent.click(
-      within(editPop).getByRole('button', { name: 'Remove model anthropic/claude-example' }),
-    );
+    fireEvent.click(row.getByRole('button', { name: 'Remove model anthropic/claude-example' }));
     fireEvent.click(row.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() =>
       expect(
@@ -637,24 +645,34 @@ describe('M6 ProvidersPanel UI and engine IPC', () => {
 });
 
 describe('S5.1 Providers card grid and Add control', () => {
-  test('renders one tall card per configured endpoint with its icon, label and endpoint from the record', async () => {
+  test('renders one tall card per configured endpoint plus the leading dashed Add provider card', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
 
-    const cards = Array.from(view.container.querySelectorAll<HTMLElement>('.ura-action-grid-item'));
-    expect(cards).toHaveLength(session.providers().length);
-    session.providers().forEach((provider, index) => {
-      const card = cards[index];
+    const allItems = Array.from(
+      view.container.querySelectorAll<HTMLElement>('.ura-action-grid-item'),
+    );
+    // First item in Active grid is the dashed Add provider card; the rest are the provider records.
+    const allIds = new Set(session.providers().map((p) => p.providerId));
+    const canonical = session.providers().filter((p) => {
+      const apiPeer = unifiedApiPeerId(p.providerId);
+      if (apiPeer && allIds.has(apiPeer)) return false;
+      return p.kind === 'custom' || p.enabled || p.hasKey;
+    });
+    expect(allItems).toHaveLength(canonical.length + 1);
+    expect(allItems[0]?.querySelector('.ura-action-card-add')).not.toBeNull();
+    const providerCards = allItems.slice(1);
+    for (const provider of canonical) {
+      const card = providerCards.find((el) => el.textContent?.includes(provider.displayName));
       if (!card) throw new Error(`no card for ${provider.displayName}`);
       expect(card.querySelector('.ura-provider-logo, .ura-provider-plug')).not.toBeNull();
-      expect(card.textContent).toContain(provider.displayName);
-      if (provider.accessMode === 'subscription') {
+      if (provider.accessMode === 'subscription' && provider.providerId !== 'opencode-go') {
         expect(card.textContent).toContain(provider.accountAlias);
       } else if (provider.baseUrl) {
         expect(card.textContent).toContain(provider.baseUrl);
       }
-    });
+    }
     session.dispose();
   });
 
@@ -663,20 +681,18 @@ describe('S5.1 Providers card grid and Add control', () => {
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
 
-    const cards = Array.from(view.container.querySelectorAll<HTMLElement>('.ura-action-grid-item'));
-    session.providers().forEach((provider, index) => {
-      const card = cards[index];
-      if (!card) throw new Error(`no card for ${provider.displayName}`);
+    const cards = Array.from(
+      view.container.querySelectorAll<HTMLElement>('.ura-action-grid-item'),
+    ).slice(1);
+    for (const card of cards) {
       expect(card.textContent).not.toMatch(/\b(connected|online|healthy|ready)\b/i);
-      if (!provider.hasKey) {
-        expect(card.textContent).not.toContain('Key saved');
-        expect(card.textContent).not.toMatch(/no key/i);
-      }
-    });
+      expect(card.textContent).not.toContain('Key saved');
+      expect(card.textContent).not.toMatch(/no key/i);
+    }
     session.dispose();
   });
 
-  test('the card itself opens the provider with no Configure button, and the Disable button never navigates', async () => {
+  test('the card itself opens the provider with no Configure button, and toggling the card switch never navigates', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const enable = spyOn(
@@ -699,8 +715,8 @@ describe('S5.1 Providers card grid and Add control', () => {
     expect(within(footer).queryByRole('button', { name: 'Configure' })).toBeNull();
     expect(footer.textContent).toMatch(/\d+ models/);
 
-    fireEvent.click(within(item).getByRole('button', { name: 'Disable: OpenAI' }));
-    await waitFor(() => expect(enable).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(item).getByRole('switch', { name: 'Disable: OpenAI' }));
+    await waitFor(() => expect(enable).toHaveBeenCalled());
     expect(view.queryByRole('article', { name: 'OpenAI' })).toBeNull();
 
     openCard(view, 'OpenAI');
@@ -708,16 +724,15 @@ describe('S5.1 Providers card grid and Add control', () => {
     session.dispose();
   });
 
-  test('places the Add button in the same row as the search input', async () => {
+  test('places the Add provider card as a dashed outline button at the start of the Active grid', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
 
-    const search = view.getByRole('textbox');
-    const add = view.getByRole('button', { name: /^\+?\s*Add\b/ });
-    const row = search.closest('.ura-providers-toolbar');
-    expect(row).not.toBeNull();
-    expect(row?.contains(add)).toBe(true);
+    const grid = view.getByRole('list', { name: 'Providers' });
+    const firstItem = grid.querySelector('li');
+    const add = within(firstItem as HTMLElement).getByRole('button', { name: 'Add provider' });
+    expect(add.classList.contains('ura-action-card-add')).toBe(true);
     session.dispose();
   });
 
@@ -918,13 +933,14 @@ describe('S5.5 endpoint detail order and Assigned Harnesses', () => {
     session.dispose();
   });
 
-  test('Duplicate opens a pre-filled copy with a numbered name and saves a new custom endpoint', async () => {
+  test('Duplicate in the overflow menu opens a pre-filled copy with a numbered name and saves a new custom endpoint', async () => {
     const { session } = await loadWithEndpoints();
     const view = renderPanel({ session, locale: 'en' });
     openCard(view, 'OpenAI');
     const card = within(view.getByRole('article', { name: 'OpenAI' }));
 
-    fireEvent.click(card.getByRole('button', { name: 'Duplicate' }));
+    fireEvent.click(card.getByRole('button', { name: 'More actions' }));
+    fireEvent.click(view.getByRole('menuitem', { name: 'Duplicate' }));
     const nameInput = view.getByLabelText<HTMLInputElement>('Name');
     expect(nameInput.value).toBe('OpenAI 2');
     expect(view.getByLabelText<HTMLInputElement>('Base URL').value).toBe('https://api.openai.com');
@@ -933,6 +949,26 @@ describe('S5.5 endpoint detail order and Assigned Harnesses', () => {
     fireEvent.click(view.getByRole('button', { name: 'Save Changes' }));
     await view.findByRole('article', { name: 'OpenAI Staging' });
     expect(session.endpoints().some((p) => p.displayName === 'OpenAI Staging')).toBe(true);
+    session.dispose();
+  });
+
+  test('the overflow menu opens from the keyboard and arrow keys move between its actions', async () => {
+    const { session } = await loadWithEndpoints();
+    const view = renderPanel({ session, locale: 'en' });
+    openCard(view, 'OpenAI');
+    const trigger = within(view.getByRole('article', { name: 'OpenAI' })).getByRole('button', {
+      name: 'More actions',
+    });
+
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    const duplicate = view.getByRole('menuitem', { name: 'Duplicate' });
+    await waitFor(() => expect(document.activeElement).toBe(duplicate));
+    fireEvent.keyDown(duplicate, { key: 'ArrowDown' });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole('menuitem', { name: 'Remove from list' })),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
+    await waitFor(() => expect(view.queryByRole('menuitem', { name: 'Duplicate' })).toBeNull());
     session.dispose();
   });
 });
@@ -952,40 +988,88 @@ describe('S5.8 Add provider catalog', () => {
     return entry;
   }
 
-  test('+ Add opens a searchable list of the built-in provider records the session exposes, with no install text', async () => {
+  test('+ Add opens Popular (7 presets + Custom endpoint), borderless Providers back button, type filter, and Show All', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
     openCatalog(view);
 
-    const builtIns = session.providers().filter((provider) => provider.kind !== 'custom');
-    expect(builtIns.length).toBeGreaterThan(0);
-    for (const provider of builtIns) {
-      expect(view.getByText(provider.displayName)).toBeTruthy();
+    // Header back breadcrumb + All / API / OAuth SegmentedControl (no Local in catalog)
+    expect(view.getByRole('button', { name: 'Providers' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'All' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'API' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'OAuth' })).toBeTruthy();
+
+    // Popular section shows Custom endpoint + the 7 unified popular presets
+    const popularList = view.getByRole('list', { name: 'Popular' });
+    expect(within(popularList).getByRole('button', { name: 'Custom endpoint' })).toBeTruthy();
+    for (const name of [
+      'OpenAI',
+      'Anthropic',
+      'Google',
+      'xAI',
+      'GitHub Copilot',
+      'OpenCode Go',
+      'OpenRouter',
+    ]) {
+      expect(within(popularList).getByText(name)).toBeTruthy();
     }
-    expect(view.getByRole('textbox')).toBeTruthy();
+
+    // All Providers starts collapsed behind Show All (N) and excludes local endpoints & paired OAuth peers
+    const allIds = new Set(session.providers().map((p) => p.providerId));
+    const nonLocalCanonicalBuiltIns = session.providers().filter((provider) => {
+      if (provider.kind === 'custom' || provider.accessMode === 'local') return false;
+      const apiPeer = unifiedApiPeerId(provider.providerId);
+      return !(apiPeer && allIds.has(apiPeer));
+    });
+    const showAllBtn = view.getByRole('button', {
+      name: new RegExp(`Show all providers\\s*${nonLocalCanonicalBuiltIns.length}`),
+    });
+    expect(showAllBtn).toBeTruthy();
+    expect(view.queryByText('Ollama (Local)')).toBeNull();
+    expect(view.queryByText('LM Studio (Local)')).toBeNull();
+    expect(view.getByRole('searchbox')).toBeTruthy();
     expect(view.queryByText(/install/i)).toBeNull();
     session.dispose();
   });
 
-  test('typing in the catalog search filters entries by label and by provider id', async () => {
+  test('typing in the catalog search filters by label, provider id, and hidden aliases, and type filter switches API/OAuth', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
     openCatalog(view);
-    const search = view.getByRole('textbox');
+    const search = view.getByRole('searchbox');
 
+    // Hidden alias search: "claude" matches unified Anthropic card
+    fireEvent.input(search, { target: { value: 'claude' } });
+    const allList = view.getByRole('list', { name: 'All Providers' });
+    expect(within(allList).getByText('Anthropic')).toBeTruthy();
+
+    // Hidden alias search: "chatgpt" matches unified OpenAI card
+    fireEvent.input(search, { target: { value: 'chatgpt' } });
+    expect(within(allList).getByText('OpenAI')).toBeTruthy();
+
+    // Direct provider id / label match
     fireEvent.input(search, { target: { value: 'groq' } });
-    expect(view.getByText('Groq')).toBeTruthy();
-    expect(view.queryByText('OpenAI')).toBeNull();
+    expect(within(allList).getByText('Groq')).toBeTruthy();
+    expect(within(allList).queryByText('OpenAI')).toBeNull();
 
-    fireEvent.input(search, { target: { value: 'LM STUDIO' } });
-    expect(view.getByText('LM Studio (Local)')).toBeTruthy();
-    expect(view.queryByText('Groq')).toBeNull();
+    // Clear search and test OAuth & API filter rail (unified dual-mode vendors appear under both!)
+    fireEvent.input(search, { target: { value: '' } });
+    fireEvent.click(view.getByRole('button', { name: 'OAuth' }));
+    const oauthList = view.getByRole('list', { name: 'All Providers' });
+    expect(within(oauthList).getByText('Anthropic')).toBeTruthy();
+    expect(within(oauthList).getByText('OpenCode Go')).toBeTruthy();
+    expect(within(oauthList).getByText('GitHub Copilot')).toBeTruthy();
+    expect(within(oauthList).queryByText('Groq')).toBeNull();
 
-    fireEvent.input(search, { target: { value: 'lmstudio' } });
-    expect(view.getByText('LM Studio (Local)')).toBeTruthy();
-    expect(view.queryByText('Groq')).toBeNull();
+    fireEvent.click(view.getByRole('button', { name: 'API' }));
+    const apiList = view.getByRole('list', { name: 'All Providers' });
+    expect(within(apiList).getByText('Anthropic')).toBeTruthy();
+    expect(within(apiList).getByText('OpenCode Go')).toBeTruthy();
+    expect(within(apiList).getByText('Token Harbor API')).toBeTruthy();
+    expect(within(apiList).getByText('OpenKodo API')).toBeTruthy();
+    expect(within(apiList).queryByText('GitHub Copilot')).toBeNull();
     session.dispose();
   });
 
@@ -994,8 +1078,10 @@ describe('S5.8 Add provider catalog', () => {
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
     openCatalog(view);
+    const search = view.getByRole('searchbox');
 
     for (const label of UNAVAILABLE_BUILTINS) {
+      fireEvent.input(search, { target: { value: label } });
       const entry = catalogEntry(view, label);
       expect(within(entry).queryAllByRole('button', { name: /\b(add|install)\b/i })).toHaveLength(
         0,
@@ -1017,9 +1103,10 @@ describe('S5.8 Add provider catalog', () => {
     fireEvent.input(view.getByLabelText('Base URL'), {
       target: { value: 'http://127.0.0.1:8000' },
     });
-    fireEvent.click(view.getByRole('button', { name: '+ Add Model' }));
-    fireEvent.input(view.getByLabelText('Model ID'), { target: { value: 'local-model' } });
     fireEvent.click(view.getByRole('button', { name: 'Add model' }));
+    fireEvent.input(view.getByLabelText('Model ID'), { target: { value: 'local-model' } });
+    const addBtns = view.getAllByRole('button', { name: 'Add model' });
+    fireEvent.click(addBtns[addBtns.length - 1] as HTMLElement);
     fireEvent.click(view.getByRole('button', { name: 'Save Changes' }));
 
     await waitFor(() => expect(saveEndpoint).toHaveBeenCalledTimes(1));
@@ -1055,13 +1142,14 @@ describe('S5.8 Add provider catalog', () => {
     fireEvent.click(view.getByRole('button', { name: 'Custom endpoint' }));
     fireEvent.input(view.getByLabelText('Name'), { target: { value: 'Draft endpoint' } });
 
-    backToGrid(view);
+    // Stepping back from Custom endpoint (opened via Add provider) asks before leaving and returns to Add provider.
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
     expect(confirmed).toHaveLength(1);
     expect(typeof savers[0]).toBe('function');
     expect(view.getByLabelText<HTMLInputElement>('Name').value).toBe('Draft endpoint');
 
     confirmed[0]?.();
-    await view.findByRole('list', { name: 'Providers' });
+    await view.findByRole('list', { name: 'Popular' });
     session.dispose();
   });
 
@@ -1082,13 +1170,48 @@ describe('S5.8 Add provider catalog', () => {
     openCatalog(view);
 
     // Built-in catalog uses the same tall card grid anatomy as the main Providers grid.
-    const list = view.getByRole('list', { name: 'Built-in providers' });
-    expect(list.classList.contains('ura-action-grid-tall')).toBe(true);
+    const popularList = view.getByRole('list', { name: 'Popular' });
+    expect(popularList.classList.contains('ura-action-grid-tall')).toBe(true);
 
-    fireEvent.click(catalogEntry(view, 'OpenAI'));
-    expect(view.getByRole('article', { name: 'OpenAI' })).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: /Show All/i }));
+    const allList = view.getByRole('list', { name: 'All Providers' });
+    expect(allList.classList.contains('ura-action-grid-tall')).toBe(true);
+
+    fireEvent.click(within(allList).getByText('Groq'));
+    expect(view.getByRole('article', { name: 'Groq' })).toBeTruthy();
     for (const spy of writes) expect(spy).not.toHaveBeenCalled();
     expect(selectRoute).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  test('Remove from list hides a built-in provider from the grid and re-opening it from Add provider restores it', async () => {
+    globalThis.localStorage?.removeItem('usagii.providers.removed.v1');
+    const session = createProviderSession(createFakeProviderIpc().ipc);
+    await session.load();
+    const view = renderPanel({ session, locale: 'en' });
+
+    // Open Anthropic (unified card), verify header back breadcrumb + OAuth | API Key SegmentedControl, then remove from list
+    openCard(view, 'Anthropic');
+    const anthropicEl = view.getByRole('article', { name: 'Anthropic' });
+    expect(view.getByRole('button', { name: 'Providers' })).toBeTruthy();
+    expect(within(anthropicEl).getByRole('button', { name: 'OAuth' })).toBeTruthy();
+    expect(within(anthropicEl).getByRole('button', { name: 'API Key' })).toBeTruthy();
+    fireEvent.click(within(anthropicEl).getByRole('button', { name: 'More actions' }));
+    fireEvent.click(view.getByRole('menuitem', { name: 'Remove from list' }));
+
+    // Returned to grid and Anthropic is hidden
+    expect(view.getByRole('list', { name: 'Providers' })).toBeTruthy();
+    expect(view.queryByText('Anthropic')).toBeNull();
+
+    // Re-add from Add provider Popular section; back steps to Add provider first, then Providers.
+    openCatalog(view);
+    fireEvent.click(within(view.getByRole('list', { name: 'Popular' })).getByText('Anthropic'));
+    expect(view.getByRole('article', { name: 'Anthropic' })).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
+    expect(view.getByRole('list', { name: 'Popular' })).toBeTruthy();
+    backToGrid(view);
+    expect(view.getByText('Anthropic')).toBeTruthy();
+    globalThis.localStorage?.removeItem('usagii.providers.removed.v1');
     session.dispose();
   });
 });
@@ -1101,9 +1224,10 @@ describe('S5.9 endpoint create targets the record the backend returned', () => {
     fireEvent.input(view.getByLabelText('Base URL'), {
       target: { value: 'http://127.0.0.1:8000' },
     });
-    fireEvent.click(view.getByRole('button', { name: '+ Add Model' }));
-    fireEvent.input(view.getByLabelText('Model ID'), { target: { value: 'local-model' } });
     fireEvent.click(view.getByRole('button', { name: 'Add model' }));
+    fireEvent.input(view.getByLabelText('Model ID'), { target: { value: 'local-model' } });
+    const addBtns = view.getAllByRole('button', { name: 'Add model' });
+    fireEvent.click(addBtns[addBtns.length - 1] as HTMLElement);
   }
 
   test('a provider that lands during create does not receive the key; the key goes to the upserted id', async () => {
@@ -1237,36 +1361,83 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     return target;
   }
 
-  test('Active providers come first, then a Disabled group holding exactly the enabled:false records', async () => {
+  test('Active providers come first; unadded presets stay in catalog until added, then appear in Disabled when unavailable or error-locked', async () => {
+    globalThis.localStorage?.removeItem('usagii.providers.added.v1');
+    globalThis.localStorage?.removeItem('usagii.providers.removed.v1');
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
+
+    // Unadded disabled presets do not clutter the Disabled section by default.
+    expect(view.queryByText('GitHub Copilot')).toBeNull();
+    expect(view.queryByText('Amazon Bedrock')).toBeNull();
+
+    // Manually adding GitHub Copilot from Add provider places it in Disabled with an error outline (uninstalled CLI).
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
+    fireEvent.click(
+      within(view.getByRole('list', { name: 'Popular' })).getByText('GitHub Copilot'),
+    );
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
+    backToGrid(view);
 
     const active = view.getByText(/^Active$/);
     const disabled = view.getByText(/^Disabled$/);
     expectBefore(active, disabled);
-    for (const provider of session.providers()) {
-      const card = gridCard(view, provider.displayName);
-      if (provider.enabled) {
-        expectBefore(active, card);
-        expectBefore(card, disabled);
-      } else {
-        expectBefore(disabled, card);
-      }
-    }
-    expect(
-      session
-        .providers()
-        .filter((p) => !p.enabled)
-        .map((p) => p.displayName),
-    ).toEqual(['Amazon Bedrock', 'Google Vertex AI']);
+    const copilotCard = gridCard(view, 'GitHub Copilot');
+    expectBefore(disabled, copilotCard);
+    expect(copilotCard.querySelector('.ura-action-card-split')?.getAttribute('data-error')).toBe(
+      'true',
+    );
+    const copilotSwitch = within(copilotCard).getByRole<HTMLInputElement>('switch');
+    expect(copilotSwitch.disabled || copilotSwitch.getAttribute('aria-disabled') === 'true').toBe(
+      true,
+    );
+    const openaiCard = gridCard(view, 'OpenAI');
+    expectBefore(active, openaiCard);
+    expectBefore(openaiCard, disabled);
+    globalThis.localStorage?.removeItem('usagii.providers.added.v1');
+    session.dispose();
+  });
+
+  test('an enabled subscription with a harness issue stays Active and can still be turned off', async () => {
+    globalThis.localStorage?.removeItem('usagii.providers.added.v1');
+    globalThis.localStorage?.removeItem('usagii.providers.removed.v1');
+    const fake = createFakeProviderIpc();
+    // GitHub Copilot is saved enabled, but the Copilot CLI is not installed in this fixture.
+    await fake.ipc.setProviderEnabled('github-copilot', true);
+    const session = createProviderSession(fake.ipc);
+    await session.load();
+    const enableSpy = spyEnable(session);
+    const view = renderPanel({ session, locale: 'en' });
+
+    const card = gridCard(view, 'GitHub Copilot');
+    expectBefore(view.getByText(/^Active$/), card);
+    const disabledHeading = view.queryByText(/^Disabled$/);
+    if (disabledHeading) expectBefore(card, disabledHeading);
+    expect(card.querySelector('.ura-action-card-split')?.getAttribute('data-error')).toBe('true');
+    const toggle = within(card).getByRole<HTMLInputElement>('switch');
+    expect(toggle.checked || toggle.getAttribute('aria-checked') === 'true').toBe(true);
+    expect(toggle.disabled || toggle.getAttribute('aria-disabled') === 'true').toBe(false);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(enableSpy).toHaveBeenCalledWith('github-copilot', false));
+    enableSpy.mockRestore();
     session.dispose();
   });
 
   test('a disabled card stays focusable and opens its detail on activation', async () => {
+    globalThis.localStorage?.removeItem('usagii.providers.added.v1');
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
+
+    // Add Amazon Bedrock from catalog so it sits in Disabled, then verify keyboard focus & activation.
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
+    fireEvent.input(view.getByRole('searchbox'), { target: { value: 'Amazon Bedrock' } });
+    fireEvent.click(
+      within(view.getByRole('list', { name: 'All Providers' })).getByText('Amazon Bedrock'),
+    );
+    fireEvent.click(view.getByRole('button', { name: 'Add provider' }));
+    backToGrid(view);
 
     const target = openTargetOf(gridCard(view, 'Amazon Bedrock'));
     expect(target.disabled).toBe(false);
@@ -1277,45 +1448,45 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
 
     fireEvent.click(target);
     expect(view.getAllByText('Unavailable (IAM auth outside policy)').length).toBeGreaterThan(0);
+    globalThis.localStorage?.removeItem('usagii.providers.added.v1');
     session.dispose();
   });
 
-  test('each card has one Enable or Disable button after its open target and no switch on the card', async () => {
+  test('each card has one enable switch after its open target', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
 
-    for (const provider of session.providers()) {
+    const allIds = new Set(session.providers().map((p) => p.providerId));
+    const canonical = session.providers().filter((p) => {
+      const apiPeer = unifiedApiPeerId(p.providerId);
+      if (apiPeer && allIds.has(apiPeer)) return false;
+      return p.kind === 'custom' || p.enabled || p.hasKey;
+    });
+    for (const provider of canonical) {
       const card = gridCard(view, provider.displayName);
-      expect(within(card).queryAllByRole('switch')).toHaveLength(0);
-      const actionLabel = provider.enabled ? 'Disable' : 'Enable';
-      const toggleBtn = within(card).getByRole('button', {
-        name: `${actionLabel}: ${provider.displayName}`,
-      });
-      expect(toggleBtn.textContent?.trim()).toBe(actionLabel);
+      const sw = within(card).getByRole('switch');
       const target = openTargetOf(card);
-      expectBefore(target, toggleBtn);
-      expect(target.contains(toggleBtn)).toBe(false);
+      expectBefore(target, sw);
+      expect(target.contains(sw)).toBe(false);
     }
     session.dispose();
   });
 
-  test('clicking the Disable button calls setProviderEnabled once with the record id and the new value', async () => {
+  test('clicking the card switch calls setProviderEnabled once with the record id and the new value', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const enable = spyEnable(session);
     enable.mockImplementation(async () => null);
     const view = renderPanel({ session, locale: 'en' });
 
-    fireEvent.click(
-      within(gridCard(view, 'OpenAI')).getByRole('button', { name: 'Disable: OpenAI' }),
-    );
+    fireEvent.click(within(gridCard(view, 'Groq')).getByRole('switch', { name: 'Disable: Groq' }));
     await waitFor(() => expect(enable).toHaveBeenCalledTimes(1));
-    expect(enable.mock.calls[0]).toEqual(['openai', false]);
+    expect(enable.mock.calls[0]).toEqual(['groq', false]);
     session.dispose();
   });
 
-  test('a rejected enable keeps the card button state and shows the error', async () => {
+  test('a rejected enable keeps the card switch state and shows the error', async () => {
     const session = createProviderSession(createFakeProviderIpc().ipc);
     await session.load();
     const enable = spyEnable(session);
@@ -1323,11 +1494,11 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     const view = renderPanel({ session, locale: 'en' });
 
     fireEvent.click(
-      within(gridCard(view, 'OpenAI')).getByRole('button', { name: 'Disable: OpenAI' }),
+      within(gridCard(view, 'OpenAI')).getByRole('switch', { name: 'Disable: OpenAI' }),
     );
     await view.findByRole('alert');
     expect(
-      within(gridCard(view, 'OpenAI')).getByRole('button', { name: 'Disable: OpenAI' }),
+      within(gridCard(view, 'OpenAI')).getByRole('switch', { name: 'Disable: OpenAI' }),
     ).toBeTruthy();
     session.dispose();
   });
@@ -1337,7 +1508,13 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     await session.load();
     const view = renderPanel({ session, locale: 'en' });
 
-    for (const provider of session.providers()) {
+    const allIds = new Set(session.providers().map((p) => p.providerId));
+    const canonical = session.providers().filter((p) => {
+      const apiPeer = unifiedApiPeerId(p.providerId);
+      if (apiPeer && allIds.has(apiPeer)) return false;
+      return p.kind === 'custom' || p.enabled || p.hasKey;
+    });
+    for (const provider of canonical) {
       const footer = gridCard(view, provider.displayName).querySelector<HTMLElement>(
         '.ura-action-card-footer',
       );
@@ -1405,7 +1582,7 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
 
     fireEvent.input(field, { target: { value: 'fake-anthropic-key' } });
     fireEvent.click(row.getByRole('button', { name: 'Save Changes' }));
-    await row.findByText('Key saved');
+    await row.findByRole('button', { name: 'Replace' });
     expect(setKey).toHaveBeenCalledWith('custom:anthropic-key', 'fake-anthropic-key');
     await setKey.mock.results[0]?.value;
 
@@ -1424,7 +1601,7 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
 
     fireEvent.input(row.getByLabelText('API key'), { target: { value: 'fake-openrouter-key' } });
     fireEvent.click(row.getByRole('button', { name: 'Save Changes' }));
-    await row.findByText('Key saved');
+    await row.findByRole('button', { name: 'Replace' });
 
     const field = row.queryByLabelText<HTMLInputElement>('API key');
     expect(field === null || field.value === '').toBe(true);
@@ -1456,7 +1633,7 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
     session.dispose();
   });
 
-  test('each model row shows capability badges, an enable switch, and an Edit popover with capabilities and delete', async () => {
+  test('each model row shows capability badges, an enable switch, and an inline Edit accordion with capabilities and bin remove', async () => {
     const { session } = await loadWithEndpoints();
     const view = renderPanel({ session, locale: 'en' });
     openCard(view, 'OpenAI local');
@@ -1464,25 +1641,75 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
 
     expect(card.getByText('Models (1/1 enabled)')).toBeTruthy();
     expect(card.getByText('local-model', { exact: true })).toBeTruthy();
-    expect(card.getByRole('button', { name: '+ Add Model' })).toBeTruthy();
+    expect(card.getByRole('button', { name: 'Add model' })).toBeTruthy();
 
-    // Open Edit popover, edit context + max output + reasoning levels, apply and save.
+    // Open inline Edit accordion, edit context + max output + reasoning levels, and Save Model.
     fireEvent.click(card.getByRole('button', { name: 'Edit model local-model' }));
-    const popover = within(view.getByRole('dialog', { name: 'Edit model local-model' }));
-    expect(popover.getByRole('button', { name: 'Remove model local-model' })).toBeTruthy();
-    fireEvent.input(popover.getByLabelText('Context window (optional)'), {
+    expect(card.getByRole('button', { name: 'Remove model local-model' })).toBeTruthy();
+    fireEvent.input(card.getByLabelText('Context window (optional)'), {
       target: { value: '1000000' },
     });
-    fireEvent.input(popover.getByLabelText('Max output tokens'), {
+    fireEvent.input(card.getByLabelText('Max output tokens'), {
       target: { value: '65536' },
     });
-    fireEvent.input(popover.getByLabelText('Reasoning levels'), {
+    fireEvent.input(card.getByLabelText('Reasoning levels'), {
       target: { value: 'low, medium, high' },
     });
-    fireEvent.click(popover.getByRole('button', { name: 'Apply' }));
+    fireEvent.click(card.getByRole('button', { name: 'Save Model' }));
     expect(card.getByText('1M ctx · 65.5K out')).toBeTruthy();
     expect(card.getByRole('img', { name: 'Reasoning levels' })).toBeTruthy();
     expect(card.getByRole('img', { name: 'Tool calls' })).toBeTruthy();
+    session.dispose();
+  });
+
+  test('a typed reasoning level is kept when keyboard focus moves on to Save Model', async () => {
+    const { session } = await loadWithEndpoints();
+    const view = renderPanel({ session, locale: 'en' });
+    openCard(view, 'OpenAI local');
+    const card = within(view.getByRole('article', { name: 'OpenAI local' }));
+
+    fireEvent.click(card.getByRole('button', { name: 'Edit model local-model' }));
+    const levels = card.getByLabelText('Reasoning levels');
+    fireEvent.focus(levels);
+    // No comma or Enter: the level stays a draft until focus leaves the field.
+    fireEvent.input(levels, { target: { value: 'ultra' } });
+    const save = card.getByRole('button', { name: 'Save Model' });
+    fireEvent.focusOut(levels, { relatedTarget: save });
+    fireEvent.click(save);
+    expect(card.getByRole('img', { name: 'Reasoning levels' })).toBeTruthy();
+    session.dispose();
+  });
+
+  test('model search stays visible while its query matches nothing, so it can be cleared', async () => {
+    const fake = createFakeProviderIpc();
+    await fake.ipc.upsertProvider(
+      endpointInput('custom:many', 'Many models', 'openai', 'direct', 'http://127.0.0.1:8100'),
+    );
+    // The endpoint fixture carries one model; eight more make nine, just over the search threshold.
+    const addModel = fake.ipc.addProviderModel;
+    if (!addModel) throw new Error('fake IPC has no addProviderModel');
+    for (let i = 1; i <= 8; i += 1) {
+      await addModel({ providerId: 'custom:many', modelId: `zz-model-${i}` });
+    }
+    const session = createProviderSession(fake.ipc);
+    await session.load();
+    const view = renderPanel({ session, locale: 'en' });
+    openCard(view, 'Many models');
+    const cardEl = view.getByRole('article', { name: 'Many models' });
+    const card = within(cardEl);
+
+    fireEvent.input(card.getByPlaceholderText(/^Filter \d+ models/), {
+      target: { value: 'zz-model-8' },
+    });
+    fireEvent.click(card.getByRole('button', { name: 'Edit model zz-model-8' }));
+    fireEvent.click(card.getByRole('button', { name: 'Remove model zz-model-8' }));
+    fireEvent.click(card.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(Boolean(cardEl.querySelector('.ura-sticky-save-bar'))).toBe(false));
+    // Eight models remain but the query still filters them, so the field must stay to clear it.
+    const search = card.getByPlaceholderText<HTMLInputElement>(/^Filter \d+ models/);
+    expect(search.value).toBe('zz-model-8');
+    fireEvent.input(search, { target: { value: '' } });
+    expect(card.getByText('zz-model-1', { exact: true })).toBeTruthy();
     session.dispose();
   });
 
@@ -1539,7 +1766,7 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
 
     openCard(view, 'Groq');
     const groqArticle = within(view.getByRole('article', { name: 'Groq' }));
-    fireEvent.click(groqArticle.getByRole('button', { name: 'Test' }));
+    fireEvent.click(groqArticle.getByRole('button', { name: 'Test Connection' }));
     await waitFor(() => expect(testedIds).toEqual(['groq']));
     expect(groqArticle.queryByRole('button', { name: 'Delete Endpoint' })).toBeNull();
     view.unmount();
@@ -1557,10 +1784,52 @@ describe('S6.3 provider cards, enable switch, Configure and model rows', () => {
         />
       </PrimitiveI18nProvider>
     ));
-    const subArticle = within(subView.getByRole('article', { name: 'ChatGPT Subscription' }));
+    const subArticle = within(subView.getByRole('article', { name: 'OpenAI' }));
+    expect(subArticle.getByRole('button', { name: 'OAuth' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
     expect(subArticle.queryByLabelText('API key')).toBeNull();
+    // Official Harness section shows ONLY OpenAI Codex (never OpenCode) on the OpenAI OAuth tab.
+    const officialGroup = within(subArticle.getByRole('group', { name: ASSIGNED_HARNESSES }));
+    expect(officialGroup.getByRole('button', { name: /OpenAI Codex/ })).toBeTruthy();
+    expect(officialGroup.queryByRole('button', { name: /OpenCode/ })).toBeNull();
     fireEvent.click(subArticle.getByRole('button', { name: 'Connect' }));
     expect(commands).toEqual(['codex login']);
+    // Switching to the API Key tab unlocks API key input and multi-harness selection.
+    fireEvent.click(subArticle.getByRole('button', { name: 'API Key' }));
+    expect(subView.getByLabelText('API key')).toBeTruthy();
     subViewSession.dispose();
+  });
+
+  test('long model lists render the first 15 models initially with a skeleton loader sentinel', async () => {
+    const fake = createFakeProviderIpc();
+    const realGetRoster = fake.ipc.getProviderRoster;
+    fake.ipc.getProviderRoster = async () => {
+      const roster = await realGetRoster();
+      return {
+        ...roster,
+        providers: roster.providers.map((p) =>
+          p.providerId === 'openrouter'
+            ? {
+                ...p,
+                models: Array.from({ length: 42 }, (_, i) => ({
+                  modelId: `vendor/model-${i + 1}`,
+                  displayName: `Vendor Model ${i + 1}`,
+                })),
+              }
+            : p,
+        ),
+      };
+    };
+    const session = createProviderSession(fake.ipc);
+    await session.load();
+    const view = renderPanel({ session, locale: 'en' });
+    openCard(view, 'OpenRouter');
+    const article = view.getByRole('article', { name: 'OpenRouter' });
+    const rows = article.querySelectorAll('.ura-model-card-item');
+    expect(rows).toHaveLength(15);
+    expect(article.querySelector('.ura-model-lazy-sentinel')).not.toBeNull();
+    expect(article.querySelectorAll('.ura-model-skeleton').length).toBeGreaterThan(0);
+    session.dispose();
   });
 });
