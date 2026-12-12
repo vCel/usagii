@@ -124,7 +124,7 @@ All blocks use a single shared structural primitive (`<EmbeddedSection />`, see 
 
 ## 5. Tech Stack & Commands
 
-- **Stack:** SolidJS `1.9`, TypeScript `7.0` (`tsc -b`), Tailwind CSS v4 (`@theme inline`), `@kobalte/core`, `pele` (SVG diagrams), `cn` via `packages/ui/src/lib/cn.ts`, Bun `1.4`, Biome `2.6`, Oxlint `1.96` + `@shadcn/lint` + `eslint-plugin-solid`.
+- **Stack:** SolidJS `2.0`, TypeScript `7.0` (`tsc -b`), Tailwind CSS v4 (`@theme inline`), `@kobalte/core`, `pele` (SVG diagrams), `cn` via `packages/ui/src/lib/cn.ts`, Bun `1.4`, Biome `2.6`, Oxlint `1.96` + `@shadcn/lint` + `eslint-plugin-solid`.
 - **Verification commands (from repo root):**
   ```powershell
   # Targeted UI tests (isolated per file — never --no-isolate for UI)

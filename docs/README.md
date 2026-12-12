@@ -20,10 +20,12 @@ Welcome to the Usagii documentation hub. These guides cover setup, daily workflo
 | :--- | :--- |
 | [**Repository Architecture**](../ARCHITECTURE.md) | Top-level folder map, workspace packages (`@usagii/shared`, `@usagii/engine`, `@usagii/ui`), Rust host (`src-tauri/`), and provider/IPC wiring |
 | [**Core Elements & Primitives Catalog**](PRIMITIVES.md) | Authoritative contracts, invariants, and consumers for shared protocol schemas, UI layout primitives, typed registries, and core engine services |
-| [**Design System**](DESIGN_SYSTEM.md) | Usagi Alabaster & Honey palette, typography, 4px grid, shape/radius grammar, component specifications, hybrid motion system, and WCAG 2.1 AA contrast guardrails |
-| [**VS Code Theme Mapping**](design/vscode-theme-mapping.md) | How imported VS Code JSONC themes map to `--ura-*` semantic tokens while preserving locked safety tokens |
+| [**Component Library & Drift Audit**](COMPONENT_LIBRARY.md) | Categorized reference of all primitives, controls, layout hosts, registries, chat inline blocks, and GenUI macros, with "Use This, Not That" rules and the live `?dev=kit` workbench |
+| [**Design System**](DESIGN_SYSTEM.md) | Usagi Alabaster & Honey palette, typography, 4px grid, concentric 4-step (+ pill) radius grammar, component specifications, hybrid motion system, and WCAG 2.1 AA contrast guardrails |
+| [**VS Code Theme Mapping**](design/vscode-theme-mapping.md) | How imported VS Code / GitHub JSONC themes map to `--ura-*` semantic tokens and WCAG 2.1 AA safety contrast rules |
+| [**Design Approvals**](design/approvals.md) | Tier-ordered visual mock approval log for tokens, primitives, and settings panels |
 | [**Technical Spikes**](spikes/README.md) | Spike verdicts on abort semantics (`abort.md`), PTY behavior (`pty.md`), and WebView2 preview isolation (`preview-isolation.md`) |
-| [**Feature Specs**](specs/) | Detailed specifications for composer controls (`composer-model-effort-permissions.md`) and custom endpoints (`custom-endpoints.md`) |
+| [**Feature Specs**](specs/) | Detailed specifications for composer controls (`composer-model-effort-permissions.md`), custom endpoints (`custom-endpoints.md`), and GenUI components (`genui-component-redesign.md`) |
 
 ---
 

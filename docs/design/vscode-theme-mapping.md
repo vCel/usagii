@@ -21,44 +21,38 @@ Keys in the **VS Code Keys (Priority Order)** column are evaluated left-to-right
 
 | Usagii Token                  | VS Code Keys (Priority Order)                                                       | Role                                                    | Mode Fallback (`light` / `dark` / `hc-*`) |
 | ----------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------- |
-| `--ura-bg-canvas`             | `editor.background`                                                                 | Primary application canvas background                   | `#FAF8F5` / `#141312` / `#000000`         |
-| `--ura-bg-surface`            | `sideBar.background`, `panel.background`, `editorWidget.background`                 | Secondary panel and sidebar surface background          | `#F3EFEA` / `#1D1B19` / `#000000`         |
-| `--ura-bg-elevated`           | `editorWidget.background`, `dropdown.background`, `menu.background`                 | Elevated popover, dropdown, and floating widget surface | `#FFFFFF` / `#262320` / `#000000`         |
-| `--ura-bg-subtle`             | `list.hoverBackground`, `editor.lineHighlightBackground`, `toolbar.hoverBackground` | Subtle hover and row highlight surface                  | `#EAE4DC` / `#302C28` / `#121212`         |
-| `--ura-surface-frosted-bg`    | `notifications.background`, `quickInput.background`, `editorWidget.background`      | Translucent floating overlay surface (see note below)   | `#FAF8F5CC` / `#1D1B19CC` / `#000000`     |
-| `--ura-fg-primary`            | `editor.foreground`, `foreground`                                                   | Primary body and heading text color                     | `#1F1B18` / `#F5F2EE` / `#FFFFFF`         |
-| `--ura-fg-secondary`          | `sideBar.foreground`, `panelTitle.activeForeground`, `foreground`                   | Secondary label and chrome text color                   | `#4A433C` / `#C9C2B9` / `#FFFFFF`         |
-| `--ura-fg-muted`              | `descriptionForeground`, `editorLineNumber.foreground`, `tab.inactiveForeground`    | Muted helper text and metadata color                    | `#5E554D` / `#A89F95` / `#E0E0E0`         |
-| `--ura-fg-disabled`           | `disabledForeground`                                                                | Disabled control and inactive label text color          | `#8C8278` / `#6E665E` / `#949494`         |
-| `--ura-border-subtle`         | `panel.border`, `sideBar.border`, `editorGroup.border`, `widget.border`             | Low-emphasis structural divider and container border    | `#CFC7BD` / `#38332E` / `#FFFFFF`         |
-| `--ura-border-strong`         | `input.border`, `dropdown.border`, `contrastBorder`, `button.border`                | High-emphasis interactive control border                | `#786E65` / `#8A8077` / `#FFFFFF`         |
-| `--ura-accent-solid`          | `button.background`, `activityBarBadge.background`, `progressBar.background`        | Primary solid accent fill for prominent actions         | `#A83E20` / `#E06D4C` / `#FF9E7D`         |
-| `--ura-accent-solid-hover`    | `button.hoverBackground`, `button.background`                                       | Hover state fill for primary solid accent actions       | `#8F3319` / `#EB8265` / `#FFB499`         |
-| `--ura-accent-on-solid`       | `button.foreground`, `activityBarBadge.foreground`                                  | Foreground text and icon color on solid accent fills    | `#FFFFFF` / `#141312` / `#000000`         |
-| `--ura-accent-fg`             | `textLink.foreground`, `textLink.activeForeground`, `button.background`             | Accent foreground color for links and emphasized text   | `#96351A` / `#F08A6C` / `#FF9E7D`         |
-| `--ura-accent-subtle`         | `list.activeSelectionBackground`, `editor.selectionBackground`                      | Subtle tinted accent surface for active selections      | `#FCEBE5` / `#362019` / `#000000`         |
-| `--ura-status-success-bg`     | `diffEditor.insertedTextBackground`, `merge.currentHeaderBackground`                | Success banner and badge background surface             | `#E7F5EC` / `#132B1E` / `#000000`         |
-| `--ura-status-success-fg`     | `terminal.ansiGreen`, `gitDecoration.addedResourceForeground`, `testing.iconPassed` | Success status text and icon foreground                 | `#165B33` / `#75DFA0` / `#75FFB0`         |
-| `--ura-status-success-border` | `testing.iconPassed`, `terminal.ansiGreen`                                          | Success status container border                         | `#287D4B` / `#3CA868` / `#75FFB0`         |
-| `--ura-status-info-bg`        | `inputValidation.infoBackground`, `peekViewEditor.background`                       | Informational banner and badge background surface       | `#E8F1FA` / `#132438` / `#000000`         |
-| `--ura-status-info-fg`        | `editorInfo.foreground`, `notificationsInfoIcon.foreground`, `terminal.ansiBlue`    | Informational status text and icon foreground           | `#154B80` / `#85C2FF` / `#8CC8FF`         |
-| `--ura-status-info-border`    | `inputValidation.infoBorder`, `editorInfo.foreground`                               | Informational status container border                   | `#2566A8` / `#4790DB` / `#8CC8FF`         |
+| `--ura-bg-canvas`             | `editor.background`                                                                 | Primary application canvas background                   | `#FCFBF9` / `#131214` / `#000000`         |
+| `--ura-bg-surface`            | `sideBar.background`, `panel.background`, `editorWidget.background`                 | Secondary panel and sidebar surface background          | `#F3F1EC` / `#0D0C0E` / `#000000`         |
+| `--ura-bg-elevated`           | `editorWidget.background`, `dropdown.background`, `menu.background`                 | Elevated popover, dropdown, and floating widget surface | `#FFFFFF` / `#1D1C20` / `#0D0D0D`         |
+| `--ura-bg-subtle`             | `list.hoverBackground`, `editor.lineHighlightBackground`, `toolbar.hoverBackground` | Subtle hover and row highlight surface                  | `#F7F5F0` / `#17161A` / `#111111`         |
+| `--ura-surface-frosted-bg`    | `notifications.background`, `quickInput.background`, `editorWidget.background`      | Translucent floating overlay surface (see note below)   | `#FCFBF9ED` / `#131214EF` / `#000000`     |
+| `--ura-fg-primary`            | `editor.foreground`, `foreground`                                                   | Primary body and heading text color                     | `#181614` / `#F4F2EE` / `#FFFFFF`         |
+| `--ura-fg-secondary`          | `sideBar.foreground`, `panelTitle.activeForeground`, `foreground`                   | Secondary label and chrome text color                   | `#433E38` / `#CBC5BC` / `#E5E5E5`         |
+| `--ura-fg-muted`              | `descriptionForeground`, `editorLineNumber.foreground`, `tab.inactiveForeground`    | Muted helper text and metadata color                    | `#575049` / `#ADA79E` / `#CCCCCC`         |
+| `--ura-fg-disabled`           | `disabledForeground`                                                                | Disabled control and inactive label text color          | `#9E968D` / `#5B5650` / `#949494`         |
+| `--ura-border-subtle`         | `panel.border`, `sideBar.border`, `editorGroup.border`, `widget.border`             | Low-emphasis structural divider and container border    | `#26221D14` / `#F5F2EC14` / `#FFFFFF`     |
+| `--ura-border-strong`         | `input.border`, `dropdown.border`, `contrastBorder`, `button.border`                | High-emphasis interactive control border                | `#787066` / `#908A82` / `#FFFFFF`         |
+| `--ura-accent-solid`          | `button.background`, `activityBarBadge.background`, `progressBar.background`        | Primary solid accent fill for prominent actions         | `#E5A31A` / `#F5C451` / `#FF9E7D`         |
+| `--ura-accent-solid-hover`    | `button.hoverBackground`, `button.background`                                       | Hover state fill for primary solid accent actions       | `#D19110` / `#F8D273` / `#FFB399`         |
+| `--ura-accent-on-solid`       | `button.foreground`, `activityBarBadge.foreground`                                  | Foreground text and icon color on solid accent fills    | `#1B1508` / `#191408` / `#000000`         |
+| `--ura-accent-fg`             | `textLink.foreground`, `textLink.activeForeground`, `button.background`             | Accent foreground color for links and emphasized text   | `#784A00` / `#F5C451` / `#FF9E7D`         |
+| `--ura-accent-subtle`         | `list.activeSelectionBackground`, `editor.selectionBackground`                      | Subtle tinted accent surface for active selections      | `#FDF2D6` / `#2B2416` / `#26140F`         |
+| `--ura-status-success-bg`     | `diffEditor.insertedTextBackground`, `merge.currentHeaderBackground`                | Success banner and badge background surface             | `#E8F5EE` / `#11251B` / `#000000`         |
+| `--ura-status-success-fg`     | `terminal.ansiGreen`, `gitDecoration.addedResourceForeground`, `testing.iconPassed` | Success status text and icon foreground                 | `#146C43` / `#4ADE80` / `#75FFB0`         |
+| `--ura-status-success-border` | `testing.iconPassed`, `terminal.ansiGreen`                                          | Success status container border                         | `#1E8A56` / `#299D69` / `#75FFB0`         |
+| `--ura-status-info-bg`        | `inputValidation.infoBackground`, `peekViewEditor.background`                       | Informational banner and badge background surface       | `#EAF2FB` / `#111E2F` / `#000000`         |
+| `--ura-status-info-fg`        | `editorInfo.foreground`, `notificationsInfoIcon.foreground`, `terminal.ansiBlue`    | Informational status text and icon foreground           | `#1B5EA6` / `#60A5FA` / `#8CC8FF`         |
+| `--ura-status-info-border`    | `inputValidation.infoBorder`, `editorInfo.foreground`                               | Informational status container border                   | `#2D7CD1` / `#3B82CE` / `#8CC8FF`         |
 
 **Frosted surface alpha rule (`--ura-surface-frosted-bg`):**
 
 - In non-high-contrast slots (`light`, `dark`), opaque mapped colors are normalized with `CC` (80%) alpha so frosted surfaces retain translucency; already-translucent colors keep their alpha channel.
 - In high-contrast slots (`hc-dark`, `hc-light`), `--ura-surface-frosted-bg` is forced opaque (`#RRGGBB`) to preserve legibility.
 
-## 3. Non-Overridable Safety Tokens (`R6`)
+## 3. Safety Tokens & Planned WCAG-AA Recolourable Mapping (`R6`)
 
-Imported VS Code themes **never** override Usagii's 12 locked safety tokens (`LOCKED_SAFETY_TOKENS`). Regardless of what keys a theme supplies (such as `editorWarning.foreground`, `editorError.foreground`, `inputValidation.errorBackground`, or `focusBorder`), these tokens always retain their same-mode built-in values:
-
-- **Warning:** `--ura-safety-warning-bg`, `--ura-safety-warning-fg`, `--ura-safety-warning-border`
-- **Error / Destructive:** `--ura-safety-error-bg`, `--ura-safety-error-fg`, `--ura-safety-error-border`, `--ura-safety-error-solid`, `--ura-safety-error-on-solid`
-- **Elevated / Privileged Risk:** `--ura-safety-elevated-bg`, `--ura-safety-elevated-fg`, `--ura-safety-elevated-border`
-- **Keyboard Focus Indicator:** `--ura-safety-focus-ring`
-
-**Rationale:** Safety-critical signals (destructive confirmations, elevated-permission prompts, warnings, errors, and keyboard focus rings) must remain unmistakable and WCAG 2.1 AA compliant even when a user imports an arbitrary community theme. Any safety-related VS Code keys present in the imported theme are recorded in `ignoredSafetySourceKeys` (sorted, deduplicated) for diagnostics and ignored during mapping.
+- **Current implementation:** Imported VS Code themes do not override Usagii's 12 `LOCKED_SAFETY_TOKENS` (`--ura-safety-warning-*`, `--ura-safety-error-*`, `--ura-safety-elevated-*`, `--ura-safety-focus-ring`), and safety-related VS Code keys (`errorForeground`, `editorWarning.foreground`, `focusBorder`, etc.) are logged in `ignoredSafetySourceKeys`.
+- **Target spec (queued for batch implementation):** Replace hard-locking with **WCAG-AA contrast-clamped derivation** (`adjustForContrast` in `packages/shared/src/contrast.ts`, hue-preserving lightness clamping to ≥ 4.5:1 text and ≥ 3.0:1 border/focus), mapping `errorForeground`/`editorError.foreground`, `editorWarning.foreground`/`list.warningForeground`, and `focusBorder`, while also mapping/deriving the 7 currently unmapped `COLOR_TOKEN_VARS` (`--ura-diff-*`, `--ura-glass-floating-bg`, `--ura-element-fill-*`) and registering the 27 active tokens from Drift #9 (`--ura-element-opaque-*`, `--ura-role-*`). Built-in mode fallbacks remain the safety net for unparseable values.
 
 ## 4. Per-Key Validation (`R12`) & WCAG Contrast Evaluation (`R16`)
 

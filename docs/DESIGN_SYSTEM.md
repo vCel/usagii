@@ -1,7 +1,7 @@
 # usagii — Design System
 
 > **Authoritative Design System Specification.**
-> Interactive visual reference: `docs/design/mocks/ui-component-kit.html` (local-only, not tracked in git) · Primitive contracts: [docs/PRIMITIVES.md](./PRIMITIVES.md) · Token sources: [tokens.css](../packages/ui/src/styles/tokens.css), [index.css](../packages/ui/src/styles/index.css), [theme-tokens.ts](../packages/shared/src/theme-tokens.ts)
+> Live interactive component library: `bun run --filter @usagii/ui dev` → `http://localhost:1420/?dev=kit` · Component catalog & drift audit: [docs/COMPONENT_LIBRARY.md](./COMPONENT_LIBRARY.md) · Primitive contracts: [docs/PRIMITIVES.md](./PRIMITIVES.md) · Token sources: [tokens.css](../packages/ui/src/styles/tokens.css), [index.css](../packages/ui/src/styles/index.css), [theme-tokens.ts](../packages/shared/src/theme-tokens.ts)
 
 ---
 
@@ -11,7 +11,7 @@ Usagii uses the **Usagi Alabaster & Honey (Palette A)** multi-mode semantic pale
 
 - **Workspace Hierarchy:** Recessed outer shell & chrome (`--ura-bg-surface`: `#F3F1EC` Light / `#0D0C0E` Dark) framing the elevated flat workspace canvas (`--ura-bg-canvas`: `#FCFBF9` Light / `#131214` Dark, zero outer drop shadow), elevated cards (`--ura-bg-elevated`), and subtle recessed wells (`--ura-bg-subtle`).
 - **Interactive Fills & Borders:** Neutral ink-tinted control fills (`--ura-element-fill-rest`, `--ura-element-fill-hover`, `--ura-element-fill-selected`), subtle hairline seams (`--ura-border-subtle`), and crisp focus/hover edges (`--ura-border-strong`).
-- **Brand & Safety Accents:** Usagi honey-gold accent (`--ura-accent-solid`, `--ura-accent-solid-hover`, `--ura-accent-on-solid`, `--ura-accent-fg`, `--ura-accent-subtle`) + inner-ear blush (`--ura-accent-blush`) paired with locked WCAG AA safety tokens (`--ura-safety-warning-*`, `--ura-safety-error-*`, `--ura-safety-elevated-*`, `--ura-safety-focus-ring`) that user/imported themes may never weaken.
+- **Brand & Safety Accents:** Usagi honey-gold accent (`--ura-accent-solid`, `--ura-accent-solid-hover`, `--ura-accent-on-solid`, `--ura-accent-fg`, `--ura-accent-subtle`) paired with WCAG AA safety tokens (`--ura-safety-warning-*`, `--ura-safety-error-*`, `--ura-safety-elevated-*`, `--ura-safety-focus-ring`). Currently hard-locked in `color-mapper.ts`; target spec is **WCAG-AA contrast-clamped recolourable derivation** (4.5:1 text / 3:1 border & focus) so imported themes harmonize without weakening contrast (`--ura-accent-blush` is retired/unused and queued for pruning).
 - **Retired Settings tints:** `--ura-section-1` … `--ura-section-7` stay defined in `tokens.css` (Light, Dark, High Contrast; `CanvasText` under Forced Colors) for compatibility only. The binder colour bands that used them are retired: the Settings navigation draws no tint, so do not use these tokens in new UI. The active navigation row uses `--ura-accent-subtle` and heavier weight.
 
 ---
