@@ -1054,6 +1054,10 @@ describe('S5.8 Add provider catalog', () => {
     expect(within(allList).getByText('Groq')).toBeTruthy();
     expect(within(allList).queryByText('OpenAI')).toBeNull();
 
+    // Hidden alias search: "explabs" matches Experiential Labs API
+    fireEvent.input(search, { target: { value: 'explabs' } });
+    expect(within(allList).getByText('Experiential Labs API')).toBeTruthy();
+
     // Clear search and test OAuth & API filter rail (unified dual-mode vendors appear under both!)
     fireEvent.input(search, { target: { value: '' } });
     fireEvent.click(view.getByRole('button', { name: 'OAuth' }));
@@ -1069,6 +1073,7 @@ describe('S5.8 Add provider catalog', () => {
     expect(within(apiList).getByText('OpenCode Go')).toBeTruthy();
     expect(within(apiList).getByText('Token Harbor API')).toBeTruthy();
     expect(within(apiList).getByText('OpenKodo API')).toBeTruthy();
+    expect(within(apiList).getByText('Experiential Labs API')).toBeTruthy();
     expect(within(apiList).queryByText('GitHub Copilot')).toBeNull();
     session.dispose();
   });
