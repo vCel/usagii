@@ -142,13 +142,11 @@ export const layoutDocs: readonly ComponentDocEntry[] = [
     id: 'tabs',
     name: 'Tabs',
     section: 'layout',
-    status: 'drift',
+    status: 'canonical',
     summary:
-      'Lightweight inline tab switcher (pills and compact underline variants) for cards and panels.',
+      'Unified hairline-underlined inline tab switcher in two sizes (regular 36px, compact 28px) with VerticalTabList-matched hover tint, active fill, and soft-spring sliding accent line.',
     importStatement: "import { Tabs } from '../components/primitives/Tabs';",
     sourcePath: 'packages/ui/src/components/primitives/Tabs.tsx',
-    driftNote:
-      'Drift #6: Lives in components/primitives/Tabs.tsx, undocumented in docs/PRIMITIVES.md, and missing @primitive TSDoc.',
     props: [
       { name: 'ariaLabel', type: 'string', description: 'Accessible label for the tablist.' },
       {
@@ -158,23 +156,27 @@ export const layoutDocs: readonly ComponentDocEntry[] = [
       },
       { name: 'value', type: 'T', description: 'Controlled active tab ID.' },
       {
-        name: 'variant',
-        type: '"pills" | "compact"',
-        defaultValue: '"pills"',
-        description: 'Pill buttons or 28px hairline-underlined compact strip.',
+        name: 'size',
+        type: '"regular" | "compact"',
+        defaultValue: '"regular"',
+        description: '36px regular or 28px compact (legacy variant="compact" maps to size="compact").',
       },
       { name: 'onChange', type: '(next: T) => void', description: 'Called on tab selection.' },
     ],
     playground: () => {
-      const [pillTab, setPillTab] = createSignal<'overview' | 'props' | 'notes'>('overview');
+      const [activeTab, setActiveTab] = createSignal<'overview' | 'props' | 'notes'>('overview');
       return (
         <Tabs
-          ariaLabel="Pill tabs demo"
-          variant="pills"
-          value={pillTab()}
-          onChange={setPillTab}
+          ariaLabel="Regular tabs demo"
+          size="regular"
+          value={activeTab()}
+          onChange={setActiveTab}
           tabs={[
-            { id: 'overview', label: 'Overview', panel: 'Pill tab panel content.' },
+            {
+              id: 'overview',
+              label: 'Overview',
+              panel: 'Regular (36px) tab panel content with spring-animated accent line.',
+            },
             { id: 'props', label: 'Props', panel: 'Props and defaults live here.' },
             { id: 'notes', label: 'Notes', panel: 'Design notes & invariants.' },
           ]}
@@ -183,19 +185,20 @@ export const layoutDocs: readonly ComponentDocEntry[] = [
     },
     examples: [
       {
-        title: 'Compact Variant',
-        description: '28px hairline-underlined tabs for dense output panels.',
+        title: 'Compact Size (28px)',
+        description: '28px compact size for dense output panels, GenUI blocks, and inspectors.',
         render: () => {
-          const [compactTab, setCompactTab] = createSignal<'stdout' | 'stderr'>('stdout');
+          const [compactTab, setCompactTab] = createSignal<'stdout' | 'stderr' | 'diff'>('stdout');
           return (
             <Tabs
               ariaLabel="Compact tabs demo"
-              variant="compact"
+              size="compact"
               value={compactTab()}
               onChange={setCompactTab}
               tabs={[
                 { id: 'stdout', label: 'Stdout', panel: 'All 42 assertions passed.' },
                 { id: 'stderr', label: 'Stderr', panel: 'No warnings emitted.' },
+                { id: 'diff', label: 'Diff', panel: '3 files changed.' },
               ]}
             />
           );

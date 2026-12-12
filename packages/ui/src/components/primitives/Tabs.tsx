@@ -1,7 +1,7 @@
 import type { JSX } from '@solidjs/web';
-import { createMemo, For, Show } from 'solid-js';
+import { createEffect, createMemo, For, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
-import { createFlipList } from '../../primitives/motion';
+import { createFlipList, isInstantMotion, motionAnimate } from '../../primitives/motion';
 import { createPrimitiveId, PrimitiveErrorNote, PrimitiveStatusNote } from './shared';
 
 /**
@@ -14,27 +14,35 @@ export interface TabItem<T extends string = string> {
   readonly disabled?: boolean;
 }
 
+/** Supported density sizes for {@link Tabs}. */
+export type TabsSize = 'regular' | 'compact';
+
 /**
  * Props for {@link Tabs}.
+ *
+ * @primitive Tabs
+ * @invariants
+ * - Single hairline-underlined visual grammar in two sizes (`regular` 36px, `compact` 28px) with a
+ *   spring-animated horizontal accent indicator matching `VerticalTabList`'s `activeLine`.
+ * - Accepts legacy `variant?: 'pills' | 'compact'` for backwards compatibility (`compact` maps to
+ *   `size="compact"`, `pills` maps to `size="regular"`).
+ * - Zero `features/*`, `adapters/*`, or domain-schema imports.
+ * @consumers GenUiTabs, FileExplorerPane, ChatInlineBlocks, SubagentInspectorCard, ComponentKitShowcase
  */
 export interface TabsProps<T extends string = string> {
   readonly ariaLabel: string;
   readonly tabs: readonly TabItem<T>[];
   readonly value: T;
+  readonly size?: TabsSize;
+  /** @deprecated Use `size="regular" | "compact"`. Kept for backwards compatibility. */
+  readonly variant?: 'pills' | 'compact';
   readonly disabled?: boolean;
   readonly loading?: boolean;
   readonly loadingText?: string;
   readonly error?: string;
   readonly locale?: SupportedLocale;
-  readonly variant?: 'pills' | 'compact';
   readonly onChange: (value: T) => void;
 }
-
-const TAB_CLASS =
-  'inline-flex items-center justify-center rounded-pill border border-solid border-transparent bg-element-fill-rest hover:bg-element-fill-hover hover:text-fg-primary aria-selected:bg-element-fill-selected aria-selected:border-border-strong aria-selected:text-fg-primary min-h-control-height px-control-padding-inline py-control-padding-block font-ui font-label text-body text-fg-secondary cursor-pointer disabled:cursor-not-allowed disabled:text-fg-disabled disabled:border-dashed disabled:border-border-strong focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
-
-const PANEL_CLASS =
-  'bg-bg-elevated rounded-panel border border-solid border-border-subtle p-3 text-body text-fg-secondary flex flex-col gap-2';
 
 function findNextEnabledWrap(
   count: number,
@@ -72,14 +80,31 @@ function findEdgeEnabled(
   return -1;
 }
 
+function currentTranslateX(el: HTMLElement): number {
+  if (typeof getComputedStyle === 'undefined' || typeof DOMMatrixReadOnly === 'undefined') return 0;
+  const transform = getComputedStyle(el).transform;
+  if (!transform || transform === 'none') return 0;
+  return new DOMMatrixReadOnly(transform).m41;
+}
+
 /**
- * Renders an accessible pill tablist and linked tabpanel with keyboard arrow/Home/End
+ * Renders an accessible hairline-underlined tablist and linked tabpanel in two sizes
+ * (`regular` / `compact`) with a spring-animated accent indicator, keyboard arrow/Home/End
  * navigation, roving tabIndex, and inline loading/error states.
  */
 export function Tabs<T extends string = string>(props: TabsProps<T>): JSX.Element {
   const flipRef = createFlipList();
   const baseId = createPrimitiveId('tabs');
   const tabRefs: Array<HTMLButtonElement | undefined> = [];
+  let listEl: HTMLDivElement | undefined;
+  let lineEl: HTMLSpanElement | undefined;
+  let prevLeft: number | null = null;
+  let prevWidth: number | null = null;
+
+  const resolvedSize = createMemo<TabsSize>(() => {
+    if (props.size) return props.size;
+    return props.variant === 'compact' ? 'compact' : 'regular';
+  });
 
   const isIndexDisabled = (index: number): boolean =>
     Boolean(props.disabled || props.tabs[index]?.disabled);
@@ -89,6 +114,74 @@ export function Tabs<T extends string = string>(props: TabsProps<T>): JSX.Elemen
 
   const activeTab = createMemo(
     () => props.tabs.find((tab) => tab.id === props.value) ?? props.tabs[0],
+  );
+
+  const tabIdsKey = createMemo(() => props.tabs.map((tab) => tab.id).join('\0'));
+
+  const placeLine = (animate: boolean): void => {
+    if (!lineEl || !listEl) return;
+    const activeIndex = props.tabs.findIndex((tab) => tab.id === props.value);
+    const activeBtn = activeIndex >= 0 ? tabRefs[activeIndex] : undefined;
+    if (!activeBtn) {
+      lineEl.style.visibility = 'hidden';
+      prevLeft = null;
+      prevWidth = null;
+      return;
+    }
+
+    const listRect = listEl.getBoundingClientRect();
+    const btnRect = activeBtn.getBoundingClientRect();
+    if (btnRect.width <= 0) {
+      lineEl.style.visibility = 'hidden';
+      return;
+    }
+
+    const left = btnRect.left - listRect.left + listEl.scrollLeft;
+    const width = btnRect.width;
+    const fromLeft = prevLeft;
+    const fromWidth = prevWidth;
+    prevLeft = left;
+    prevWidth = width;
+
+    lineEl.style.left = `${left}px`;
+    lineEl.style.width = `${width}px`;
+    lineEl.style.visibility = 'visible';
+
+    if (!animate || fromLeft === null || fromWidth === null || isInstantMotion()) {
+      lineEl.style.transform = '';
+      return;
+    }
+    const dx = fromLeft - left + currentTranslateX(lineEl);
+    const sx = width > 0 ? fromWidth / width : 1;
+    if (Math.abs(dx) < 0.5 && Math.abs(sx - 1) < 0.01) return;
+    void motionAnimate(
+      lineEl,
+      { transform: [`translateX(${dx}px) scaleX(${sx})`, 'none'] },
+      { spring: 'soft' },
+    );
+  };
+
+  let hasInitialized = false;
+  createEffect(
+    () => [props.value, tabIdsKey(), resolvedSize()] as const,
+    () => {
+      if (!hasInitialized) {
+        hasInitialized = true;
+        return;
+      }
+      placeLine(true);
+    },
+  );
+
+  createEffect(
+    () => undefined,
+    () => {
+      placeLine(false);
+      if (typeof ResizeObserver === 'undefined' || !listEl) return;
+      const resize = new ResizeObserver(() => placeLine(false));
+      resize.observe(listEl);
+      return () => resize.disconnect();
+    },
   );
 
   const activateIndex = (index: number): void => {
@@ -123,15 +216,19 @@ export function Tabs<T extends string = string>(props: TabsProps<T>): JSX.Elemen
     }
   };
 
-  const isCompact = (): boolean => props.variant === 'compact';
+  const isCompact = (): boolean => resolvedSize() === 'compact';
 
   return (
-    <div class={isCompact() ? 'flex flex-col font-ui' : 'flex flex-col gap-2 font-ui'}>
+    <div class="flex flex-col font-ui" data-tabs-size={resolvedSize()}>
       <div
-        ref={flipRef}
+        ref={(el) => {
+          listEl = el;
+          flipRef(el);
+        }}
         role="tablist"
         aria-label={props.ariaLabel}
-        class={isCompact() ? 'ura-tabs-compact-list' : 'relative flex flex-wrap gap-2'}
+        data-size={resolvedSize()}
+        class={isCompact() ? 'ura-tabs-list ura-tabs-compact-list' : 'ura-tabs-list'}
       >
         <For each={props.tabs}>
           {(tab, index) => {
@@ -152,7 +249,7 @@ export function Tabs<T extends string = string>(props: TabsProps<T>): JSX.Elemen
                 disabled={isDisabled()}
                 aria-disabled={isDisabled() ? 'true' : undefined}
                 tabindex={isSelected() && !isDisabled() ? 0 : -1}
-                class={isCompact() ? 'ura-tabs-compact-tab' : TAB_CLASS}
+                class={isCompact() ? 'ura-tabs-tab ura-tabs-compact-tab' : 'ura-tabs-tab'}
                 onClick={() => {
                   if (!isDisabled()) {
                     props.onChange(tab.id);
@@ -165,13 +262,19 @@ export function Tabs<T extends string = string>(props: TabsProps<T>): JSX.Elemen
             );
           }}
         </For>
+        <span
+          ref={lineEl}
+          aria-hidden="true"
+          data-tabs-active-line="true"
+          class="ura-tabs-active-line"
+        />
       </div>
       <div
         id={panelId(activeTab()?.id ?? props.value)}
         role="tabpanel"
         aria-labelledby={tabId(activeTab()?.id ?? props.value)}
         aria-busy={props.loading ? 'true' : undefined}
-        class={isCompact() ? 'ura-tabs-compact-panel' : PANEL_CLASS}
+        class={isCompact() ? 'ura-tabs-panel ura-tabs-compact-panel' : 'ura-tabs-panel'}
       >
         <Show when={props.loading}>
           <PrimitiveStatusNote loading text={props.loadingText} locale={props.locale} />

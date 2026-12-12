@@ -20,7 +20,7 @@ export {
   type PrimitiveTranslateFn,
   usePrimitiveTranslate,
 } from './shared';
-export { type TabItem, Tabs, type TabsProps } from './Tabs';
+export { type TabItem, Tabs, type TabsProps, type TabsSize } from './Tabs';
 export { Textarea, type TextareaProps } from './Textarea';
 export { Tooltip, type TooltipProps, type TooltipTriggerProps } from './Tooltip';
 export { VirtualList, type VirtualListProps } from './VirtualList';
