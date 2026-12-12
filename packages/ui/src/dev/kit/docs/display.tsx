@@ -187,36 +187,54 @@ export const displayDocs: readonly ComponentDocEntry[] = [
     section: 'display',
     status: 'canonical',
     summary:
-      '20px --ura-radius-card container with idle, static header, and collapsible (<Collapse />) modes.',
+      'Borderless 16px (--ura-radius-panel) tonal container with idle, static header, and zero-snap collapsible (<Collapse />) modes.',
     importStatement: "import { SectionCard } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/display/SectionCard.tsx',
     props: [
       { name: 'ariaLabel', type: 'string', description: 'Accessible region label.' },
-      { name: 'title', type: 'string', description: 'Optional card heading.' },
+      { name: 'title', type: 'JSX.Element', description: 'Card heading.' },
+      { name: 'trailing', type: 'JSX.Element', description: 'Right-aligned header badge or status.' },
+      { name: 'header', type: 'JSX.Element', description: 'Custom header slot (non-idle, non-collapsible).' },
+      { name: 'idle', type: 'boolean', defaultValue: 'false', description: 'Compact single-row idle card.' },
       {
         name: 'collapsible',
         type: 'boolean',
         defaultValue: 'false',
-        description: 'Toggles body with Collapse.',
+        description: 'Turns the header into a zero-snap animated <Collapse /> disclosure.',
       },
       {
-        name: 'defaultOpen',
+        name: 'open / defaultOpen',
         type: 'boolean',
         defaultValue: 'true',
-        description: 'Initial open state.',
+        description: 'Controlled or initial expanded state.',
       },
+      { name: 'onOpenChange', type: '(open: boolean) => void', description: 'Called on toggle.' },
     ],
     playground: () => (
-      <SectionCard
-        ariaLabel="Collapsible section"
-        title="Collapsible SectionCard"
-        collapsible
-        defaultOpen
-      >
-        <p class="m-0 text-caption text-fg-secondary">
-          Base surface for ProjectDetailsCard, TaskListCard, and SubagentsListCard in the Inspector.
-        </p>
-      </SectionCard>
+      <div class="flex flex-col gap-3">
+        <SectionCard
+          ariaLabel="Collapsible section"
+          title="Subagents"
+          trailing={<Badge size="xs" tone="accent" showIcon={false}>2 active</Badge>}
+          collapsible
+          defaultOpen
+        >
+          <div class="flex items-center justify-between rounded-row bg-element-fill-rest px-2.5 py-2 text-caption text-fg-primary">
+            <span>Explore UI tokens</span>
+            <span class="font-code text-fg-muted">3/3</span>
+          </div>
+          <div class="flex items-center justify-between rounded-row bg-element-fill-rest px-2.5 py-2 text-caption text-fg-primary">
+            <span>Audit badges</span>
+            <span class="font-code text-fg-muted">2/4</span>
+          </div>
+        </SectionCard>
+        <SectionCard
+          ariaLabel="Idle section"
+          title="Tasks"
+          trailing={<span class="text-caption text-fg-muted">No active tasks</span>}
+          idle
+        />
+      </div>
     ),
   },
   {

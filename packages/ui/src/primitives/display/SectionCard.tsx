@@ -31,8 +31,9 @@ export interface SectionCardProps {
 /**
  * @primitive SectionCard
  * @invariants
- * - Shared recessed card surface (`.ura-ctx-card`, `--ura-bg-subtle`, `--ura-border-subtle`, `--ura-radius-card`) supporting three modes: compact single-row `idle`, titled static/custom-header, and `collapsible` disclosure backed by `<Collapse />`.
- * - Collapsible headers expose `aria-expanded` / `aria-controls` and rotate `<ChevronRight />` `90deg` via `.ura-ctx-chevron` + `.ura-chevron`.
+ * - Shared borderless tonal card surface (`.ura-ctx-card`, `--ura-bg-subtle`, `--ura-radius-panel` `16px`) supporting three modes: compact single-row `idle`, titled static/custom-header, and `collapsible` disclosure backed by `<Collapse />`.
+ * - Collapsible mode (`.ura-ctx-card-collapsible`) drops outer flex-gap and moves inner spacing onto `.ura-section-card-body` inside `<Collapse />` so height collapses cleanly to `0` with zero end-of-animation gap snap, paired with a `-4px → 0` glide and synced `90deg` chevron rotation (`cubic-bezier(0.16, 1, 0.3, 1)`).
+ * - Collapsible headers expose `aria-expanded` / `aria-controls` on a full-width `8px` (`--ura-radius-row`) hoverable trigger.
  * - Zero `features/*`, `adapters/*`, or domain-schema imports; owns no feature state.
  * @consumers `<ProjectDetailsCard />`, `<TaskListCard />`, `<SubagentsListCard />`, future Inspector / Drawer summary cards
  */
@@ -67,7 +68,7 @@ export function SectionCard(props: SectionCardProps): JSX.Element {
     >
       <section
         ref={props.ref}
-        class="ura-ctx-card"
+        class={props.collapsible ? 'ura-ctx-card ura-ctx-card-collapsible' : 'ura-ctx-card'}
         data-section-card={props.collapsible ? (isOpen() ? 'open' : 'collapsed') : 'open'}
         aria-label={props.ariaLabel}
       >
@@ -100,18 +101,20 @@ export function SectionCard(props: SectionCardProps): JSX.Element {
             class="ura-ctx-changes-toggle"
           >
             <span class="ura-ctx-changes-left">
-              <span class="ura-ctx-card-title">{props.title}</span>
               <ChevronRight
                 class="ura-ctx-chevron ura-chevron stroke-icon"
                 data-open={isOpen() ? 'true' : 'false'}
                 aria-hidden="true"
               />
+              <span class="ura-ctx-card-title">{props.title}</span>
             </span>
             {props.trailing}
           </button>
 
           <Collapse id={bodyId} open={isOpen()}>
-            {props.children}
+            <div class="ura-section-card-body" data-open={isOpen() ? 'true' : 'false'}>
+              {props.children}
+            </div>
           </Collapse>
         </Show>
       </section>

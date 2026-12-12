@@ -5857,9 +5857,80 @@ span.ura-thinking-detail {
   overflow: hidden;
   padding: 12px 14px;
   border-radius: var(--ura-radius-panel);
-  border: var(--ura-hairline) solid var(--ura-border-subtle);
+  border: 0;
   background: var(--ura-bg-subtle);
-  box-shadow: var(--ura-elevation-card);
+}
+
+.ura-ctx-card-collapsible {
+  gap: 0;
+  padding: 8px;
+}
+
+.ura-ctx-card-collapsible > .ura-ctx-changes-toggle {
+  padding: 6px 8px;
+  border-radius: var(--ura-radius-row);
+  color: var(--ura-fg-primary);
+  transition:
+    background-color var(--ura-motion-fast) var(--ura-motion-ease),
+    color var(--ura-motion-fast) var(--ura-motion-ease);
+}
+
+.ura-ctx-card-collapsible > .ura-ctx-changes-toggle:hover {
+  background: var(--ura-element-fill-hover);
+}
+
+.ura-ctx-card-collapsible > .ura-ctx-changes-toggle .ura-ctx-changes-left {
+  gap: 6px;
+}
+
+.ura-ctx-card-collapsible > .ura-ctx-changes-toggle .ura-ctx-chevron {
+  width: 13px;
+  height: 13px;
+  transition:
+    transform 320ms cubic-bezier(0.16, 1, 0.3, 1),
+    color var(--ura-motion-fast) var(--ura-motion-ease);
+}
+
+.ura-ctx-card-collapsible > .ura-ctx-changes-toggle[aria-expanded="true"] .ura-ctx-chevron {
+  color: var(--ura-fg-secondary);
+}
+
+.ura-section-card-body {
+  padding: 8px 6px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transform: translateY(0);
+  opacity: 1;
+  transition:
+    transform 360ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ura-section-card-body[data-open="false"] {
+  transform: translateY(-4px);
+  opacity: 0;
+  transition:
+    transform 280ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 180ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ura-ctx-card-collapsible > .ura-ctx-changes-toggle .ura-ctx-chevron,
+  .ura-section-card-body,
+  .ura-section-card-body[data-open="false"] {
+    transition: none;
+    transform: none;
+  }
+}
+
+[data-reduced-motion="true"] :is(
+  .ura-ctx-card-collapsible > .ura-ctx-changes-toggle .ura-ctx-chevron,
+  .ura-section-card-body,
+  .ura-section-card-body[data-open="false"]
+) {
+  transition: none;
+  transform: none;
 }
 
 .ura-ctx-card-idle {
