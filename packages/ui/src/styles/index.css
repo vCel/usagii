@@ -69,6 +69,8 @@
   aspect-ratio: 1 / 1;
   flex-shrink: 0;
   background-clip: padding-box;
+  transform: translateZ(0);
+  backface-visibility: hidden;
   transition:
     transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-fast) var(--ura-motion-ease),
@@ -76,7 +78,7 @@
 }
 
 .ura-btn-icon-only:active:not(:disabled) {
-  transform: scale(0.93);
+  transform: translateZ(0) scale(0.93);
   transition: transform 80ms var(--ura-ease-snap-in);
 }
 
@@ -863,8 +865,10 @@ body,
 .ura-btn-kinetic {
   position: relative;
   overflow: hidden;
+  transform: translateZ(0);
+  backface-visibility: hidden;
   transition:
-    transform 200ms var(--ura-ease-spring-tactile),
+    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color 150ms var(--ura-ease-expo-out),
     border-color 150ms var(--ura-ease-expo-out),
     box-shadow 220ms var(--ura-ease-expo-out),
@@ -896,7 +900,7 @@ body,
 }
 
 .ura-btn-kinetic:active:not(:disabled) {
-  transform: scale(0.95);
+  transform: translateZ(0) scale(0.95);
   transition: transform 80ms var(--ura-ease-snap-in);
 }
 
@@ -1078,10 +1082,13 @@ body,
   width: 18px;
   height: 18px;
   border-radius: 6px;
+  contain: layout style;
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 .ura-check-label:active:not(:has(:disabled)) .ura-check-box {
-  transform: scale(0.86);
+  transform: translateZ(0) scale(0.88);
   transition: transform 80ms var(--ura-ease-snap-in);
 }
 
@@ -9764,13 +9771,15 @@ span.ura-thinking-detail {
   align-self: flex-start;
   overflow: hidden;
   background: var(--ura-element-fill-rest);
+  transform: translateZ(0);
+  backface-visibility: hidden;
   transition:
     transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
 }
 
 .ura-split-menu:active {
-  transform: scale(0.97);
+  transform: translateZ(0) scale(0.97);
   transition: transform 80ms var(--ura-ease-snap-in);
 }
 
@@ -11928,6 +11937,8 @@ span.ura-thinking-detail {
   background: var(--ura-accent-solid);
   pointer-events: none;
   visibility: hidden;
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 .ura-tabs-panel {
@@ -14693,6 +14704,8 @@ span.ura-thinking-detail {
   user-select: none;
   touch-action: none;
   overflow: hidden;
+  transform: translateZ(0);
+  backface-visibility: hidden;
   transition:
     transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
@@ -15532,6 +15545,8 @@ span.ura-thinking-detail {
   box-shadow: var(--ura-elevation-floating);
   pointer-events: none;
   visibility: hidden;
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 .ura-page-nav-btn {
