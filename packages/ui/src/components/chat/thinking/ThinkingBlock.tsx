@@ -16,6 +16,7 @@ import {
   Check,
   ChevronRight,
   File,
+  FileTypeIcon,
   Globe,
   Pencil,
   ShieldAlert,
@@ -753,38 +754,50 @@ function BorderlessToolRow(props: {
                 <Show when={titleParts().target}>
                   {(target) => (
                     <Show
-                      when={titleParts().filePath && props.onOpenFile}
+                      when={props.step.kind === 'execute'}
                       fallback={
-                        <span
-                          class={
-                            props.step.kind === 'execute'
-                              ? 'ura-tool-row-target font-code'
-                              : 'ura-tool-row-target'
+                        <Show
+                          when={titleParts().filePath && props.onOpenFile}
+                          fallback={
+                            <span class="ura-tool-row-target">
+                              <Show when={titleParts().filePath}>
+                                {(fp) => <FileTypeIcon path={fp()} />}
+                              </Show>
+                              <span>{target()}</span>
+                            </span>
                           }
                         >
-                          {target()}
-                        </span>
+                          <span
+                            role="link"
+                            tabindex={0}
+                            class="ura-tool-row-file-link"
+                            title={titleParts().filePath}
+                            onClick={(e) => {
+                              const p = titleParts().filePath;
+                              if (p) openFileTarget(p, e);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                const p = titleParts().filePath;
+                                if (p) openFileTarget(p, e);
+                              }
+                            }}
+                          >
+                            <Show when={titleParts().filePath}>
+                              {(fp) => <FileTypeIcon path={fp()} />}
+                            </Show>
+                            <span>{target()}</span>
+                          </span>
+                        </Show>
                       }
                     >
-                      <span
-                        role="link"
-                        tabindex={0}
-                        class="ura-tool-row-file-link"
-                        title={titleParts().filePath}
-                        onClick={(e) => {
-                          const p = titleParts().filePath;
-                          if (p) openFileTarget(p, e);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            const p = titleParts().filePath;
-                            if (p) openFileTarget(p, e);
-                          }
-                        }}
-                      >
-                        {target()}
-                      </span>
+                      <code class="ura-tool-cmd-pill">
+                        <span class="ura-tool-cmd-prompt" aria-hidden="true">
+                          $
+                        </span>
+                        <span class="truncate">{target()}</span>
+                      </code>
                     </Show>
                   )}
                 </Show>
@@ -933,7 +946,7 @@ function BorderlessToolRow(props: {
                     >
                       <Show
                         when={props.step.kind === 'search'}
-                        fallback={<File class="size-3 shrink-0" aria-hidden="true" />}
+                        fallback={<FileTypeIcon path={chip.detail || chip.label} />}
                       >
                         <Globe class="size-3 shrink-0" aria-hidden="true" />
                       </Show>
