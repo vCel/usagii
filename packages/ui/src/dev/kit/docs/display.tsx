@@ -134,6 +134,13 @@ export const displayDocs: readonly ComponentDocEntry[] = [
       '148px tall selection cards (min 260px, 12px radius) with 2px honey-gold selection ring and badges.',
     importStatement: "import { ChoiceCardGrid } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/controls/ChoiceCardGrid.tsx',
+    props: [
+      { name: 'ariaLabel', type: 'string', description: 'Accessible radiogroup label.' },
+      { name: 'items', type: 'readonly ChoiceCardItem[]', description: '{ id, label, description?, badges?, media?, disabled? }.' },
+      { name: 'value', type: 'string | null', description: 'Controlled selected card ID.' },
+      { name: 'busyId', type: 'string | null', description: 'Shows spinner on the card while applying.' },
+      { name: 'onChange', type: '(id: string) => void', description: 'Called on card selection.' },
+    ],
     playground: () => {
       const [selected, setSelected] = createSignal<string | null>('official');
       return (
@@ -168,6 +175,13 @@ export const displayDocs: readonly ComponentDocEntry[] = [
       'Actionable card grid (72px default, 120px tall) with optional dashed leading add-card.',
     importStatement: "import { ActionCardGrid } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/controls/ActionCardGrid.tsx',
+    props: [
+      { name: 'ariaLabel', type: 'string', description: 'Accessible grid label.' },
+      { name: 'items', type: 'readonly ActionCardItem[]', description: '{ id, label, description?, chips?, leading?, trailing?, footer? }.' },
+      { name: 'leadingAction', type: 'ActionCardLeadingAction', description: 'Optional dashed add-card at index 0.' },
+      { name: 'density', type: '"default" | "tall"', defaultValue: '"default"', description: '72px default or 120px tall rows.' },
+      { name: 'onOpen', type: '(id: string) => void', description: 'Called when a card is activated.' },
+    ],
     playground: () => (
       <ActionCardGrid
         ariaLabel="Subagent actions"
@@ -204,6 +218,10 @@ export const displayDocs: readonly ComponentDocEntry[] = [
     summary: '2–3 column KPI & info cards with 28×28px icon squircles and optional summary chips.',
     importStatement: "import { InfoCardGrid } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/display/InfoCardGrid.tsx',
+    props: [
+      { name: 'items', type: 'readonly InfoCardItem[]', description: '{ title, subtitle?, metric?, metricContext?, tone?, icon? }.' },
+      { name: 'chips', type: 'readonly string[]', description: 'Optional summary chips above the grid.' },
+    ],
     playground: () => (
       <InfoCardGrid
         chips={['Solid 2.0', 'WCAG AA']}
@@ -242,6 +260,11 @@ export const displayDocs: readonly ComponentDocEntry[] = [
     importStatement:
       "import { UsageMeter, UsageMeterBar, UsageMeterSparkbar } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/display/UsageMeter.tsx',
+    props: [
+      { name: 'billing', type: '"quota" | "credit" | "unbounded"', defaultValue: '"quota"', description: 'Meter display model.' },
+      { name: 'shortPctLeft / weeklyPctLeft', type: 'number | null', description: 'Remaining quota percentages (0–100).' },
+      { name: 'size', type: '"sm" | "md" | "lg"', defaultValue: '"md"', description: 'Ring diameter: 26px / 36px / 44px.' },
+    ],
     playground: () => (
       <div class="flex flex-col gap-4">
         <div class="flex flex-wrap items-center gap-4">
@@ -262,6 +285,11 @@ export const displayDocs: readonly ComponentDocEntry[] = [
     summary: '6px pill progress track supporting 6 semantic tones.',
     importStatement: "import { ProgressBar } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/display/ProgressBar.tsx',
+    props: [
+      { name: 'value', type: 'number', description: 'Progress percentage clamped to 0–100.' },
+      { name: 'tone', type: '"neutral"|"accent"|"info"|"success"|"warning"|"error"', defaultValue: '"info"', description: 'Semantic bar fill.' },
+      { name: 'ariaLabel', type: 'string', description: 'Accessible progressbar label.' },
+    ],
     playground: () => {
       const [val, setVal] = createSignal(68);
       const [tone, setTone] = createSignal<ProgressBarTone>('accent');
@@ -302,6 +330,12 @@ export const displayDocs: readonly ComponentDocEntry[] = [
       'Sortable data table cycling asc → desc → unsorted with inline :badge[label|tone] cell markup.',
     importStatement: "import { DataTable } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/display/DataTable.tsx',
+    props: [
+      { name: 'columns', type: 'readonly string[]', description: 'Header column titles.' },
+      { name: 'rows', type: 'readonly (readonly string[])[]', description: 'Cell rows (supports :badge[text|tone]).' },
+      { name: 'sortable', type: 'boolean', defaultValue: 'false', description: 'Enables column sort cycling.' },
+      { name: 'emptyMessage', type: 'string', defaultValue: '"No rows"', description: 'Fallback text when rows are empty.' },
+    ],
     playground: () => (
       <DataTable
         sortable
@@ -324,6 +358,12 @@ export const displayDocs: readonly ComponentDocEntry[] = [
       'Multi-lane (MAX_LANES = 5) SVG git commit graph with refs, diff stats, and keyboard-focusable rows.',
     importStatement: "import { CommitGraph } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/display/CommitGraph.tsx',
+    props: [
+      { name: 'items', type: 'readonly CommitGraphItem[]', description: 'Commit nodes with optional parents, refs, and diff stats.' },
+      { name: 'variant', type: '"default" | "inline"', defaultValue: '"default"', description: 'Standard panel or borderless inline chat card.' },
+      { name: 'compact', type: 'boolean', defaultValue: 'false', description: 'Omits author column and caps ref pills for narrow cards.' },
+      { name: 'onSelectCommit', type: '(id: string) => void', description: 'Makes commit rows interactive buttons.' },
+    ],
     playground: () => (
       <CommitGraph
         title="Recent History"
@@ -379,6 +419,12 @@ export const displayDocs: readonly ComponentDocEntry[] = [
       'Centered empty placeholder with 40×40px icon well, and MiddleTruncate preserving head…tail of long paths.',
     importStatement: "import { EmptyState, MiddleTruncate } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/display/EmptyState.tsx',
+    props: [
+      { name: 'EmptyState.description', type: 'string', description: 'Required explanatory copy.' },
+      { name: 'EmptyState.icon / title / action', type: 'JSX.Element / string', description: 'Optional icon well, heading, and CTA button.' },
+      { name: 'EmptyState.compact', type: 'boolean', defaultValue: 'false', description: 'Reduces vertical padding for inline cards.' },
+      { name: 'MiddleTruncate.text', type: 'string', description: 'String truncated dynamically in the middle via ResizeObserver.' },
+    ],
     playground: () => (
       <div class="flex flex-col gap-4">
         <EmptyState

@@ -201,6 +201,10 @@ export const overlayDocs: readonly ComponentDocEntry[] = [
       'Floating 16px frosted notification stack triggered via toast.info / success / warning / error.',
     importStatement: "import { GlassToastHost, toast } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/overlay/GlassToastHost.tsx',
+    props: [
+      { name: 'toast.info / success / warning / error', type: '(message: string) => number', description: 'Spawns a frosted toast notification.' },
+      { name: 'toast.dismiss', type: '(id: number) => void', description: 'Programmatically dismisses a toast.' },
+    ],
     playground: () => (
       <div class="flex flex-wrap items-center gap-2">
         <Button size="sm" onClick={() => toast.info('Info toast from GlassToastHost')}>
@@ -232,6 +236,11 @@ export const overlayDocs: readonly ComponentDocEntry[] = [
     sourcePath: 'packages/ui/src/components/primitives/Tooltip.tsx',
     driftNote:
       'Drift #3 & #6: Uses clampFloatingPopover in components/primitives/shared.tsx instead of PopoverPortal, and is undocumented in docs/PRIMITIVES.md.',
+    props: [
+      { name: 'content', type: 'JSX.Element', description: 'Tooltip content rendered inside the 8px rounded-row surface.' },
+      { name: 'open / defaultOpen', type: 'boolean', defaultValue: 'false', description: 'Controlled or initial open state.' },
+      { name: 'children', type: '(triggerProps: TooltipTriggerProps) => JSX.Element', description: 'Render prop spreading aria-describedby & hover/focus handlers.' },
+    ],
     playground: () => (
       <Tooltip content="Frosted 8px tooltip">
         {(triggerProps) => (

@@ -229,9 +229,17 @@ export const formDocs: readonly ComponentDocEntry[] = [
     name: 'RadioRowList',
     section: 'forms',
     status: 'canonical',
-    summary: 'Stacked 8px radio rows with descriptions and inline disabled reasons.',
+    summary:
+      'Stacked 8px exclusive-choice radio rows with a soft-spring sliding selection highlight, custom animated radio dot, descriptions, and inline disabled reasons.',
     importStatement: "import { RadioRowList } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/controls/RadioRowList.tsx',
+    props: [
+      { name: 'label', type: 'string', description: 'Accessible radiogroup label.' },
+      { name: 'options', type: 'readonly RadioRowOption[]', description: '{ id, label, description?, disabledReason?, disabled? }.' },
+      { name: 'value', type: 'string | null', description: 'Controlled selected option ID.' },
+      { name: 'disabled', type: 'boolean', defaultValue: 'false', description: 'Disables all rows while keeping reasons visible.' },
+      { name: 'onChange', type: '(id: string) => void', description: 'Called when a row is chosen.' },
+    ],
     playground: () => {
       const [route, setRoute] = createSignal<string | null>('binary');
       return (
@@ -355,31 +363,56 @@ export const formDocs: readonly ComponentDocEntry[] = [
     },
   },
   {
-    id: 'number-stepper-tags',
-    name: 'NumberStepper & TagChipInput',
+    id: 'number-stepper',
+    name: 'NumberStepper',
     section: 'forms',
     status: 'canonical',
-    summary:
-      'Increment/decrement numeric stepper with reset-to-default and multi-tag pill chip editor.',
-    importStatement: "import { NumberStepper, TagChipInput } from '../primitives';",
+    summary: 'Increment/decrement numeric stepper with unit suffix and optional reset-to-default button.',
+    importStatement: "import { NumberStepper } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/controls/NumberStepper.tsx',
+    props: [
+      { name: 'ariaLabel', type: 'string', description: 'Required accessible label.' },
+      { name: 'value', type: 'number', description: 'Controlled numeric value.' },
+      { name: 'min / max', type: 'number', description: 'Required lower and upper bounds.' },
+      { name: 'step', type: 'number', defaultValue: '1', description: 'Increment step (floored at 1).' },
+      { name: 'unit', type: 'string', description: 'Optional trailing unit label (e.g. "workers", "ms").' },
+      { name: 'defaultValue', type: 'number', description: 'Shows a reset button whenever value differs from default.' },
+      { name: 'onChange', type: '(value: number) => void', description: 'Called on step or reset.' },
+    ],
     playground: () => {
       const [workers, setWorkers] = createSignal(6);
-      const [tags, setTags] = createSignal<string[]>(['solid-2.0', 'primitives', 'design-system']);
       return (
-        <div class="flex flex-col gap-4">
-          <NumberStepper
-            ariaLabel="Max parallel workers"
-            value={workers()}
-            min={1}
-            max={16}
-            defaultValue={6}
-            unit="workers"
-            onChange={setWorkers}
-          />
-          <TagChipInput label="Workspace Tags" tags={tags()} onChange={setTags} />
-        </div>
+        <NumberStepper
+          ariaLabel="Max parallel workers"
+          value={workers()}
+          min={1}
+          max={16}
+          defaultValue={6}
+          unit="workers"
+          onChange={setWorkers}
+        />
       );
+    },
+  },
+  {
+    id: 'tag-chip-input',
+    name: 'TagChipInput',
+    section: 'forms',
+    status: 'canonical',
+    summary: 'Multi-tag 9999px pill chip editor inside a recessed 12px control container with Enter/comma commit and Backspace pop.',
+    importStatement: "import { TagChipInput } from '../primitives';",
+    sourcePath: 'packages/ui/src/primitives/controls/TagChipInput.tsx',
+    props: [
+      { name: 'tags', type: 'readonly string[]', description: 'Controlled tag list.' },
+      { name: 'label', type: 'string', description: 'Optional visible field label.' },
+      { name: 'placeholder', type: 'string', defaultValue: '"Add tag..."', description: 'Placeholder shown when empty.' },
+      { name: 'maxTags', type: 'number', description: 'Optional maximum tag count.' },
+      { name: 'disabled / error', type: 'boolean / string', description: 'Disabled or validation error state.' },
+      { name: 'onChange', type: '(nextTags: string[]) => void', description: 'Called on add or remove.' },
+    ],
+    playground: () => {
+      const [tags, setTags] = createSignal<string[]>(['solid-2.0', 'primitives', 'design-system']);
+      return <TagChipInput label="Workspace Tags" tags={tags()} onChange={setTags} />;
     },
   },
   {
@@ -387,10 +420,16 @@ export const formDocs: readonly ComponentDocEntry[] = [
     name: 'PropertyGroup & PropertyRow',
     section: 'forms',
     status: 'canonical',
-    summary:
-      '14px --ura-radius-group settings card with hairline-divided label/description/control rows.',
+    summary: '14px --ura-radius-floating settings card with hairline-divided label/description/control rows.',
     importStatement: "import { PropertyGroup, PropertyRow } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/form/PropertyRow.tsx',
+    props: [
+      { name: 'label', type: 'JSX.Element', description: 'Group heading or row label.' },
+      { name: 'description', type: 'JSX.Element', description: 'PropertyRow: secondary helper line.' },
+      { name: 'layout', type: '"rows" | "grid" / "inline" | "stacked"', defaultValue: '"rows" / "inline"', description: 'Group or row arrangement.' },
+      { name: 'bare / inset', type: 'boolean', defaultValue: 'false', description: 'PropertyGroup surface framing options.' },
+      { name: 'settingId', type: 'string', description: 'PropertyRow search anchor (data-setting-id).' },
+    ],
     playground: () => {
       const [notify, setNotify] = createSignal(true);
       const [compact, setCompact] = createSignal(false);

@@ -69,6 +69,12 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
       '480ms/360ms expo-out height accordions and RetainedPresence for exit-animated unmounting.',
     importStatement: "import { Collapse, CollapsibleCard, Presence } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/motion/Collapse.tsx',
+    props: [
+      { name: 'Collapse.open', type: 'boolean', description: 'Controls animated height reveal (480ms open / 360ms close).' },
+      { name: 'CollapsibleCard.title / defaultOpen', type: 'JSX.Element / boolean', description: 'Accordion header and initial state.' },
+      { name: 'Presence.when', type: 'boolean', description: 'Retains unmounting DOM until exit handle settles.' },
+      { name: 'Presence.origin / enter / exit', type: 'Element | BloomRect / fn', description: 'Optional trigger origin or custom enter/exit motion.' },
+    ],
     playground: () => {
       const [expanded, setExpanded] = createSignal(true);
       const [present, setPresent] = createSignal(true);
@@ -113,6 +119,11 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
     sourcePath: 'packages/ui/src/features/chat/ChatInlineBlocks.tsx',
     driftNote:
       'Drift #11: 14 feature block files carry @primitive TSDoc tags despite living in features/* instead of primitives/*.',
+    props: [
+      { name: 'id', type: 'string', description: 'Stable inline block identifier.' },
+      { name: 'kind', type: 'InlineBlockKind', description: 'Registry discriminator ("approval-gate", "reasoning-pill", "checklist", etc.).' },
+      { name: 'payload', type: 'Block-specific payload', description: 'Typed payload validated per registered block.' },
+    ],
     playground: () => {
       const [items, setItems] = createSignal([
         {
