@@ -70,16 +70,18 @@
   flex-shrink: 0;
   user-select: none;
   background-clip: padding-box;
-  transform: translateZ(0);
-  backface-visibility: hidden;
   transition:
-    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-fast) var(--ura-motion-ease),
     color var(--ura-motion-fast) var(--ura-motion-ease);
 }
 
-.ura-btn-icon-only:active:not(:disabled) {
-  transform: translateZ(0) scale(0.93);
+.ura-btn-icon-only svg {
+  transform: translate3d(0, 0, 0) scale(1);
+  transition: transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy);
+}
+
+.ura-btn-icon-only:active:not(:disabled) svg {
+  transform: translate3d(0, 0, 0) scale(0.875);
   transition: transform 80ms var(--ura-ease-snap-in);
 }
 
@@ -136,13 +138,17 @@
   user-select: none;
   background-clip: padding-box;
   transition:
-    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-fast) var(--ura-motion-ease),
     color var(--ura-motion-fast) var(--ura-motion-ease);
 }
 
-.ura-chrome-icon-btn:active:not(:disabled) {
-  transform: scale(0.92);
+.ura-chrome-icon-btn svg {
+  transform: translate3d(0, 0, 0) scale(1);
+  transition: transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy);
+}
+
+.ura-chrome-icon-btn:active:not(:disabled) svg {
+  transform: translate3d(0, 0, 0) scale(0.875);
   transition: transform 80ms var(--ura-ease-snap-in);
 }
 
@@ -888,10 +894,9 @@ body,
   overflow: hidden;
   user-select: none;
   transition:
-    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color 150ms var(--ura-ease-expo-out),
     border-color 150ms var(--ura-ease-expo-out),
-    box-shadow 220ms var(--ura-ease-expo-out),
+    box-shadow 180ms var(--ura-ease-expo-out),
     color 150ms ease;
 }
 
@@ -920,8 +925,8 @@ body,
 }
 
 .ura-btn-kinetic:active:not(:disabled) {
-  transform: scale(0.96);
-  transition: transform 80ms var(--ura-ease-snap-in);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+  filter: brightness(0.96);
 }
 
 @keyframes uraKineticBurst {
@@ -8553,7 +8558,6 @@ span.ura-thinking-detail {
   cursor: pointer;
   user-select: none;
   transition:
-    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-fast) var(--ura-motion-ease),
     color var(--ura-motion-fast) var(--ura-motion-ease);
 }
@@ -8563,8 +8567,13 @@ span.ura-thinking-detail {
   color: var(--ura-fg-primary);
 }
 
-.ura-stepper-btn:active:not(:disabled) {
-  transform: scale(0.9);
+.ura-stepper-btn svg {
+  transform: translate3d(0, 0, 0) scale(1);
+  transition: transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy);
+}
+
+.ura-stepper-btn:active:not(:disabled) svg {
+  transform: translate3d(0, 0, 0) scale(0.875);
   transition: transform 80ms var(--ura-ease-snap-in);
 }
 
@@ -9926,16 +9935,7 @@ span.ura-thinking-detail {
   align-self: flex-start;
   overflow: hidden;
   background: var(--ura-element-fill-rest);
-  transform: translateZ(0);
-  backface-visibility: hidden;
-  transition:
-    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
-    background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
-}
-
-.ura-split-menu:active {
-  transform: translateZ(0) scale(0.97);
-  transition: transform 80ms var(--ura-ease-snap-in);
+  transition: background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
 }
 
 .ura-split-menu-labeled {
@@ -14859,11 +14859,7 @@ span.ura-thinking-detail {
   user-select: none;
   touch-action: none;
   overflow: hidden;
-  transform: translateZ(0);
-  backface-visibility: hidden;
-  transition:
-    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
-    background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
+  transition: background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
 }
 
 .ura-hold-btn[data-variant="destructive"] {
@@ -14888,8 +14884,7 @@ span.ura-thinking-detail {
 }
 
 .ura-hold-btn[data-holding="true"] {
-  transform: scale(0.95);
-  transition: transform 80ms var(--ura-ease-snap-in);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 .ura-hold-btn:disabled {
