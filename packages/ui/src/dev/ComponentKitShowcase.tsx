@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
-import { Badge } from '../components/primitives/Badge';
 import { PrimitiveI18nProvider } from '../components/primitives/shared';
 import {
+  Badge,
   EmptyState,
   GlassToastHost,
   Input,
@@ -13,6 +13,7 @@ import {
 } from '../primitives';
 import { Search, Sparkles } from '../primitives/icon';
 import { ComponentDocPage } from './kit/ComponentDocPage';
+import { animationDocs } from './kit/docs/animations';
 import { auditDocs } from './kit/docs/audit';
 import { buttonDocs } from './kit/docs/buttons';
 import { displayDocs } from './kit/docs/display';
@@ -33,6 +34,7 @@ const ALL_DOCS: readonly ComponentDocEntry[] = [
   ...formDocs,
   ...overlayDocs,
   ...displayDocs,
+  ...animationDocs,
   ...motionAndBlockDocs,
   ...auditDocs,
 ];

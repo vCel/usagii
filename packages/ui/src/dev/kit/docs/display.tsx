@@ -524,36 +524,77 @@ export const displayDocs: readonly ComponentDocEntry[] = [
   },
   {
     id: 'empty-state',
-    name: 'EmptyState & MiddleTruncate',
+    name: 'EmptyState',
     section: 'display',
     status: 'canonical',
     summary:
-      'Centered empty placeholder with 40×40px icon well, and MiddleTruncate preserving head…tail of long paths.',
-    importStatement: "import { EmptyState, MiddleTruncate } from '../primitives';",
+      'Centered empty placeholder with a 40×40px icon well, optional heading, explanatory copy, and action button.',
+    importStatement: "import { EmptyState } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/display/EmptyState.tsx',
     props: [
-      { name: 'EmptyState.description', type: 'string', description: 'Required explanatory copy.' },
-      { name: 'EmptyState.icon / title / action', type: 'JSX.Element / string', description: 'Optional icon well, heading, and CTA button.' },
-      { name: 'EmptyState.compact', type: 'boolean', defaultValue: 'false', description: 'Reduces vertical padding for inline cards.' },
-      { name: 'MiddleTruncate.text', type: 'string', description: 'String truncated dynamically in the middle via ResizeObserver.' },
+      { name: 'description', type: 'string', description: 'Required explanatory copy.' },
+      { name: 'icon', type: 'JSX.Element', description: 'Optional Hugeicons glyph inside the 40×40px well.' },
+      { name: 'title', type: 'string', description: 'Optional heading above description.' },
+      { name: 'action', type: 'JSX.Element', description: 'Optional primary or secondary CTA button.' },
+      { name: 'compact', type: 'boolean', defaultValue: 'false', description: 'Reduces vertical padding for inline cards.' },
     ],
-    playground: () => (
-      <div class="flex flex-col gap-4">
-        <EmptyState
-          compact
-          icon={<FolderOpen class="w-4 h-4" />}
-          title="No active worktrees"
-          description="Create a topic branch from dev to start isolated work."
-          action={
-            <Button size="sm" variant="secondary" onClick={() => toast.info('Create worktree')}>
-              New Worktree
-            </Button>
-          }
-        />
-        <div class="max-w-sidebar font-code text-caption text-fg-primary">
-          <MiddleTruncate text="packages/ui/src/primitives/webview-surface/WebViewPopoverBackdrop.tsx" />
+    playground: () => {
+      const [compact, setCompact] = createSignal(false);
+      return (
+        <div class="flex flex-col gap-3">
+          <div class="rounded-control border border-solid border-border-subtle bg-bg-canvas">
+            <EmptyState
+              compact={compact()}
+              icon={<FolderOpen class="w-4 h-4" />}
+              title="No active worktrees"
+              description="Create a topic branch from dev to start isolated work."
+              action={
+                <Button size="sm" variant="secondary" onClick={() => toast.info('Create worktree')}>
+                  New Worktree
+                </Button>
+              }
+            />
+          </div>
+          <Switch label="Compact" checked={compact()} onChange={setCompact} />
         </div>
-      </div>
-    ),
+      );
+    },
+  },
+  {
+    id: 'middle-truncate',
+    name: 'MiddleTruncate',
+    section: 'display',
+    status: 'canonical',
+    summary:
+      'Dynamic middle-ellipsis text primitive preserving both head and tail of long file paths or IDs via ResizeObserver.',
+    importStatement: "import { MiddleTruncate } from '../primitives';",
+    sourcePath: 'packages/ui/src/primitives/controls/MiddleTruncate.tsx',
+    props: [
+      { name: 'text', type: 'string', description: 'Full string dynamically truncated in the middle when wider than its container.' },
+      { name: 'class', type: 'string', description: 'Optional typography or color classes.' },
+    ],
+    playground: () => {
+      const [width, setWidth] = createSignal(240);
+      return (
+        <div class="flex flex-col gap-4">
+          <div class="flex items-center justify-center rounded-control border border-solid border-border-subtle bg-bg-canvas p-5">
+            <div
+              class="rounded-row bg-element-fill-rest px-3 py-2 font-code text-caption text-fg-primary"
+              style={{ width: `${width()}px`, 'max-width': '100%' }}
+            >
+              <MiddleTruncate text="packages/ui/src/primitives/webview-surface/WebViewPopoverBackdrop.tsx" />
+            </div>
+          </div>
+          <RangeSlider
+            label={`Container width (${width()}px)`}
+            min={140}
+            max={440}
+            step={10}
+            value={width()}
+            onChange={setWidth}
+          />
+        </div>
+      );
+    },
   },
 ];

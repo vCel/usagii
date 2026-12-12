@@ -174,7 +174,7 @@ export function DataTable(props: DataTableProps): JSX.Element {
                       const raw = () => row[colIndex()] ?? '';
                       const segments = createMemo(() => parseInlineBadgeSegments(raw()));
                       return (
-                        <td class="font-code">
+                        <td class={colIndex() === 0 ? 'font-ui font-label text-fg-primary' : 'font-code text-caption text-fg-secondary'}>
                           <Show when={raw().includes(':badge[')} fallback={raw()}>
                             <For each={segments()}>
                               {(seg) =>

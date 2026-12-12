@@ -12017,14 +12017,12 @@ span.ura-thinking-detail {
    ============================================================ */
 
 .ura-data-table-frame {
-  border: var(--ura-hairline) solid var(--ura-border-subtle);
-  border-radius: var(--ura-radius-control);
-  background: var(--ura-bg-canvas);
-  overflow: hidden;
+  border: 0;
+  background: transparent;
 }
 
 .ura-data-table-empty {
-  padding: var(--ura-space-3) var(--ura-space-4);
+  padding: var(--ura-space-3) var(--ura-space-2);
 }
 
 .ura-data-table {
@@ -12036,20 +12034,22 @@ span.ura-thinking-detail {
 
 .ura-data-table th {
   text-align: left;
-  padding: var(--ura-space-2) var(--ura-space-3);
+  padding: var(--ura-space-2) var(--ura-space-2_5);
   border-bottom: var(--ura-hairline) solid var(--ura-border-subtle);
-  background: var(--ura-bg-surface);
+  background: transparent;
   font-size: var(--ura-type-caption);
   font-weight: var(--ura-label-weight);
-  color: var(--ura-fg-secondary);
+  letter-spacing: 0.015em;
+  color: var(--ura-fg-muted);
   white-space: nowrap;
 }
 
 .ura-data-table td {
-  padding: var(--ura-space-2) var(--ura-space-3);
+  padding: var(--ura-space-2_5);
   border-bottom: var(--ura-hairline) solid var(--ura-border-subtle);
   font-variant-numeric: tabular-nums;
-  vertical-align: top;
+  vertical-align: middle;
+  transition: background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
 }
 
 .ura-data-table tbody tr:last-child td {
@@ -12057,7 +12057,15 @@ span.ura-thinking-detail {
 }
 
 .ura-data-table tbody tr:hover td {
-  background: var(--ura-element-fill-hover);
+  background: var(--ura-element-fill-rest);
+}
+
+.ura-data-table tbody tr:hover td:first-child {
+  border-radius: var(--ura-radius-row) 0 0 var(--ura-radius-row);
+}
+
+.ura-data-table tbody tr:hover td:last-child {
+  border-radius: 0 var(--ura-radius-row) var(--ura-radius-row) 0;
 }
 
 .ura-data-table-head-label {
@@ -12070,11 +12078,13 @@ span.ura-thinking-detail {
   align-items: center;
   gap: var(--ura-space-1);
   border: 0;
-  padding: 2px var(--ura-space-1);
-  border-radius: var(--ura-space-2);
+  padding: 3px 6px;
+  margin: -3px -6px;
+  border-radius: var(--ura-radius-row);
   background: transparent;
   color: inherit;
   font: inherit;
+  letter-spacing: inherit;
   cursor: pointer;
   transition:
     background-color var(--ura-motion-fast) var(--ura-ease-expo-out),
