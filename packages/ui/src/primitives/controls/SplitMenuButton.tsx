@@ -39,15 +39,15 @@ export interface SplitMenuButtonProps {
 }
 
 const HALF_CLASS =
-  'inline-flex items-center justify-center leading-none border-0 bg-transparent text-fg-secondary hover:text-fg-primary hover:bg-element-fill-hover disabled:text-fg-disabled disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors duration-fast cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
+  'inline-flex items-center justify-center leading-none border-0 bg-transparent text-fg-secondary hover:text-fg-primary hover:bg-element-fill-hover active:bg-element-fill-selected disabled:text-fg-disabled disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors duration-fast cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
 
 /**
  * @primitive SplitMenuButton
  * @invariants
- * - One `9999px` pill split in two: the primary action (left, icon-only or `textLabel`) runs the default;
+ * - One borderless tonal `9999px` pill (`width: fit-content`) split in two: the primary action (left, icon-only or `textLabel`) runs the default;
  *   the joined chevron (right) opens an origin-blooming `<GlassPopover role="menu" />` of alternatives.
  * - The menu is hidden when there are no items; the primary action still works.
- * - The halves share one pill on hover/focus and are divided by a hairline (`.ura-split-menu`).
+ * - The halves share one elevated pill surface divided by a soft inset hairline (`.ura-split-menu`).
  * - Supports optional `section` dividers and `checked` toggle rows without leaking domain concepts.
  * @consumers Terminal "new terminal" + profile picker (`features/terminal`), File Preview "Open | v" desktop-app picker, future browser/composer split actions
  */
@@ -60,10 +60,10 @@ export function SplitMenuButton(props: SplitMenuButtonProps): JSX.Element {
     <div
       data-split-menu-button="true"
       data-labeled={isLabeled() ? 'true' : undefined}
+      data-open={open() ? 'true' : undefined}
       class={cn(
         'ura-split-menu relative inline-flex items-center rounded-pill shrink-0',
-        isLabeled() &&
-          'ura-split-menu-labeled border border-solid border-border-subtle bg-bg-elevated',
+        isLabeled() && 'ura-split-menu-labeled',
         props.class,
       )}
     >
@@ -71,12 +71,13 @@ export function SplitMenuButton(props: SplitMenuButtonProps): JSX.Element {
         type="button"
         aria-label={props.label}
         title={props.label}
+        data-ripple={!props.disabled ? 'true' : undefined}
         disabled={props.disabled}
         onClick={() => props.onClick()}
         class={cn(
           HALF_CLASS,
           isLabeled()
-            ? 'h-7 pl-2.5 pr-2.5 gap-1.5 text-caption font-label text-fg-primary rounded-l-pill'
+            ? 'h-8 pl-3 pr-2.5 gap-1.5 text-caption font-label text-fg-primary rounded-l-pill'
             : 'ura-pane-bar-btn p-0 rounded-l-pill',
           props.items.length === 0 && 'rounded-r-pill',
         )}
@@ -93,12 +94,13 @@ export function SplitMenuButton(props: SplitMenuButtonProps): JSX.Element {
           aria-haspopup="menu"
           aria-expanded={open() ? 'true' : 'false'}
           data-open={open() ? 'true' : undefined}
+          data-ripple={!props.disabled ? 'true' : undefined}
           disabled={props.disabled}
           onClick={() => setOpen((prev) => !prev)}
           class={cn(
             HALF_CLASS,
             'ura-split-menu-chevron relative rounded-r-pill',
-            isLabeled() && 'h-7 w-7',
+            isLabeled() && 'h-8 w-8',
           )}
         >
           <ChevronDown

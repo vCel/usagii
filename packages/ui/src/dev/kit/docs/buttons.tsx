@@ -299,17 +299,31 @@ export const buttonDocs: readonly ComponentDocEntry[] = [
       { name: 'onSelect', type: '(id: string) => void', description: 'Dropdown item selection.' },
     ],
     playground: () => (
-      <SplitMenuButton
-        label="Run Verify"
-        icon={() => <Terminal class="w-3.5 h-3.5" />}
-        menuLabel="Verify targets"
-        onClick={() => toast.info('Running verify:changed')}
-        onSelect={(id) => toast.info(`Selected ${id}`)}
-        items={[
-          { id: 'changed', label: 'verify:changed', isDefault: true },
-          { id: 'all', label: 'verify (full gate)' },
-        ]}
-      />
+      <div class="flex flex-wrap items-center gap-3">
+        <SplitMenuButton
+          label="Run Verify"
+          textLabel="Run Verify"
+          icon={() => <Terminal class="w-3.5 h-3.5" />}
+          menuLabel="Verify targets"
+          onClick={() => toast.info('Running verify:changed')}
+          onSelect={(id) => toast.info(`Selected ${id}`)}
+          items={[
+            { id: 'changed', label: 'verify:changed', isDefault: true },
+            { id: 'all', label: 'verify (full gate)' },
+          ]}
+        />
+        <SplitMenuButton
+          label="New Terminal"
+          icon={() => <Terminal class="w-3.5 h-3.5" />}
+          menuLabel="Terminal profiles"
+          onClick={() => toast.info('New PowerShell terminal')}
+          onSelect={(id) => toast.info(`Switched profile: ${id}`)}
+          items={[
+            { id: 'pwsh', label: 'PowerShell', isDefault: true },
+            { id: 'wsl', label: 'WSL Ubuntu' },
+          ]}
+        />
+      </div>
     ),
   },
 ];

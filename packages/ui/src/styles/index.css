@@ -9671,21 +9671,30 @@ span.ura-thinking-detail {
   color: var(--ura-accent-fg);
 }
 
-/* SplitMenuButton: the two halves share one pill on hover and are divided by a hairline, so they read as
-   one control with two hit areas instead of two loose icons. */
+/* SplitMenuButton: borderless tonal pill with two halves divided by a soft inset hairline */
 .ura-split-menu {
-  transition: background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
-}
-
-.ura-split-menu:hover,
-.ura-split-menu:focus-within {
+  width: fit-content;
+  align-self: flex-start;
+  overflow: hidden;
   background: var(--ura-element-fill-rest);
+  transition:
+    transform 200ms var(--ura-ease-spring-tactile),
+    background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
 }
 
-.ura-split-menu-labeled:hover,
-.ura-split-menu-labeled:focus-within {
+.ura-split-menu:active {
+  transform: scale(0.97);
+  transition: transform 80ms var(--ura-ease-snap-in);
+}
+
+.ura-split-menu-labeled {
   background: var(--ura-bg-elevated);
-  border-color: var(--ura-border-strong);
+  box-shadow: var(--ura-elevation-floating);
+}
+
+.ura-split-menu[data-open="true"] .ura-split-menu-chevron {
+  background: var(--ura-element-fill-selected);
+  color: var(--ura-fg-primary);
 }
 
 .ura-split-menu-popover {
@@ -9696,7 +9705,7 @@ span.ura-thinking-detail {
   content: "";
   position: absolute;
   inset-inline-start: 0;
-  inset-block: var(--ura-space-2);
+  inset-block: 7px;
   inline-size: var(--ura-hairline);
   background: var(--ura-border-subtle);
 }
