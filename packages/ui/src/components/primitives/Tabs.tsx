@@ -99,7 +99,6 @@ export function Tabs<T extends string = string>(props: TabsProps<T>): JSX.Elemen
   let listEl: HTMLDivElement | undefined;
   let lineEl: HTMLSpanElement | undefined;
   let prevLeft: number | null = null;
-  let prevWidth: number | null = null;
 
   const resolvedSize = createMemo<TabsSize>(() => {
     if (props.size) return props.size;
@@ -125,7 +124,6 @@ export function Tabs<T extends string = string>(props: TabsProps<T>): JSX.Elemen
     if (!activeBtn) {
       lineEl.style.visibility = 'hidden';
       prevLeft = null;
-      prevWidth = null;
       return;
     }
 
@@ -136,29 +134,24 @@ export function Tabs<T extends string = string>(props: TabsProps<T>): JSX.Elemen
       return;
     }
 
-    const left = btnRect.left - listRect.left + listEl.scrollLeft;
-    const width = btnRect.width;
+    const lineWidth = resolvedSize() === 'compact' ? 16 : 20;
+    const left = btnRect.left - listRect.left + listEl.scrollLeft + (btnRect.width - lineWidth) / 2;
+    const top = btnRect.bottom - listRect.top - 2;
     const fromLeft = prevLeft;
-    const fromWidth = prevWidth;
     prevLeft = left;
-    prevWidth = width;
 
     lineEl.style.left = `${left}px`;
-    lineEl.style.width = `${width}px`;
+    lineEl.style.top = `${top}px`;
+    lineEl.style.width = `${lineWidth}px`;
     lineEl.style.visibility = 'visible';
 
-    if (!animate || fromLeft === null || fromWidth === null || isInstantMotion()) {
+    if (!animate || fromLeft === null || isInstantMotion()) {
       lineEl.style.transform = '';
       return;
     }
     const dx = fromLeft - left + currentTranslateX(lineEl);
-    const sx = width > 0 ? fromWidth / width : 1;
-    if (Math.abs(dx) < 0.5 && Math.abs(sx - 1) < 0.01) return;
-    void motionAnimate(
-      lineEl,
-      { transform: [`translateX(${dx}px) scaleX(${sx})`, 'none'] },
-      { spring: 'soft' },
-    );
+    if (Math.abs(dx) < 0.5) return;
+    void motionAnimate(lineEl, { transform: [`translateX(${dx}px)`, 'none'] }, { spring: 'soft' });
   };
 
   let hasInitialized = false;

@@ -11722,8 +11722,8 @@ span.ura-thinking-detail {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--ura-space-1);
-  padding-bottom: var(--ura-space-1);
+  gap: 2px;
+  padding-bottom: var(--ura-space-2);
   border-bottom: 1px solid var(--ura-border-subtle);
 }
 
@@ -11732,7 +11732,7 @@ span.ura-thinking-detail {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 36px;
+  height: 32px;
   padding: 0 var(--ura-space-3);
   border: 0;
   border-radius: var(--ura-radius-row);
@@ -11776,15 +11776,14 @@ span.ura-thinking-detail {
   outline-offset: calc(-1 * var(--ura-focus-ring-width));
 }
 
-/* Horizontal twin of .ura-vtab-active-line: moved via transform only on the soft spring */
+/* Horizontal mirror of .ura-vtab-active-line: short centered pill flush on the active tab's bottom edge */
 .ura-tabs-active-line {
   position: absolute;
   left: 0;
-  bottom: -1px;
+  top: 0;
   height: 2px;
   border-radius: var(--ura-radius-pill);
   background: var(--ura-accent-solid);
-  transform-origin: left center;
   pointer-events: none;
   visibility: hidden;
 }
