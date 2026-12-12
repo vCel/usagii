@@ -3930,17 +3930,18 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   display: flex;
   align-items: center;
   gap: var(--ura-space-2);
-  width: 100%;
-  block-size: 42px;
-  padding: 0 14px;
+  width: calc(100% - 8px);
+  margin: 4px;
+  block-size: 36px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--ura-radius-control);
   background: transparent;
   color: var(--ura-fg-muted);
   font-weight: var(--ura-label-weight);
   text-align: left;
   cursor: pointer;
-  max-inline-size: 100%;
+  max-inline-size: calc(100% - 8px);
   min-inline-size: 0;
   overflow: hidden;
   transition:
@@ -4518,12 +4519,14 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 }
 
 .ura-tools-hdr {
-  width: 100%;
-  block-size: 42px;
+  width: calc(100% - 8px);
+  margin: 4px;
+  block-size: 36px;
   appearance: none;
   border: 0;
+  border-radius: var(--ura-radius-control);
   background: transparent;
-  padding: 0 14px;
+  padding: 0 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4796,15 +4799,16 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 }
 
 .ura-tool-row-btn {
-  width: 100%;
-  min-block-size: 40px;
+  width: calc(100% - 8px);
+  margin: 0 4px;
+  min-block-size: 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--ura-space-3);
-  padding: 0 14px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--ura-radius-row);
   background: transparent;
   color: var(--ura-fg-primary);
   font: inherit;
