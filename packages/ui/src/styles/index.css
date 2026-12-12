@@ -3499,6 +3499,7 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   top: 0;
   bottom: 0;
   left: 0;
+  overflow: hidden;
   width: calc(
     var(--ura-cmp-track-height) +
     (100% - var(--ura-cmp-track-height)) *
@@ -3512,6 +3513,64 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 .ura-effort-slider[data-aurora="true"] .ura-effort-fill {
   background-size: 200% 100%;
   animation: uraEffortAurora var(--ura-cmp-aurora-duration) linear infinite;
+}
+
+/* Pure-CSS GPU-composited sheen + starfield sparkle texture (zero extra DOM nodes) */
+.ura-effort-slider[data-aurora="true"] .ura-effort-fill::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 200%;
+  background: linear-gradient(
+    105deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.2) 45%,
+    rgba(255, 255, 255, 0.32) 50%,
+    rgba(255, 255, 255, 0.2) 55%,
+    transparent 80%
+  );
+  pointer-events: none;
+  animation: uraEffortSheen 3.2s var(--ura-ease-expo-out) infinite;
+}
+
+.ura-effort-slider[data-aurora="true"] .ura-effort-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 200%;
+  background-image:
+    radial-gradient(1.5px 1.5px at 12px 6px, rgba(255, 255, 255, 0.9), transparent),
+    radial-gradient(1.25px 1.25px at 34px 15px, rgba(255, 255, 255, 0.75), transparent),
+    radial-gradient(1.75px 1.75px at 58px 8px, rgba(255, 255, 255, 0.95), transparent),
+    radial-gradient(1.25px 1.25px at 84px 16px, rgba(255, 255, 255, 0.7), transparent),
+    radial-gradient(1.5px 1.5px at 106px 7px, rgba(255, 255, 255, 0.85), transparent);
+  background-size: 120px 22px;
+  background-repeat: repeat-x;
+  pointer-events: none;
+  animation: uraEffortStarfield 4.4s linear infinite;
+}
+
+@keyframes uraEffortSheen {
+  0% {
+    transform: translateX(-60%);
+  }
+  100% {
+    transform: translateX(60%);
+  }
+}
+
+@keyframes uraEffortStarfield {
+  0% {
+    transform: translateX(0);
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateX(-120px);
+    opacity: 0.55;
+  }
 }
 
 @keyframes uraEffortAurora {

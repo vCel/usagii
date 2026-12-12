@@ -544,12 +544,12 @@
   --ura-cmp-glass-blur: 24px;
   --ura-cmp-glass-saturation: 120%;
 
-  --ura-effort-fill-default: linear-gradient(90deg, #525866, #6e7787);
-  --ura-effort-fill-low: linear-gradient(90deg, #3b82f6, #60a5fa);
-  --ura-effort-fill-medium: linear-gradient(90deg, #22c55e, #34d399);
-  --ura-effort-fill-high: linear-gradient(90deg, #22c55e, #2dd4bf);
-  --ura-effort-fill-xhigh: linear-gradient(90deg, #22c55e, #14b8a6, #0ea5e9, #14b8a6, #22c55e);
-  --ura-effort-fill-max: linear-gradient(90deg, #22c55e, #06b6d4, #2563eb, #06b6d4, #22c55e);
+  --ura-effort-fill-default: linear-gradient(90deg in oklch, #525866, #6e7787, #525866);
+  --ura-effort-fill-low: linear-gradient(90deg in oklch, #3b82f6, #60a5fa, #3b82f6);
+  --ura-effort-fill-medium: linear-gradient(90deg in oklch, #22c55e, #34d399, #22c55e);
+  --ura-effort-fill-high: linear-gradient(90deg in oklch, #22c55e, #14b8a6, #2dd4bf, #14b8a6, #22c55e);
+  --ura-effort-fill-xhigh: linear-gradient(90deg in oklch, #22c55e, #14b8a6, #0ea5e9, #14b8a6, #22c55e);
+  --ura-effort-fill-max: linear-gradient(90deg in oklch, #22c55e, #06b6d4, #2563eb, #06b6d4, #22c55e);
   --ura-effort-glow-default: 0 0 10px -2px #6e778740;
   --ura-effort-glow-low: 0 0 12px -2px #3b82f673;
   --ura-effort-glow-medium: 0 0 12px -2px #22c55e73;

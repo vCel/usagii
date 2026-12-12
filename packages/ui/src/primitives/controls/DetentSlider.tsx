@@ -98,7 +98,6 @@ export function computeDetentMagneticDrag(
   };
 }
 
-const SPARKLES = [0, 1, 2, 3, 4] as const;
 const POSITION = '--ura-effort-pct';
 const WIDTH_RATIO = '--ura-effort-width-ratio';
 const TRACK_HEIGHT = 'var(--ura-cmp-track-height)';
@@ -240,13 +239,7 @@ export function DetentSlider(props: DetentSliderProps): JSX.Element {
         onLostPointerCapture={handlePointerEnd}
       >
         <div ref={track} class="ura-effort-track" aria-hidden="true">
-          <div class="ura-effort-fill">
-            <Show when={props.sparkles}>
-              <For each={SPARKLES}>
-                {(n) => <span class="ura-effort-sparkle" data-n={n} style={{ '--i': n }} />}
-              </For>
-            </Show>
-          </div>
+          <div class="ura-effort-fill" />
           <For each={props.options}>
             {(_, i) => (
               <span
