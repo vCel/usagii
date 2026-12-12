@@ -12313,7 +12313,7 @@ span.ura-thinking-detail {
   height: 14px;
 }
 
-/* Slim Badge geometry: 20px row, 2px block padding, 12px icons. */
+/* Slim Badge geometry: sm = 20px, xs = 18px; borderless interactive press with persistent compositor layer. */
 .ura-badge-slim {
   min-height: 20px;
   padding-block: 2px;
@@ -12322,6 +12322,44 @@ span.ura-thinking-detail {
 .ura-badge-slim svg {
   width: 12px;
   height: 12px;
+}
+
+.ura-badge-xs {
+  min-height: 18px;
+  padding-block: 1px;
+}
+
+.ura-badge-xs svg {
+  width: 11px;
+  height: 11px;
+}
+
+.ura-badge-interactive {
+  will-change: transform;
+  transform: translate3d(0, 0, 0) scale(1);
+  backface-visibility: hidden;
+  transition:
+    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
+    background-color var(--ura-motion-fast) var(--ura-motion-ease),
+    color var(--ura-motion-fast) var(--ura-motion-ease);
+}
+
+.ura-badge-interactive:active {
+  transform: translate3d(0, 0, 0) scale(0.95);
+  transition: transform 90ms var(--ura-ease-snap-in);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ura-badge-interactive,
+  .ura-badge-interactive:active {
+    transform: none;
+    transition: none;
+  }
+}
+
+[data-reduced-motion="true"] :is(.ura-badge-interactive, .ura-badge-interactive:active) {
+  transform: none;
+  transition: none;
 }
 
 /* Steps (Image 11) */
@@ -12734,14 +12772,6 @@ span.ura-thinking-detail {
 .ura-thread-status-dot[data-status="needs_input"],
 .ura-thread-status-dot[data-status="needs_review"] {
   background: var(--ura-safety-warning-fg);
-}
-
-.ura-thread-diff-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--ura-space-1);
-  font-size: var(--ura-type-caption);
-  font-variant-numeric: tabular-nums;
 }
 
 .ura-queued-followup-strip {

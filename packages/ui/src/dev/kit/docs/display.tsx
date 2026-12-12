@@ -1,7 +1,11 @@
 import { createSignal } from 'solid-js';
-import { Badge, type BadgeTone } from '../../../components/primitives/Badge';
 import {
   ActionCardGrid,
+  Badge,
+  type BadgeShape,
+  type BadgeSize,
+  type BadgeTone,
+  type BadgeVariant,
   Button,
   ChoiceCardGrid,
   CommitGraph,
@@ -14,6 +18,7 @@ import {
   RangeSlider,
   SectionCard,
   SegmentedControl,
+  Switch,
   toast,
   UsageMeter,
   UsageMeterBar,
@@ -27,32 +32,74 @@ export const displayDocs: readonly ComponentDocEntry[] = [
     id: 'badge',
     name: 'Badge',
     section: 'display',
-    status: 'drift',
-    summary: 'Pill status badge with 6 tones. Warning tone enforces accessible "Warning:" prefix.',
-    importStatement: "import { Badge } from '../components/primitives/Badge';",
-    sourcePath: 'packages/ui/src/components/primitives/Badge.tsx',
-    driftNote:
-      'Drift #2 & #4: 5 divergent tone unions exist across primitives, and 7 ad-hoc badge CSS classes coexist in index.css.',
+    status: 'canonical',
+    summary:
+      'Borderless tonal or solid status badge across 7 semantic tones, 2 sizes (xs/sm), and pill/square shapes. Warning enforces accessible "Warning:" prefix (R6).',
+    importStatement: "import { Badge } from '../primitives';",
+    sourcePath: 'packages/ui/src/primitives/display/Badge.tsx',
     props: [
       {
         name: 'tone',
-        type: '"neutral"|"info"|"success"|"warning"|"error"|"elevated"',
+        type: '"neutral" | "accent" | "info" | "success" | "warning" | "error" | "elevated"',
         defaultValue: '"neutral"',
         description: 'Semantic palette.',
+      },
+      {
+        name: 'size',
+        type: '"xs" | "sm"',
+        defaultValue: '"sm"',
+        description: 'Compact 18px (xs) vs default 20px (sm).',
+      },
+      {
+        name: 'variant',
+        type: '"subtle" | "solid"',
+        defaultValue: '"subtle"',
+        description: 'Borderless tonal tint or high-contrast solid fill.',
+      },
+      {
+        name: 'shape',
+        type: '"pill" | "square"',
+        defaultValue: '"pill"',
+        description: '9999px pill vs 8px rounded-row badge.',
+      },
+      {
+        name: 'showIcon',
+        type: 'boolean',
+        defaultValue: 'true',
+        description: 'Toggle leading semantic icon (always shown on warning per R6).',
       },
       {
         name: 'interactive',
         type: 'boolean',
         defaultValue: 'false',
-        description: 'Adds interactive hover/focus styling.',
+        description: 'Adds focus ring and snappy spring press feedback.',
+      },
+      {
+        name: 'disabled / loading / error',
+        type: 'boolean / string',
+        description: 'Disabled state, loading note, or inline error note.',
       },
     ],
     playground: () => {
       const [tone, setTone] = createSignal<BadgeTone>('success');
+      const [size, setSize] = createSignal<BadgeSize>('sm');
+      const [variant, setVariant] = createSignal<BadgeVariant>('subtle');
+      const [shape, setShape] = createSignal<BadgeShape>('pill');
+      const [showIcon, setShowIcon] = createSignal(true);
+      const [interactive, setInteractive] = createSignal(false);
       return (
         <div class="flex flex-col gap-3">
           <div class="flex items-center justify-center rounded-control border border-solid border-border-subtle bg-bg-canvas p-5">
-            <Badge tone={tone()}>{tone() === 'warning' ? 'quota low' : `Status: ${tone()}`}</Badge>
+            <Badge
+              tone={tone()}
+              size={size()}
+              variant={variant()}
+              shape={shape()}
+              showIcon={showIcon()}
+              interactive={interactive()}
+            >
+              {tone() === 'warning' ? 'quota low' : `Status: ${tone()}`}
+            </Badge>
           </div>
           <SegmentedControl
             ariaLabel="Badge tone"
@@ -61,6 +108,7 @@ export const displayDocs: readonly ComponentDocEntry[] = [
             onChange={setTone}
             options={[
               { value: 'neutral', label: 'neutral' },
+              { value: 'accent', label: 'accent' },
               { value: 'info', label: 'info' },
               { value: 'success', label: 'success' },
               { value: 'warning', label: 'warning' },
@@ -68,20 +116,66 @@ export const displayDocs: readonly ComponentDocEntry[] = [
               { value: 'elevated', label: 'elevated' },
             ]}
           />
+          <div class="flex flex-wrap items-center gap-3">
+            <SegmentedControl
+              ariaLabel="Badge variant"
+              compact
+              value={variant()}
+              onChange={setVariant}
+              options={[
+                { value: 'subtle', label: 'subtle' },
+                { value: 'solid', label: 'solid' },
+              ]}
+            />
+            <SegmentedControl
+              ariaLabel="Badge size"
+              compact
+              value={size()}
+              onChange={setSize}
+              options={[
+                { value: 'xs', label: 'xs' },
+                { value: 'sm', label: 'sm' },
+              ]}
+            />
+            <SegmentedControl
+              ariaLabel="Badge shape"
+              compact
+              value={shape()}
+              onChange={setShape}
+              options={[
+                { value: 'pill', label: 'pill' },
+                { value: 'square', label: 'square' },
+              ]}
+            />
+            <Switch label="Icon" checked={showIcon()} onChange={setShowIcon} />
+            <Switch label="Interactive" checked={interactive()} onChange={setInteractive} />
+          </div>
         </div>
       );
     },
     examples: [
       {
-        title: 'All Tones Side-by-Side',
+        title: 'All 7 Tones — Subtle & Solid',
         render: () => (
-          <div class="flex flex-wrap items-center gap-2">
-            <Badge tone="neutral">neutral</Badge>
-            <Badge tone="info">info</Badge>
-            <Badge tone="success">success</Badge>
-            <Badge tone="warning">quota low</Badge>
-            <Badge tone="error">failed</Badge>
-            <Badge tone="elevated">elevated</Badge>
+          <div class="flex flex-col gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <Badge tone="neutral">neutral</Badge>
+              <Badge tone="accent">accent</Badge>
+              <Badge tone="info">info</Badge>
+              <Badge tone="success">success</Badge>
+              <Badge tone="warning">quota low</Badge>
+              <Badge tone="error">failed</Badge>
+              <Badge tone="elevated">elevated</Badge>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <Badge variant="solid" tone="neutral">neutral</Badge>
+              <Badge variant="solid" tone="accent">accent</Badge>
+              <Badge variant="solid" tone="info">info</Badge>
+              <Badge variant="solid" tone="success">success</Badge>
+              <Badge variant="solid" tone="warning">quota low</Badge>
+              <Badge variant="solid" tone="error">failed</Badge>
+              <Badge variant="solid" tone="elevated">elevated</Badge>
+            </div>
           </div>
         ),
       },

@@ -1,4 +1,12 @@
 export {
+  Badge,
+  type BadgeProps,
+  type BadgeShape,
+  type BadgeSize,
+  type BadgeTone,
+  type BadgeVariant,
+} from './Badge';
+export {
   CommitGraph,
   type CommitGraphItem,
   type CommitGraphProps,

@@ -164,9 +164,9 @@ export const auditDocs: readonly ComponentDocEntry[] = [
           ],
           [
             '4',
-            ':badge[High|error]',
-            '7 ad-hoc badge CSS classes alongside <Badge />',
-            'Consolidate onto <Badge /> variants & remove one-off CSS classes',
+            ':badge[Partial|info]',
+            'Badge canonicalized in primitives/display/Badge.tsx (7 tones, xs/sm, subtle/solid, pill/square); dead .ura-thread-diff-badge removed',
+            'Migrate remaining 6 specialized CSS badge classes onto <Badge /> over time',
           ],
           [
             '5',
