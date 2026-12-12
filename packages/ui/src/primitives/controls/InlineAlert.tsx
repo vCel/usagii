@@ -83,8 +83,8 @@ export interface InlineAlertProps {
 export type InlineAlertVariant = 'boxed' | 'docked';
 
 const TONE_CONTAINER_CLASSES: Record<InlineAlertTone, string> = {
-  error: 'border-safety-error-border bg-safety-error-bg text-safety-error-fg',
-  warning: 'border-safety-warning-border bg-safety-warning-bg text-safety-warning-fg',
+  error: 'bg-safety-error-bg text-safety-error-fg',
+  warning: 'bg-safety-warning-bg text-safety-warning-fg',
 };
 
 /**
@@ -92,11 +92,12 @@ const TONE_CONTAINER_CLASSES: Record<InlineAlertTone, string> = {
  * @invariants
  * - Single flex row (`role="alert"`) pairing the 20x20 safety icon with a wrapping message and an
  *   optional trailing `action` slot; no layout chrome, backdrop, or fixed widths.
- * - Styling uses only locked WCAG AA safety tokens (`--ura-safety-error-*` for the default `error`
- *   tone, `--ura-safety-warning-*` for `warning`) on a `rounded-control` surface with a `1px` solid border.
+ * - Styling uses WCAG AA safety tokens (`--ura-safety-error-*` for the default `error` tone,
+ *   `--ura-safety-warning-*` for `warning`) on a borderless `rounded-control` tonal surface, and
+ *   tints trailing action buttons (`.ura-inline-alert-action`) to match the active tone.
  * - `variant="docked"` (`.ura-inline-alert-docked`) is a tab attached to the top edge of the surface
  *   below it: `--ura-bg-elevated`, `--ura-border-subtle` hairline without a bottom edge, top corners
- *   `--ura-radius-field`, neutral `--ura-fg-secondary` text; only the icon takes the safety tone.
+ *   `--ura-radius-control`, neutral `--ura-fg-secondary` text; only the icon takes the safety tone.
  *   It rises in with `--ura-ease-expo-out` (none under reduced motion).
  * - The safety icons live in this primitives-layer file so `<PrimitiveErrorNote />`
  *   (`components/primitives/shared.tsx`) can render `<InlineAlert />` without a components <->
@@ -108,21 +109,21 @@ export function InlineAlert(props: InlineAlertProps): JSX.Element {
   const surface = (): string =>
     props.variant === 'docked'
       ? 'ura-inline-alert-docked'
-      : `rounded-control border border-solid px-3 py-2 ${TONE_CONTAINER_CLASSES[tone()]}`;
+      : `rounded-control px-3 py-2 ${TONE_CONTAINER_CLASSES[tone()]}`;
   return (
     <div
       id={props.id}
       role="alert"
       data-variant={props.variant ?? 'boxed'}
       data-tone={tone()}
-      class={`flex items-center gap-2 text-caption font-ui ${surface()} ${props.class ?? ''}`}
+      class={`ura-inline-alert flex items-center gap-2 text-caption font-ui ${surface()} ${props.class ?? ''}`}
     >
       <Show when={tone() === 'warning'} fallback={<ErrorIcon />}>
         <WarningIcon />
       </Show>
       <span class="min-w-0 flex-1 break-words">{props.message}</span>
       <Show when={props.action !== undefined}>
-        <span class="ml-auto shrink-0">{props.action}</span>
+        <span class="ura-inline-alert-action ml-auto shrink-0">{props.action}</span>
       </Show>
     </div>
   );

@@ -1,6 +1,6 @@
 import type { JSX } from '@solidjs/web';
 import { Errored, Show } from 'solid-js';
-import { ErrorIcon } from '../../components/primitives/shared';
+import { ErrorIcon } from './InlineAlert';
 import { PillButton } from './PillButton';
 
 /** Props for {@link ErrorBoundaryCard}. */
@@ -35,7 +35,7 @@ export function ErrorBoundaryCard(props: ErrorBoundaryCardProps): JSX.Element {
         <div
           role="alert"
           data-error-boundary-card="true"
-          class="flex flex-col gap-3 rounded-control border border-solid border-safety-error-border bg-safety-error-bg p-4 text-safety-error-fg font-ui"
+          class="flex flex-col gap-3 rounded-control bg-safety-error-bg p-4 text-safety-error-fg font-ui"
         >
           <div class="flex items-start gap-2">
             <ErrorIcon />
@@ -51,7 +51,8 @@ export function ErrorBoundaryCard(props: ErrorBoundaryCardProps): JSX.Element {
           <Show when={props.retryLabel !== undefined || props.onReset !== undefined}>
             <div class="flex items-center justify-end">
               <PillButton
-                variant="secondary"
+                variant="destructive"
+                size="sm"
                 onClick={() => {
                   props.onReset?.();
                   reset();

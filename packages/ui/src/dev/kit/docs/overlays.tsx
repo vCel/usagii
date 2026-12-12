@@ -326,28 +326,33 @@ export const overlayDocs: readonly ComponentDocEntry[] = [
   },
   {
     id: 'inline-alert',
-    name: 'InlineAlert & ErrorBoundaryCard',
+    name: 'InlineAlert',
     section: 'overlays',
     status: 'canonical',
     summary:
-      'Locked WCAG-AA safety alert banners (boxed & docked) and Solid <Errored> fallback card.',
-    importStatement: "import { InlineAlert, ErrorBoundaryCard } from '../primitives';",
+      'Borderless WCAG-AA tonal safety alert banner (boxed & docked) with tone-matched trailing action button slot.',
+    importStatement: "import { InlineAlert } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/controls/InlineAlert.tsx',
     props: [
       {
         name: 'tone',
         type: '"error" | "warning"',
         defaultValue: '"error"',
-        description: 'Locked safety palette.',
+        description: 'WCAG-AA safety palette.',
       },
       {
         name: 'variant',
         type: '"boxed" | "docked"',
         defaultValue: '"boxed"',
-        description: 'Standalone card vs docked strip.',
+        description: 'Borderless tonal card vs docked strip attached above a surface.',
       },
-      { name: 'message', type: 'string', description: 'Alert message.' },
-      { name: 'action', type: 'JSX.Element', description: 'Optional trailing action button.' },
+      { name: 'message', type: 'JSX.Element | string', description: 'Alert message.' },
+      {
+        name: 'action',
+        type: 'JSX.Element',
+        description: 'Optional trailing action button (auto-tinted to match alert tone).',
+      },
+      { name: 'id / class', type: 'string', description: 'Optional DOM id and extra layout classes.' },
     ],
     playground: () => {
       const [tone, setTone] = createSignal<'error' | 'warning'>('error');
@@ -391,20 +396,65 @@ export const overlayDocs: readonly ComponentDocEntry[] = [
         </div>
       );
     },
-    examples: [
+  },
+  {
+    id: 'error-boundary-card',
+    name: 'ErrorBoundaryCard',
+    section: 'overlays',
+    status: 'canonical',
+    summary:
+      'Solid 2.0 <Errored> fallback card isolating pane/plugin render crashes with a destructive Retry action.',
+    importStatement: "import { ErrorBoundaryCard } from '../primitives';",
+    sourcePath: 'packages/ui/src/primitives/controls/ErrorBoundaryCard.tsx',
+    props: [
       {
-        title: 'ErrorBoundaryCard',
-        render: () => (
-          <ErrorBoundaryCard
-            title="Sample ErrorBoundaryCard"
-            onReset={() => toast.info('Reset error boundary')}
-          >
-            <span class="text-caption text-fg-secondary">
-              Simulated render failure inside a pane.
-            </span>
-          </ErrorBoundaryCard>
-        ),
+        name: 'title',
+        type: 'string',
+        defaultValue: '"Surface failed to render"',
+        description: 'Heading shown above the captured error message.',
       },
+      {
+        name: 'retryLabel',
+        type: 'string',
+        defaultValue: '"Retry"',
+        description: 'Label for the recovery PillButton.',
+      },
+      {
+        name: 'onReset',
+        type: '() => void',
+        description: 'Called before resetting the Solid <Errored> boundary.',
+      },
+      { name: 'children', type: 'JSX.Element', description: 'Guarded subtree.' },
     ],
+    playground: () => {
+      const [crashed, setCrashed] = createSignal(true);
+      const CrashableChild = () => {
+        if (crashed()) {
+          throw new Error('TypeError: Cannot read properties of undefined (reading "paneId")');
+        }
+        return (
+          <div class="flex items-center justify-between gap-3 rounded-control border border-solid border-border-subtle bg-bg-canvas px-4 py-3">
+            <span class="text-caption text-fg-secondary">
+              Surface recovered cleanly inside ErrorBoundaryCard.
+            </span>
+            <Button size="xs" variant="destructive" onClick={() => setCrashed(true)}>
+              Trigger crash
+            </Button>
+          </div>
+        );
+      };
+      return (
+        <ErrorBoundaryCard
+          title="Sample ErrorBoundaryCard"
+          retryLabel="Retry surface"
+          onReset={() => {
+            setCrashed(false);
+            toast.success('Reset error boundary');
+          }}
+        >
+          <CrashableChild />
+        </ErrorBoundaryCard>
+      );
+    },
   },
 ];

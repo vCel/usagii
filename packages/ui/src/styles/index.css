@@ -2453,6 +2453,28 @@ body,
   color: var(--ura-inline-alert-icon);
 }
 
+/* Tone-matched trailing action buttons inside InlineAlert */
+.ura-inline-alert[data-tone="error"] .ura-inline-alert-action button:not(:disabled) {
+  color: var(--ura-safety-error-fg);
+  background-color: color-mix(in srgb, var(--ura-safety-error-fg) 12%, transparent);
+  box-shadow: none;
+}
+
+.ura-inline-alert[data-tone="error"] .ura-inline-alert-action button:not(:disabled):hover {
+  background-color: var(--ura-safety-error-solid);
+  color: var(--ura-safety-error-on-solid);
+}
+
+.ura-inline-alert[data-tone="warning"] .ura-inline-alert-action button:not(:disabled) {
+  color: var(--ura-safety-warning-fg);
+  background-color: color-mix(in srgb, var(--ura-safety-warning-fg) 14%, transparent);
+  box-shadow: none;
+}
+
+.ura-inline-alert[data-tone="warning"] .ura-inline-alert-action button:not(:disabled):hover {
+  background-color: color-mix(in srgb, var(--ura-safety-warning-fg) 24%, transparent);
+}
+
 @keyframes ura-inline-alert-dock-in {
   from {
     opacity: 0;
