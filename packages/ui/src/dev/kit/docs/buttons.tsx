@@ -22,13 +22,11 @@ export const buttonDocs: readonly ComponentDocEntry[] = [
     id: 'button',
     name: 'Button',
     section: 'buttons',
-    status: 'drift',
+    status: 'canonical',
     summary:
-      'Primary action button with 4 variants, 4 heights (24/28/32/38px), pill/row radii, and tactile press scale.',
+      'Primary action button with 4 borderless/tonal variants, 4 heights (24/28/32/38px), pill/row radii, spring rebound, and kinetic click ring ripple.',
     importStatement: "import { Button, PillButton } from '../primitives';",
-    sourcePath: 'packages/ui/src/components/primitives/Button.tsx',
-    driftNote:
-      'Drift #1: Implementation lives in components/primitives/Button.tsx and is re-exported via primitives/controls.',
+    sourcePath: 'packages/ui/src/primitives/controls/Button.tsx',
     props: [
       {
         name: 'variant',

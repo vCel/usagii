@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import { Badge } from '../components/primitives/Badge';
+import { PrimitiveI18nProvider } from '../components/primitives/shared';
 import {
   EmptyState,
   GlassToastHost,
@@ -148,8 +149,9 @@ export function ComponentKitShowcase() {
   );
 
   return (
-    <div
-      data-component-kit-showcase="true"
+    <PrimitiveI18nProvider>
+      <div
+        data-component-kit-showcase="true"
       data-mode={mode()}
       class="h-screen w-full flex flex-col bg-bg-surface text-fg-primary font-ui overflow-hidden"
     >
@@ -235,6 +237,7 @@ export function ComponentKitShowcase() {
       </div>
 
       <GlassToastHost />
-    </div>
+      </div>
+    </PrimitiveI18nProvider>
   );
 }
