@@ -19,4 +19,10 @@ export {
   type SurfaceIntersectionState,
   setSurfacePending,
 } from './OverlayBoundsRegistry';
-export { PopoverPortal, type PopoverPortalProps } from './PopoverPortal';
+export {
+  createPopoverBloom,
+  type PopoverBloom,
+  PopoverPortal,
+  type PopoverPortalProps,
+} from './PopoverPortal';
+export { Tooltip, type TooltipProps, type TooltipTriggerProps } from './Tooltip';

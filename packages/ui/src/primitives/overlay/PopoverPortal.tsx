@@ -10,7 +10,7 @@ import {
   Show,
   untrack,
 } from 'solid-js';
-import { animateOriginBloom, canAnimate, stopMotion } from '../motion';
+import { animateOriginBloom, canAnimate, type SpringPresetName, stopMotion } from '../motion';
 import { MOTION_BLOOM_ATTR, notifyOverlayBoundsChanged } from './OverlayBoundsRegistry';
 
 /**
@@ -84,14 +84,18 @@ export interface PopoverPortalProps {
    * (`data-flipped="true"`) only when the left side cannot fit the panel and the right side is roomier.
    */
   readonly placement?: 'down' | 'up' | 'left';
-  readonly align?: 'start' | 'end';
+  readonly align?: 'start' | 'center' | 'end';
   readonly matchAnchorWidth?: boolean;
+  /** Optional upper bound on panel width (px), still clamped to the viewport width. */
+  readonly maxWidthPx?: number;
   readonly offsetPx?: number;
   /**
    * Opt-in retained origin bloom: the portal stays mounted while `panelEl` blooms out, reversing on the same
    * element when reopened mid-exit. Omitted keeps the immediate mount/unmount behaviour.
    */
   readonly bloom?: PopoverBloom;
+  /** Optional spring preset for the open bloom (defaults to `'popover'`). */
+  readonly bloomSpring?: SpringPresetName;
   readonly children: JSX.Element;
 }
 
@@ -150,8 +154,9 @@ function syncAnchoredPopoverPosition(
   panel: HTMLElement,
   opts: {
     readonly placement: 'down' | 'up' | 'left';
-    readonly align: 'start' | 'end';
+    readonly align: 'start' | 'center' | 'end';
     readonly matchAnchorWidth: boolean;
+    readonly maxWidthPx?: number;
     readonly offsetPx: number;
   },
 ): void {
@@ -164,7 +169,12 @@ function syncAnchoredPopoverPosition(
   }
 
   panel.style.maxHeight = '';
-  panel.style.maxWidth = `${Math.max(120, Math.floor(window.innerWidth - VIEWPORT_MARGIN_PX * 2))}px`;
+  const viewportMaxW = Math.max(120, Math.floor(window.innerWidth - VIEWPORT_MARGIN_PX * 2));
+  const effectiveMaxW =
+    opts.maxWidthPx !== undefined
+      ? Math.max(120, Math.min(opts.maxWidthPx, viewportMaxW))
+      : viewportMaxW;
+  panel.style.maxWidth = `${effectiveMaxW}px`;
   if (opts.matchAnchorWidth) {
     panel.style.minWidth = `${Math.round(anchorRect.width)}px`;
   } else {
@@ -245,7 +255,12 @@ function syncAnchoredPopoverPosition(
     Math.min(Math.max(VIEWPORT_MARGIN_PX, window.innerHeight - VIEWPORT_MARGIN_PX - clampedH), top),
   );
 
-  let left = opts.align === 'end' ? anchorRect.right - panelW : anchorRect.left;
+  let left =
+    opts.align === 'end'
+      ? anchorRect.right - panelW
+      : opts.align === 'center'
+        ? anchorRect.left + (anchorRect.width - panelW) / 2
+        : anchorRect.left;
   left = Math.max(
     VIEWPORT_MARGIN_PX,
     Math.min(Math.max(VIEWPORT_MARGIN_PX, window.innerWidth - VIEWPORT_MARGIN_PX - panelW), left),
@@ -326,6 +341,7 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
     placement: props.placement ?? 'down',
     align: props.align ?? 'start',
     matchAnchorWidth: Boolean(props.matchAnchorWidth),
+    maxWidthPx: props.maxWidthPx,
     offsetPx: props.offsetPx ?? DEFAULT_OFFSET_PX,
   }));
 
@@ -447,14 +463,14 @@ export function PopoverPortal(props: PopoverPortalProps): JSX.Element {
               if (panel.getAttribute('data-webview-pending') === 'true') return;
               cancelPendingBloom();
               if (bloomPanel === panel && bloomOpen === true && panel.isConnected) {
-                animateOriginBloom(panel, { open: true });
+                animateOriginBloom(panel, { open: true, spring: props.bloomSpring });
               }
             });
             obs.observe(panel, { attributes: true, attributeFilter: ['data-webview-pending'] });
             pendingBloomObserver = obs;
             return;
           }
-          animateOriginBloom(panel, { open: true });
+          animateOriginBloom(panel, { open: true, spring: props.bloomSpring });
           return;
         }
         const token = driver.beginExit();

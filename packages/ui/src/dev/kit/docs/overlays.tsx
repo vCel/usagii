@@ -1,5 +1,4 @@
 import { createSignal, Show } from 'solid-js';
-import { Tooltip } from '../../../components/primitives/Tooltip';
 import {
   Button,
   ErrorBoundaryCard,
@@ -8,6 +7,7 @@ import {
   InlineAlert,
   ModalShell,
   SegmentedControl,
+  Tooltip,
   toast,
 } from '../../../primitives';
 import type { ComponentDocEntry } from '../types';
@@ -230,30 +230,99 @@ export const overlayDocs: readonly ComponentDocEntry[] = [
     id: 'tooltip',
     name: 'Tooltip',
     section: 'overlays',
-    status: 'drift',
-    summary: 'Frosted 8px hover/focus tooltip with render-prop trigger bindings.',
-    importStatement: "import { Tooltip } from '../components/primitives/Tooltip';",
-    sourcePath: 'packages/ui/src/components/primitives/Tooltip.tsx',
-    driftNote:
-      'Drift #3 & #6: Uses clampFloatingPopover in components/primitives/shared.tsx instead of PopoverPortal, and is undocumented in docs/PRIMITIVES.md.',
+    status: 'canonical',
+    summary:
+      'Portaled 8px frosted hover/focus tooltip with snappy-spring origin bloom, viewport-clamped 280px max-width wrapping, and aria-describedby linkage.',
+    importStatement: "import { Tooltip } from '../primitives';",
+    sourcePath: 'packages/ui/src/primitives/overlay/Tooltip.tsx',
     props: [
-      { name: 'content', type: 'JSX.Element', description: 'Tooltip content rendered inside the 8px rounded-row surface.' },
-      { name: 'open / defaultOpen', type: 'boolean', defaultValue: 'false', description: 'Controlled or initial open state.' },
-      { name: 'children', type: '(triggerProps: TooltipTriggerProps) => JSX.Element', description: 'Render prop spreading aria-describedby & hover/focus handlers.' },
+      {
+        name: 'content',
+        type: 'JSX.Element',
+        description: 'Tooltip content rendered inside the 8px rounded-row surface (auto-wraps; never overflows).',
+      },
+      {
+        name: 'placement',
+        type: '"up" | "down" | "left"',
+        defaultValue: '"up"',
+        description: 'Preferred side relative to trigger; auto-flips to avoid viewport clipping.',
+      },
+      {
+        name: 'align',
+        type: '"start" | "center" | "end"',
+        defaultValue: '"center"',
+        description: 'Cross-axis alignment relative to the trigger.',
+      },
+      {
+        name: 'maxWidth',
+        type: 'number',
+        defaultValue: '280',
+        description: 'Max width in pixels before wrapping (also clamped to viewport width).',
+      },
+      {
+        name: 'open / defaultOpen',
+        type: 'boolean',
+        defaultValue: 'false',
+        description: 'Controlled or initial open state.',
+      },
+      {
+        name: 'children',
+        type: '(triggerProps: TooltipTriggerProps) => JSX.Element',
+        description: 'Render prop spreading aria-describedby & hover/focus handlers.',
+      },
     ],
-    playground: () => (
-      <Tooltip content="Frosted 8px tooltip">
-        {(triggerProps) => (
-          <span
-            {...triggerProps}
-            tabindex={0}
-            class="inline-flex items-center rounded-pill border border-solid border-border-subtle bg-element-fill-rest px-3 py-1.5 text-caption text-fg-secondary cursor-default"
-          >
-            Hover or focus for Tooltip
-          </span>
-        )}
-      </Tooltip>
-    ),
+    playground: () => {
+      const [placement, setPlacement] = createSignal<'up' | 'down' | 'left'>('up');
+      const [align, setAlign] = createSignal<'start' | 'center' | 'end'>('center');
+      return (
+        <div class="flex flex-col gap-4">
+          <div class="flex flex-wrap items-center justify-center gap-3 rounded-control border border-solid border-border-subtle bg-bg-canvas p-6">
+            <Tooltip content="Frosted 8px tooltip" placement={placement()} align={align()}>
+              {(triggerProps) => (
+                <Button {...triggerProps} size="sm" variant="secondary">
+                  Short tooltip
+                </Button>
+              )}
+            </Tooltip>
+            <Tooltip
+              placement={placement()}
+              align={align()}
+              content="Long tooltip copy wraps cleanly inside the 280px max-width without overflowing, even with unbroken strings like https://github.com/vCel/usagii/packages/ui/src/primitives/overlay/Tooltip.tsx"
+            >
+              {(triggerProps) => (
+                <Button {...triggerProps} size="sm" variant="secondary">
+                  Long &amp; unbroken URL
+                </Button>
+              )}
+            </Tooltip>
+          </div>
+          <div class="flex flex-wrap items-center gap-3">
+            <SegmentedControl
+              ariaLabel="Tooltip placement"
+              compact
+              value={placement()}
+              onChange={setPlacement}
+              options={[
+                { value: 'up', label: 'up' },
+                { value: 'down', label: 'down' },
+                { value: 'left', label: 'left' },
+              ]}
+            />
+            <SegmentedControl
+              ariaLabel="Tooltip align"
+              compact
+              value={align()}
+              onChange={setAlign}
+              options={[
+                { value: 'start', label: 'start' },
+                { value: 'center', label: 'center' },
+                { value: 'end', label: 'end' },
+              ]}
+            />
+          </div>
+        </div>
+      );
+    },
   },
   {
     id: 'inline-alert',

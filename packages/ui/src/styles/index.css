@@ -841,9 +841,24 @@ body,
   color: var(--ura-safety-error-fg);
 }
 
-[role="tooltip"].rounded-row,
-[data-global-tooltip="true"].rounded-row {
-  animation: uraTooltipPop 160ms var(--ura-ease-expo-out) backwards;
+/* Tooltips opted into JS origin bloom (data-motion-bloom) are animated by motionAnimate only. */
+[role="tooltip"].rounded-row:not([data-motion-bloom="true"]),
+[data-global-tooltip="true"].rounded-row:not([data-motion-bloom="true"]) {
+  animation: uraTooltipPop var(--ura-spring-snappy-duration) var(--ura-spring-snappy) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [role="tooltip"].rounded-row:not([data-motion-bloom="true"]),
+  [data-global-tooltip="true"].rounded-row:not([data-motion-bloom="true"]) {
+    animation: none;
+  }
+}
+
+[data-reduced-motion="true"] :is(
+  [role="tooltip"].rounded-row:not([data-motion-bloom="true"]),
+  [data-global-tooltip="true"].rounded-row:not([data-motion-bloom="true"])
+) {
+  animation: none;
 }
 
 [role="menu"].scrollbar-ura,
@@ -1014,7 +1029,7 @@ body,
 @keyframes uraTooltipPop {
   0% {
     opacity: 0;
-    transform: translateY(6px) scale(0.95);
+    transform: translateY(4px) scale(0.92);
   }
   100% {
     opacity: 1;
@@ -4950,8 +4965,15 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 
 .ura-glass-tooltip {
   z-index: 70;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(var(--ura-tooltip-max-width, 280px), calc(100vw - 16px));
   line-height: 1.45;
-  overflow-wrap: break-word;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
 }
 
 /* Project Inspector diff bars, inline commit graph, and Create PR pill */
