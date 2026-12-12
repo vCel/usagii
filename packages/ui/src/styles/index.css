@@ -6964,8 +6964,12 @@ span.ura-thinking-detail {
 }
 
 .ura-split-menu-chevron {
-  width: 22px;
-  height: 28px;
+  width: 24px;
+  height: 100%;
+}
+
+.ura-split-menu-labeled .ura-split-menu-chevron {
+  width: 30px;
 }
 
 .ura-browser-toolbar {
@@ -9674,6 +9678,7 @@ span.ura-thinking-detail {
 /* SplitMenuButton: borderless tonal pill with two halves divided by a soft inset hairline */
 .ura-split-menu {
   width: fit-content;
+  height: 28px;
   align-self: flex-start;
   overflow: hidden;
   background: var(--ura-element-fill-rest);
@@ -9688,6 +9693,7 @@ span.ura-thinking-detail {
 }
 
 .ura-split-menu-labeled {
+  height: 32px;
   background: var(--ura-bg-elevated);
   box-shadow: var(--ura-elevation-floating);
 }
