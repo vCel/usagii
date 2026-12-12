@@ -2,6 +2,7 @@ import type { JSX } from '@solidjs/web';
 import { createEffect, Show } from 'solid-js';
 import type { SupportedLocale } from '../../i18n/types';
 import { cn } from '../../lib/cn';
+import { isInstantMotion, motionAnimate } from '../../primitives/motion';
 import {
   CheckIcon,
   createPrimitiveId,
@@ -31,7 +32,9 @@ export interface CheckboxProps {
 /**
  * @primitive Checkbox
  * @invariants
- * - Compact `16×16px` (`5px` radius) checkbox control (`ura-check-input`) with stroke-draw checkmark (`ura-check-path`) and reactive `indeterminate` / `aria-checked="mixed"` state.
+ * - `18×18px` (`6px` squircle) checkbox control (`ura-check-input`) with tactile press squish,
+ *   `snappy` spring pop via `motionAnimate`, stroke-draw checkmark (`ura-check-path`), and animated
+ *   indeterminate dash (`aria-checked="mixed"`).
  * @consumers Settings forms, approval/onboarding confirmations, selectable lists
  */
 export function Checkbox(props: CheckboxProps): JSX.Element {
@@ -40,9 +43,11 @@ export function Checkbox(props: CheckboxProps): JSX.Element {
   const errorId = createPrimitiveId('checkbox-error');
 
   let inputEl: HTMLInputElement | undefined;
+  let boxEl: HTMLSpanElement | undefined;
 
   const isBlocked = (): boolean => Boolean(props.disabled || props.loading);
   const hasError = (): boolean => props.error !== undefined && props.error.length > 0;
+  const isFilled = (): boolean => Boolean(props.checked || props.indeterminate);
 
   createEffect(
     () => Boolean(props.indeterminate),
@@ -50,6 +55,26 @@ export function Checkbox(props: CheckboxProps): JSX.Element {
       if (inputEl !== undefined) {
         inputEl.indeterminate = indeterminate;
       }
+    },
+  );
+
+  let hasMounted = false;
+  createEffect(
+    () => [props.checked, Boolean(props.indeterminate)] as const,
+    ([checked, indeterminate]) => {
+      if (!hasMounted) {
+        hasMounted = true;
+        return;
+      }
+      if (!boxEl || isInstantMotion()) return;
+      const active = checked || indeterminate;
+      void motionAnimate(
+        boxEl,
+        {
+          transform: active ? ['scale(0.82)', 'scale(1.1)', 'scale(1)'] : ['scale(0.9)', 'scale(1)'],
+        },
+        { spring: 'snappy', interruptFromCurrent: true },
+      );
     },
   );
 
@@ -77,18 +102,22 @@ export function Checkbox(props: CheckboxProps): JSX.Element {
     <div class="flex flex-col items-start gap-2">
       <label
         for={inputId}
+        data-checked={props.checked ? 'true' : undefined}
+        data-indeterminate={props.indeterminate ? 'true' : undefined}
         class={cn(
-          'min-h-control-height gap-3 px-2 rounded-control inline-flex items-center font-ui text-body font-label',
+          'ura-check-label min-h-control-height gap-3 px-2 rounded-control inline-flex items-center font-ui text-body font-label select-none',
           props.disabled ? 'text-fg-disabled cursor-not-allowed' : 'text-fg-primary',
           !isBlocked() && 'cursor-pointer',
           Boolean(props.loading && !props.disabled) && 'cursor-progress',
         )}
       >
         <span
-          class={cn(
-            'ura-check-box inline-grid place-items-center shrink-0',
-            !isBlocked() && 'transition-transform duration-spring ease-spring',
-          )}
+          ref={(el) => {
+            boxEl = el;
+          }}
+          data-filled={isFilled() ? 'true' : undefined}
+          data-ripple={!isBlocked() ? 'true' : undefined}
+          class="ura-check-box inline-grid place-items-center shrink-0"
         >
           <input
             ref={(el) => {
@@ -108,10 +137,29 @@ export function Checkbox(props: CheckboxProps): JSX.Element {
             onClick={handleClick}
             onKeyDown={handleKeyDown}
             onChange={handleChange}
-            class="ura-check-input peer col-start-1 row-start-1 m-0 appearance-none size-6 rounded-control border border-solid border-border-strong bg-bg-canvas cursor-pointer checked:bg-accent-solid checked:border-accent-solid hover:bg-element-fill-hover hover:border-fg-primary checked:hover:bg-accent-solid-hover checked:hover:border-accent-solid-hover focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring disabled:bg-bg-subtle disabled:border-fg-disabled disabled:checked:bg-element-fill-selected disabled:cursor-not-allowed aria-invalid:border-safety-error-border"
+            class="ura-check-input peer col-start-1 row-start-1 m-0 appearance-none cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring disabled:cursor-not-allowed"
           />
-          <span class="ura-check-icon col-start-1 row-start-1 pointer-events-none flex items-center justify-center text-accent-on-solid invisible peer-checked:visible peer-disabled:text-fg-muted">
-            <CheckIcon />
+          <span
+            aria-hidden="true"
+            class={cn(
+              'ura-check-icon col-start-1 row-start-1 pointer-events-none flex items-center justify-center text-accent-on-solid',
+              props.disabled && 'text-fg-muted',
+            )}
+          >
+            <Show
+              when={props.indeterminate}
+              fallback={<CheckIcon />}
+            >
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path
+                  class="ura-check-dash"
+                  d="M5.5 10H14.5"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </Show>
           </span>
         </span>
         <Show when={props.label !== undefined}>
