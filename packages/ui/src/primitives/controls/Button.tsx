@@ -64,9 +64,14 @@ export interface ButtonProps {
   readonly class?: string;
   readonly onClick?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>;
   readonly onMouseDown?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>;
+  readonly onMouseEnter?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>;
+  readonly onMouseLeave?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>;
+  readonly onFocus?: JSX.EventHandlerUnion<HTMLButtonElement, FocusEvent>;
+  readonly onBlur?: JSX.EventHandlerUnion<HTMLButtonElement, FocusEvent>;
   readonly onKeyDown?: JSX.EventHandlerUnion<HTMLButtonElement, KeyboardEvent>;
   readonly ariaLabel?: string;
   readonly ariaDescribedBy?: string;
+  readonly 'aria-describedby'?: string;
   readonly ariaHasPopup?: 'menu' | 'listbox' | 'dialog';
   readonly ariaExpanded?: boolean;
   readonly ariaControls?: string;
@@ -131,8 +136,9 @@ export function Button(props: ButtonProps): JSX.Element {
 
   const describedBy = (): string | undefined => {
     const ids: string[] = [];
-    if (props.ariaDescribedBy !== undefined && props.ariaDescribedBy.length > 0) {
-      ids.push(props.ariaDescribedBy);
+    const customDescribedBy = props.ariaDescribedBy ?? props['aria-describedby'];
+    if (customDescribedBy !== undefined && customDescribedBy.length > 0) {
+      ids.push(customDescribedBy);
     }
     if (hasError()) {
       ids.push(errorId);
@@ -200,6 +206,10 @@ export function Button(props: ButtonProps): JSX.Element {
         }
         onClick={handleClick}
         onMouseDown={props.onMouseDown}
+        onMouseEnter={props.onMouseEnter}
+        onMouseLeave={props.onMouseLeave}
+        onFocus={props.onFocus}
+        onBlur={props.onBlur}
         onKeyDown={handleKeyDown}
         class={cn(
           'relative overflow-hidden inline-flex items-center justify-center gap-1.5 h-control-height border border-solid font-ui font-label text-body leading-none cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring disabled:bg-element-fill-rest disabled:text-fg-muted disabled:cursor-not-allowed aria-busy:cursor-progress',

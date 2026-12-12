@@ -77,6 +77,12 @@ export function Tooltip(props: TooltipProps): JSX.Element {
   const hasError = (): boolean => props.error !== undefined && props.error.length > 0;
   const bloom = createPopoverBloom(isOpen);
 
+  createEffect(bloom.present, (present) => {
+    if (!present) {
+      setPanelEl(undefined);
+    }
+  });
+
   const setOpen = (next: boolean): void => {
     if (props.disabled || next === isOpen()) {
       return;
