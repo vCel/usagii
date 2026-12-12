@@ -4808,7 +4808,7 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   gap: var(--ura-space-3);
   padding: 0 10px;
   border: 0;
-  border-radius: var(--ura-radius-row);
+  border-radius: var(--ura-radius-control);
   background: transparent;
   color: var(--ura-fg-primary);
   font: inherit;
@@ -4999,9 +4999,9 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 .ura-tool-cmd-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
-  padding: 1px 7px;
+  padding: 2px 8px;
   border-radius: 6px;
   background: var(--ura-element-fill-rest);
   font-family: var(--ura-font-code);
