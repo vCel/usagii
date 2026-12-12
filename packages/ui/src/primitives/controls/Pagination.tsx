@@ -89,19 +89,20 @@ export function Pagination(props: PaginationProps): JSX.Element {
       return;
     }
 
-    const trackRect = trackEl.getBoundingClientRect();
-    const btnRect = activeBtn.getBoundingClientRect();
-    if (btnRect.width <= 0) {
+    // Use offsetLeft/offsetWidth (transform-immune) so createFlipList()'s WAAPI transforms
+    // never skew the indicator's target coordinates.
+    const width = activeBtn.offsetWidth;
+    if (width <= 0) {
       indicatorEl.style.visibility = 'hidden';
       return;
     }
 
-    const left = btnRect.left - trackRect.left;
+    const left = activeBtn.offsetLeft;
     const fromLeft = prevLeft;
     prevLeft = left;
 
     indicatorEl.style.left = `${left}px`;
-    indicatorEl.style.width = `${btnRect.width}px`;
+    indicatorEl.style.width = `${width}px`;
     indicatorEl.style.visibility = 'visible';
 
     if (!animate || fromLeft === null || isInstantMotion()) {

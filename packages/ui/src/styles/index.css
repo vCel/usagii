@@ -15377,7 +15377,6 @@ span.ura-thinking-detail {
   padding: 3px;
   border-radius: var(--ura-radius-pill);
   background: var(--ura-element-fill-rest);
-  border: var(--ura-hairline) solid var(--ura-border-subtle);
 }
 
 /* Sliding active pill: moved via transform only (motionAnimate soft spring), never CSS-transitioned */
@@ -15389,7 +15388,6 @@ span.ura-thinking-detail {
   z-index: 0;
   border-radius: var(--ura-radius-pill);
   background: var(--ura-bg-elevated);
-  border: var(--ura-hairline) solid var(--ura-border-subtle);
   box-shadow: var(--ura-elevation-floating);
   pointer-events: none;
   visibility: hidden;
@@ -15400,8 +15398,8 @@ span.ura-thinking-detail {
   height: 28px;
   padding: 0;
   border-radius: var(--ura-radius-pill);
-  border: var(--ura-hairline) solid var(--ura-border-subtle);
-  background: var(--ura-element-fill-rest);
+  border: 0;
+  background: transparent;
   color: var(--ura-fg-secondary);
   cursor: pointer;
   display: inline-flex;
@@ -15409,13 +15407,11 @@ span.ura-thinking-detail {
   justify-content: center;
   transition:
     background-color var(--ura-motion-fast) var(--ura-motion-ease),
-    border-color var(--ura-motion-fast) var(--ura-motion-ease),
     color var(--ura-motion-fast) var(--ura-motion-ease);
 }
 
 .ura-page-nav-btn:hover:not(:disabled) {
   background: var(--ura-element-fill-hover);
-  border-color: var(--ura-border-strong);
   color: var(--ura-fg-primary);
 }
 
