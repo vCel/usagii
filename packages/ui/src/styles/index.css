@@ -8976,7 +8976,7 @@ span.ura-thinking-detail {
   gap: var(--ura-space-2);
 }
 
-/* Sliding selection highlight: moved via transform only (motionAnimate soft spring), never CSS-transitioned */
+/* Sliding selection highlight: pinned at top: 0 and moved solely via translateY (soft spring, interruptible) */
 .ura-radio-row-highlight {
   position: absolute;
   left: 0;
@@ -8985,23 +8985,10 @@ span.ura-thinking-detail {
   z-index: 0;
   border-radius: var(--ura-radius-row);
   background: var(--ura-accent-subtle);
-  border: var(--ura-glass-hairline-width) solid
-    color-mix(in srgb, var(--ura-accent-solid) 42%, var(--ura-border-subtle));
+  border: var(--ura-glass-hairline-width) solid var(--ura-accent-solid);
   pointer-events: none;
   visibility: hidden;
   backface-visibility: hidden;
-}
-
-.ura-radio-row-highlight::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 50%;
-  width: 2px;
-  height: 18px;
-  transform: translateY(-50%);
-  border-radius: var(--ura-radius-pill);
-  background: var(--ura-accent-solid);
 }
 
 .ura-radio-row {

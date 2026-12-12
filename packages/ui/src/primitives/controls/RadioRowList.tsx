@@ -108,23 +108,20 @@ export function RadioRowList(props: RadioRowListProps): JSX.Element {
 
     const top = activeRow.offsetTop;
     const height = activeRow.offsetHeight;
-    const fromTop = prevTop;
+    const currentY = prevTop === null ? top : currentTranslateY(highlightEl);
     prevTop = top;
 
-    highlightEl.style.top = `${top}px`;
     highlightEl.style.height = `${height}px`;
     highlightEl.style.visibility = 'visible';
 
-    if (!animate || fromTop === null || isInstantMotion()) {
-      highlightEl.style.transform = '';
+    if (!animate || Math.abs(currentY - top) < 0.5 || isInstantMotion()) {
+      highlightEl.style.transform = `translateY(${top}px)`;
       return;
     }
-    const dy = fromTop - top + currentTranslateY(highlightEl);
-    if (Math.abs(dy) < 0.5) return;
     void motionAnimate(
       highlightEl,
-      { transform: [`translateY(${dy}px)`, 'none'] },
-      { spring: 'soft', interruptFromCurrent: true },
+      { transform: [`translateY(${currentY}px)`, `translateY(${top}px)`] },
+      { spring: 'soft', settle: 'keep' },
     );
   };
 
