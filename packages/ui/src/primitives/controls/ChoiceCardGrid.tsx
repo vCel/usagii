@@ -1,6 +1,30 @@
 import type { JSX } from '@solidjs/web';
-import { createUniqueId, For, Show } from 'solid-js';
+import { createEffect, createUniqueId, For, Show } from 'solid-js';
 import { cn } from '../../lib/cn';
+import { isInstantMotion, motionAnimate } from '../motion';
+
+function currentTranslateXY(el: HTMLElement): { x: number; y: number } {
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') {
+    return { x: 0, y: 0 };
+  }
+  const transform = getComputedStyle(el).transform;
+  if (!transform || transform === 'none') return { x: 0, y: 0 };
+  const m3d = transform.match(/^matrix3d\(([^)]+)\)$/);
+  if (m3d) {
+    const parts = m3d[1].split(',');
+    const tx = Number.parseFloat(parts[12] ?? '0');
+    const ty = Number.parseFloat(parts[13] ?? '0');
+    return { x: Number.isFinite(tx) ? tx : 0, y: Number.isFinite(ty) ? ty : 0 };
+  }
+  const m2d = transform.match(/^matrix\(([^)]+)\)$/);
+  if (m2d) {
+    const parts = m2d[1].split(',');
+    const tx = Number.parseFloat(parts[4] ?? '0');
+    const ty = Number.parseFloat(parts[5] ?? '0');
+    return { x: Number.isFinite(tx) ? tx : 0, y: Number.isFinite(ty) ? ty : 0 };
+  }
+  return { x: 0, y: 0 };
+}
 
 /** Tones a {@link ChoiceCardBadge} may take. */
 export type ChoiceCardBadgeTone = 'neutral' | 'info' | 'success';
@@ -146,13 +170,88 @@ export function ChoiceCardGrid(props: ChoiceCardGridProps): JSX.Element {
     }
   };
 
+  let gridEl: HTMLDivElement | undefined;
+  let highlightEl: HTMLSpanElement | undefined;
+  let prevPos: { x: number; y: number } | null = null;
+  let hasInitialized = false;
+
+  const placeHighlight = (animate: boolean): void => {
+    if (!highlightEl) return;
+    const activeIndex = props.items.findIndex((item) => item.id === props.value);
+    const activeCard = activeIndex >= 0 ? cardRefs[activeIndex] : undefined;
+    if (!activeCard || activeCard.offsetWidth <= 0 || activeCard.offsetHeight <= 0) {
+      highlightEl.style.visibility = 'hidden';
+      prevPos = null;
+      return;
+    }
+
+    const left = activeCard.offsetLeft;
+    const top = activeCard.offsetTop;
+    const width = activeCard.offsetWidth;
+    const height = activeCard.offsetHeight;
+    const current = prevPos === null ? { x: left, y: top } : currentTranslateXY(highlightEl);
+
+    highlightEl.style.visibility = 'visible';
+    highlightEl.style.width = `${width}px`;
+    highlightEl.style.height = `${height}px`;
+    prevPos = { x: left, y: top };
+
+    const moved = Math.abs(current.x - left) >= 0.5 || Math.abs(current.y - top) >= 0.5;
+    if (!animate || !moved || isInstantMotion()) {
+      highlightEl.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+      return;
+    }
+    void motionAnimate(
+      highlightEl,
+      {
+        transform: [
+          `translate3d(${current.x}px, ${current.y}px, 0)`,
+          `translate3d(${left}px, ${top}px, 0)`,
+        ],
+      },
+      { spring: 'soft', settle: 'keep' },
+    );
+  };
+
+  createEffect(
+    () => ({ value: props.value, ids: props.items.map((item) => item.id).join('|') }),
+    () => {
+      const shouldAnimate = hasInitialized;
+      hasInitialized = true;
+      placeHighlight(shouldAnimate);
+    },
+  );
+
+  createEffect(
+    () => undefined,
+    () => {
+      placeHighlight(false);
+      if (!gridEl || typeof ResizeObserver === 'undefined') return;
+      const ro = new ResizeObserver(() => placeHighlight(false));
+      ro.observe(gridEl);
+      return () => ro.disconnect();
+    },
+  );
+
   return (
     <div
+      ref={(el) => {
+        gridEl = el;
+      }}
       role="radiogroup"
       aria-label={props.ariaLabel}
       aria-disabled={props.disabled ? 'true' : undefined}
+      data-has-highlight="true"
       class={cn('ura-choice-grid', props.class)}
     >
+      <span
+        ref={(el) => {
+          highlightEl = el;
+        }}
+        class="ura-choice-card-highlight"
+        data-choice-highlight="true"
+        aria-hidden="true"
+      />
       {/* Index, not For: callers rebuild item objects on every change, and keying by position keeps each card's
           DOM node (and focus) stable across those rebuilds. */}
       <For keyed={false} each={props.items}>

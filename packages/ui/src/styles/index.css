@@ -9809,11 +9809,25 @@ span.ura-thinking-detail {
   opacity: 0.78;
 }
 
-/* ChoiceCardGrid: radio group of selectable cards. Checked is a ring; focus is a solid outline. */
+/* ChoiceCardGrid: radio group of selectable cards. Checked ring glides via spring highlight; focus is a solid outline. */
 .ura-choice-grid {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(var(--ura-choice-card-min), 1fr));
   gap: var(--ura-choice-card-gap);
+}
+
+.ura-choice-card-highlight {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  border-radius: var(--ura-radius-control);
+  box-shadow: 0 0 0 var(--ura-choice-card-ring) var(--ura-accent-solid);
+  pointer-events: none;
+  visibility: hidden;
+  will-change: transform;
+  backface-visibility: hidden;
 }
 
 /* min(100%) lets a container narrower than one card collapse to a single column instead of overflowing. */
@@ -9823,6 +9837,7 @@ span.ura-thinking-detail {
 
 .ura-choice-card {
   position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: var(--ura-space-2);
@@ -9836,7 +9851,12 @@ span.ura-thinking-detail {
   background: var(--ura-bg-surface);
   color: var(--ura-fg-primary);
   cursor: pointer;
+  user-select: none;
+  will-change: transform;
+  transform: translate3d(0, 0, 0) scale(1);
+  backface-visibility: hidden;
   transition:
+    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-base) var(--ura-ease-expo-out),
     border-color var(--ura-motion-base) var(--ura-ease-expo-out),
     box-shadow 220ms var(--ura-ease-spring-soft);
@@ -9847,8 +9867,18 @@ span.ura-thinking-detail {
   border-color: var(--ura-border-strong);
 }
 
+.ura-choice-card:active:not([aria-disabled="true"]) {
+  transform: translate3d(0, 0, 0) scale(0.985);
+  transition: transform 90ms var(--ura-ease-snap-in);
+}
+
 .ura-choice-card[aria-checked="true"] {
   box-shadow: 0 0 0 var(--ura-choice-card-ring) var(--ura-accent-solid);
+}
+
+.ura-choice-grid[data-has-highlight="true"] .ura-choice-card[aria-checked="true"] {
+  box-shadow: none;
+  border-color: transparent;
 }
 
 .ura-choice-card:focus-visible {
@@ -9986,15 +10016,19 @@ span.ura-thinking-detail {
 
 @media (prefers-reduced-motion: reduce) {
   .ura-choice-card,
+  .ura-choice-card:active:not([aria-disabled="true"]),
   .ura-action-card-split,
   .ura-choice-card-spinner {
+    transform: none;
     transition: none;
     animation: none;
   }
 }
 
 [data-reduced-motion="true"] .ura-choice-card,
+[data-reduced-motion="true"] .ura-choice-card:active:not([aria-disabled="true"]),
 [data-reduced-motion="true"] .ura-action-card-split {
+  transform: none;
   transition: none;
   animation-duration: 0ms;
   animation-delay: 0ms;
@@ -10006,6 +10040,10 @@ span.ura-thinking-detail {
 }
 
 @media (forced-colors: active) {
+  .ura-choice-card-highlight {
+    display: none;
+  }
+
   .ura-choice-card[aria-checked="true"] {
     box-shadow: none;
     border: var(--ura-choice-card-ring) solid Highlight;
@@ -10014,6 +10052,10 @@ span.ura-thinking-detail {
   .ura-choice-card:focus-visible {
     outline: var(--ura-focus-ring-width) solid Highlight;
   }
+}
+
+[data-forced-colors="true"] .ura-choice-card-highlight {
+  display: none;
 }
 
 [data-forced-colors="true"] .ura-choice-card[aria-checked="true"] {
