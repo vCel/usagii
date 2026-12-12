@@ -108,7 +108,7 @@ export function ContextCachePanel(props: ContextCachePanelProps): JSX.Element {
         {(code) => (
           <div
             role="alert"
-            class="px-3 py-2 rounded-field border border-solid border-safety-error-border bg-safety-error-bg text-caption text-safety-error-fg"
+            class="px-3 py-2 rounded-control border border-solid border-safety-error-border bg-safety-error-bg text-caption text-safety-error-fg"
           >
             {t('context.error.generic', { code: code() })}
           </div>

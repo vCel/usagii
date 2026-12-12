@@ -525,7 +525,7 @@ export function ThreadSidebar(props: ThreadSidebarProps): JSX.Element {
                   onClick={() => {
                     void props.session.jumpToSearchHit(hit);
                   }}
-                  class="text-left p-2 rounded-card border border-solid border-border-subtle bg-bg-elevated hover:bg-element-fill-hover flex flex-col gap-1 cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring"
+                  class="text-left p-2 rounded-panel border border-solid border-border-subtle bg-bg-elevated hover:bg-element-fill-hover flex flex-col gap-1 cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring"
                 >
                   <span class="text-body font-heading text-fg-primary truncate">
                     {titleOverrides()[hit.threadId] || hit.title}

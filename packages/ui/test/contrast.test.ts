@@ -944,14 +944,11 @@ describe('Tailwind v4 @theme inline alias bijection and compiled utilities (R4)'
       '--spacing-control-padding-block': 'var(--ura-control-padding-block)',
       '--spacing-control-padding-inline': 'var(--ura-control-padding-inline)',
       '--spacing-scrollbar-size': 'var(--ura-scrollbar-size)',
+      '--radius-row': 'var(--ura-radius-row)',
       '--radius-control': 'var(--ura-radius-control)',
-      '--radius-pill': 'var(--ura-radius-pill)',
-      '--radius-field': 'var(--ura-radius-field)',
-      '--radius-app': 'var(--ura-radius-app)',
-      '--radius-panel': 'var(--ura-radius-panel)',
-      '--radius-card': 'var(--ura-radius-card)',
-      '--radius-composer': 'var(--ura-radius-composer)',
       '--radius-floating': 'var(--ura-radius-floating)',
+      '--radius-panel': 'var(--ura-radius-panel)',
+      '--radius-pill': 'var(--ura-radius-pill)',
       '--radius-scrollbar': 'var(--ura-scrollbar-radius)',
       '--shadow-floating': 'var(--ura-elevation-floating)',
       '--text-display': 'var(--ura-display-size)',
@@ -1022,7 +1019,7 @@ describe('Tailwind v4 @theme inline alias bijection and compiled utilities (R4)'
     const fixtureDir = mkdtempSync(join(tmpdir(), 'usagii-css-fixture-'));
     try {
       const candidatesHtml =
-        '<div class="bg-accent-solid text-fg-primary rounded-control p-4 font-code shadow-floating rounded-pill rounded-app rounded-panel rounded-card bg-element-fill-rest bg-element-fill-hover bg-element-fill-selected h-control-height font-label text-display font-display text-heading-size font-heading font-heading-accent scrollbar-ura rounded-scrollbar w-scrollbar-size ease-spring duration-spring scale-press stroke-icon backdrop-blur-glass-floating backdrop-saturate-glass-floating"></div>\n';
+        '<div class="bg-accent-solid text-fg-primary rounded-row rounded-control rounded-floating rounded-panel rounded-pill p-4 font-code shadow-floating bg-element-fill-rest bg-element-fill-hover bg-element-fill-selected h-control-height font-label text-display font-display text-heading-size font-heading font-heading-accent scrollbar-ura rounded-scrollbar w-scrollbar-size ease-spring duration-spring scale-press stroke-icon backdrop-blur-glass-floating backdrop-saturate-glass-floating"></div>\n';
       const normalizedIndexCss = INDEX_CSS_PATH.replace(/\\/g, '/');
       const fixtureCss = `@import "${normalizedIndexCss}";\n@source "./candidates.html";\n`;
       const entryTs = "import './fixture.css';\n";
@@ -1101,10 +1098,10 @@ describe('Tailwind v4 @theme inline alias bijection and compiled utilities (R4)'
       expect(shadowFloating?.declarations.has('box-shadow')).toBe(true);
 
       for (const [selector, property, variable] of [
-        ['.rounded-pill', 'border-radius', '--ura-radius-pill'],
-        ['.rounded-app', 'border-radius', '--ura-radius-app'],
+        ['.rounded-row', 'border-radius', '--ura-radius-row'],
+        ['.rounded-floating', 'border-radius', '--ura-radius-floating'],
         ['.rounded-panel', 'border-radius', '--ura-radius-panel'],
-        ['.rounded-card', 'border-radius', '--ura-radius-card'],
+        ['.rounded-pill', 'border-radius', '--ura-radius-pill'],
         ['.rounded-scrollbar', 'border-radius', '--ura-scrollbar-radius'],
         ['.bg-element-fill-rest', 'background-color', '--ura-element-fill-rest'],
         ['.bg-element-fill-hover', 'background-color', '--ura-element-fill-hover'],

@@ -123,7 +123,9 @@ const groupedUtilities = new Map<string, GroupId>(groupedUtilityEntries);
  */
 const DROPPABLE_STYLE_HOOKS: Readonly<Record<string, string>> = {
   'rounded-floating':
-    'on menu/listbox/popover surfaces: border, padding, max-height, curtain animation, shadow suppression and the data-webview-pending WebView2 handoff guard (opacity 0, pointer-events none, best-effort: 80 ms safety timeout); tooltip radius and animation; composer popover overrides. Never pass another radius to those surfaces',
+    'on menu/listbox/popover surfaces: border, padding, max-height, curtain animation, shadow suppression and the data-webview-pending WebView2 handoff guard (opacity 0, pointer-events none, best-effort: 80 ms safety timeout); composer popover overrides. Never pass another radius to those surfaces',
+  'rounded-row':
+    'on [role="tooltip"] / [data-global-tooltip="true"] surfaces: uraTooltipPop entrance animation. Never pass another radius to tooltips',
   'bg-glass-floating-bg':
     'translucent background plus floating shadow; with .ura-glass-tooltip the tooltip background, shadow and backdrop-filter. Never pass another background to a floating surface',
   'scrollbar-ura':

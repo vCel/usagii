@@ -793,7 +793,7 @@ export function GlobalGlassTooltip(): JSX.Element {
           ref={tooltipRef}
           data-global-tooltip="true"
           aria-hidden="true"
-          class="ura-glass-tooltip fixed pointer-events-none select-none px-3 py-1.5 rounded-floating bg-glass-floating-bg backdrop-blur-glass-floating backdrop-saturate-glass-floating border-glass-hairline border-solid border-border-subtle shadow-floating text-caption font-ui text-fg-primary max-w-sidebar inline-flex items-center gap-2 whitespace-normal"
+          class="ura-glass-tooltip fixed pointer-events-none select-none px-3 py-1.5 rounded-row bg-glass-floating-bg backdrop-blur-glass-floating backdrop-saturate-glass-floating border-glass-hairline border-solid border-border-subtle shadow-floating text-caption font-ui text-fg-primary max-w-sidebar inline-flex items-center gap-2 whitespace-normal"
         >
           <span>{current().text}</span>
           <Show when={current().shortcut}>
@@ -880,7 +880,7 @@ export function GlobalToastStack(): JSX.Element {
             data-flip-item={toast.id}
             role="status"
             class={cn(
-              'ura-toast-card pointer-events-auto rounded-field bg-glass-floating-bg backdrop-blur-glass-floating backdrop-saturate-glass-floating border-glass-hairline border-solid shadow-floating overflow-hidden relative',
+              'ura-toast-card pointer-events-auto rounded-control bg-glass-floating-bg backdrop-blur-glass-floating backdrop-saturate-glass-floating border-glass-hairline border-solid shadow-floating overflow-hidden relative',
               (toast.tone === 'info' || toast.tone === 'action') && 'border-border-subtle',
               toast.tone === 'success' && 'border-status-success-border',
               toast.tone === 'warning' && 'border-safety-warning-border',

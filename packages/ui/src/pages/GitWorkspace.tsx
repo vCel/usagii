@@ -1466,7 +1466,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
               <Show when={props.session.staleWarning()}>
                 <div
                   role="status"
-                  class="mx-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-card border border-solid border-safety-warning-border bg-safety-warning-bg px-3 py-2 text-caption text-safety-warning-fg shrink-0"
+                  class="mx-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-panel border border-solid border-safety-warning-border bg-safety-warning-bg px-3 py-2 text-caption text-safety-warning-fg shrink-0"
                 >
                   <span>{t('git.changes.staleWarning')}</span>
                   <Button
@@ -1954,7 +1954,7 @@ export function GitWorkspace(props: GitWorkspaceProps): JSX.Element {
 
                 <Show when={props.session.blameFile()}>
                   {(file) => (
-                    <div class="flex flex-col rounded-card border border-solid border-border-subtle bg-bg-elevated overflow-hidden">
+                    <div class="flex flex-col rounded-panel border border-solid border-border-subtle bg-bg-elevated overflow-hidden">
                       <div class="flex items-center justify-between gap-2 px-3 py-2 ura-divider-b bg-bg-surface">
                         <span class="font-heading text-caption text-fg-primary truncate">
                           {t('git.blame.heading', { file: file() })}

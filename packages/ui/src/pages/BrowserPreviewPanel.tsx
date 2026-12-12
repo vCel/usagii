@@ -753,7 +753,7 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
           class="flex-1 min-h-0 bg-bg-canvas"
           classList={{
             'p-0': hasChrome(),
-            'p-3 rounded-card border border-solid border-border-subtle': !hasChrome(),
+            'p-3 rounded-panel border border-solid border-border-subtle': !hasChrome(),
           }}
         >
           <Show
@@ -855,7 +855,7 @@ export function BrowserPreviewPanel(props: BrowserPreviewPanelProps): JSX.Elemen
           aria-label={t(key('preview.streaming.label'))}
           aria-live="off"
           data-streaming-output="true"
-          class="p-2 rounded-field bg-bg-elevated border border-solid border-border-subtle font-code text-code text-fg-secondary"
+          class="p-2 rounded-control bg-bg-elevated border border-solid border-border-subtle font-code text-code text-fg-secondary"
         >
           {props.streamingOutput}
         </section>

@@ -39,7 +39,7 @@ export interface InputProps {
 /**
  * @primitive Input
  * @invariants
- * - Recessed `36px` tall field (`rounded-field`, `12px` radius) with subtle border (`--ura-border-subtle`), linked label, optional clear pill, helper text, and error-shake validation alert.
+ * - Recessed `36px` tall field (`rounded-control`, `12px` radius) with subtle border (`--ura-border-subtle`), linked label, optional clear pill, helper text, and error-shake validation alert.
  * - `readOnly` preserves normal contrast, focus and text selection; `disabled` blocks interaction. Neither changes the stored value.
  * - Merges state classes exclusively through `cn()` with zero `classList` usage.
  * @consumers `BrowserPreviewPanel`, settings forms, custom provider & auth modals
@@ -110,7 +110,7 @@ export function Input(props: InputProps): JSX.Element {
           aria-invalid={hasError() ? 'true' : undefined}
           aria-describedby={describedBy()}
           class={cn(
-            'ura-input-field w-full min-h-control-height px-control-padding-inline py-control-padding-block rounded-field bg-bg-canvas border border-solid text-body text-fg-primary placeholder:text-fg-muted hover:border-border-strong focus-visible:border-accent-solid focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring disabled:bg-element-fill-rest disabled:text-fg-disabled disabled:cursor-not-allowed transition-colors duration-fast ease-motion',
+            'ura-input-field w-full min-h-control-height px-control-padding-inline py-control-padding-block rounded-control bg-bg-canvas border border-solid text-body text-fg-primary placeholder:text-fg-muted hover:border-border-strong focus-visible:border-accent-solid focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring disabled:bg-element-fill-rest disabled:text-fg-disabled disabled:cursor-not-allowed transition-colors duration-fast ease-motion',
             hasError() ? 'border-safety-error-border' : 'border-border-subtle',
             showClear() && 'pr-8',
           )}

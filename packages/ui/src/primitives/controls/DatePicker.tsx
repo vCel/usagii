@@ -67,7 +67,7 @@ interface CalendarCell {
 /**
  * @primitive DatePicker
  * @invariants
- * - Renders a `12px` (`rounded-field`) trigger button opening a monthly calendar inside `<GlassPopover />`,
+ * - Renders a `12px` (`rounded-control`) trigger button opening a monthly calendar inside `<GlassPopover />`,
  *   automatically inheriting WebView2 `SetWindowRgn` cutout coordination and Escape/outside-click dismissal.
  * - Uses `cn()` from `packages/ui/src/lib/cn.ts` exclusively (zero `classList`, zero feature imports).
  * @consumers `GenUiForm`, Settings schedules, future date-filtered panels

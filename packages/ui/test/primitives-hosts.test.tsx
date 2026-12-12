@@ -243,7 +243,7 @@ describe('RightSplitHost & PaneTabBar invariants', () => {
       <RightSplitHost
         panes={panes()}
         registry={registry}
-        paneClass="rounded-app"
+        paneClass="rounded-panel"
         fused
         onSelectTab={() => {}}
         onCloseTab={() => {}}

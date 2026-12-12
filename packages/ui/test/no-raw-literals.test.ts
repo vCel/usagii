@@ -868,16 +868,16 @@ describe('raw-literal guard sample acceptances (R3, R4)', () => {
         filePath: 'packages/ui/src/components/Control.tsx',
         source: `
           export const Control = () => (
-            <section class="rounded-app bg-bg-surface">
+            <section class="rounded-panel bg-bg-surface">
               <div class="rounded-panel bg-bg-elevated">
                 <h1 class="text-display font-display">
                   Title <em class="font-heading-accent text-accent-fg">accent</em>
                 </h1>
                 <h2 class="text-heading-size font-heading">Section</h2>
-                <div class="rounded-card bg-element-fill-rest scrollbar-ura rounded-scrollbar w-scrollbar-size">
+                <div class="rounded-row bg-element-fill-rest scrollbar-ura rounded-scrollbar w-scrollbar-size">
                   <button class="h-control-height px-control-padding-inline py-control-padding-block rounded-pill bg-element-fill-rest hover:bg-element-fill-hover aria-selected:bg-element-fill-selected font-label duration-spring ease-spring active:scale-press">
                     <svg class="stroke-icon" />
-                    <span class="rounded-field bg-glass-floating-bg border-glass-hairline backdrop-blur-glass-floating backdrop-saturate-glass-floating" />
+                    <span class="rounded-control bg-glass-floating-bg border-glass-hairline backdrop-blur-glass-floating backdrop-saturate-glass-floating" />
                   </button>
                 </div>
               </div>

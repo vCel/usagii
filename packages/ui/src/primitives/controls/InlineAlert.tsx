@@ -93,7 +93,7 @@ const TONE_CONTAINER_CLASSES: Record<InlineAlertTone, string> = {
  * - Single flex row (`role="alert"`) pairing the 20x20 safety icon with a wrapping message and an
  *   optional trailing `action` slot; no layout chrome, backdrop, or fixed widths.
  * - Styling uses only locked WCAG AA safety tokens (`--ura-safety-error-*` for the default `error`
- *   tone, `--ura-safety-warning-*` for `warning`) on a `rounded-field` surface with a `1px` solid border.
+ *   tone, `--ura-safety-warning-*` for `warning`) on a `rounded-control` surface with a `1px` solid border.
  * - `variant="docked"` (`.ura-inline-alert-docked`) is a tab attached to the top edge of the surface
  *   below it: `--ura-bg-elevated`, `--ura-border-subtle` hairline without a bottom edge, top corners
  *   `--ura-radius-field`, neutral `--ura-fg-secondary` text; only the icon takes the safety tone.
@@ -108,7 +108,7 @@ export function InlineAlert(props: InlineAlertProps): JSX.Element {
   const surface = (): string =>
     props.variant === 'docked'
       ? 'ura-inline-alert-docked'
-      : `rounded-field border border-solid px-3 py-2 ${TONE_CONTAINER_CLASSES[tone()]}`;
+      : `rounded-control border border-solid px-3 py-2 ${TONE_CONTAINER_CLASSES[tone()]}`;
   return (
     <div
       id={props.id}

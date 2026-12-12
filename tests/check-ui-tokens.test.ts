@@ -119,6 +119,31 @@ describe('check-ui-tokens release gate (CLI)', () => {
     expect(runGate(root).exitCode).toBe(0);
   });
 
+  test('rejects legacy 20px-24px radius tokens and role-based .rounded-floating overrides', () => {
+    const root = workspace({
+      'packages/ui/src/styles/tokens.css': [
+        ':root {',
+        '  --ura-radius-row: 8px;',
+        '  --ura-radius-control: 12px;',
+        '  --ura-radius-floating: 24px;',
+        '  --ura-radius-panel: 16px;',
+        '  --ura-radius-pill: 9999px;',
+        '  --ura-radius-card: 20px;',
+        '}',
+      ].join('\n'),
+      'packages/ui/src/styles/index.css': [
+        '[role="menu"].rounded-floating {',
+        '  border-radius: 14px;',
+        '}',
+      ].join('\n'),
+    });
+    const result = runGate(root);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('[invalid-radius-scale-value]');
+    expect(result.stderr).toContain('[no-deprecated-radius-token]');
+    expect(result.stderr).toContain('[no-floating-radius-override]');
+  });
+
   test('the real repository passes the gate', () => {
     const result = runGate(REPO_ROOT);
     expect(result.stderr).toBe('');

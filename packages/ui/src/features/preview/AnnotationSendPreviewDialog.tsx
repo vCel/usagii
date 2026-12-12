@@ -62,13 +62,13 @@ export function AnnotationSendPreviewDialog(props: AnnotationSendPreviewDialogPr
                 hash: current().screenshotHash.slice(0, 16),
               })}
             </p>
-            <div class="flex flex-col gap-1 p-2 rounded-field bg-bg-canvas border border-solid border-border-subtle">
+            <div class="flex flex-col gap-1 p-2 rounded-control bg-bg-canvas border border-solid border-border-subtle">
               <span class="font-label text-caption text-fg-muted">
                 {t(key('preview.dialog.noteLabel'))}
               </span>
               <span class="m-0 text-body text-fg-primary">{current().redactedText}</span>
             </div>
-            <p class="m-0 p-2 rounded-field bg-safety-warning-bg border border-solid border-safety-warning-border text-caption text-safety-warning-fg">
+            <p class="m-0 p-2 rounded-control bg-safety-warning-bg border border-solid border-safety-warning-border text-caption text-safety-warning-fg">
               {t(key('preview.dialog.noAutoForward'))}
             </p>
           </div>

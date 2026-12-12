@@ -97,7 +97,7 @@ export function hexToHsv(hex: string): HsvColor {
 /**
  * @primitive ColorPicker
  * @invariants
- * - Renders a `12px` (`rounded-field`) trigger button with live color swatch + mono hex value,
+ * - Renders a `12px` (`rounded-control`) trigger button with live color swatch + mono hex value,
  *   opening a full 2D Saturation/Value drag pad + Hue spectrum slider + synced Hex `<Input />`
  *   inside `<GlassPopover />` (automatic WebView2 `SetWindowRgn` cutout coordination).
  * - Uses `cn()` from `packages/ui/src/lib/cn.ts` exclusively (zero `classList`, zero feature imports).

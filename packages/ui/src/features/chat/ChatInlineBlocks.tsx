@@ -344,7 +344,7 @@ export function InlineDiffBlock(props: InlineBlockComponentProps<InlineDiffPaylo
             <div class="w-full flex flex-col gap-1">
               <For each={props.payload.hunks}>
                 {(hunk) => (
-                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-field border border-solid border-border-subtle bg-bg-surface px-2 py-1">
+                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-control border border-solid border-border-subtle bg-bg-surface px-2 py-1">
                     <span class="font-code text-caption text-fg-muted truncate">{hunk.header}</span>
                     <DiffHunkActions
                       filePath={props.payload.filePath ?? ''}
@@ -393,7 +393,7 @@ export function ChecklistBlock(
       <Show when={props.payload.stale}>
         <div
           role="status"
-          class="rounded-field border border-solid border-safety-warning-border bg-safety-warning-bg p-3 flex flex-col gap-2"
+          class="rounded-control border border-solid border-safety-warning-border bg-safety-warning-bg p-3 flex flex-col gap-2"
         >
           <span class="text-caption text-safety-warning-fg">
             {t('chat.inspector.checklistStale')}

@@ -41,7 +41,7 @@ const ERROR_ROW_TOKENS = [
   'flex',
   'items-center',
   'gap-2',
-  'rounded-field',
+  'rounded-control',
   'border',
   'border-solid',
   'border-safety-error-border',
@@ -105,7 +105,7 @@ describe('InlineAlert primitive', () => {
     expect(classes.has('text-safety-warning-fg')).toBe(true);
     expect(classes.has('bg-safety-error-bg')).toBe(false);
     expect(classes.has('text-safety-error-fg')).toBe(false);
-    for (const token of ['flex', 'items-center', 'rounded-field', 'text-caption', 'font-ui']) {
+    for (const token of ['flex', 'items-center', 'rounded-control', 'text-caption', 'font-ui']) {
       expect(classes.has(token), `warning row should keep ${token}`).toBe(true);
     }
   });
@@ -148,7 +148,7 @@ describe('InlineAlert primitive', () => {
     expect(alert.id).toBe('appearance-load-error');
     const classes = classTokens(alert);
     expect(classes.has('mt-2')).toBe(true);
-    expect(classes.has('rounded-field')).toBe(true);
+    expect(classes.has('rounded-control')).toBe(true);
     expect(classes.has('bg-safety-error-bg')).toBe(true);
   });
 
@@ -177,7 +177,7 @@ describe('InlineAlert primitive', () => {
     expect(alert.textContent).toContain('boom');
     expect(alert.id).toBe('note-1');
     const classes = classTokens(alert);
-    expect(classes.has('rounded-field')).toBe(true);
+    expect(classes.has('rounded-control')).toBe(true);
     expect(classes.has('text-safety-error-fg')).toBe(true);
     expect(alert.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
   });

@@ -70,7 +70,7 @@ function DeferredBottomBody(props: { readonly children: JSX.Element }): JSX.Elem
 /**
  * @primitive BottomDrawerHost
  * @invariants
- * - Docks strictly inside the Main Chat column (`min-h: 140px`, `max-h: 65%`, `Ctrl+\``), inset `px-2` + `mb-2` with its own `rounded-app` bordered card (`[data-bottom-drawer-host="true"]`: `bg-bg-surface`, `border-border-subtle`, `shadow-floating`) so it never touches canvas edges; `sizePresence` attaches directly to `[data-bottom-drawer-frame="true"]` inside Main Chat.
+ * - Docks strictly inside the Main Chat column (`min-h: 140px`, `max-h: 65%`, `Ctrl+\``), inset `px-2` + `mb-2` with its own `rounded-panel` bordered card (`[data-bottom-drawer-host="true"]`: `bg-bg-surface`, `border-border-subtle`, `shadow-floating`) so it never touches canvas edges; `sizePresence` attaches directly to `[data-bottom-drawer-frame="true"]` inside Main Chat.
  * - Its `<PaneTabBar />` header is `bg-bg-subtle`; the card sets `--ura-tab-active-bg: var(--ura-bg-surface)` so the
  *   active bottom-flush tab merges into the drawer body. Unlike the shadowless `bg-bg-canvas` right split cards, it floats.
  * - Auto-collapses whenever `open === false` or `tabs.length === 0`; open/close springs its height
@@ -186,7 +186,7 @@ export function BottomDrawerHost(props: BottomDrawerHostProps): JSX.Element {
         <section
           data-bottom-drawer-host="true"
           aria-label={props.ariaLabel ?? 'Bottom drawer'}
-          class="flex-1 min-h-0 mb-2 flex flex-col rounded-app border border-solid border-border-subtle bg-bg-surface shadow-floating overflow-hidden"
+          class="flex-1 min-h-0 mb-2 flex flex-col rounded-panel border border-solid border-border-subtle bg-bg-surface shadow-floating overflow-hidden"
         >
           <Show when={!props.hideTabBar}>
             <PaneTabBar

@@ -38,10 +38,10 @@ export interface ModalShellProps {
 }
 
 const SPLIT_FRAME_CLASS =
-  'ura-modal-shell pointer-events-auto relative w-full flex flex-col gap-0 p-0 rounded-floating bg-glass-floating-bg backdrop-blur-glass-floating backdrop-saturate-glass-floating border-glass-hairline border-solid border-border-subtle shadow-floating text-fg-primary font-ui overflow-hidden focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
+  'ura-modal-shell pointer-events-auto relative w-full flex flex-col gap-0 p-0 rounded-panel bg-glass-floating-bg backdrop-blur-glass-floating backdrop-saturate-glass-floating border-glass-hairline border-solid border-border-subtle shadow-floating text-fg-primary font-ui overflow-hidden focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
 
 const DEFAULT_FRAME_CLASS =
-  'ura-modal-shell pointer-events-auto relative w-full flex flex-col gap-3 p-5 rounded-floating bg-glass-floating-bg backdrop-blur-glass-floating backdrop-saturate-glass-floating border-glass-hairline border-solid border-border-subtle shadow-floating text-fg-primary font-ui overflow-hidden focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
+  'ura-modal-shell pointer-events-auto relative w-full flex flex-col gap-3 p-5 rounded-panel bg-glass-floating-bg backdrop-blur-glass-floating backdrop-saturate-glass-floating border-glass-hairline border-solid border-border-subtle shadow-floating text-fg-primary font-ui overflow-hidden focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring';
 
 // Inline, not a class: `.ura-modal-shell[data-size]` caps lg/xl and would win over a utility class.
 // Caps live in tokens.css and share `--ura-modal-gutter` with `.ura-modal-positioner` on both axes.

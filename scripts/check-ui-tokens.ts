@@ -266,6 +266,81 @@ function toPosixRelative(rootDir: string, filePath: string): string {
   return relative(rootDir, filePath).split(sep).join('/');
 }
 
+const CANONICAL_RADIUS_TOKENS: Readonly<Record<string, string>> = {
+  '--ura-radius-row': '8px',
+  '--ura-radius-control': '12px',
+  '--ura-radius-floating': '14px',
+  '--ura-radius-panel': '16px',
+  '--ura-radius-pill': '9999px',
+};
+
+const FORBIDDEN_RADIUS_VALUES = new Set(['20px', '22px', '24px']);
+const RADIUS_DECL_RE = /(--ura-radius-[a-z0-9-]+)\s*:\s*([^;]+);/g;
+const FLOATING_ROLE_BLOCK_RE =
+  /(\[(?:role|data-popover-surface|data-global-tooltip)="[^"]+"\]\.rounded-floating[^{]*)\{([^}]*)\}/g;
+
+export function checkRadiusTokensFile(filePath: string, content: string): TokenViolation[] {
+  const violations: TokenViolation[] = [];
+  const stripped = stripCommentsPreserveLines(content, true);
+  const found = new Map<string, { value: string; line: number }>();
+
+  for (const match of stripped.matchAll(RADIUS_DECL_RE)) {
+    const name = match[1] ?? '';
+    const value = (match[2] ?? '').trim();
+    const line = lineNumberAt(stripped, match.index ?? 0);
+    found.set(name, { value, line });
+
+    if (!(name in CANONICAL_RADIUS_TOKENS)) {
+      violations.push({
+        file: filePath,
+        line,
+        rule: 'no-deprecated-radius-token',
+        message: `Deprecated or non-canonical radius token "${name}: ${value}". Use the 4-step (+ pill) scale: row (8px), control (12px), floating (14px), panel (16px), pill (9999px).`,
+      });
+    } else if (FORBIDDEN_RADIUS_VALUES.has(value) || value !== CANONICAL_RADIUS_TOKENS[name]) {
+      violations.push({
+        file: filePath,
+        line,
+        rule: 'invalid-radius-scale-value',
+        message: `Radius token "${name}" must be "${CANONICAL_RADIUS_TOKENS[name]}" (found "${value}").`,
+      });
+    }
+  }
+
+  for (const [name, expected] of Object.entries(CANONICAL_RADIUS_TOKENS)) {
+    if (!found.has(name)) {
+      violations.push({
+        file: filePath,
+        line: 1,
+        rule: 'missing-canonical-radius-token',
+        message: `Missing required canonical radius token "${name}: ${expected}".`,
+      });
+    }
+  }
+
+  return violations;
+}
+
+export function checkRadiusOverridesFile(filePath: string, content: string): TokenViolation[] {
+  const violations: TokenViolation[] = [];
+  const stripped = stripCommentsPreserveLines(content, true);
+
+  for (const match of stripped.matchAll(FLOATING_ROLE_BLOCK_RE)) {
+    const body = match[2] ?? '';
+    if (/\bborder-radius\s*:/.test(body)) {
+      violations.push({
+        file: filePath,
+        line: lineNumberAt(stripped, match.index ?? 0),
+        rule: 'no-floating-radius-override',
+        message:
+          'Role-based .rounded-floating border-radius overrides are forbidden; use rounded-floating (14px) or rounded-row (8px) directly.',
+      });
+    }
+  }
+
+  return violations;
+}
+
 export function runUiTokenChecks(rootDir: string): TokenViolation[] {
   const resolvedRoot = resolve(rootDir);
   const violations: TokenViolation[] = [];
@@ -284,6 +359,25 @@ export function runUiTokenChecks(rootDir: string): TokenViolation[] {
       const rel = toPosixRelative(resolvedRoot, filePath);
       violations.push(...checkPrimitiveFile(rel, readFileSync(filePath, 'utf8')));
     }
+  }
+
+  const tokensCssPath = join(resolvedRoot, 'packages/ui/src/styles/tokens.css');
+  if (existsSync(tokensCssPath)) {
+    violations.push(
+      ...checkRadiusTokensFile(
+        toPosixRelative(resolvedRoot, tokensCssPath),
+        readFileSync(tokensCssPath, 'utf8'),
+      ),
+    );
+  }
+  const indexCssPath = join(resolvedRoot, 'packages/ui/src/styles/index.css');
+  if (existsSync(indexCssPath)) {
+    violations.push(
+      ...checkRadiusOverridesFile(
+        toPosixRelative(resolvedRoot, indexCssPath),
+        readFileSync(indexCssPath, 'utf8'),
+      ),
+    );
   }
   return violations;
 }

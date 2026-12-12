@@ -124,7 +124,7 @@ export function SubagentsListCard(props: SubagentsListCardProps): JSX.Element {
               {(agent) => (
                 <div
                   data-flip-item
-                  class="rounded-field border border-solid border-border-subtle bg-bg-surface p-2 flex flex-col gap-1"
+                  class="rounded-control border border-solid border-border-subtle bg-bg-surface p-2 flex flex-col gap-1"
                 >
                   <div class="flex items-center justify-between gap-2">
                     <span class="inline-flex items-center gap-1 text-caption font-label text-fg-primary truncate">

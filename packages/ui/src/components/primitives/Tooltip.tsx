@@ -98,7 +98,7 @@ export function Tooltip(props: TooltipProps): JSX.Element {
           id={tooltipId}
           role="tooltip"
           class={cn(
-            'rounded-floating border-glass-hairline border-solid backdrop-saturate-glass-floating shadow-floating px-3 py-1 text-caption font-ui',
+            'rounded-row border-glass-hairline border-solid backdrop-saturate-glass-floating shadow-floating px-3 py-1 text-caption font-ui',
             hasError()
               ? 'bg-safety-error-bg backdrop-blur-safety border-safety-error-border text-safety-error-fg'
               : 'ura-glass-tooltip bg-glass-floating-bg backdrop-blur-glass-floating border-border-subtle text-fg-primary',

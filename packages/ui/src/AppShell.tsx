@@ -1786,11 +1786,6 @@ export function AppShell(props: AppShellProps): JSX.Element {
             label: i18n.t('settings.search.harnessPicker'),
             keywords: [i18n.t('providers.harnessPicker.heading')],
           },
-          {
-            id: 'harnesses.reprobe',
-            label: i18n.t('providers.harnesses.probe'),
-            keywords: [i18n.t('providers.cli.heading')],
-          },
           ...providerSession.harnesses().map((entry) => ({
             id: 'harnesses.roster',
             label: i18n.t('settings.search.harnessHit', { name: entry.manifest.displayName }),
@@ -2557,7 +2552,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
   return (
     <PrimitiveI18nProvider i18n={i18n}>
       <WorkspaceShell
-        canvasClass="rounded-app"
+        canvasClass="rounded-panel"
         drawerRevealPx={sidebarOpen() ? leftWidthPx() : 0}
         sidebarToggle={
           <ChromeIconButton
@@ -2780,7 +2775,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
             splitDirection={rightSplitDirection()}
             onRevealActiveChange={setRightPaneRevealing}
             paneAriaLabel={i18n.t('shell.split.label')}
-            paneClass="rounded-app border border-solid border-border-subtle bg-bg-canvas"
+            paneClass="rounded-panel border border-solid border-border-subtle bg-bg-canvas"
             hideSingleTabKind={
               previewTabSession.tabs().length > 0 || secondaryPreviewTabSession.tabs().length > 0
                 ? 'preview'

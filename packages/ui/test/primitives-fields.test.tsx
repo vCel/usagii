@@ -183,7 +183,7 @@ describe('Input primitive', () => {
     expectClasses(explicitInput, [
       'bg-bg-canvas',
       'border-border-subtle',
-      'rounded-field',
+      'rounded-control',
       'min-h-control-height',
       'focus-visible:outline-safety-focus-ring',
     ]);

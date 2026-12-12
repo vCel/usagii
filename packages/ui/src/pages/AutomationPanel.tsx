@@ -165,14 +165,14 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
         {(code) => (
           <div
             role="alert"
-            class="rounded-card border border-solid border-safety-error-border bg-safety-error-bg p-3 text-caption text-safety-error-fg"
+            class="rounded-panel border border-solid border-safety-error-border bg-safety-error-bg p-3 text-caption text-safety-error-fg"
           >
             {t('auto.error.generic', { code: code() })}
           </div>
         )}
       </Show>
 
-      <div class="rounded-card border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
+      <div class="rounded-panel border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
         <span class="text-body font-heading text-fg-primary">{t('auto.pairing.heading')}</span>
         <Input
           id="auto-client-id"
@@ -218,7 +218,7 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
         >
           <For each={props.session.pairedClients()}>
             {(client) => (
-              <div class="rounded-field border border-solid border-border-subtle bg-bg-surface p-2 flex items-center justify-between gap-2 text-caption">
+              <div class="rounded-control border border-solid border-border-subtle bg-bg-surface p-2 flex items-center justify-between gap-2 text-caption">
                 <span class="text-fg-primary">
                   {client.deviceName} · {client.mode}
                 </span>
@@ -231,7 +231,7 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
         </Show>
       </div>
 
-      <div class="rounded-card border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
+      <div class="rounded-panel border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
         <span class="text-body font-heading text-fg-primary">{t('auto.workers.heading')}</span>
         <Input
           id="auto-lease-id"
@@ -259,7 +259,7 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
         >
           <For each={props.session.workerLeases()}>
             {(lease) => (
-              <div class="rounded-field border border-solid border-border-subtle bg-bg-surface p-2 text-caption text-fg-secondary">
+              <div class="rounded-control border border-solid border-border-subtle bg-bg-surface p-2 text-caption text-fg-secondary">
                 {t('auto.workers.row', {
                   worker: lease.workerId,
                   status: lease.status,
@@ -271,7 +271,7 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
         </Show>
       </div>
 
-      <div class="rounded-card border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
+      <div class="rounded-panel border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
         <span class="text-body font-heading text-fg-primary">{t('auto.workflows.heading')}</span>
         <Input
           id="auto-workflow-id"
@@ -308,7 +308,7 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
         <Show when={props.session.occurrences().length > 0}>
           <For each={props.session.occurrences()}>
             {(occ) => (
-              <div class="rounded-field border border-solid border-border-subtle bg-bg-surface p-2 text-caption text-fg-secondary">
+              <div class="rounded-control border border-solid border-border-subtle bg-bg-surface p-2 text-caption text-fg-secondary">
                 {occ.scheduleId} · {occ.occurrenceKey} · {occ.status}
               </div>
             )}
@@ -316,7 +316,7 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
         </Show>
       </div>
 
-      <div class="rounded-card border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
+      <div class="rounded-panel border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
         <span class="text-body font-heading text-fg-primary">{t('auto.bridges.heading')}</span>
         <SegmentedControl<BridgePlatform>
           ariaLabel={t('auto.bridges.platformLabel')}
@@ -354,7 +354,7 @@ export function AutomationPanel(props: AutomationPanelProps): JSX.Element {
         >
           <For each={props.session.bridgeEvents()}>
             {(ev) => (
-              <div class="rounded-field border border-solid border-border-subtle bg-bg-surface p-2 text-caption text-fg-secondary">
+              <div class="rounded-control border border-solid border-border-subtle bg-bg-surface p-2 text-caption text-fg-secondary">
                 {ev.notificationSummary}
               </div>
             )}

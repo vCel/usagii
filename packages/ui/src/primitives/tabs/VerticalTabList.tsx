@@ -251,12 +251,14 @@ export function VerticalTabList(props: VerticalTabListProps): JSX.Element {
                       : 'ura-tab-select flex h-full min-w-0 flex-1 items-center gap-2 border-0 bg-transparent text-caption font-label text-inherit cursor-pointer focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-safety-focus-ring'
                   }
                 >
-                  <span
-                    aria-hidden="true"
-                    class={isIndex() ? 'ura-vtab-index-icon' : 'ura-tab-icon-slot'}
-                  >
-                    {item().icon?.()}
-                  </span>
+                  <Show when={Boolean(item().icon) || closable()}>
+                    <span
+                      aria-hidden="true"
+                      class={isIndex() ? 'ura-vtab-index-icon' : 'ura-tab-icon-slot'}
+                    >
+                      {item().icon?.()}
+                    </span>
+                  </Show>
                   <Show
                     when={props.middleTruncate}
                     fallback={

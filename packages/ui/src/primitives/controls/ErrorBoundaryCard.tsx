@@ -35,7 +35,7 @@ export function ErrorBoundaryCard(props: ErrorBoundaryCardProps): JSX.Element {
         <div
           role="alert"
           data-error-boundary-card="true"
-          class="flex flex-col gap-3 rounded-field border border-solid border-safety-error-border bg-safety-error-bg p-4 text-safety-error-fg font-ui"
+          class="flex flex-col gap-3 rounded-control border border-solid border-safety-error-border bg-safety-error-bg p-4 text-safety-error-fg font-ui"
         >
           <div class="flex items-start gap-2">
             <ErrorIcon />

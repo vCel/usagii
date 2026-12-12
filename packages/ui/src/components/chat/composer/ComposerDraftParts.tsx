@@ -217,7 +217,7 @@ export function ComposerDraftParts(props: ComposerDraftPartsProps): JSX.Element 
                     }}
                     onPaste={(ev) => props.onPaste(ev, { partIndex: idx() + 1, offset: 0 })}
                     onKeyDown={props.onKeyDown}
-                    class="w-full bg-transparent text-body text-fg-primary font-ui border border-solid border-border-subtle rounded-field px-2 py-1 focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring"
+                    class="w-full bg-transparent text-body text-fg-primary font-ui border border-solid border-border-subtle rounded-control px-2 py-1 focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring"
                   />
                 </Show>
               </>

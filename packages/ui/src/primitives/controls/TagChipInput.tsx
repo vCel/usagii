@@ -20,7 +20,7 @@ export interface TagChipInputProps {
 /**
  * @primitive TagChipInput
  * @invariants
- * - Recessed `rounded-field` (`12px`) container housing `9999px` pill tag chips (`rounded-pill`) and an inline text input.
+ * - Recessed `rounded-control` (`12px`) container housing `9999px` pill tag chips (`rounded-pill`) and an inline text input.
  * - Commits trimmed, deduplicated tags on `Enter` or `,`, removes the last tag on `Backspace` when input is empty, and exposes per-chip dismiss buttons.
  * - Domain-free: accepts plain string arrays with `cn()` class merging and `--ura-*` tokens only.
  * @consumers Agent skill/tool allowlists, model alias editors, filter bars, automation trigger tags
@@ -84,7 +84,7 @@ export function TagChipInput(props: TagChipInputProps): JSX.Element {
       </Show>
       <div
         class={cn(
-          'flex flex-wrap items-center gap-1.5 min-h-control-height px-2.5 py-1.5 rounded-field border border-solid bg-bg-subtle text-body font-ui transition-colors duration-fast focus-within:border-accent-solid',
+          'flex flex-wrap items-center gap-1.5 min-h-control-height px-2.5 py-1.5 rounded-control border border-solid bg-bg-subtle text-body font-ui transition-colors duration-fast focus-within:border-accent-solid',
           hasError() ? 'border-safety-error-border' : 'border-border-subtle',
           props.disabled && 'opacity-50 cursor-not-allowed',
         )}

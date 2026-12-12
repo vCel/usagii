@@ -22,7 +22,7 @@ export interface JitInstallCardProps extends InlineBlockComponentProps<JitInstal
  * @primitive JitInstallCard
  * @invariants
  * - Feature consumer mounted via `InlineBlockRegistry` (`'jit-tool-install'`) inside `<InlineBlockHost />`.
- * - Renders a borderless tonal `rounded-card` surface with a circular icon well, single-line metadata,
+ * - Renders a borderless tonal `rounded-panel` surface with a circular icon well, single-line metadata,
  *   and `9999px` pill `<Button />` controls on Warm Usagi semantic tokens; collapses to a single-line
  *   installed receipt once `'ready'`. Never renders raw fixed overlays or custom backdrops.
  * - Pauses a workflow turn on `'not_installed'`, locks into local `'ready'` on completion to prevent double-installs even before parent props refresh, and resumes execution seamlessly.

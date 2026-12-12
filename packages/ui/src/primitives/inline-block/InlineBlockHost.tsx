@@ -32,7 +32,7 @@ export function InlineBlockHost<TPayload = unknown>(
         fallback={
           <div
             data-unknown-inline-block={props.kind}
-            class="rounded-field border border-solid border-border-subtle bg-bg-subtle px-3 py-2 text-caption font-code text-fg-muted"
+            class="rounded-control border border-solid border-border-subtle bg-bg-subtle px-3 py-2 text-caption font-code text-fg-muted"
           >
             Unsupported inline block: {props.kind}
           </div>

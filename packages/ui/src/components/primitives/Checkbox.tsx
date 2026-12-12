@@ -78,7 +78,7 @@ export function Checkbox(props: CheckboxProps): JSX.Element {
       <label
         for={inputId}
         class={cn(
-          'min-h-control-height gap-3 px-2 rounded-field inline-flex items-center font-ui text-body font-label',
+          'min-h-control-height gap-3 px-2 rounded-control inline-flex items-center font-ui text-body font-label',
           props.disabled ? 'text-fg-disabled cursor-not-allowed' : 'text-fg-primary',
           !isBlocked() && 'cursor-pointer',
           Boolean(props.loading && !props.disabled) && 'cursor-progress',

@@ -83,14 +83,14 @@ export function QualificationPanel(props: QualificationPanelProps): JSX.Element 
         {(code) => (
           <div
             role="alert"
-            class="rounded-card border border-solid border-safety-error-border bg-safety-error-bg p-3 text-caption text-safety-error-fg"
+            class="rounded-panel border border-solid border-safety-error-border bg-safety-error-bg p-3 text-caption text-safety-error-fg"
           >
             {t('qual.error.generic', { code: code() })}
           </div>
         )}
       </Show>
 
-      <div class="rounded-card border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
+      <div class="rounded-panel border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
         <span class="text-body font-heading text-fg-primary">{t('qual.backup.heading')}</span>
         <Input
           id="qual-backup-id"
@@ -118,7 +118,7 @@ export function QualificationPanel(props: QualificationPanelProps): JSX.Element 
         >
           <For each={props.session.backups()}>
             {(bk) => (
-              <div class="rounded-field border border-solid border-border-subtle bg-bg-surface p-2 flex items-center justify-between gap-2 text-caption">
+              <div class="rounded-control border border-solid border-border-subtle bg-bg-surface p-2 flex items-center justify-between gap-2 text-caption">
                 <span class="text-fg-primary">
                   {bk.backupId} · v{bk.schemaVersion} · {bk.sha256.slice(0, 12)}
                 </span>
@@ -131,7 +131,7 @@ export function QualificationPanel(props: QualificationPanelProps): JSX.Element 
         </Show>
       </div>
 
-      <div class="rounded-card border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
+      <div class="rounded-panel border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
         <span class="text-body font-heading text-fg-primary">{t('qual.update.heading')}</span>
         <Input
           id="qual-update-version"
@@ -149,7 +149,7 @@ export function QualificationPanel(props: QualificationPanelProps): JSX.Element 
         </div>
         <Show when={props.session.updateState()}>
           {(upd) => (
-            <div class="rounded-field border border-solid border-border-subtle bg-bg-surface p-2 text-caption text-fg-secondary">
+            <div class="rounded-control border border-solid border-border-subtle bg-bg-surface p-2 text-caption text-fg-secondary">
               {t('qual.update.stateRow', {
                 version: upd().targetVersion,
                 status: upd().status,
@@ -159,7 +159,7 @@ export function QualificationPanel(props: QualificationPanelProps): JSX.Element 
         </Show>
       </div>
 
-      <div class="rounded-card border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
+      <div class="rounded-panel border border-solid border-border-subtle bg-bg-elevated p-3 flex flex-col gap-3">
         <div class="flex items-center justify-between gap-2">
           <span class="text-body font-heading text-fg-primary">{t('qual.bench.heading')}</span>
           <Button variant="secondary" onClick={handleRunBenchmark}>
@@ -171,7 +171,7 @@ export function QualificationPanel(props: QualificationPanelProps): JSX.Element 
           fallback={<p class="m-0 text-caption text-fg-muted">{t('qual.bench.empty')}</p>}
         >
           {(report) => (
-            <div class="rounded-field border border-solid border-border-subtle bg-bg-surface p-2 text-caption text-fg-secondary">
+            <div class="rounded-control border border-solid border-border-subtle bg-bg-surface p-2 text-caption text-fg-secondary">
               {t('qual.bench.summary', {
                 warmMs: String(report().warmFtsMs),
                 p95Ms: String(report().streamP95Ms),

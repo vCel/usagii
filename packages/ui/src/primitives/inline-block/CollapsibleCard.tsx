@@ -53,7 +53,7 @@ export function CollapsibleCard(props: CollapsibleCardProps): JSX.Element {
       aria-labelledby={headingId}
       data-collapsible-card="true"
       data-open={isOpen() ? 'true' : 'false'}
-      class="rounded-field border border-solid border-border-subtle bg-bg-elevated overflow-hidden font-ui"
+      class="rounded-control border border-solid border-border-subtle bg-bg-elevated overflow-hidden font-ui"
     >
       <div class="relative flex items-center justify-between gap-2 px-3 py-2">
         <button

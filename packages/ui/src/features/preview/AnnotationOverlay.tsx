@@ -89,7 +89,7 @@ export function AnnotationOverlay(props: AnnotationOverlayProps): JSX.Element {
   };
 
   return (
-    <div class="flex flex-col gap-3 p-3 rounded-card bg-bg-surface border border-solid border-border-subtle">
+    <div class="flex flex-col gap-3 p-3 rounded-panel bg-bg-surface border border-solid border-border-subtle">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <SegmentedControl
           ariaLabel={t(key('preview.tools.label'))}

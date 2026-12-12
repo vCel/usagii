@@ -125,14 +125,11 @@ export const LOCKED_SAFETY_TOKENS: ReadonlySet<ColorTokenVar> = new Set<ColorTok
 
 /** Non-color structural CSS custom properties shared across themes. */
 export const STRUCTURAL_TOKENS = {
+  '--ura-radius-row': '8px',
   '--ura-radius-control': '12px',
+  '--ura-radius-floating': '14px',
+  '--ura-radius-panel': '16px',
   '--ura-radius-pill': '9999px',
-  '--ura-radius-field': '12px',
-  '--ura-radius-app': '16px',
-  '--ura-radius-panel': '22px',
-  '--ura-radius-card': '20px',
-  '--ura-radius-composer': '22px',
-  '--ura-radius-floating': '24px',
   '--ura-control-height': '40px',
   '--ura-control-padding-block': '9px',
   '--ura-control-padding-inline': '18px',

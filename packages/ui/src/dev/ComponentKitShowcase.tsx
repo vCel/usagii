@@ -1,445 +1,237 @@
-import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
+import { Badge } from '../components/primitives/Badge';
 import {
-  Button,
-  type ButtonSize,
-  type ButtonVariant,
-  Collapse,
-  CollapsibleCard,
-  DetentSlider,
-  ErrorBoundaryCard,
-  GlassMenu,
-  GlassPopover,
+  EmptyState,
   GlassToastHost,
-  IconButton,
   Input,
-  ModalShell,
-  PaneTabBar,
-  PillButton,
-  Presence,
-  RangeSlider,
   SegmentedControl,
-  Select,
   SmartScrollArea,
-  SplitMenuButton,
   Switch,
-  TagChipInput,
-  toast,
 } from '../primitives';
-import {
-  ChevronRight,
-  Moon,
-  Plus,
-  Search,
-  Settings,
-  ShieldCheck,
-  Sparkles,
-  Sun,
-  Terminal,
-} from '../primitives/icon';
+import { Search, Sparkles } from '../primitives/icon';
+import { type VerticalTabItem, VerticalTabList } from '../primitives/tabs/VerticalTabList';
+import { ComponentDocPage } from './kit/ComponentDocPage';
+import { auditDocs } from './kit/docs/audit';
+import { buttonDocs } from './kit/docs/buttons';
+import { displayDocs } from './kit/docs/display';
+import { formDocs } from './kit/docs/forms';
+import { foundationDocs } from './kit/docs/foundations';
+import { layoutDocs } from './kit/docs/layout';
+import { motionAndBlockDocs } from './kit/docs/motionAndBlocks';
+import { overlayDocs } from './kit/docs/overlays';
+import { OverviewPage } from './kit/OverviewPage';
+import { type ComponentDocEntry, DOC_SECTIONS } from './kit/types';
 
-const BUTTON_VARIANTS: readonly ButtonVariant[] = ['primary', 'secondary', 'ghost', 'destructive'];
-const BUTTON_SIZES: readonly ButtonSize[] = ['xs', 'sm', 'md', 'lg'];
+type ShowcaseMode = 'light' | 'dark' | 'hc';
 
-const EFFORT_OPTIONS = [
-  { id: 'default', label: 'Default', tickLabel: 'def' },
-  { id: 'low', label: 'Low', tickLabel: 'low' },
-  { id: 'medium', label: 'Medium', tickLabel: 'med' },
-  { id: 'high', label: 'High', tickLabel: 'high' },
-  { id: 'xhigh', label: 'XHigh', tickLabel: 'xhigh' },
-  { id: 'max', label: 'Max', tickLabel: 'max' },
-] as const;
+const ALL_DOCS: readonly ComponentDocEntry[] = [
+  ...foundationDocs,
+  ...layoutDocs,
+  ...buttonDocs,
+  ...formDocs,
+  ...overlayDocs,
+  ...displayDocs,
+  ...motionAndBlockDocs,
+  ...auditDocs,
+];
 
-const SELECT_OPTIONS = [
-  { value: 'build', label: 'Builder', detail: 'Edits files and runs checks' },
-  { value: 'plan', label: 'Planner', detail: 'Read-only spec and plan' },
-  { value: 'review', label: 'Reviewer', detail: 'Audit diffs and tests' },
-] as const;
+function readInitialMode(): ShowcaseMode {
+  if (typeof document === 'undefined') return 'light';
+  const current = document.documentElement.getAttribute('data-mode');
+  if (current === 'dark' || current === 'hc') return current;
+  return 'light';
+}
 
-/**
- * Interactive dev-only fixture (`?dev=kit` / `usagii://fixture/component-kit`) rendering every premade
- * primitive from `packages/ui/src/primitives/index.ts` across variants, sizes, states, and Usagi Light/Dark modes.
- */
-export function ComponentKitShowcase(): JSX.Element {
-  const initialMode = (): 'light' | 'dark' => {
-    if (typeof document === 'undefined') return 'dark';
-    return document.documentElement.getAttribute('data-mode') === 'light' ? 'light' : 'dark';
-  };
+function readInitialDocId(): string {
+  if (typeof window === 'undefined') return 'overview';
+  const hash = window.location.hash.replace(/^#/, '').trim();
+  if (hash && ALL_DOCS.some((entry) => entry.id === hash)) {
+    return hash;
+  }
+  return 'overview';
+}
 
-  const [mode, setMode] = createSignal<'light' | 'dark'>(initialMode());
-  const [effort, setEffort] = createSignal(3);
-  const [rangeVal, setRangeVal] = createSignal(64);
-  const [segment, setSegment] = createSignal('all');
-  const [inputVal, setInputVal] = createSignal('usagii');
-  const [selectVal, setSelectVal] = createSignal<'build' | 'plan' | 'review'>('build');
-  const [switchOn, setSwitchOn] = createSignal(true);
-  const [tags, setTags] = createSignal<readonly string[]>(['solid-js', 'tailwind-v4', 'cn']);
-  const [popoverOpen, setPopoverOpen] = createSignal(false);
-  const [modalOpen, setModalOpen] = createSignal(false);
-  const [collapseOpen, setCollapseOpen] = createSignal(true);
-  const [presenceVisible, setPresenceVisible] = createSignal(true);
-  const [activeTab, setActiveTab] = createSignal('t1');
-  const [tabs, setTabs] = createSignal([
-    {
-      id: 't1',
-      kind: 'terminal',
-      label: 'PowerShell',
-      icon: () => <Terminal class="w-3.5 h-3.5" />,
-    },
-    { id: 't2', kind: 'preview', label: 'Preview', icon: () => <Sparkles class="w-3.5 h-3.5" /> },
-  ]);
+export function ComponentKitShowcase() {
+  const [mode, setMode] = createSignal<ShowcaseMode>(readInitialMode());
+  const [activeId, setActiveId] = createSignal<string>(readInitialDocId());
+  const [query, setQuery] = createSignal('');
+  const [driftOnly, setDriftOnly] = createSignal(false);
 
-  let popoverTriggerEl: HTMLButtonElement | undefined;
-
-  createEffect(mode, (currentMode) => {
+  createEffect(mode, (nextMode) => {
     if (typeof document !== 'undefined') {
-      document.documentElement.setAttribute('data-mode', currentMode);
+      document.documentElement.setAttribute('data-mode', nextMode);
     }
   });
+
+  const handleSelect = (id: string) => {
+    setActiveId(id);
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      const nextHash = id === 'overview' ? '' : `#${id}`;
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${window.location.search}${nextHash}`,
+      );
+    }
+  };
+
+  const filteredDocs = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    const onlyDrift = driftOnly();
+
+    return ALL_DOCS.filter((entry) => {
+      if (onlyDrift && entry.status !== 'drift' && entry.status !== 'legacy') return false;
+      if (!q) return true;
+      const haystack = [
+        entry.name,
+        entry.summary,
+        entry.sourcePath,
+        entry.driftNote ?? '',
+        ...(entry.keywords ?? []),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  });
+
+  const navItems = createMemo<VerticalTabItem[]>(() => {
+    const items: VerticalTabItem[] = [];
+    const overviewGroup = { id: 'overview', label: 'Getting Started' };
+    if (!query().trim() && !driftOnly()) {
+      items.push({ id: 'overview', label: 'Overview', group: overviewGroup });
+    }
+
+    const docs = filteredDocs();
+    for (const sec of DOC_SECTIONS) {
+      if (sec.id === 'overview') continue;
+      const sectionDocs = docs.filter((entry) => entry.section === sec.id);
+      const group = { id: sec.id, label: sec.label };
+      for (const entry of sectionDocs) {
+        items.push({
+          id: entry.id,
+          label: entry.name,
+          detail:
+            entry.status === 'drift' ? 'drift' : entry.status === 'legacy' ? 'legacy' : undefined,
+          group,
+        });
+      }
+    }
+    return items;
+  });
+
+  const activeEntry = createMemo(() => {
+    const id = activeId();
+    if (id === 'overview') return null;
+    return ALL_DOCS.find((entry) => entry.id === id) ?? null;
+  });
+
+  const activeIndex = createMemo(() => {
+    const entry = activeEntry();
+    if (!entry) return -1;
+    return ALL_DOCS.findIndex((item) => item.id === entry.id);
+  });
+
+  const prevEntry = createMemo(() => {
+    const idx = activeIndex();
+    return idx > 0 ? ALL_DOCS[idx - 1] : undefined;
+  });
+
+  const nextEntry = createMemo(() => {
+    const idx = activeIndex();
+    return idx >= 0 && idx < ALL_DOCS.length - 1 ? ALL_DOCS[idx + 1] : undefined;
+  });
+
+  const driftCount = createMemo(
+    () => ALL_DOCS.filter((e) => e.status === 'drift' || e.status === 'legacy').length,
+  );
 
   return (
     <div
       data-component-kit-showcase="true"
       data-mode={mode()}
-      class="w-full h-full flex flex-col bg-bg-surface text-fg-primary font-ui overflow-hidden"
+      class="h-screen w-full flex flex-col bg-bg-surface text-fg-primary font-ui overflow-hidden"
     >
-      <header class="h-control-height px-4 ura-divider-b flex items-center justify-between gap-4 shrink-0 bg-bg-canvas">
-        <div class="flex items-center gap-2 min-w-0">
-          <Sparkles class="w-4 h-4 text-accent-fg shrink-0" aria-hidden="true" />
-          <span class="text-body font-heading leading-none truncate">@usagii/ui Component Kit</span>
+      <header class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 ura-divider-b bg-bg-surface shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <Sparkles class="w-4 h-4 text-accent-fg shrink-0" />
+          <h1 class="m-0 text-body font-heading text-fg-primary truncate">
+            @usagii/ui Component Kit
+          </h1>
+          <Badge tone="neutral">{`${ALL_DOCS.length} Pages`}</Badge>
+          <Badge tone="warning">{`${driftCount()} With Drift`}</Badge>
         </div>
-        <div class="flex items-center gap-2 shrink-0">
-          <SegmentedControl
-            ariaLabel="Theme mode"
-            value={mode()}
-            onChange={(next) => setMode(next === 'light' ? 'light' : 'dark')}
-            options={[
-              {
-                value: 'light',
-                label: (
-                  <span class="inline-flex items-center gap-1.5 leading-none">
-                    <Sun class="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Usagi Light</span>
-                  </span>
-                ),
-              },
-              {
-                value: 'dark',
-                label: (
-                  <span class="inline-flex items-center gap-1.5 leading-none">
-                    <Moon class="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Usagi Dark</span>
-                  </span>
-                ),
-              },
-            ]}
-          />
-        </div>
+
+        <SegmentedControl
+          ariaLabel="Showcase color mode"
+          compact
+          value={mode()}
+          onChange={setMode}
+          options={[
+            { value: 'light', label: 'Usagi Light' },
+            { value: 'dark', label: 'Usagi Dark' },
+            { value: 'hc', label: 'High Contrast' },
+          ]}
+        />
       </header>
 
-      <SmartScrollArea ariaLabel="Component kit sections" class="flex-1 min-h-0">
-        <div class="max-w-message-max mx-auto p-6 flex flex-col gap-6">
-          {/* 1. Buttons & Optical Balance */}
-          <section class="p-4 rounded-panel border border-solid border-border-subtle bg-bg-canvas flex flex-col gap-4">
-            <h2 class="m-0 text-body font-heading text-fg-primary">
-              Buttons, PillButtons, IconButtons &amp; Optical Balance
-            </h2>
-            <div class="flex flex-wrap items-center gap-3">
-              <For each={BUTTON_VARIANTS}>
-                {(variant) => (
-                  <Button variant={variant} onClick={() => toast.info(`Clicked ${variant}`)}>
-                    {variant}
-                  </Button>
-                )}
-              </For>
-              <Button variant="primary" loading loadingLabel="Saving...">
-                Loading
-              </Button>
-              <Button variant="secondary" disabled>
-                Disabled
-              </Button>
-              <Button variant="secondary" ariaPressed>
-                Active
-              </Button>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-3">
-              <For each={BUTTON_SIZES}>
-                {(size) => (
-                  <PillButton
-                    size={size}
-                    variant="secondary"
-                    leadingIcon={<Plus class="w-3.5 h-3.5" />}
-                  >
-                    Size {size.toUpperCase()}
-                  </PillButton>
-                )}
-              </For>
-              <PillButton
-                size="md"
-                variant="primary"
-                trailingIcon={<ChevronRight class="w-3.5 h-3.5" />}
-              >
-                Continue
-              </PillButton>
-              <IconButton
-                ariaLabel="Permissions shield"
-                variant="secondary"
-                size="sm"
-                icon={<ShieldCheck class="w-4 h-4" />}
-              />
-              <IconButton
-                ariaLabel="Settings"
-                variant="ghost"
-                size="md"
-                active
-                icon={<Settings class="w-4 h-4" />}
-              />
-              <SplitMenuButton
-                label="New terminal"
-                menuLabel="Choose profile"
-                icon={() => <Terminal class="w-4 h-4" />}
-                onClick={() => toast.success('Spawned default terminal')}
-                items={[
-                  { id: 'pwsh', label: 'PowerShell', isDefault: true },
-                  { id: 'bash', label: 'Git Bash' },
-                ]}
-                onSelect={(id) => toast.info(`Selected profile: ${id}`)}
-              />
-            </div>
-          </section>
-
-          {/* 2. Form & Interactive Controls */}
-          <section class="p-4 rounded-panel border border-solid border-border-subtle bg-bg-canvas flex flex-col gap-4">
-            <h2 class="m-0 text-body font-heading text-fg-primary">Form &amp; Range Controls</h2>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Input
-                label="Workspace name"
-                value={inputVal()}
-                onInput={setInputVal}
-                placeholder="Enter name..."
-                clearable
-              />
-              <Select
-                label="Agent preset"
-                value={selectVal()}
-                options={SELECT_OPTIONS}
-                onChange={(next) => setSelectVal(next)}
-              />
-              <TagChipInput
-                label="Allowed skills"
-                tags={tags()}
-                onChange={setTags}
-                placeholder="Type and press Enter..."
-              />
-              <div class="flex flex-col gap-3">
-                <Switch label="Smooth spring motion" checked={switchOn()} onChange={setSwitchOn} />
-                <SegmentedControl
-                  ariaLabel="Filter scope"
-                  value={segment()}
-                  onChange={setSegment}
-                  options={[
-                    { value: 'all', label: 'All' },
-                    { value: 'open', label: 'Open' },
-                    { value: 'merged', label: 'Merged' },
-                  ]}
+      <div class="flex-1 min-h-0 flex gap-2 p-2 overflow-hidden">
+        <aside class="w-sidebar shrink-0 min-h-0 flex flex-col gap-3 p-2 overflow-hidden">
+          <Input
+            label="Search components"
+            hideLabel
+            type="search"
+            value={query()}
+            placeholder="Search components…"
+            clearable
+            onInput={setQuery}
+          />
+          <div class="px-1">
+            <Switch label="Drift / legacy only" checked={driftOnly()} onChange={setDriftOnly} />
+          </div>
+          <SmartScrollArea class="flex-1 min-h-0">
+            <Show
+              when={navItems().length > 0}
+              fallback={
+                <EmptyState
+                  compact
+                  icon={<Search class="w-4 h-4" />}
+                  description="No matching components."
                 />
-              </div>
-            </div>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
-              <DetentSlider
-                ariaLabel="Reasoning effort"
-                options={EFFORT_OPTIONS}
-                value={effort()}
-                onChange={setEffort}
+              }
+            >
+              <VerticalTabList
+                ariaLabel="Component library navigation"
+                variant="index"
+                activeLine
+                activeId={activeId()}
+                onSelect={handleSelect}
+                items={navItems()}
               />
-              <RangeSlider
-                ariaLabel="Preview zoom"
-                label="Preview zoom"
-                valueText={`${rangeVal()}%`}
-                min={25}
-                max={200}
-                step={1}
-                value={rangeVal()}
-                onChange={setRangeVal}
-              />
-            </div>
-          </section>
+            </Show>
+          </SmartScrollArea>
+        </aside>
 
-          {/* 3. Overlays & Feedback */}
-          <section class="p-4 rounded-panel border border-solid border-border-subtle bg-bg-canvas flex flex-col gap-4">
-            <h2 class="m-0 text-body font-heading text-fg-primary">Overlays &amp; Feedback</h2>
-            <div class="flex flex-wrap items-center gap-3">
-              <PillButton
-                ref={(el) => {
-                  popoverTriggerEl = el;
-                }}
-                variant="secondary"
-                onClick={() => setPopoverOpen((prev) => !prev)}
+        <main class="flex-1 min-w-0 min-h-0 rounded-panel border border-solid border-border-subtle bg-bg-canvas overflow-hidden flex flex-col">
+          <SmartScrollArea class="flex-1 min-h-0">
+            <div class="p-6 flex justify-center">
+              <Show
+                when={activeEntry()}
+                fallback={<OverviewPage entries={filteredDocs()} onSelect={handleSelect} />}
               >
-                Toggle GlassPopover
-              </PillButton>
-              <GlassPopover
-                open={popoverOpen()}
-                onClose={() => setPopoverOpen(false)}
-                ariaLabel="Sample popover"
-                anchorEl={() => popoverTriggerEl}
-                originBloom
-                shadow
-                class="p-3 flex flex-col gap-2"
-              >
-                <span class="text-body font-heading text-fg-primary">Static Glass Surface</span>
-                <span class="text-caption text-fg-muted">
-                  Blur capped at 24px, origin-blooming from trigger.
-                </span>
-              </GlassPopover>
-
-              <GlassMenu
-                label="Actions menu"
-                items={[
-                  {
-                    id: 'search',
-                    label: (
-                      <span class="inline-flex items-center gap-1.5 leading-none">
-                        <Search class="w-4 h-4" aria-hidden="true" />
-                        <span>Quick search</span>
-                      </span>
-                    ),
-                    shortcut: 'Ctrl+K',
-                    onSelect: () => toast.info('Opened quick search'),
-                  },
-                  {
-                    id: 'settings',
-                    label: (
-                      <span class="inline-flex items-center gap-1.5 leading-none">
-                        <Settings class="w-4 h-4" aria-hidden="true" />
-                        <span>Open settings</span>
-                      </span>
-                    ),
-                    onSelect: () => toast.success('Settings ready'),
-                  },
-                ]}
-              />
-
-              <PillButton variant="secondary" onClick={() => setModalOpen(true)}>
-                Open ModalShell
-              </PillButton>
-              <PillButton variant="ghost" onClick={() => toast.success('Saved configuration')}>
-                Toast Success
-              </PillButton>
-              <PillButton variant="ghost" onClick={() => toast.warning('Unsaved changes')}>
-                Toast Warning
-              </PillButton>
-              <PillButton
-                variant="destructive"
-                onClick={() => toast.error('Connection interrupted')}
-              >
-                Toast Error
-              </PillButton>
+                {(entry) => (
+                  <ComponentDocPage
+                    entry={entry()}
+                    prev={prevEntry()}
+                    next={nextEntry()}
+                    onSelect={handleSelect}
+                  />
+                )}
+              </Show>
             </div>
-          </section>
-
-          {/* 4. Stream Containers, Tabs & Motion */}
-          <section class="p-4 rounded-panel border border-solid border-border-subtle bg-bg-canvas flex flex-col gap-4">
-            <h2 class="m-0 text-body font-heading text-fg-primary">
-              Containers, PaneTabBar &amp; Motion
-            </h2>
-            <div class="rounded-control border border-solid border-border-subtle overflow-hidden">
-              <PaneTabBar
-                ariaLabel="Demo tabs"
-                tabs={tabs()}
-                activeTabId={activeTab()}
-                spawnEntries={[
-                  {
-                    kind: 'terminal',
-                    label: 'Terminal',
-                    icon: () => <Terminal class="w-3.5 h-3.5" />,
-                  },
-                  {
-                    kind: 'preview',
-                    label: 'Preview',
-                    icon: () => <Sparkles class="w-3.5 h-3.5" />,
-                  },
-                ]}
-                onSelectTab={setActiveTab}
-                onCloseTab={(id) => setTabs((prev) => prev.filter((t) => t.id !== id))}
-                onSpawn={(kind) => {
-                  const id = `t-${Date.now()}`;
-                  setTabs((prev) => [
-                    ...prev,
-                    {
-                      id,
-                      kind,
-                      label: kind === 'terminal' ? 'Terminal' : 'Preview',
-                      icon: () =>
-                        kind === 'terminal' ? (
-                          <Terminal class="w-3.5 h-3.5" />
-                        ) : (
-                          <Sparkles class="w-3.5 h-3.5" />
-                        ),
-                    },
-                  ]);
-                  setActiveTab(id);
-                }}
-              />
-            </div>
-
-            <CollapsibleCard title="CollapsibleCard (isolated glass & 0fr->1fr)" defaultOpen>
-              <p class="m-0 text-body text-fg-secondary">
-                Smooth accordion motion without mutating blur layers directly.
-              </p>
-            </CollapsibleCard>
-
-            <div class="flex items-center gap-2">
-              <PillButton size="sm" onClick={() => setCollapseOpen((prev) => !prev)}>
-                Toggle Collapse
-              </PillButton>
-              <PillButton size="sm" onClick={() => setPresenceVisible((prev) => !prev)}>
-                Toggle Presence
-              </PillButton>
-            </div>
-            <Collapse open={collapseOpen()}>
-              <div class="p-3 rounded-control border border-solid border-border-subtle bg-bg-subtle text-caption text-fg-secondary">
-                Animated via shared Collapse primitive.
-              </div>
-            </Collapse>
-            <Presence when={presenceVisible()}>
-              <div class="p-3 rounded-control border border-solid border-border-subtle bg-bg-subtle text-caption text-fg-secondary">
-                Animated via shared Presence primitive.
-              </div>
-            </Presence>
-
-            <ErrorBoundaryCard title="Sample boundary">
-              <div class="p-2 text-caption text-fg-muted">
-                ErrorBoundaryCard renders children cleanly when healthy.
-              </div>
-            </ErrorBoundaryCard>
-          </section>
-        </div>
-      </SmartScrollArea>
-
-      <Show when={modalOpen()}>
-        <ModalShell
-          open={modalOpen()}
-          title="Sample ModalShell"
-          onClose={() => setModalOpen(false)}
-          footer={
-            <div class="flex items-center justify-end gap-2">
-              <Button variant="ghost" onClick={() => setModalOpen(false)}>
-                Cancel
-              </Button>
-              <Button variant="primary" onClick={() => setModalOpen(false)}>
-                Confirm
-              </Button>
-            </div>
-          }
-        >
-          <p class="m-0 text-body text-fg-secondary">
-            ModalShell manages backdrop blur, focus trap, Escape dismissal, and WebView2
-            coordination.
-          </p>
-        </ModalShell>
-      </Show>
+          </SmartScrollArea>
+        </main>
+      </div>
 
       <GlassToastHost />
     </div>

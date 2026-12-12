@@ -124,7 +124,7 @@ export function RepoAgentImportPreview(props: RepoAgentImportPreviewProps): JSX.
         <For each={props.candidates}>
           {(c) => (
             <li
-              class="flex items-start gap-3 rounded-field px-2 py-2 hover:bg-element-fill-hover"
+              class="flex items-start gap-3 rounded-control px-2 py-2 hover:bg-element-fill-hover"
               data-repo-agent-candidate={c.sourcePath}
             >
               <div class="pt-1">

@@ -228,7 +228,7 @@ export function BrowserSettingsPanel(props: {
               </div>
             </div>
 
-            <div class="flex flex-wrap items-center gap-2 rounded-field border border-solid border-border-subtle bg-bg-subtle px-3 py-2 text-caption text-fg-muted">
+            <div class="flex flex-wrap items-center gap-2 rounded-control border border-solid border-border-subtle bg-bg-subtle px-3 py-2 text-caption text-fg-muted">
               <span class="font-code text-fg-primary">playwright-core</span>
               <span>•</span>
               <span>{t('browser.settings.playwrightNoBinariesNote')}</span>
@@ -241,7 +241,7 @@ export function BrowserSettingsPanel(props: {
               {(err) => (
                 <div
                   role="alert"
-                  class="rounded-field border border-solid border-safety-error-border bg-safety-error-bg px-3 py-2 text-caption text-safety-error-fg"
+                  class="rounded-control border border-solid border-safety-error-border bg-safety-error-bg px-3 py-2 text-caption text-safety-error-fg"
                 >
                   {err()}
                 </div>

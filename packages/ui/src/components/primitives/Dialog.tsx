@@ -92,7 +92,7 @@ export function Dialog(props: DialogProps): JSX.Element {
         aria-disabled={props.disabled ? 'true' : undefined}
         aria-busy={props.loading ? 'true' : undefined}
         class={cn(
-          'relative m-0 w-full p-4 flex flex-col gap-2 rounded-floating border-glass-hairline border-solid backdrop-saturate-glass-floating shadow-floating text-fg-primary font-ui focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring',
+          'relative m-0 w-full p-4 flex flex-col gap-2 rounded-panel border-glass-hairline border-solid backdrop-saturate-glass-floating shadow-floating text-fg-primary font-ui focus-visible:outline-solid focus-visible:outline-focus-width focus-visible:outline-focus-offset focus-visible:outline-safety-focus-ring',
           hasError()
             ? 'bg-safety-error-bg backdrop-blur-safety border-safety-error-border'
             : 'bg-glass-floating-bg backdrop-blur-glass-floating border-border-subtle',

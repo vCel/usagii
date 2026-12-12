@@ -162,7 +162,7 @@ export function GenUiBlock(props: InlineBlockComponentProps<GenUiBlockPayload>):
           <GenUiOpenUiHostContext value={hostContext}>
             <Show when={props.payload.block.localSaveError}>
               <div
-                class="flex items-center justify-between gap-2 px-3 py-1.5 mb-2 rounded-field border border-safety-warning-border bg-safety-warning-bg text-caption text-safety-warning-fg"
+                class="flex items-center justify-between gap-2 px-3 py-1.5 mb-2 rounded-control border border-safety-warning-border bg-safety-warning-bg text-caption text-safety-warning-fg"
                 role="status"
               >
                 <span>Changes not saved to history yet.</span>

@@ -95,16 +95,12 @@
   --ura-role-slate-fg: #3b3630;
   --ura-role-slate-dot: #6b635a;
 
+  --ura-radius-row: 8px;
   --ura-radius-control: 12px;
+  --ura-radius-floating: 14px;
+  --ura-radius-panel: 16px;
   --ura-radius-pill: 9999px;
-  --ura-radius-field: 12px;
-  --ura-radius-app: 16px;
-  --ura-radius-panel: 22px;
-  --ura-radius-card: 20px;
-  --ura-radius-group: 14px;
   --ura-modal-scrim: rgb(0 0 0 / 0.55);
-  --ura-radius-composer: 22px;
-  --ura-radius-floating: 24px;
   --ura-control-height: 40px;
   --ura-hairline: 1px;
   --ura-seam-thickness: 2px;
@@ -166,8 +162,8 @@
   --ura-chip-thumb-size: 40px;
   --ura-message-max-w: 760px;
   --ura-modal-gutter: clamp(12px, 2vmin, 24px);
-  --ura-modal-split-frame-width: min(1440px, calc(100vw - 2 * var(--ura-modal-gutter)));
-  --ura-modal-split-frame-height: min(940px, calc(100vh - 2 * var(--ura-modal-gutter)));
+  --ura-modal-split-frame-width: min(1300px, calc(100vw - 2 * var(--ura-modal-gutter)));
+  --ura-modal-split-frame-height: min(860px, calc(100vh - 2 * var(--ura-modal-gutter)));
   --ura-chat-column-width: 740px;
   --ura-chat-input-max-height: 160px;
   --ura-chat-input-min-height: 64px;
