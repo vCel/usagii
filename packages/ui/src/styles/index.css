@@ -4662,7 +4662,7 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   color: var(--ura-fg-muted);
   font-weight: 400;
   font-size: var(--ura-chat-meta-size);
-  max-inline-size: 44ch;
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
