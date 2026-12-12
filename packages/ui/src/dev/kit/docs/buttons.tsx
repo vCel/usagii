@@ -152,54 +152,112 @@ export const buttonDocs: readonly ComponentDocEntry[] = [
   },
   {
     id: 'icon-button',
-    name: 'IconButton & ChromeIconButton',
+    name: 'IconButton',
     section: 'buttons',
     status: 'canonical',
     summary:
-      'Square icon-only buttons with mandatory ariaLabel. Use IconButton in content and ChromeIconButton in rail/nav/toolbar chrome.',
-    importStatement: "import { IconButton, ChromeIconButton } from '../primitives';",
+      'Circular/square icon-only action button (24/28/32/38px, 50% icon proportion, optical centroid centering) with mandatory ariaLabel.',
+    importStatement: "import { IconButton } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/controls/IconButton.tsx',
     props: [
       { name: 'ariaLabel', type: 'string', description: 'Required accessible label.' },
-      { name: 'icon', type: 'JSX.Element / () => JSX.Element', description: 'Hugeicons glyph.' },
-      {
-        name: 'variant',
-        type: 'ButtonVariant / "rail" | "nav" | "toolbar"',
-        defaultValue: '"ghost"',
-        description: 'Visual role.',
-      },
-      {
-        name: 'pressed / active',
-        type: 'boolean',
-        defaultValue: 'false',
-        description: 'Selected toggle state.',
-      },
+      { name: 'icon', type: 'JSX.Element', description: 'Hugeicons glyph (auto-centered via optical centroid).' },
+      { name: 'variant', type: '"primary" | "secondary" | "ghost" | "destructive"', defaultValue: '"ghost"', description: 'Visual emphasis.' },
+      { name: 'size', type: '"xs" | "sm" | "md" | "lg"', defaultValue: '"md"', description: 'Square dimensions: 24 / 28 / 32 / 38px.' },
+      { name: 'radius', type: '"pill" | "row"', defaultValue: '"pill"', description: 'Circular pill vs 8px squircle.' },
+      { name: 'active', type: 'boolean', defaultValue: 'false', description: 'Sets aria-pressed toggle state.' },
+    ],
+    playground: () => {
+      const [size, setSize] = createSignal<ButtonSize>('md');
+      const [radius, setRadius] = createSignal<ButtonRadius>('pill');
+      return (
+        <div class="flex flex-col gap-4">
+          <div class="flex flex-wrap items-center justify-center gap-3 rounded-control border border-solid border-border-subtle bg-bg-canvas p-5">
+            <IconButton ariaLabel="Ghost star" icon={<Star />} variant="ghost" size={size()} radius={radius()} />
+            <IconButton ariaLabel="Secondary star" icon={<Star />} variant="secondary" size={size()} radius={radius()} />
+            <IconButton ariaLabel="Primary star" icon={<Star />} variant="primary" size={size()} radius={radius()} />
+            <IconButton ariaLabel="Destructive trash" icon={<Trash2 />} variant="destructive" size={size()} radius={radius()} />
+          </div>
+          <div class="flex flex-wrap items-center gap-3">
+            <SegmentedControl
+              ariaLabel="IconButton size"
+              compact
+              value={size()}
+              onChange={setSize}
+              options={[
+                { value: 'xs', label: 'xs 24' },
+                { value: 'sm', label: 'sm 28' },
+                { value: 'md', label: 'md 32' },
+                { value: 'lg', label: 'lg 38' },
+              ]}
+            />
+            <SegmentedControl
+              ariaLabel="IconButton radius"
+              compact
+              value={radius()}
+              onChange={setRadius}
+              options={[
+                { value: 'pill', label: 'pill' },
+                { value: 'row', label: 'row' },
+              ]}
+            />
+          </div>
+        </div>
+      );
+    },
+  },
+  {
+    id: 'chrome-icon-button',
+    name: 'ChromeIconButton',
+    section: 'buttons',
+    status: 'canonical',
+    summary:
+      'Shell/chrome icon button for ActivityRail, sidebar navigation, and pane toolbars with pressed & quietPressed toggle states.',
+    importStatement: "import { ChromeIconButton } from '../primitives';",
+    sourcePath: 'packages/ui/src/primitives/controls/ChromeIconButton.tsx',
+    props: [
+      { name: 'ariaLabel', type: 'string', description: 'Required accessible label.' },
+      { name: 'icon', type: '() => JSX.Element', description: 'Hugeicons glyph factory.' },
+      { name: 'variant', type: '"rail" | "nav" | "toolbar"', description: 'Chrome surface role (toolbar defaults to sm 28px; rail/nav to md 32px).' },
+      { name: 'pressed', type: 'boolean', defaultValue: 'false', description: 'Sets aria-pressed selected state.' },
+      { name: 'quietPressed', type: 'boolean', defaultValue: 'false', description: 'Keeps aria-pressed without persistent background fill.' },
+      { name: 'shortcut', type: 'string', description: 'Optional keyboard shortcut hint shown in tooltip.' },
     ],
     playground: () => {
       const [pressed, setPressed] = createSignal(true);
+      const [quiet, setQuiet] = createSignal(false);
       return (
-        <div class="flex flex-wrap items-center gap-3">
-          <IconButton ariaLabel="Star" icon={<Star class="w-4 h-4" />} variant="ghost" />
-          <IconButton
-            ariaLabel="Star secondary"
-            icon={<Star class="w-4 h-4" />}
-            variant="secondary"
-          />
-          <IconButton ariaLabel="Star primary" icon={<Star class="w-4 h-4" />} variant="primary" />
-          <ChromeIconButton
-            ariaLabel="Toolbar terminal"
-            variant="toolbar"
-            pressed={pressed()}
-            onClick={() => setPressed((v) => !v)}
-            icon={() => <Terminal class="w-4 h-4" />}
-          />
-          <ChromeIconButton
-            ariaLabel="Rail button"
-            variant="rail"
-            pressed={pressed()}
-            onClick={() => setPressed((v) => !v)}
-            icon={() => <Sparkles class="w-4 h-4" />}
-          />
+        <div class="flex flex-col gap-4">
+          <div class="flex flex-wrap items-center justify-center gap-4 rounded-control border border-solid border-border-subtle bg-bg-canvas p-5">
+            <ChromeIconButton
+              ariaLabel="Toolbar terminal"
+              variant="toolbar"
+              pressed={pressed()}
+              quietPressed={quiet()}
+              onClick={() => setPressed((v) => !v)}
+              icon={() => <Terminal class="w-4 h-4" />}
+            />
+            <ChromeIconButton
+              ariaLabel="Nav button"
+              variant="nav"
+              pressed={pressed()}
+              quietPressed={quiet()}
+              onClick={() => setPressed((v) => !v)}
+              icon={() => <Star class="w-4 h-4" />}
+            />
+            <ChromeIconButton
+              ariaLabel="Rail button"
+              variant="rail"
+              pressed={pressed()}
+              quietPressed={quiet()}
+              onClick={() => setPressed((v) => !v)}
+              icon={() => <Sparkles class="w-4 h-4" />}
+            />
+          </div>
+          <div class="flex flex-wrap items-center gap-4">
+            <Switch label="Pressed" checked={pressed()} onChange={setPressed} />
+            <Switch label="Quiet pressed" checked={quiet()} onChange={setQuiet} />
+          </div>
         </div>
       );
     },
