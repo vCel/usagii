@@ -26,8 +26,10 @@ Usagii is designed around strict process, credential, and UI isolation boundarie
    - Direct API keys are collected through the native Win32 masked credential dialog (`CredUIPromptForWindowsCredentialsW` in `src-tauri/src/native_key_prompt.rs`), transmitted over a one-shot zeroized binary private pipe, and stored in the Windows Credential Manager (`keyring`). Key buffers are wiped with volatile writes (never optimized away), and the UTF-16 dialog output is decoded straight into a pre-sized byte buffer, so no intermediate `String` copy of the key is left in freed memory.
 2. **No Secrets in IPC, SQLite, or Logs:**
    - Standard NDJSON IPC frames, the SQLite event journal, and telemetry/diagnostic surfaces are schema-checked (`packages/shared/src/`) to reject credential fields.
-3. **Strict 3-Way IPC Validation:**
-   - IPC messages are validated against strict Zod schemas in `packages/shared/` and mirrored in Rust (`src-tauri/src/protocol.rs`) before reaching the engine or host. Unknown protocol versions and unknown keys are rejected.
+3. **Strict IPC Validation:**
+   - The engine is the enforcing boundary: every IPC message it receives goes through the strict Zod schemas in `packages/shared/` (`decodeMessage`) before any handler runs. Unknown protocol versions, unknown message types and unknown keys are rejected.
+   - The desktop shell checks only the envelope of what the WebView sends (`parse_envelope` in `src-tauri/src/protocol.rs`: protocol version, message id, known message type, object payload) and refuses message types the WebView may never send. It does not check payloads.
+   - `validate_durable_request` in `src-tauri/src/protocol.rs` mirrors part of the payload contract in Rust for the protocol contract tests. It is not run on live messages.
 4. **WebView2 & Content Security Policy:**
    - The Tauri main window enforces a strict CSP (`default-src 'self' ipc: http://ipc.localhost`) with locally bundled fonts (`@fontsource/inter`, `@fontsource/jetbrains-mono`) and icons.
    - Preview broker attach nonces (`random_nonce` in `src-tauri/src/preview_tabs.rs`) are 128 bits from the OS CSPRNG (`getrandom`), never derived from the process id, a counter, the clock or hash seeds.
