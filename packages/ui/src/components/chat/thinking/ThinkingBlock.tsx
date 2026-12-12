@@ -57,21 +57,6 @@ function formatStepDuration(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function toolKindPrefix(kind: ThinkingStep['kind']): string {
-  switch (kind) {
-    case 'execute':
-      return 'Shell:';
-    case 'read':
-      return 'Read:';
-    case 'edit':
-      return 'Edit:';
-    case 'search':
-      return 'Search:';
-    default:
-      return 'Tool:';
-  }
-}
-
 export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
   const t = usePrimitiveTranslate();
   const id = createUniqueId();
@@ -664,11 +649,18 @@ function BorderlessToolRow(props: {
   const chips = createMemo(() => visibleThinkingChips(props.step.chips, allChips()));
   const heading = () => {
     const item = props.step;
-    if (item.kind === 'search') return t('chat.thinking.searched');
-    if (item.kind === 'read' && item.count !== undefined) {
-      return t(item.count === 1 ? 'chat.thinking.readOne' : 'chat.thinking.readMany', {
-        count: item.count,
-      });
+    if (item.kind === 'search') {
+      return item.value ? `${t('chat.thinking.searched')} ${item.value}` : t('chat.thinking.searched');
+    }
+    if (item.kind === 'read') {
+      if (item.count === 1 && item.chips?.[0]?.label) {
+        return `Read ${item.chips[0].label}`;
+      }
+      if (item.count !== undefined) {
+        return t(item.count === 1 ? 'chat.thinking.readOne' : 'chat.thinking.readMany', {
+          count: item.count,
+        });
+      }
     }
     if (item.kind === 'execute') {
       if (item.description) return item.description;
@@ -677,6 +669,11 @@ function BorderlessToolRow(props: {
     if (item.kind === 'edit' && item.value) return t('chat.thinking.edited', { file: item.value });
     return item.text ?? item.kind;
   };
+  const showInlineCommand = () =>
+    props.step.kind === 'execute' &&
+    Boolean(props.step.description) &&
+    Boolean(props.step.value) &&
+    !props.step.description?.includes(props.step.value ?? '');
   const hasDetail = () =>
     Boolean(props.step.detail) ||
     Boolean(props.step.summary) ||
@@ -705,9 +702,8 @@ function BorderlessToolRow(props: {
       >
         <span class="ura-tool-row-left">
           <ToolKindIcon kind={props.step.kind} class="size-4 shrink-0 text-fg-muted" />
-          <span class="ura-tool-row-prefix">{toolKindPrefix(props.step.kind)}</span>
           <Show
-            when={props.step.kind === 'execute' && props.step.description && props.step.value}
+            when={showInlineCommand()}
             fallback={
               <span
                 class={
