@@ -6045,10 +6045,14 @@ export class DurableChatService implements ContextChatDelegate {
       }
 
       case 'subagents.repoAgents.import': {
-        const { settings: current } = await this.subagentOrchestrator.getSettings();
-        let merged: SubagentOrchestrationSettings;
+        // Merge into the settings as they are at write time, queued with every other settings
+        // write: an Off saved while the import is in flight is kept, never overwritten by the
+        // import's older snapshot.
+        let settings: SubagentOrchestrationSettings;
         try {
-          merged = importRepoAgents(msg.payload.profiles, current);
+          settings = await this.subagentOrchestrator.updateSettings((current) =>
+            importRepoAgents(msg.payload.profiles, current),
+          );
         } catch (error) {
           if (error instanceof RepoAgentImportError) {
             // The wire error vocabulary is fixed (`ERROR_CODES`); the UI pre-checks the 16-profile
@@ -6057,7 +6061,6 @@ export class DurableChatService implements ContextChatDelegate {
           }
           throw error;
         }
-        const settings = await this.subagentOrchestrator.saveSettings(merged);
         return {
           v: PROTOCOL_VERSION,
           id: msg.id,
@@ -6891,6 +6894,17 @@ export class DurableChatService implements ContextChatDelegate {
     }
 
     try {
+      // The awaits since the check above (settings reads, rewind lookups) can outlive the parent
+      // turn. Check again with no await before `executeRun`, which registers the run for parent
+      // teardown synchronously: a turn that ended meanwhile never gets a slot, claims or worktree.
+      if (!parent.isActive()) {
+        return {
+          ok: false,
+          status: 'cancelled',
+          errorCode: 'parent_turn_ended',
+          summary: 'Parent turn ended before the subagent could start.',
+        };
+      }
       const execResult = await this.subagentOrchestrator.executeRun({
         ...(input.runId ? { runId: input.runId } : {}),
         profile,
