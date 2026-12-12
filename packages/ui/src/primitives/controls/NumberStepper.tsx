@@ -71,7 +71,7 @@ export function NumberStepper(props: NumberStepperProps): JSX.Element {
           opacity: [0.35, 1],
           transform: [`translateY(${startY}px)`, 'translateY(0px)'],
         },
-        { spring: 'snappy', interruptFromCurrent: true },
+        { spring: 'snappy' },
       );
     },
   );
