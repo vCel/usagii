@@ -71,11 +71,9 @@ export function Checkbox(props: CheckboxProps): JSX.Element {
       void motionAnimate(
         boxEl,
         {
-          transform: active
-            ? ['translateZ(0) scale(0.88)', 'translateZ(0) scale(1.06)', 'translateZ(0) scale(1)']
-            : ['translateZ(0) scale(0.92)', 'translateZ(0) scale(1)'],
+          transform: active ? ['scale(0.88)', 'scale(1)'] : ['scale(0.92)', 'scale(1)'],
         },
-        { spring: 'snappy', interruptFromCurrent: true },
+        { spring: 'soft', interruptFromCurrent: true },
       );
     },
   );
