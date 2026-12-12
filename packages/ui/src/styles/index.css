@@ -70,7 +70,7 @@
   flex-shrink: 0;
   background-clip: padding-box;
   transition:
-    transform 200ms var(--ura-ease-spring-tactile),
+    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-fast) var(--ura-motion-ease),
     color var(--ura-motion-fast) var(--ura-motion-ease);
 }
@@ -9696,7 +9696,7 @@ span.ura-thinking-detail {
   overflow: hidden;
   background: var(--ura-element-fill-rest);
   transition:
-    transform 200ms var(--ura-ease-spring-tactile),
+    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
     background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
 }
 
@@ -14625,8 +14625,8 @@ span.ura-thinking-detail {
   touch-action: none;
   overflow: hidden;
   transition:
-    transform 200ms var(--ura-ease-spring-tactile),
-    background-color 150ms var(--ura-ease-expo-out);
+    transform var(--ura-spring-snappy-duration) var(--ura-spring-snappy),
+    background-color var(--ura-motion-fast) var(--ura-ease-expo-out);
 }
 
 .ura-hold-btn[data-variant="destructive"] {
