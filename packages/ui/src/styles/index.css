@@ -14582,9 +14582,9 @@ span.ura-thinking-detail {
   display: inline-grid;
   place-items: center;
   height: var(--ura-space-8);
-  padding: 0 14px 0 12px;
+  padding: 0 16px 0 12px;
   border-radius: var(--ura-radius-pill);
-  border: 1px solid var(--ura-hold-border);
+  border: 1px solid transparent;
   background: var(--ura-hold-bg);
   color: var(--ura-hold-fg);
   font-family: var(--ura-font-ui);
@@ -14597,33 +14597,34 @@ span.ura-thinking-detail {
   touch-action: none;
   overflow: hidden;
   transition:
-    transform var(--ura-motion-fast) var(--ura-ease-expo-out),
-    border-color var(--ura-motion-fast) var(--ura-motion-ease);
+    transform 200ms var(--ura-ease-spring-tactile),
+    background-color 150ms var(--ura-ease-expo-out);
 }
 
 .ura-hold-btn[data-variant="destructive"] {
   --ura-hold-bg: var(--ura-safety-error-bg);
-  --ura-hold-border: var(--ura-safety-error-border);
+  --ura-hold-hover-bg: color-mix(in srgb, var(--ura-safety-error-solid) 18%, var(--ura-safety-error-bg));
   --ura-hold-fg: var(--ura-safety-error-fg);
   --ura-hold-fill: var(--ura-safety-error-solid);
   --ura-hold-fill-fg: var(--ura-safety-error-on-solid);
 }
 
 .ura-hold-btn[data-variant="secondary"] {
-  --ura-hold-bg: var(--ura-element-fill-rest);
-  --ura-hold-border: var(--ura-border-subtle);
+  --ura-hold-bg: var(--ura-bg-elevated);
+  --ura-hold-hover-bg: var(--ura-element-fill-hover);
   --ura-hold-fg: var(--ura-fg-primary);
   --ura-hold-fill: var(--ura-accent-solid);
   --ura-hold-fill-fg: var(--ura-accent-on-solid);
+  box-shadow: var(--ura-elevation-floating);
 }
 
 .ura-hold-btn:hover:not(:disabled) {
-  border-color: var(--ura-hold-fill);
+  background: var(--ura-hold-hover-bg);
 }
 
 .ura-hold-btn[data-holding="true"] {
-  transform: scale(0.975);
-  border-color: var(--ura-hold-fill);
+  transform: scale(0.95);
+  transition: transform 80ms var(--ura-ease-snap-in);
 }
 
 .ura-hold-btn:disabled {
@@ -14663,7 +14664,7 @@ span.ura-thinking-detail {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 0 14px 0 12px;
+  padding: 0 16px 0 12px;
   background: var(--ura-hold-fill);
   color: var(--ura-hold-fill-fg);
   font-weight: var(--ura-label-weight);
