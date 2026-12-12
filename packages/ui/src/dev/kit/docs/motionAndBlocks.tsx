@@ -12,7 +12,7 @@ import {
   Presence,
   Switch,
 } from '../../../primitives';
-import { Lightbulb } from '../../../primitives/icon';
+import { BrainIcon } from '../../../primitives/icon';
 import type { ComponentDocEntry } from '../types';
 
 export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
@@ -22,9 +22,9 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
     section: 'motion-blocks',
     status: 'canonical',
     summary:
-      '24×24 SVG whip-spinning dash arc + counter-orbiting dot wrapping Hugeicons <Lightbulb /> for live thinking states.',
+      '28×28 SVG whip-spinning dash arc + counter-orbiting dot with generous inner clearance wrapping Hugeicons <BrainIcon /> for live thinking states.',
     importStatement:
-      "import { OrbitalIconSpinner } from '../primitives';\nimport { Lightbulb } from '../primitives/icon';",
+      "import { OrbitalIconSpinner } from '../primitives';\nimport { BrainIcon } from '../primitives/icon';",
     sourcePath: 'packages/ui/src/primitives/motion/OrbitalIconSpinner.tsx',
     props: [
       {
@@ -35,7 +35,7 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
       {
         name: 'children',
         type: 'JSX.Element',
-        description: 'Center icon (canonical: <Lightbulb />).',
+        description: 'Center icon (canonical thinking icon: <BrainIcon />).',
       },
     ],
     playground: () => {
@@ -44,7 +44,7 @@ export const motionAndBlockDocs: readonly ComponentDocEntry[] = [
         <div class="flex flex-wrap items-center justify-between gap-3 rounded-control border border-solid border-border-subtle bg-bg-canvas px-4 py-3">
           <div class="flex items-center gap-2.5">
             <OrbitalIconSpinner active={spinning()}>
-              <Lightbulb class="w-3.5 h-3.5" />
+              <BrainIcon class="w-3.5 h-3.5" />
             </OrbitalIconSpinner>
             <span class="text-caption font-label text-fg-primary">
               {spinning() ? 'Thinking through layout invariants…' : 'Thought completed'}

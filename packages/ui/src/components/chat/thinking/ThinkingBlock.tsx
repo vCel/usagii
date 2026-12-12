@@ -13,11 +13,11 @@ import {
 } from 'solid-js';
 import type { HydratedActivity, HydratedPlanEntry } from '../../../lib/chat-session';
 import {
+  BrainIcon,
   Check,
   ChevronRight,
   File,
   Globe,
-  Lightbulb,
   Pencil,
   ShieldAlert,
   Terminal,
@@ -339,7 +339,7 @@ export function ThinkingBlock(props: ThinkingBlockProps): JSX.Element {
             onClick={() => setOverride(!expanded())}
           >
             <OrbitalIconSpinner active={thoughtActive()}>
-              <Lightbulb class="ura-thinking-icon stroke-icon size-4 shrink-0" aria-hidden="true" />
+              <BrainIcon class="ura-thinking-icon stroke-icon size-3.5 shrink-0" aria-hidden="true" />
             </OrbitalIconSpinner>
             <span class="ura-thinking-label" data-text={labelText()}>
               {labelText()}

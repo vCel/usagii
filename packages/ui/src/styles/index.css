@@ -3977,8 +3977,8 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  inline-size: var(--ura-space-6);
-  block-size: var(--ura-space-6);
+  inline-size: 28px;
+  block-size: 28px;
   flex-shrink: 0;
 }
 
@@ -3995,7 +3995,7 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 }
 
 .ura-orbital-arc {
-  transform-origin: 12px 12px;
+  transform-origin: 14px 14px;
   animation: uraOrbitalWhip 1.25s var(--ura-ease-whip) infinite;
 }
 
@@ -4007,7 +4007,7 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 }
 
 .ura-orbital-dot-orbit {
-  transform-origin: 12px 12px;
+  transform-origin: 14px 14px;
   animation: uraOrbitalCounter 2.1s linear infinite;
 }
 
@@ -4023,6 +4023,11 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   color: var(--ura-fg-muted);
 }
 
+.ura-orbital-icon > svg {
+  width: 14px;
+  height: 14px;
+}
+
 .ura-orbital-spinner[data-active="true"] .ura-orbital-icon {
   color: var(--ura-accent-fg);
   animation: uraOrbitalBulb 1.6s ease-in-out infinite;
@@ -4036,16 +4041,16 @@ button.ura-cmp-slot[aria-selected="true"]::after {
 
 @keyframes uraOrbitalDash {
   0% {
-    stroke-dasharray: 12 46;
+    stroke-dasharray: 14 63;
     stroke-dashoffset: 0;
   }
   50% {
-    stroke-dasharray: 38 20;
-    stroke-dashoffset: -14;
+    stroke-dasharray: 46 31;
+    stroke-dashoffset: -18;
   }
   100% {
-    stroke-dasharray: 12 46;
-    stroke-dashoffset: -58;
+    stroke-dasharray: 14 63;
+    stroke-dashoffset: -77;
   }
 }
 
@@ -4062,11 +4067,11 @@ button.ura-cmp-slot[aria-selected="true"]::after {
   0%,
   100% {
     opacity: 0.78;
-    transform: scale(0.96);
+    transform: scale(0.95);
   }
   50% {
     opacity: 1;
-    transform: scale(1.04);
+    transform: scale(1);
   }
 }
 

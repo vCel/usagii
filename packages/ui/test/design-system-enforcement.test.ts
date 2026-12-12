@@ -31,12 +31,12 @@ describe('Design System & Primitive Enforcement', () => {
     expect(accordionRule).not.toContain('backdrop-filter');
   });
 
-  test('ThinkingBlock uses OrbitalIconSpinner without yellow circle or repeating Brain/Sparkles icons', () => {
+  test('ThinkingBlock uses OrbitalIconSpinner with BrainIcon and without yellow circle or repeating Sparkles icons', () => {
     const src = readRepoFile('packages/ui/src/components/chat/thinking/ThinkingBlock.tsx');
     expect(src).toContain('OrbitalIconSpinner');
+    expect(src).toContain('BrainIcon');
     expect(src).not.toContain('ura-thinking-orb');
     expect(src).not.toContain('ura-thinking-orb-settled');
-    expect(src).not.toMatch(/\bBrain\b/);
     expect(src).not.toMatch(/\bSparkles\b/);
   });
 

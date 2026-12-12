@@ -24,6 +24,7 @@ import {
   Attachment01Icon,
   BookmarkAdd01Icon,
   Brain01Icon,
+  BrainIcon as HugeBrainIcon,
   BubbleChatIcon,
   Cancel01Icon,
   CheckListIcon,
@@ -141,6 +142,7 @@ export const ArrowUpDown = makeIcon(ArrowUpDownIcon);
 export const BookmarkPlus = makeIcon(BookmarkAdd01Icon);
 export const Bot = makeIcon(RoboticIcon);
 export const Brain = makeIcon(Brain01Icon);
+export const BrainIcon = makeIcon(HugeBrainIcon);
 export const Check = makeIcon(Tick02Icon);
 export const ChevronDown = makeIcon(ArrowDown01Icon);
 export const ChevronLeft = makeIcon(ArrowLeft01Icon);
