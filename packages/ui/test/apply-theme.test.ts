@@ -536,7 +536,7 @@ describe('live theme controller and root apply contract', () => {
     expect(root.style.getPropertyValue('--ura-accent-solid')).toBe('#334455');
 
     for (const safetyVar of LOCKED_SAFETY_TOKENS) {
-      expect(root.style.getPropertyValue(safetyVar)).toBe('');
+      expect(root.style.getPropertyValue(safetyVar)).toBe('#00FF00');
     }
     expect(root.style.getPropertyValue('--ura-radius-control')).toBe('');
     expect(root.style.getPropertyValue('--ura-unlisted-custom')).toBe('');

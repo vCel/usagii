@@ -194,15 +194,15 @@ export const auditDocs: readonly ComponentDocEntry[] = [
           ],
           [
             '9',
-            ':badge[Med|warning]',
-            '28 tokens in tokens.css missing from COLOR_TOKEN_VARS',
-            'Register themeable tokens or derive role tints dynamically',
+            ':badge[Resolved|success]',
+            'All 68 active color tokens registered in COLOR_TOKEN_VARS; --ura-accent-blush pruned; safety tokens WCAG-AA clamped',
+            'Recolourable via VS Code / GitHub themes with hue-preserving AA contrast clamping',
           ],
           [
             '10',
-            ':badge[Low|info]',
-            'Doc contradictions (RangeSlider, bloom 0.94 vs 0.78, tab 30 vs 36px, 20 vs 23 GenUI)',
-            'Overhaul docs/PRIMITIVES.md & docs/DESIGN_SYSTEM.md after cleanup',
+            ':badge[Resolved|success]',
+            'Doc contradictions (RangeSlider, bloom 0.78, tab 36px, Solid 2.0, theme fallback hexes)',
+            'Synced across PRIMITIVES.md, DESIGN_SYSTEM.md, vscode-theme-mapping.md, README.md',
           ],
           [
             '11',

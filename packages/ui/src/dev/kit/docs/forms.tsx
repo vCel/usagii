@@ -324,12 +324,10 @@ export const formDocs: readonly ComponentDocEntry[] = [
     id: 'range-slider',
     name: 'RangeSlider',
     section: 'forms',
-    status: 'drift',
+    status: 'canonical',
     summary: 'Continuous numeric range slider with label and formatted valueText.',
     importStatement: "import { RangeSlider } from '../primitives';",
     sourcePath: 'packages/ui/src/primitives/controls/RangeSlider.tsx',
-    driftNote:
-      'Drift #10: docs/PRIMITIVES.md:169 still claims "a future RangeSlider … none exists today", even though RangeSlider.tsx exists.',
     props: [
       { name: 'value', type: 'number', description: 'Current numeric value.' },
       {

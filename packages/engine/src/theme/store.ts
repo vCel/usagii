@@ -7,11 +7,10 @@ import {
   BUILTIN_THEMES,
   builtinThemeForSlot,
   COLOR_TOKEN_VARS,
+  clampSafetyTokensToAa,
   DEFAULT_APPEARANCE_SETTINGS,
   evaluateThemeContrast,
-  LOCKED_SAFETY_TOKENS,
   normalizeLegacyThemeId,
-  type ThemeColorMap,
   type ThemeSlotKind,
   type ThemeSnapshot,
   themeSnapshotSchema,
@@ -119,10 +118,8 @@ function backfillMissingTokens(raw: unknown): unknown {
 
 function normalizeSnapshot(snapshot: ThemeSnapshot): ThemeSnapshot {
   const builtinTokens = BUILTIN_THEMES[builtinThemeForSlot(snapshot.slotKind)];
-  const normalizedTokens: ThemeColorMap = { ...snapshot.tokens };
-  for (const safetyVar of LOCKED_SAFETY_TOKENS) {
-    normalizedTokens[safetyVar] = builtinTokens[safetyVar];
-  }
+  const isHc = snapshot.slotKind === 'hc-dark' || snapshot.slotKind === 'hc-light';
+  const normalizedTokens = clampSafetyTokensToAa(snapshot.tokens, builtinTokens, isHc);
 
   const normalized: ThemeSnapshot = {
     ...snapshot,

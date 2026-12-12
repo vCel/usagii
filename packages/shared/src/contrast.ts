@@ -186,6 +186,269 @@ export function wcagContrastRatio(
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+function rgbToHsl(color: RgbaColor): { h: number; s: number; l: number } {
+  const r = clamp(color.r, 0, 255) / 255;
+  const g = clamp(color.g, 0, 255) / 255;
+  const b = clamp(color.b, 0, 255) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return { h: h / 6, s, l };
+}
+
+function hueToRgb(p: number, q: number, tInput: number): number {
+  let t = tInput;
+  if (t < 0) t += 1;
+  if (t > 1) t -= 1;
+  if (t < 1 / 6) return p + (q - p) * 6 * t;
+  if (t < 1 / 2) return q;
+  if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+  return p;
+}
+
+function hslToRgba(h: number, s: number, l: number, a: number): RgbaColor {
+  if (s === 0) {
+    const v = Math.round(clamp(l, 0, 1) * 255);
+    return { r: v, g: v, b: v, a };
+  }
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return {
+    r: Math.round(clamp(hueToRgb(p, q, h + 1 / 3), 0, 1) * 255),
+    g: Math.round(clamp(hueToRgb(p, q, h), 0, 1) * 255),
+    b: Math.round(clamp(hueToRgb(p, q, h - 1 / 3), 0, 1) * 255),
+    a,
+  };
+}
+
+/**
+ * Adjusts `fg`'s lightness (preserving hue and saturation) until it reaches `minRatio` WCAG 2.1
+ * contrast against `bg` (composited over `backdrop`). Returns `fg` unchanged if it already passes.
+ */
+export function adjustForContrast(
+  fg: RgbaColor,
+  bg: RgbaColor,
+  minRatio: number,
+  backdrop: RgbaColor = OPAQUE_WHITE,
+): RgbaColor {
+  if (wcagContrastRatio(fg, bg, backdrop) >= minRatio) {
+    return fg;
+  }
+  const resolvedBg = bg.a < 1 ? compositeOver(bg, backdrop) : bg;
+  const bgLum = relativeLuminance(resolvedBg);
+  const { h, s, l: startL } = rgbToHsl(fg);
+
+  const search = (towardWhite: boolean): RgbaColor => {
+    let lo = towardWhite ? startL : 0;
+    let hi = towardWhite ? 1 : startL;
+    let best = hslToRgba(h, s, towardWhite ? 1 : 0, fg.a);
+    for (let i = 0; i < 18; i += 1) {
+      const mid = (lo + hi) / 2;
+      const candidate = hslToRgba(h, s, mid, fg.a);
+      if (wcagContrastRatio(candidate, resolvedBg, backdrop) >= minRatio) {
+        best = candidate;
+        if (towardWhite) hi = mid;
+        else lo = mid;
+      } else {
+        if (towardWhite) lo = mid;
+        else hi = mid;
+      }
+    }
+    return best;
+  };
+
+  const preferLight = bgLum < 0.35;
+  const primary = search(preferLight);
+  if (wcagContrastRatio(primary, resolvedBg, backdrop) >= minRatio) {
+    return primary;
+  }
+  const alternate = search(!preferLight);
+  return wcagContrastRatio(alternate, resolvedBg, backdrop) >=
+    wcagContrastRatio(primary, resolvedBg, backdrop)
+    ? alternate
+    : primary;
+}
+
+/** Derives WCAG-AA safety tokens (`bg`, `fg`, `border`, `solid`, `onSolid`) from a single base hue. */
+export function deriveAaSafetyColors(
+  base: RgbaColor,
+  canvas: RgbaColor,
+  isHighContrast: boolean,
+): {
+  readonly bg: string;
+  readonly fg: string;
+  readonly border: string;
+  readonly solid: string;
+  readonly onSolid: string;
+} {
+  const opaqueCanvas = canvas.a < 1 ? compositeOver(canvas, OPAQUE_WHITE) : canvas;
+  const isDark = relativeLuminance(opaqueCanvas) < 0.35;
+  const opaqueBase: RgbaColor = { r: base.r, g: base.g, b: base.b, a: 1 };
+
+  const bgColor: RgbaColor = isHighContrast
+    ? { r: 0, g: 0, b: 0, a: 1 }
+    : {
+        ...compositeOver({ ...opaqueBase, a: isDark ? 0.16 : 0.12 }, opaqueCanvas),
+        a: 0xd9 / 255,
+      };
+  const resolvedBg = compositeOver(bgColor, opaqueCanvas);
+  const fgColor = adjustForContrast(opaqueBase, resolvedBg, 4.5, opaqueCanvas);
+  const borderColor = adjustForContrast(opaqueBase, resolvedBg, 3.0, opaqueCanvas);
+
+  const whiteOnSolid = wcagContrastRatio(OPAQUE_WHITE, opaqueBase);
+  const blackOnSolid = wcagContrastRatio(OPAQUE_BLACK, opaqueBase);
+  let solidColor = opaqueBase;
+  let onSolidColor = whiteOnSolid >= blackOnSolid ? OPAQUE_WHITE : OPAQUE_BLACK;
+  if (Math.max(whiteOnSolid, blackOnSolid) < 4.5) {
+    solidColor = adjustForContrast(opaqueBase, onSolidColor, 4.5);
+    onSolidColor =
+      wcagContrastRatio(OPAQUE_WHITE, solidColor) >= wcagContrastRatio(OPAQUE_BLACK, solidColor)
+        ? OPAQUE_WHITE
+        : OPAQUE_BLACK;
+  }
+
+  return {
+    bg: formatHexColor(bgColor),
+    fg: formatHexColor(fgColor),
+    border: formatHexColor(borderColor),
+    solid: formatHexColor(solidColor),
+    onSolid: formatHexColor(onSolidColor),
+  };
+}
+
+/**
+ * Ensures all 12 `--ura-safety-*` tokens in `tokens` satisfy WCAG 2.1 AA contrast ratios
+ * (4.5:1 text, 3.0:1 borders & focus ring), adjusting lightness while preserving hue or falling
+ * back to `fallback` when a value is missing or unparseable.
+ */
+export function clampSafetyTokensToAa(
+  tokens: ThemeColorMap,
+  fallback: ThemeColorMap,
+  isHighContrast: boolean,
+): ThemeColorMap {
+  const next: ThemeColorMap = { ...tokens };
+  const canvas =
+    parseCssColor(next['--ura-bg-canvas']) ??
+    parseCssColor(fallback['--ura-bg-canvas']) ??
+    OPAQUE_WHITE;
+  const surface = parseCssColor(next['--ura-bg-surface']) ?? canvas;
+  const subtle = parseCssColor(next['--ura-bg-subtle']) ?? canvas;
+
+  const baseBackdrops = resolveBaseSurfaceBackdrops(next);
+
+  const worstBaseRatio = (
+    color: RgbaColor,
+    bg: RgbaColor,
+  ): { ratio: number; backdrop: RgbaColor } => {
+    let minRatio = Number.POSITIVE_INFINITY;
+    let worst = canvas;
+    for (const backdrop of baseBackdrops) {
+      const ratio = wcagContrastRatio(color, bg, backdrop);
+      if (ratio < minRatio) {
+        minRatio = ratio;
+        worst = backdrop;
+      }
+    }
+    return { ratio: minRatio, backdrop: worst };
+  };
+
+  const clampGroup = (
+    bgVar: ColorTokenVar,
+    fgVar: ColorTokenVar,
+    borderVar: ColorTokenVar,
+  ): void => {
+    const bg = parseCssColor(next[bgVar]) ?? parseCssColor(fallback[bgVar]);
+    const fg = parseCssColor(next[fgVar]) ?? parseCssColor(fallback[fgVar]);
+    const border = parseCssColor(next[borderVar]) ?? parseCssColor(fallback[borderVar]);
+    if (!bg || !fg || !border) {
+      next[bgVar] = fallback[bgVar];
+      next[fgVar] = fallback[fgVar];
+      next[borderVar] = fallback[borderVar];
+      return;
+    }
+    const resolvedBg = isHighContrast ? { r: 0, g: 0, b: 0, a: 1 } : bg;
+    const fgCheck = worstBaseRatio(fg, resolvedBg);
+    const clampedFg =
+      fgCheck.ratio >= 4.5 ? fg : adjustForContrast(fg, resolvedBg, 4.6, fgCheck.backdrop);
+    const finalFgCheck = worstBaseRatio(clampedFg, resolvedBg);
+    const finalFg =
+      finalFgCheck.ratio >= 4.5
+        ? clampedFg
+        : adjustForContrast(clampedFg, resolvedBg, 4.6, finalFgCheck.backdrop);
+
+    const borderCheck = worstBaseRatio(border, resolvedBg);
+    const clampedBorder =
+      borderCheck.ratio >= 3.0
+        ? border
+        : adjustForContrast(border, resolvedBg, 3.1, borderCheck.backdrop);
+    const finalBorderCheck = worstBaseRatio(clampedBorder, resolvedBg);
+    const finalBorder =
+      finalBorderCheck.ratio >= 3.0
+        ? clampedBorder
+        : adjustForContrast(clampedBorder, resolvedBg, 3.1, finalBorderCheck.backdrop);
+
+    next[bgVar] = formatHexColor(resolvedBg);
+    next[fgVar] =
+      worstBaseRatio(finalFg, resolvedBg).ratio >= 4.5 ? formatHexColor(finalFg) : fallback[fgVar];
+    next[borderVar] =
+      worstBaseRatio(finalBorder, resolvedBg).ratio >= 3.0
+        ? formatHexColor(finalBorder)
+        : fallback[borderVar];
+  };
+
+  clampGroup('--ura-safety-warning-bg', '--ura-safety-warning-fg', '--ura-safety-warning-border');
+  clampGroup('--ura-safety-error-bg', '--ura-safety-error-fg', '--ura-safety-error-border');
+  clampGroup(
+    '--ura-safety-elevated-bg',
+    '--ura-safety-elevated-fg',
+    '--ura-safety-elevated-border',
+  );
+
+  const errorSolid =
+    parseCssColor(next['--ura-safety-error-solid']) ??
+    parseCssColor(fallback['--ura-safety-error-solid']);
+  const errorOnSolid =
+    parseCssColor(next['--ura-safety-error-on-solid']) ??
+    parseCssColor(fallback['--ura-safety-error-on-solid']);
+  if (errorSolid && errorOnSolid) {
+    next['--ura-safety-error-solid'] = formatHexColor(errorSolid);
+    next['--ura-safety-error-on-solid'] = formatHexColor(
+      adjustForContrast(errorOnSolid, errorSolid, 4.5, canvas),
+    );
+  } else {
+    next['--ura-safety-error-solid'] = fallback['--ura-safety-error-solid'];
+    next['--ura-safety-error-on-solid'] = fallback['--ura-safety-error-on-solid'];
+  }
+
+  const rawFocus =
+    parseCssColor(next['--ura-safety-focus-ring']) ??
+    parseCssColor(fallback['--ura-safety-focus-ring']);
+  if (rawFocus) {
+    let focus = rawFocus;
+    for (const bg of [canvas, surface, subtle]) {
+      focus = adjustForContrast(focus, bg, 3.0, canvas);
+    }
+    const minFocusRatio = Math.min(
+      wcagContrastRatio(focus, canvas, canvas),
+      wcagContrastRatio(focus, surface, canvas),
+      wcagContrastRatio(focus, subtle, canvas),
+    );
+    next['--ura-safety-focus-ring'] =
+      minFocusRatio >= 3.0 ? formatHexColor(focus) : fallback['--ura-safety-focus-ring'];
+  } else {
+    next['--ura-safety-focus-ring'] = fallback['--ura-safety-focus-ring'];
+  }
+
+  return next;
+}
+
 function resolveBaseSurfaceBackdrops(colors: ThemeColorMap): readonly RgbaColor[] {
   const rawCanvas = parseCssColor(colors['--ura-bg-canvas']) ?? OPAQUE_WHITE;
   const canvas = rawCanvas.a < 1 ? compositeOver(rawCanvas, OPAQUE_WHITE) : rawCanvas;

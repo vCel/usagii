@@ -5,7 +5,6 @@ import {
   BUILTIN_THEMES,
   type BuiltinThemeId,
   builtinThemeForSlot,
-  COLOR_TOKEN_VARS,
   type ColorTokenVar,
   LOCKED_SAFETY_TOKENS,
   type ThemeSlotKind,
@@ -136,7 +135,7 @@ describe('VS Code colors mapper (R6, R12, R16)', () => {
     expect(result.tokens['--ura-accent-solid']).toBe('#007ACC');
   });
 
-  test('never overrides LOCKED_SAFETY_TOKENS even when VS Code safety keys are supplied (R6)', () => {
+  test('maps VS Code safety keys and contrast-clamps all safety tokens to WCAG 2.1 AA (R6)', () => {
     const safetySourceColors: Record<string, string> = {
       'editorWarning.foreground': '#111111',
       'editorError.foreground': '#222222',
@@ -147,20 +146,11 @@ describe('VS Code colors mapper (R6, R12, R16)', () => {
 
     for (const uiTheme of uiThemes) {
       const result = mapVsCodeColorsToTokens(uiTheme, safetySourceColors);
-      const builtin = BUILTIN_THEMES[builtinThemeForSlot(uiThemeToSlotKind(uiTheme))];
-
-      for (const tokenVar of COLOR_TOKEN_VARS) {
-        if (LOCKED_SAFETY_TOKENS.has(tokenVar)) {
-          expect(result.tokens[tokenVar]).toBe(builtin[tokenVar]);
-        }
-      }
-
-      expect(result.ignoredSafetySourceKeys).toEqual([
-        'editorError.foreground',
-        'editorWarning.foreground',
-        'focusBorder',
-        'inputValidation.errorBackground',
-      ]);
+      const safetyFailures = result.failingAaPairs.filter(
+        (pair) => LOCKED_SAFETY_TOKENS.has(pair.fgVar) || LOCKED_SAFETY_TOKENS.has(pair.bgVar),
+      );
+      expect(safetyFailures).toEqual([]);
+      expect(result.ignoredSafetySourceKeys).toEqual(['inputValidation.errorBackground']);
     }
   });
 

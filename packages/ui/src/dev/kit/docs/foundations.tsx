@@ -93,35 +93,62 @@ export const foundationDocs: readonly ComponentDocEntry[] = [
     id: 'tokens-surfaces',
     name: 'Tokens & Surfaces',
     section: 'foundations',
-    status: 'drift',
-    summary: 'Live --ura-* surface, honey-gold accent, status, and locked WCAG-AA safety tokens.',
+    status: 'canonical',
+    summary:
+      'Live --ura-* surface, honey-gold accent, status, role tint, and WCAG-AA contrast-clamped safety tokens — all registered in COLOR_TOKEN_VARS and recolourable by themes.',
     importStatement: "import './styles/tokens.css';",
     sourcePath: 'packages/ui/src/styles/tokens.css',
-    driftNote:
-      'Drift #9: 28 tokens in tokens.css (--ura-role-*, --ura-element-opaque-*, --ura-accent-blush) are missing from COLOR_TOKEN_VARS in packages/shared/src/theme-tokens.ts.',
     guidelines: {
       doUse: [
         'Reference semantic Tailwind tokens (bg-bg-canvas, text-fg-primary, border-border-subtle).',
-        'Use locked --ura-safety-* tokens for warnings, errors, elevated gates, and focus rings.',
+        'Use --ura-safety-* tokens for warnings, errors, elevated gates, and focus rings (automatically clamped to WCAG AA on imported themes).',
       ],
       avoid: [
         'Hardcoded hex/rgb/hsl literals or arbitrary Tailwind [...] values in .tsx.',
-        'Retired --ura-section-1..7 tints for new UI.',
+        'Retired --ura-section-1..7 tints or pruned --ura-accent-blush.',
       ],
     },
     playground: () => (
-      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-        <For each={SURFACE_SWATCHES}>
-          {(swatch) => (
-            <div class="rounded-control border border-solid border-border-subtle bg-bg-elevated overflow-hidden flex flex-col">
-              <div class={`h-8 ura-divider-b ${swatch.swatchClass}`} />
-              <div class="px-2.5 py-2 flex flex-col gap-1">
-                <span class="text-caption font-label text-fg-primary">{swatch.name}</span>
-                <span class="text-caption font-code text-fg-muted truncate">{swatch.token}</span>
+      <div class="flex flex-col gap-4">
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <For each={SURFACE_SWATCHES}>
+            {(swatch) => (
+              <div class="rounded-control border border-solid border-border-subtle bg-bg-elevated overflow-hidden flex flex-col">
+                <div class={`h-8 ura-divider-b ${swatch.swatchClass}`} />
+                <div class="px-2.5 py-2 flex flex-col gap-1">
+                  <span class="text-caption font-label text-fg-primary">{swatch.name}</span>
+                  <span class="text-caption font-code text-fg-muted truncate">{swatch.token}</span>
+                </div>
               </div>
-            </div>
-          )}
-        </For>
+            )}
+          </For>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <span class="rounded-pill px-2.5 py-1 text-caption font-label bg-role-honey-bg text-role-honey-fg">
+            honey
+          </span>
+          <span class="rounded-pill px-2.5 py-1 text-caption font-label bg-role-sky-bg text-role-sky-fg">
+            sky
+          </span>
+          <span class="rounded-pill px-2.5 py-1 text-caption font-label bg-role-emerald-bg text-role-emerald-fg">
+            emerald
+          </span>
+          <span class="rounded-pill px-2.5 py-1 text-caption font-label bg-role-violet-bg text-role-violet-fg">
+            violet
+          </span>
+          <span class="rounded-pill px-2.5 py-1 text-caption font-label bg-role-coral-bg text-role-coral-fg">
+            coral
+          </span>
+          <span class="rounded-pill px-2.5 py-1 text-caption font-label bg-role-amber-bg text-role-amber-fg">
+            amber
+          </span>
+          <span class="rounded-pill px-2.5 py-1 text-caption font-label bg-role-rose-bg text-role-rose-fg">
+            rose
+          </span>
+          <span class="rounded-pill px-2.5 py-1 text-caption font-label bg-role-slate-bg text-role-slate-fg">
+            slate
+          </span>
+        </div>
       </div>
     ),
   },

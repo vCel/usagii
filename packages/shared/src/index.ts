@@ -119,8 +119,11 @@ export {
 export * from './context';
 export * from './context-protocol';
 export {
+  adjustForContrast,
   type ContrastPairSpec,
+  clampSafetyTokensToAa,
   compositeOver,
+  deriveAaSafetyColors,
   evaluateThemeContrast,
   type FailingContrastPair,
   formatHexColor,
@@ -224,16 +227,19 @@ export {
   terminalProfileIdSchema,
 } from './m4-protocol';
 export {
+  allowedHarnessesForSubscription,
   BUILTIN_PROVIDER_MODELS,
   BUILTIN_PROVIDERS,
   type CustomProviderUpsert,
   customProviderUpsertSchema,
+  DUAL_AUTH_PROVIDER_IDS,
   type EndpointModel,
   endpointModelSchema,
   type FetchModelsDiff,
   fetchModelsDiffSchema,
   type HarnessRosterEntry,
   harnessRosterEntrySchema,
+  isDualAuthProvider,
   M6_MESSAGE_TYPES,
   type M6Message,
   type ModelCapabilities,
@@ -243,6 +249,7 @@ export {
   type ModelRouteRecord,
   m6MessageSchema,
   makeModelRouteId,
+  matchesProviderSearch,
   modelCapabilitiesSchema,
   modelCapabilityStateSchema,
   modelModalitySchema,
@@ -252,6 +259,8 @@ export {
   normalizedUsageSchema,
   OPENROUTER_BASE_URLS,
   OPENROUTER_MODELS_ENDPOINT,
+  POPULAR_PROVIDER_IDS,
+  PROVIDER_SEARCH_ALIASES,
   PROVIDER_USE_WITH_DIRECT,
   type ProviderAccessMode,
   type ProviderBindingsSet,
@@ -277,6 +286,11 @@ export {
   providerRecordSchema,
   providerTestResultSchema,
   providerUseWithSchema,
+  SUBSCRIPTION_ALLOWED_HARNESSES,
+  subscriptionProviderForHarness,
+  UNIFIED_PROVIDER_PAIRS,
+  unifiedApiPeerId,
+  unifiedOAuthPeerId,
 } from './m6-protocol';
 export {
   type CandidateStatus,

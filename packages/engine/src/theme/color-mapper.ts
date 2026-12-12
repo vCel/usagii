@@ -3,12 +3,15 @@ import {
   type BuiltinThemeId,
   builtinThemeForSlot,
   type ColorTokenVar,
+  clampSafetyTokensToAa,
+  compositeOver,
+  deriveAaSafetyColors,
   evaluateThemeContrast,
   type FailingContrastPair,
   formatHexColor,
-  LOCKED_SAFETY_TOKENS,
   parseCssColor,
   type RgbaColor,
+  relativeLuminance,
   type ThemeColorMap,
   type ThemeSlotKind,
 } from '@usagii/shared';
@@ -224,11 +227,60 @@ function formatMappedColor(
   return formatHexColor(color);
 }
 
+const SAFETY_ERROR_KEYS = [
+  'errorForeground',
+  'editorError.foreground',
+  'inputValidation.errorForeground',
+  'list.errorForeground',
+  'notificationsErrorIcon.foreground',
+  'problemsErrorIcon.foreground',
+] as const;
+
+const SAFETY_WARNING_KEYS = [
+  'editorWarning.foreground',
+  'inputValidation.warningForeground',
+  'list.warningForeground',
+  'notificationsWarningIcon.foreground',
+  'problemsWarningIcon.foreground',
+] as const;
+
+const SAFETY_FOCUS_KEYS = ['focusBorder', 'contrastActiveBorder'] as const;
+
+const EXTRA_DIFF_KEYS = [
+  'diffEditor.insertedTextBackground',
+  'diffEditor.insertedLineBackground',
+  'diffEditor.removedTextBackground',
+  'diffEditor.removedLineBackground',
+  'gitDecoration.addedResourceForeground',
+  'terminal.ansiGreen',
+] as const;
+
+const ALL_REFERENCED_KEYS: ReadonlySet<string> = new Set([
+  ...REFERENCED_VSCODE_KEYS,
+  ...SAFETY_ERROR_KEYS,
+  ...SAFETY_WARNING_KEYS,
+  ...SAFETY_FOCUS_KEYS,
+  ...EXTRA_DIFF_KEYS,
+]);
+
+function firstValidColor(
+  validColors: ReadonlyMap<string, RgbaColor>,
+  keys: readonly string[],
+): RgbaColor | undefined {
+  for (const key of keys) {
+    const color = validColors.get(key);
+    if (color !== undefined) return color;
+  }
+  return undefined;
+}
+
 /**
  * Maps a VS Code theme's `colors` dictionary onto Usagii's semantic color tokens.
  * Invalid per-key values are skipped and recorded without aborting the theme (R12),
- * locked safety tokens always retain their same-mode built-in values (R6),
- * and the resulting token map is evaluated against WCAG 2.1 AA contrast pairs (R16).
+ * safety tokens are mapped from the imported theme and contrast-clamped to WCAG 2.1 AA (4.5:1 text,
+ * 3.0:1 borders & focus ring), derived surfaces (`glass-floating-bg`, `element-fill-*`,
+ * `element-opaque-*`, `diff-*`) follow the mapped canvas/ink, and the resulting token map is
+ * evaluated against WCAG 2.1 AA contrast pairs (R16).
  */
 export function mapVsCodeColorsToTokens(
   uiTheme: VsCodeUiTheme,
@@ -238,16 +290,17 @@ export function mapVsCodeColorsToTokens(
   const fallbackBuiltinId = builtinThemeForSlot(slotKind);
   const fallbackTokens = BUILTIN_THEMES[fallbackBuiltinId];
   const tokens: ThemeColorMap = { ...fallbackTokens };
+  const isHc = isHighContrastSlot(slotKind);
 
   const validColors = new Map<string, RgbaColor>();
   const rejectedKeys = new Set<string>();
   const ignoredSafetyKeys = new Set<string>();
 
   for (const [key, rawValue] of Object.entries(rawColors)) {
-    if (IGNORED_SAFETY_SOURCE_KEYS.has(key)) {
-      ignoredSafetyKeys.add(key);
-    }
-    if (!REFERENCED_VSCODE_KEYS.has(key)) {
+    if (!ALL_REFERENCED_KEYS.has(key)) {
+      if (IGNORED_SAFETY_SOURCE_KEYS.has(key)) {
+        ignoredSafetyKeys.add(key);
+      }
       continue;
     }
     const parsed = parseCssColor(rawValue);
@@ -258,26 +311,103 @@ export function mapVsCodeColorsToTokens(
     validColors.set(key, parsed);
   }
 
+  const mappedVars = new Set<ColorTokenVar>();
   for (const entry of VSCODE_COLOR_MAPPING) {
-    // Defense-in-depth invariant (R6): never allow mapping onto a locked safety token.
-    if (LOCKED_SAFETY_TOKENS.has(entry.targetVar)) {
-      continue;
-    }
     for (const vscodeKey of entry.vscodeKeys) {
       const parsed = validColors.get(vscodeKey);
       if (parsed !== undefined) {
         tokens[entry.targetVar] = formatMappedColor(entry.targetVar, parsed, slotKind);
+        mappedVars.add(entry.targetVar);
         break;
       }
     }
   }
 
-  const failingAaPairs = evaluateThemeContrast(tokens);
+  // Map diff tokens from VS Code diffEditor / gitDecoration keys when present.
+  const diffAddBg = firstValidColor(validColors, [
+    'diffEditor.insertedTextBackground',
+    'diffEditor.insertedLineBackground',
+  ]);
+  if (diffAddBg) tokens['--ura-diff-add-bg'] = formatHexColor(diffAddBg);
+  const diffAddFg = firstValidColor(validColors, [
+    'gitDecoration.addedResourceForeground',
+    'terminal.ansiGreen',
+  ]);
+  if (diffAddFg) tokens['--ura-diff-add-fg'] = formatHexColor(diffAddFg);
+  const diffRemoveBg = firstValidColor(validColors, [
+    'diffEditor.removedTextBackground',
+    'diffEditor.removedLineBackground',
+  ]);
+  if (diffRemoveBg) tokens['--ura-diff-remove-bg'] = formatHexColor(diffRemoveBg);
+
+  // Derive glass-floating-bg, element-fill-*, and element-opaque-* from mapped canvas/ink.
+  const canvas =
+    parseCssColor(tokens['--ura-bg-canvas']) ?? parseCssColor(fallbackTokens['--ura-bg-canvas']);
+  const subtle = parseCssColor(tokens['--ura-bg-subtle']) ?? canvas;
+  const ink =
+    parseCssColor(tokens['--ura-fg-primary']) ?? parseCssColor(fallbackTokens['--ura-fg-primary']);
+  if (canvas && subtle && !isHc) {
+    const isDark = relativeLuminance(canvas) < 0.35;
+    if (mappedVars.has('--ura-bg-subtle') || mappedVars.has('--ura-bg-canvas')) {
+      tokens['--ura-glass-floating-bg'] = formatHexColor({
+        r: subtle.r,
+        g: subtle.g,
+        b: subtle.b,
+        a: isDark ? 0x8a / 255 : 0x8f / 255,
+      });
+    }
+    if (ink && (mappedVars.has('--ura-fg-primary') || mappedVars.has('--ura-bg-canvas'))) {
+      const alphas: readonly [ColorTokenVar, ColorTokenVar, number] = isDark
+        ? ['--ura-element-fill-rest', '--ura-element-opaque-rest', 0.05]
+        : ['--ura-element-fill-rest', '--ura-element-opaque-rest', 0.04];
+      const hoverAlpha = isDark ? 0.08 : 0.07;
+      const selectedAlpha = isDark ? 0.11 : 0.1;
+      const pairs: readonly (readonly [ColorTokenVar, ColorTokenVar, number])[] = [
+        alphas,
+        ['--ura-element-fill-hover', '--ura-element-opaque-hover', hoverAlpha],
+        ['--ura-element-fill-selected', '--ura-element-opaque-selected', selectedAlpha],
+      ];
+      for (const [fillVar, opaqueVar, alpha] of pairs) {
+        const fill: RgbaColor = { r: ink.r, g: ink.g, b: ink.b, a: alpha };
+        tokens[fillVar] = formatHexColor(fill);
+        tokens[opaqueVar] = formatHexColor({ ...compositeOver(fill, canvas), a: 1 });
+      }
+    }
+  }
+
+  // Recolourable safety tokens: derive from imported error/warning/focus keys and clamp to WCAG AA.
+  if (canvas) {
+    const errorBase = firstValidColor(validColors, SAFETY_ERROR_KEYS);
+    if (errorBase) {
+      const derived = deriveAaSafetyColors(errorBase, canvas, isHc);
+      tokens['--ura-safety-error-bg'] = derived.bg;
+      tokens['--ura-safety-error-fg'] = derived.fg;
+      tokens['--ura-safety-error-border'] = derived.border;
+      tokens['--ura-safety-error-solid'] = derived.solid;
+      tokens['--ura-safety-error-on-solid'] = derived.onSolid;
+    }
+
+    const warningBase = firstValidColor(validColors, SAFETY_WARNING_KEYS);
+    if (warningBase) {
+      const derived = deriveAaSafetyColors(warningBase, canvas, isHc);
+      tokens['--ura-safety-warning-bg'] = derived.bg;
+      tokens['--ura-safety-warning-fg'] = derived.fg;
+      tokens['--ura-safety-warning-border'] = derived.border;
+    }
+
+    const focusBase = firstValidColor(validColors, SAFETY_FOCUS_KEYS);
+    if (focusBase) {
+      tokens['--ura-safety-focus-ring'] = formatHexColor({ ...focusBase, a: 1 });
+    }
+  }
+
+  const clampedTokens = clampSafetyTokensToAa(tokens, fallbackTokens, isHc);
+  const failingAaPairs = evaluateThemeContrast(clampedTokens);
 
   return {
     slotKind,
     fallbackBuiltinId,
-    tokens,
+    tokens: clampedTokens,
     rejectedColorKeys: [...rejectedKeys].sort(),
     ignoredSafetySourceKeys: [...ignoredSafetyKeys].sort(),
     failingAaPairs,

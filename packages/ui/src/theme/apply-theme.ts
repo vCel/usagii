@@ -5,7 +5,6 @@ import {
   type ColorTokenVar,
   DEFAULT_APPEARANCE_SETTINGS,
   formatHexColor,
-  LOCKED_SAFETY_TOKENS,
   parseCssColor,
   type ThemeColorMap,
 } from '@usagii/shared';
@@ -53,10 +52,6 @@ function collectInlineColorVars(resolved: ResolvedAppearance): Map<ColorTokenVar
   // Opaque mode and HC must never leave frosted surfaces translucent or pointing at an alpha elevated var.
   const opaqueFrosted = resolved.reducedTransparency || resolved.mode === 'hc';
   for (const tokenVar of COLOR_TOKEN_VARS) {
-    if (LOCKED_SAFETY_TOKENS.has(tokenVar)) {
-      continue;
-    }
-
     if (tokenVar === FROSTED_SURFACE_VAR && opaqueFrosted) {
       const opaqueBg = resolveOpaqueFrostedBg(activeTheme.tokens);
       if (opaqueBg !== null) {
